@@ -22,6 +22,8 @@ export interface SketchHost {
   commit: (label: string) => void;
   toast: (msg: string, kind?: "info" | "warn" | "error") => void;
   changed: () => void;
+  finish: () => void;
+  exit: () => void;
 }
 
 interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis"; ref?: string; entity?: string }
@@ -266,6 +268,9 @@ export class Sketcher {
     if (cfg.grid) {
       const g = this.snapStep();
       const q: V2 = [Math.round(raw[0] / g) * g, Math.round(raw[1] / g) * g];
+      // the grid lines through 0 are the sketch axes — with axis snapping off, don't pull points onto them
+      if (!cfg.axes) { if (q[0] === 0) q[0] = raw[0]; if (q[1] === 0) q[1] = raw[1]; }
+      if (!cfg.origin && q[0] === 0 && q[1] === 0) return { p: raw, kind: "free" };
       if (cfg.gridStep > 0 || d2(q, raw) < tol) return { p: q, kind: "grid" };
     }
     return { p: raw, kind: "free" };
@@ -297,13 +302,27 @@ export class Sketcher {
     if (!this.active) return;
     const t = e.target as HTMLElement;
     const inField = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA");
+    // Esc steps back one level: pending shape → shape in progress → selection → tool → leave the sketch
     if (e.key === "Escape") {
+      e.preventDefault();
+      (document.activeElement as HTMLElement)?.blur?.();
       if (this.pending) this.cancelPending();
-      else if (this.pts.length || this.chainStart || this.dimPending) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); }
-      else this.setTool("select");
-      e.preventDefault(); return;
+      else if (this.dimPending) { this.dimPending = null; this.closePill(); this.render(); }
+      else if (this.pts.length || this.chainStart || this.firstDrag) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); this.host.changed(); }
+      else if (this.selection.size) { this.selection.clear(); this.render(); this.host.changed(); }
+      else if (this.tool !== "select") this.setTool("select");
+      else this.host.exit();
+      return;
     }
-    if (e.key === "Enter" && this.pending && !inField) { this.acceptPending(); e.preventDefault(); return; }
+    // Enter confirms: the pending shape, a pending dimension, a line chain — or, when idle, finishes the sketch
+    if (e.key === "Enter" && !inField) {
+      e.preventDefault();
+      if (this.pending) this.acceptPending();
+      else if (this.dimPending) this.commitPendingDim();
+      else if (this.pts.length || this.chainStart) { this.finishChain(); this.render(); this.host.changed(); }
+      else this.host.finish();
+      return;
+    }
     if (inField) return;
     if ((e.key === "Delete" || e.key === "Backspace") && this.selection.size) { this.deleteSelection(); e.preventDefault(); return; }
     if (/^[0-9.]$/.test(e.key) && this.pill && this.pillInputs.length) {

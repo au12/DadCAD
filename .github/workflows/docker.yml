@@ -62,3 +62,23 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  release:
+    # tag pushes (v1.2.3) also get a GitHub Release, with notes taken from CHANGELOG.md
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract release notes
+        run: |
+          ver="${GITHUB_REF_NAME}"
+          awk -v v="## ${ver} " 'index($0, v)==1 {on=1; next} /^## v/ {on=0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Release ${ver}" > notes.md
+          printf '\n**Docker:** `docker pull ghcr.io/au12/dadcad:%s`\n' "${ver#v}" >> notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: DadCAD ${{ github.ref_name }}
+          body_path: notes.md

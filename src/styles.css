@@ -22,7 +22,7 @@
   --r-lg: 18px;
   --r-md: 12px;
   --r-sm: 8px;
-  --top: 52px;
+  --top: 58px;
   --dock: 64px;
   --tl: 44px;
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -73,6 +73,11 @@ svg { flex: none; }
 .icon-btn { width: 40px; height: 40px; display: inline-grid; place-items: center; border-radius: var(--r-sm); color: var(--fg); }
 .icon-btn:hover { background: var(--chip); }
 .icon-btn.sm { width: 32px; height: 32px; }
+/* undo / redo: big, thumb-sized targets */
+.icon-btn.hist { width: 52px; height: 46px; border-radius: 14px; background: var(--chip); margin-left: 4px; }
+.icon-btn.hist:hover { filter: brightness(0.96); }
+.icon-btn.hist:active { transform: scale(0.94); }
+.icon-btn.hist:disabled { background: transparent; }
 .sync { display: inline-grid; place-items: center; width: 32px; color: var(--teal); }
 .sync.off { color: var(--muted); }
 .sync.syncing svg { animation: pulse 1s ease-in-out infinite; }
@@ -401,3 +406,9 @@ body[data-mode="feature"] .context-bar { display: none; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
+
+/* phones: make room for the big undo/redo + Finish in sketch mode */
+@media (max-width: 819px) {
+  body[data-mode="sketch"] .topbar .sync, body[data-mode="sketch"] .topbar .layers-btn { display: none; }
+  body[data-mode="sketch"] .doc-title { flex-basis: 0; }
+}

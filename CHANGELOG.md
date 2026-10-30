@@ -1,0 +1,20 @@
+# Changelog
+
+## v0.1.1 — 2026-10-30
+
+### Changed
+- **Bigger undo / redo buttons** — thumb-sized targets in the top bar (and more room for them on phones while sketching).
+- **Esc is "cancel" everywhere** — closes dialogs, the tool tray and the bodies panel, cancels a feature, leaves measure/section, clears a selection. In a sketch it steps back one level at a time: pending shape → shape in progress → selection → tool → leaves the sketch (a brand-new, empty sketch is removed again).
+- **Enter is "confirm" everywhere** — presses a dialog's main button, adds/updates the open feature (also from inside a number field), finishes the pending shape or line chain, and finishes the sketch when nothing is in progress.
+- **Sketch drawing flow** — press to place the start point and drag to fine-tune it (live X/Y readout); after the last click the shape waits with its size box focused so you can type exact numbers; Enter or ✓ finishes it.
+- **Snapping settings** — a master switch plus per-target toggles (endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, grid) and a fixed or zoom-following grid step.
+
+### Fixed
+- **Axis snapping setting is honoured by the grid** — with *Axes* off, grid snapping no longer pulls points onto the X/Y axes (and with *Origin* off, not onto 0,0).
+- **Internal threads** — picking the wall of a hole now makes an internal thread (the hole is re-cut to the thread's major diameter); shafts still get external threads.
+- **Orbit direction** — dragging up tilts the near edge of the model up.
+- **No more squashed views** — panels and sheets shift the model instead of distorting it, and the model keeps its on-screen size when the viewport changes height.
+
+## v0.1.0 — 2026-10-30
+
+First public release: touch-first parametric CAD PWA with an OpenCascade kernel, FreeCAD's planegcs sketch solver, extrude/revolve/primitives/fillet/chamfer/shell/holes/real threads/text, pattern/mirror/move/combine/split, measure/section/mass, STL/3MF/STEP export, offline mode with server sync, Docker image, Unraid template and GHCR CI.

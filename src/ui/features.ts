@@ -377,7 +377,8 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         break;
       }
       case "text": {
-        const inp = h("input", { class: "input", value: getPath(f, fld.key) ?? "", oninput: (e: Event) => { setPath(f, fld.key, (e.target as HTMLInputElement).value); app.draftChanged(false); } });
+        const inp = h("input", { class: "input", value: getPath(f, fld.key) ?? "", enterkeyhint: "done", oninput: (e: Event) => { setPath(f, fld.key, (e.target as HTMLInputElement).value); app.draftChanged(false); },
+          onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); app.okFeature(); } } });
         root.append(h("label", { class: "field" }, h("div", { class: "field-label" }, fld.label), inp));
         break;
       }
@@ -412,7 +413,7 @@ function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: U
   };
   inp.addEventListener("input", () => commit(true));
   inp.addEventListener("change", () => commit(false));
-  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { commit(false); inp.blur(); } if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1, e.shiftKey ? 10 : 1); } });
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); commit(false); inp.blur(); if (!inp.classList.contains("bad")) app.okFeature(); } if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1, e.shiftKey ? 10 : 1); } });
   const step = (dir: number, mult = 1) => {
     let v: number;
     try { v = evaluate(inp.value, ctx); } catch { v = 0; }

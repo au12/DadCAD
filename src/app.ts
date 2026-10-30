@@ -63,6 +63,7 @@ export class App {
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
+      finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
     });
     this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
     this.store.onStatus = (s) => this.renderSyncStatus(s);
@@ -290,19 +291,37 @@ export class App {
 
   private onKey(e: KeyboardEvent) {
     const t = e.target as HTMLElement;
-    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+    const inField = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
+    // Esc = cancel / close, Enter = confirm / finish — wherever you are
+    if (e.key === "Escape" || e.key === "Enter") {
+      const modal = document.querySelector(".modal");
+      if (modal) {
+        if (e.key === "Escape") this.closeModal();
+        else {
+          // Enter presses the dialog's primary button; dialogs without one (info, delete confirms) just close safely
+          const primary = modal.querySelector<HTMLButtonElement>(".btn.primary:not(:disabled)");
+          if (t?.tagName === "TEXTAREA") return;
+          if (primary) primary.click(); else this.closeModal();
+        }
+        e.preventDefault(); e.stopImmediatePropagation(); return;
+      }
+      if (e.key === "Escape" && this.openTray) { this.closeTray(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (e.key === "Escape" && this.el.browser.classList.contains("open")) { this.toggleBrowser(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (this.mode === "feature") {
+        if (inField && t.closest(".sheet") && e.key === "Enter") return; // the field commits its value, then confirms
+        e.preventDefault();
+        if (e.key === "Escape") { (document.activeElement as HTMLElement)?.blur?.(); this.cancelFeature(); } else this.okFeature();
+        return;
+      }
+      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
+      if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
+      if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
+    }
+    if (inField) return;
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); return; }
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this.saveNow(); this.toast("Saved"); return; }
-    if (e.key === "Escape") {
-      if (document.querySelector(".modal")) { this.closeModal(); return; }
-      if (this.mode === "feature") this.cancelFeature();
-      else if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane") this.exitMode();
-      else if (this.mode === "model") { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); }
-      return;
-    }
-    if (this.mode === "feature" && e.key === "Enter") { this.okFeature(); return; }
     if (this.mode !== "model" || mod) return;
     const k = e.key.toLowerCase();
     const map: Record<string, () => void> = {
@@ -400,6 +419,18 @@ export class App {
       this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true);
       if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
       else this.renderContext();
+    }
+  }
+  /** Esc with nothing in progress: leave the sketch. A brand-new sketch with nothing drawn is removed again. */
+  escapeSketch() {
+    const sk = this.editingSketch; if (!sk) return;
+    const empty = !sk.entities.some((e) => !["axX", "axY"].includes(e.id));
+    const fresh = this.sketchBefore && !(JSON.parse(this.sketchBefore) as SketchFeature).entities.some((e) => !["axX", "axY"].includes(e.id));
+    this.finishSketch(true);
+    if (empty && fresh) {
+      const i = this.doc.features.indexOf(sk);
+      if (i >= 0) { this.doc.features.splice(i, 1); if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--; this.commit("Cancel sketch"); }
+      this.renderContext();
     }
   }
   private renderSketchUI() {
@@ -1049,13 +1080,13 @@ export class App {
     E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
     E.sync = h("span", { class: "sync", title: "Storage status" });
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
-    E.undo = h("button", { class: "icon-btn", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo"));
-    E.redo = h("button", { class: "icon-btn", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo"));
+    E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
+    E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
     E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish sketch");
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => this.projectsDialog() }, logo(26)),
       E.title, E.busy, h("span", { class: "grow" }), E.sync, E.undo, E.redo,
-      h("button", { class: "icon-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers")),
+      h("button", { class: "icon-btn layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers")),
       E.finish);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
