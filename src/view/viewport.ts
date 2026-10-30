@@ -418,7 +418,8 @@ export class Viewport {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
     const { right, bottom } = this.insets;
     for (const c of [this.persp, this.ortho] as (THREE.PerspectiveCamera | THREE.OrthographicCamera)[]) {
-      if (right || bottom) c.setViewOffset(w + right, h + bottom, right, bottom, w, h); else c.clearViewOffset();
+      // shift the image so the target sits in the middle of the uncovered area — same aspect, same scale
+      if (right || bottom) c.setViewOffset(w, h, Math.round(right / 2), Math.round(bottom / 2), w, h); else c.clearViewOffset();
     }
     this.persp.aspect = w / h;
     this.persp.near = Math.max(0.01, this.distance / 1000); this.persp.far = this.distance * 1000 + 10000;
@@ -450,11 +451,9 @@ export class Viewport {
     const b = box ?? this.sceneBox();
     if (b.isEmpty()) { this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, [0, 0, 0], 150); return; }
     const c = b.getCenter(new THREE.Vector3()), r = Math.max(5, b.getSize(new THREE.Vector3()).length() / 2);
-    const w = Math.max(1, this.el.clientWidth - this.insets.right), hh = Math.max(1, this.el.clientHeight - this.insets.bottom);
-    const fullH = this.el.clientHeight + this.insets.bottom;
-    const vf = THREE.MathUtils.degToRad(this.persp.fov) * (hh / fullH);
-    const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2) * (w / fullH));
-    const dist = (r / Math.tan(Math.min(vf, hf) / 2)) * 1.08;
+    const H = Math.max(1, this.el.clientHeight);
+    const visible = Math.max(1, Math.min(this.el.clientWidth - this.insets.right, H - this.insets.bottom));
+    const dist = ((r * H) / (visible * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2))) * 1.08;
     this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, c.toArray() as Vec3, Math.min(dist, 50000));
   }
   lookAtPlane(pl: PlaneDef, animate = true) {
@@ -475,12 +474,13 @@ export class Viewport {
     const yawAxis = zUp ? new THREE.Vector3(0, 0, Math.sign(up.z) || 1) : up.clone().normalize();
     off.applyAxisAngle(yawAxis, -dxPx * speed);
     const right = new THREE.Vector3().crossVectors(off, yawAxis).normalize();
-    const pitched = off.clone().applyAxisAngle(right, -dyPx * speed);
+    // drag up = the near edge of the model moves up with your finger ("grab and tilt")
+    const pitched = off.clone().applyAxisAngle(right, dyPx * speed);
     // prevent flipping over the pole for turntable
     if (!zUp || Math.abs(pitched.clone().normalize().dot(yawAxis)) < 0.995) off.copy(pitched);
     const pos = this.target.clone().add(off);
     if (!zUp) {
-      const newUp = up.applyAxisAngle(right, -dyPx * speed);
+      const newUp = up.applyAxisAngle(right, dyPx * speed);
       this.persp.up.copy(newUp); this.ortho.up.copy(newUp);
     } else { this.persp.up.set(0, 0, Math.sign(up.z) || 1); this.ortho.up.copy(this.persp.up); }
     this.persp.position.copy(pos);
@@ -742,9 +742,19 @@ export class Viewport {
 
   // ------------------------------------------------------------------ loop
   requestRender() { this.needsRender = true; }
+  private lastH = 0;
   resize() {
     const w = this.el.clientWidth, h = this.el.clientHeight;
     if (!w || !h) return;
+    // vertical FOV is fixed, so a shorter viewport would shrink the model: scale the camera
+    // distance with the height so one pixel always covers the same amount of model
+    if (this.lastH && h !== this.lastH && !this.anim) {
+      const f = h / this.lastH;
+      const dir = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize();
+      this.distance *= f;
+      this.persp.position.copy(this.target).addScaledVector(dir, this.distance);
+    }
+    this.lastH = h;
     this.renderer.setSize(w, h, false);
     this.updateProjection();
     this.requestRender();

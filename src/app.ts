@@ -467,7 +467,7 @@ export class App {
     this.setActivePick((empty ?? fields[0])?.key ?? null, false);
     this.renderSheet();
     this.el.sheet.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets(true));
+    requestAnimationFrame(() => this.updateInsets());
     this.renderSketchDisplays();
     this.draftChanged(true);
   }
@@ -640,7 +640,7 @@ export class App {
     renderFields(this, f, def, body);
     const nameInput = h("input", { class: "sheet-title", value: f.name, "aria-label": "Feature name", onchange: (e: Event) => { f.name = (e.target as HTMLInputElement).value || f.name; } });
     s.append(
-      h("div", { class: "sheet-grip", onclick: () => { s.classList.toggle("peek"); setTimeout(() => this.updateInsets(true), 260); }, "aria-label": "Collapse panel" }, h("span")),
+      h("div", { class: "sheet-grip", onclick: () => { s.classList.toggle("peek"); setTimeout(() => this.updateInsets(), 260); }, "aria-label": "Collapse panel" }, h("span")),
       h("header", { class: "sheet-head" }, h("span", { class: "sheet-icon" }, icon(def.icon, 22)), nameInput,
         h("button", { class: "icon-btn", title: "Help", onclick: () => this.toast(def.help) }, icon("help", 20))),
       h("div", { class: "sheet-status", id: "sheet-status" }),
