@@ -41,6 +41,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Read version
+        id: pkg
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -48,6 +52,7 @@ jobs:
           images: ${{ env.IMAGE }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=${{ steps.pkg.outputs.version }},enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
@@ -64,21 +69,36 @@ jobs:
           cache-to: type=gha,mode=max
 
   release:
-    # tag pushes (v1.2.3) also get a GitHub Release, with notes taken from CHANGELOG.md
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Releases are cut from main: when package.json has a version with no matching v-tag yet,
+    # create the tag + GitHub Release (notes from CHANGELOG.md). Tag pushes work too.
+    if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Extract release notes
+      - name: Decide version
+        id: v
         run: |
-          ver="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="$GITHUB_REF_NAME"; else ver="v$(node -p "require('./package.json').version")"; fi
+          echo "tag=$ver" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/tags/* ]] && git ls-remote --exit-code --tags origin "refs/tags/$ver" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Extract release notes
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          ver="${{ steps.v.outputs.tag }}"
           awk -v v="## ${ver} " 'index($0, v)==1 {on=1; next} /^## v/ {on=0} on' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "Release ${ver}" > notes.md
           printf '\n**Docker:** `docker pull ghcr.io/au12/dadcad:%s`\n' "${ver#v}" >> notes.md
       - uses: softprops/action-gh-release@v2
+        if: steps.v.outputs.exists == 'false'
         with:
-          name: DadCAD ${{ github.ref_name }}
+          tag_name: ${{ steps.v.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: DadCAD ${{ steps.v.outputs.tag }}
           body_path: notes.md
