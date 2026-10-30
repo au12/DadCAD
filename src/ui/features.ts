@@ -208,6 +208,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "toggle", key: "full", label: "Full length" },
       { kind: "expr", key: "length", label: "Length", unit: "len", show: (f) => !f.full },
       { kind: "expr", key: "offset", label: "Start offset", unit: "len", show: (f) => !f.full },
+      { kind: "note", text: (f) => f.internalHint == null ? "" : f.internalHint ? "Internal thread (hole): the hole is re-cut to the thread's major diameter, so a matching bolt screws in." : "External thread (shaft): the shaft is re-cut to the thread profile, so a matching nut screws on." },
       { kind: "note", text: () => "Clearance widens holes / shrinks shafts so printed parts actually screw together. 0.1–0.2 mm suits most FDM printers." },
     ],
     onPick: async (f, app, field, p) => { if (field === "face" && p.kind === "face") await suggestThread(app, f, p); },
@@ -319,7 +320,7 @@ async function suggestThread(app: App, f: any, p: Pick) {
   const info = await app.kernel.faceInfo(p.body, p.index);
   if (!info?.radius) return;
   const d = info.radius * 2;
-  const internal = info.normal && info.origin ? isInternal(info, p.point) : false;
+  const internal = !!info.internal;
   const std = f.spec.standard === "custom" ? (app.doc.units === "in" ? "UNC" : "ISO") : f.spec.standard;
   let t;
   if (internal) {
@@ -332,15 +333,9 @@ async function suggestThread(app: App, f: any, p: Pick) {
     }, list[0]);
   } else t = closestThread(std as "ISO", d);
   f.spec.standard = std; f.spec.label = t.label;
-  app.toast(`${internal ? "Hole" : "Shaft"} is Ø${fmtBare(d, app.doc.units)} → ${t.label}`);
+  app.toast(`${internal ? "Hole" : "Shaft"} is Ø${fmtBare(d, app.doc.units)} → ${internal ? "internal" : "external"} ${t.label}`);
+  f.internalHint = internal;
   app.refreshSheet();
-}
-function isInternal(info: { normal: Vec3 | null; origin: Vec3 | null; axis: Vec3 | null }, pt: Vec3) {
-  const o = info.origin!, a = info.axis!, n = info.normal!;
-  const v: Vec3 = [pt[0] - o[0], pt[1] - o[1], pt[2] - o[2]];
-  const t = v[0] * a[0] + v[1] * a[1] + v[2] * a[2];
-  const r: Vec3 = [v[0] - a[0] * t, v[1] - a[1] * t, v[2] - a[2] * t];
-  return r[0] * n[0] + r[1] * n[1] + r[2] * n[2] < 0;
 }
 
 // ------------------------------------------------------------------ path helpers

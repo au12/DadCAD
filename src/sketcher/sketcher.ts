@@ -26,6 +26,20 @@ export interface SketchHost {
 
 interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis"; ref?: string; entity?: string }
 
+export interface SnapConfig {
+  enabled: boolean;   // master switch
+  endpoints: boolean; // line ends and loose points
+  centers: boolean;   // circle / arc centres
+  midpoints: boolean;
+  curves: boolean;    // anywhere on lines, circles and arcs
+  origin: boolean;
+  axes: boolean;      // the sketch's X and Y axes
+  grid: boolean;
+  gridStep: number;   // mm; 0 = follow the zoom level
+  hv: boolean;        // horizontal / vertical inference while drawing lines
+}
+export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true };
+
 const COL = {
   line: 0x1f2933, lineDark: 0xe8edf0, constr: 0x6f8291, sel: 0xf2b33d, hover: 0xf2b33d, ok: 0x2e8c86, fill: 0x2e8c86, pending: 0x2e8c86,
 };
@@ -34,7 +48,6 @@ export class Sketcher {
   sk!: SketchFeature;
   tool: SketchTool = "line";
   construction = false;
-  gridSnap = true;
   selection = new Set<string>();
   group = new THREE.Group();
   private drawGroup = new THREE.Group();
@@ -50,6 +63,14 @@ export class Sketcher {
   private pill: HTMLElement | null = null;
   private pillInputs: { key: string; input: HTMLInputElement }[] = [];
   private polySides = 6;
+  /** final click placed, waiting for Enter / ✓ (pill focused) */
+  private pending = false;
+  private pendingBase: V2[] = [];
+  private pendingLine: { p: V2; snap: Snap; hv: "h" | "v" | null } | null = null;
+  /** first point is being dragged before release */
+  private firstDrag = false;
+  private coordTag: { el: HTMLElement; lbl: { set: (p: Vec3) => void; remove: () => void } } | null = null;
+  snapCfg: SnapConfig = { ...DEFAULT_SNAP };
   private dimPending: { refs: string[]; kind: SkConstraintType; at: V2 } | null = null;
   private regions: Region[] = [];
   private dark = false;
@@ -103,6 +124,7 @@ export class Sketcher {
     window.removeEventListener("keydown", this.onKey);
   }
   setTool(t: SketchTool) {
+    if (this.pending) this.acceptPending();
     this.finishChain();
     this.tool = t;
     this.resetTool();
@@ -112,6 +134,7 @@ export class Sketcher {
   }
   private resetTool() {
     this.pts = []; this.ptSnaps = []; this.chainStart = null; this.lastPointId = null; this.dimPending = null;
+    this.pending = false; this.pendingLine = null; this.pendingBase = []; this.firstDrag = false; this.hideCoord();
     this.closePill();
     this.previewGroup.clear();
   }
@@ -189,39 +212,46 @@ export class Sketcher {
     return base * steps[steps.length - 1];
   }
   private snap(raw: V2, touch: boolean, exclude: Set<string> = new Set()): Snap {
+    const cfg = this.snapCfg;
+    if (!cfg.enabled) return { p: raw, kind: "free" };
     const tol = this.tol(12, touch);
     let best: Snap | null = null, bd = tol;
+    const centers = new Set<string>();
+    for (const e of this.sk.entities) if (e.kind === "circle" || e.kind === "arc") centers.add(e.c);
     for (const p of this.sk.points) {
       if (exclude.has(p.id) || p.id === "oX" || p.id === "oY") continue;
+      const ok = p.id === ORIGIN ? cfg.origin : centers.has(p.id) ? cfg.centers : cfg.endpoints;
+      if (!ok) continue;
       const d = d2(raw, [p.x, p.y]);
       if (d < bd) { bd = d; best = { p: [p.x, p.y], kind: "point", ref: p.id }; }
     }
     if (best) return best;
-    // midpoints
-    for (const e of this.sk.entities) {
-      if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
-      const a = this.pv(e.p1), b = this.pv(e.p2);
-      const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const d = d2(raw, m);
-      if (d < bd * 0.8) { bd = d; best = { p: m, kind: "mid", entity: e.id }; }
+    if (cfg.midpoints) {
+      for (const e of this.sk.entities) {
+        if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
+        const a = this.pv(e.p1), b = this.pv(e.p2);
+        const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+        const d = d2(raw, m);
+        if (d < bd * 0.8) { bd = d; best = { p: m, kind: "mid", entity: e.id }; }
+      }
+      if (best) return best;
     }
-    if (best) return best;
-    // on curves (incl. axes)
     bd = tol * 0.7;
     for (const e of this.sk.entities) {
       if (exclude.has(e.id)) continue;
       if (e.kind === "line") {
-        const a = this.pv(e.p1), b = this.pv(e.p2);
         if (isSystem(e.id)) {
-          // infinite axis
+          if (!cfg.axes) continue;
           const isX = e.id === AX_X;
           const d = Math.abs(isX ? raw[1] : raw[0]);
           if (d < bd) { bd = d; best = { p: isX ? [raw[0], 0] : [0, raw[1]], kind: "on", entity: e.id }; }
           continue;
         }
+        if (!cfg.curves) continue;
+        const a = this.pv(e.p1), b = this.pv(e.p2);
         const r = distToSeg(raw, a, b);
         if (r.d < bd && r.t > 0.02 && r.t < 0.98) { bd = r.d; best = { p: [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t], kind: "on", entity: e.id }; }
-      } else if (e.kind === "circle" || e.kind === "arc") {
+      } else if ((e.kind === "circle" || e.kind === "arc") && cfg.curves) {
         const c = this.pv(e.c);
         const ang = Math.atan2(raw[1] - c[1], raw[0] - c[0]);
         const d = Math.abs(d2(raw, c) - e.r);
@@ -233,12 +263,17 @@ export class Sketcher {
       }
     }
     if (best) return best;
-    if (this.gridSnap) {
-      const g = this.gridStep() / (this.host.units() === "in" ? 1 : 2);
+    if (cfg.grid) {
+      const g = this.snapStep();
       const q: V2 = [Math.round(raw[0] / g) * g, Math.round(raw[1] / g) * g];
-      if (d2(q, raw) < tol) return { p: q, kind: "grid" };
+      if (cfg.gridStep > 0 || d2(q, raw) < tol) return { p: q, kind: "grid" };
     }
     return { p: raw, kind: "free" };
+  }
+  /** grid snap increment: fixed from settings, or follows the zoom level */
+  snapStep(): number {
+    if (this.snapCfg.gridStep > 0) return this.snapCfg.gridStep;
+    return this.gridStep() / (this.host.units() === "in" ? 1 : 2);
   }
   private local(e: { clientX: number; clientY: number }): V2 | null {
     const w = this.host.vp.planePoint(e, this.sk.plane);
@@ -246,6 +281,7 @@ export class Sketcher {
   }
   /** horizontal / vertical inference relative to an anchor */
   private infer(anchor: V2, s: Snap, touch: boolean): { p: V2; hv: "h" | "v" | null } {
+    if (!this.snapCfg.enabled || !this.snapCfg.hv) return { p: s.p, hv: null };
     if (s.kind === "point" || s.kind === "mid" || s.kind === "on") return { p: s.p, hv: null };
     const dx = s.p[0] - anchor[0], dy = s.p[1] - anchor[1];
     const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI);
@@ -261,7 +297,13 @@ export class Sketcher {
     if (!this.active) return;
     const t = e.target as HTMLElement;
     const inField = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA");
-    if (e.key === "Escape") { if (this.pts.length || this.chainStart || this.dimPending) { this.finishChain(); this.resetTool(); this.render(); } else this.setTool("select"); e.preventDefault(); return; }
+    if (e.key === "Escape") {
+      if (this.pending) this.cancelPending();
+      else if (this.pts.length || this.chainStart || this.dimPending) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); }
+      else this.setTool("select");
+      e.preventDefault(); return;
+    }
+    if (e.key === "Enter" && this.pending && !inField) { this.acceptPending(); e.preventDefault(); return; }
     if (inField) return;
     if ((e.key === "Delete" || e.key === "Backspace") && this.selection.size) { this.deleteSelection(); e.preventDefault(); return; }
     if (/^[0-9.]$/.test(e.key) && this.pill && this.pillInputs.length) {
@@ -279,9 +321,12 @@ export class Sketcher {
       if (hit !== this.hoverId) { this.hoverId = hit; this.render(); }
       return;
     }
+    if (this.pending) return; // the shape is frozen while its size is being typed
     this.cursor = this.snap(raw, false);
+    if (this.needsFirstPoint()) this.showCoord(this.cursor, false); else this.hideCoord();
     this.renderPreview(false);
   }
+  private needsFirstPoint() { return this.pts.length === 0 && !(this.tool === "line" && this.chainStart); }
 
   private onDown(e: PointerEvent): boolean {
     const raw = this.local(e); if (!raw) return false;
@@ -289,10 +334,7 @@ export class Sketcher {
     if (e.pointerType === "mouse" && e.button !== 0) return false;
     if (this.tool === "select") {
       const hit = this.hitTest(raw, touch);
-      if (!hit) {
-        // empty space: on touch, let the viewport pan; on mouse, also pan (box select not needed often)
-        return false;
-      }
+      if (!hit) return false; // empty space: let the viewport pan
       const p = this.sk.points.find((x) => x.id === hit);
       const en = this.ent(hit);
       if (p && !p.fixed) this.drag = { point: hit, start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
@@ -307,13 +349,14 @@ export class Sketcher {
       this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
       return true;
     }
-    // drawing tools: preview follows finger, point placed on release
+    // drawing tools — a tap while a shape waits for its size accepts it as drawn, then carries on
+    if (this.pending) this.acceptPending();
     this.cursor = this.snap(raw, touch);
     this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
-    // press-drag-release support: first point placed on down for 2-point tools when nothing pending
-    if (this.pts.length === 0 && ["line", "rect", "rectCenter", "circle"].includes(this.tool) && !this.chainStart) {
-      this.placePoint(this.cursor, touch, true);
-      (this.drag as any).placed = true;
+    if (this.needsFirstPoint()) {
+      // 1st press: the start point follows the finger (with snapping) until release
+      this.firstDrag = true;
+      this.showCoord(this.cursor, touch);
     }
     this.renderPreview(touch);
     return true;
@@ -337,6 +380,7 @@ export class Sketcher {
     }
     if (this.tool === "dimension" || this.tool === "trim") return;
     this.cursor = this.snap(raw, touch);
+    if (this.firstDrag) this.showCoord(this.cursor, touch);
     this.renderPreview(touch);
   }
   private onUp(e: PointerEvent) {
@@ -346,7 +390,6 @@ export class Sketcher {
     if (this.tool === "select") {
       const hit = (d as any).hit as string | null;
       if (d.moved && (d.point || d.points)) { this.host.commit("Move sketch geometry"); this.render(); this.host.changed(); return; }
-      // double tap on a dimension → edit
       const now = performance.now();
       const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 20;
       this.lastTap = { t: now, x: e.clientX, y: e.clientY };
@@ -361,41 +404,134 @@ export class Sketcher {
     if (this.tool === "dimension") { this.dimensionTap(raw, touch); return; }
     if (this.tool === "trim") { this.trimAt(raw, touch); return; }
     this.cursor = this.snap(raw, touch);
-    if ((d as any).placed && !d.moved) {
-      // simple tap: first point was placed on down; wait for the next tap
+    if (this.firstDrag) {
+      this.firstDrag = false;
+      this.hideCoord();
+      if (this.tool === "point") {
+        const s = this.cursor;
+        this.mutate("Point", () => { const id = this.addPoint(s.p, s); this.addEnt({ kind: "point", p: id } as any); });
+        return;
+      }
+      this.pts = [this.cursor.p]; this.ptSnaps = [this.cursor];
+      this.openPill(false);
       this.renderPreview(touch);
+      this.host.changed();
       return;
     }
-    this.placePoint(this.cursor, touch, false);
+    this.placeNext(this.cursor, touch);
   }
   private onCancelGesture() {
-    // second finger came down: undo a point placed on pointerdown
-    if (this.drag && !this.drag.moved && this.pts.length === 1 && !this.chainStart && this.tool !== "select") { this.pts = []; this.ptSnaps = []; this.previewGroup.clear(); this.closePill(); }
+    // a second finger came down (pinch/pan): abandon the point being placed
+    if (this.firstDrag) { this.firstDrag = false; this.hideCoord(); this.previewGroup.clear(); this.host.vp.requestRender(); }
     this.drag = null;
   }
 
   // -------------------------------------------------------------- drawing tools
-  private placePoint(s: Snap, touch: boolean, fromDown: boolean) {
-    void fromDown;
+  /** a 2nd/3rd click: either more points are needed, or the shape waits for its size */
+  private placeNext(s: Snap, touch: boolean) {
     const t = this.tool;
-    if (t === "point") {
-      this.mutate("Point", () => { const id = this.addPoint(s.p, s); this.addEnt({ kind: "point", p: id } as any); });
-      return;
-    }
     if (t === "line") {
-      if (this.chainStart == null && this.pts.length === 0) { this.pts = [s.p]; this.ptSnaps = [s]; this.openPill(); return; }
-      const anchor = this.chainStart ? this.pv(this.lastPointId!) : this.pts[0];
+      const anchor = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
       const inf = this.infer(anchor, s, touch);
       if (d2(anchor, inf.p) < 1e-6) return;
-      this.commitLine(inf.p, s, inf.hv);
+      // tapping the chain's start point closes the outline straight away
+      if (s.kind === "point" && s.ref && s.ref === this.chainStart) { this.commitLine(inf.p, s, inf.hv); return; }
+      this.pendingLine = { p: inf.p, snap: s, hv: inf.hv };
+      this.cursor = { ...s, p: inf.p };
+      this.enterPending();
       return;
     }
     this.pts.push(s.p); this.ptSnaps.push(s);
     const need: Record<string, number> = { rect: 2, rectCenter: 2, circle: 2, arc: 3, polygon: 2, slot: 3 };
-    if (this.pts.length === 1) this.openPill();
-    if (this.pts.length >= need[t]) this.commitShape();
+    if (this.pts.length >= need[t]) { this.cursor = s; this.enterPending(); }
     else this.renderPreview(touch);
   }
+  private enterPending() {
+    this.pending = true;
+    this.pendingBase = this.pts.map((p) => [p[0], p[1]] as V2);
+    this.renderPreview(false);
+    this.openPill(true); // focused + selected so you can type the exact size right away
+    this.host.changed();
+  }
+  /** Enter / ✓ / tapping on: build the shape, using whatever values were typed */
+  private acceptPending(vals: Record<string, string> = this.pillValues()) {
+    if (!this.pending) return;
+    this.pending = false;
+    const t = this.tool;
+    const units = this.host.units();
+    const ctx = { ...this.host.ctx(), units };
+    try {
+      if (t === "line" && this.pendingLine) {
+        const a = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
+        const pl = this.pendingLine; this.pendingLine = null;
+        if (vals.len || vals.ang) {
+          const len = vals.len ? evaluate(vals.len, ctx) : d2(a, pl.p);
+          const angDeg = vals.ang ? evaluate(vals.ang, { ...ctx, angle: true }) : Math.atan2(pl.p[1] - a[1], pl.p[0] - a[0]) * 180 / Math.PI;
+          const p2: V2 = [a[0] + len * Math.cos(angDeg * Math.PI / 180), a[1] + len * Math.sin(angDeg * Math.PI / 180)];
+          const nd = ((angDeg % 360) + 360) % 360;
+          const hv = Math.abs(nd) < 1e-6 || Math.abs(nd - 180) < 1e-6 ? "h" : Math.abs(nd - 90) < 1e-6 || Math.abs(nd - 270) < 1e-6 ? "v" : null;
+          this.commitLine(p2, { p: p2, kind: "free" }, hv, vals.len ? { len, exprLen: vals.len } : undefined);
+        } else this.commitLine(pl.p, pl.snap, pl.hv);
+        return;
+      }
+      this.pts = this.pendingBase.map((p) => [p[0], p[1]] as V2);
+      this.commitShape(vals);
+    } catch { this.host.toast("That isn't a number I understand", "error"); this.pending = true; }
+    this.host.changed();
+  }
+  private cancelPending() {
+    this.pending = false; this.pendingLine = null;
+    if (this.tool !== "line") { this.pts = []; this.ptSnaps = []; }
+    this.closePill(); this.previewGroup.clear(); this.host.vp.requestRender();
+    if (this.tool === "line" && this.chainStart) this.openPill(false);
+    this.host.changed();
+  }
+  /** typed values → live preview while the shape is pending */
+  private previewTyped() {
+    if (!this.pending) return;
+    const vals = this.pillValues();
+    const units = this.host.units();
+    const ev = (k: string, angle = false) => { try { return vals[k] ? evaluate(vals[k], { ...this.host.ctx(), units, angle }) : undefined; } catch { return undefined; } };
+    const t = this.tool;
+    if (t === "line" && this.pendingLine) {
+      const a = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
+      const base = this.pendingLine.p;
+      const len = ev("len") ?? d2(a, base);
+      const ang = (ev("ang", true) ?? Math.atan2(base[1] - a[1], base[0] - a[0]) * 180 / Math.PI) * Math.PI / 180;
+      this.cursor = { p: [a[0] + len * Math.cos(ang), a[1] + len * Math.sin(ang)], kind: "free" };
+    } else if (this.pendingBase.length >= 2) {
+      const [p0, p1] = this.pendingBase;
+      let q: V2 = [p1[0], p1[1]];
+      const sx = Math.sign(p1[0] - p0[0]) || 1, sy = Math.sign(p1[1] - p0[1]) || 1;
+      const dir = (() => { const l = d2(p0, p1) || 1; return [(p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l] as V2; })();
+      if (t === "rect") { const w = ev("w"), hh = ev("h"); q = [w != null ? p0[0] + sx * w : q[0], hh != null ? p0[1] + sy * hh : q[1]]; }
+      if (t === "rectCenter") { const w = ev("w"), hh = ev("h"); q = [w != null ? p0[0] + sx * w / 2 : q[0], hh != null ? p0[1] + sy * hh / 2 : q[1]]; }
+      if (t === "circle" || t === "polygon") { const dd = ev("d"); if (dd != null) q = [p0[0] + dir[0] * dd / 2, p0[1] + dir[1] * dd / 2]; const n = ev("n", true); if (t === "polygon" && n != null && n >= 3) this.polySides = Math.min(64, Math.round(n)); }
+      if (t === "slot") { const l = ev("l"); if (l != null) q = [p0[0] + dir[0] * l, p0[1] + dir[1] * l]; }
+      this.pts = [this.pendingBase[0], q, ...this.pendingBase.slice(2)];
+      this.cursor = { p: this.pendingBase[this.pendingBase.length - 1], kind: "free" };
+      if (t !== "slot" && t !== "arc") this.cursor = { p: q, kind: "free" };
+    }
+    this.renderPreview(false);
+  }
+  private pillValues(): Record<string, string> {
+    const vals: Record<string, string> = {};
+    for (const p of this.pillInputs) if ((p.input as any).dirty && p.input.value.trim() !== "") vals[p.key] = p.input.value.trim();
+    return vals;
+  }
+  private showCoord(s: Snap, touch: boolean) {
+    const u = this.host.units();
+    const txt = `X ${fmtBare(s.p[0], u)}  Y ${fmtBare(s.p[1], u)}${s.kind === "point" ? "  ●" : s.kind === "mid" ? "  mid" : s.kind === "on" ? "  on" : ""}`;
+    const w = toWorld(this.sk.plane, s.p[0], s.p[1]);
+    if (!this.coordTag) {
+      const el = h("div", { class: "coord-tag" });
+      const lbl = this.host.vp.addLabel(el, w, [0, touch ? -64 : -30]);
+      this.coordTag = { el, lbl };
+    }
+    this.coordTag.el.textContent = txt;
+    this.coordTag.lbl.set(w);
+  }
+  private hideCoord() { this.coordTag?.lbl.remove(); this.coordTag = null; }
 
   private commitLine(p2: V2, s2: Snap, hv: "h" | "v" | null, typed?: { len?: number; exprLen?: string }) {
     let closed = false;
@@ -412,11 +548,13 @@ export class Sketcher {
       this.lastPointId = b;
       closed = b === this.chainStart;
     });
-    this.pts = [];
+    this.pts = []; this.pending = false; this.pendingLine = null;
     if (closed) { this.chainStart = null; this.lastPointId = null; this.closePill(); this.previewGroup.clear(); }
-    else this.openPill();
+    else { this.openPill(false); this.renderPreview(false); }
   }
   private finishChain() {
+    if (this.pending) this.acceptPending();
+    this.hideCoord(); this.firstDrag = false;
     this.chainStart = null; this.lastPointId = null; this.pts = []; this.ptSnaps = [];
     if (this.dimPending) this.commitPendingDim();
     this.closePill(); this.previewGroup.clear();
@@ -512,7 +650,7 @@ export class Sketcher {
       }
     });
     void ok;
-    this.pts = []; this.ptSnaps = [];
+    this.pts = []; this.ptSnaps = []; this.pending = false; this.pendingBase = [];
     this.closePill(); this.previewGroup.clear();
   }
 
@@ -772,7 +910,7 @@ export class Sketcher {
   }
 
   // -------------------------------------------------------------- pill (inline numeric entry)
-  private openPill() {
+  private openPill(focus: boolean) {
     const t = this.tool;
     const units = this.host.units();
     const anchor = this.pts[0] ?? (this.lastPointId ? this.pv(this.lastPointId) : [0, 0]);
@@ -780,46 +918,41 @@ export class Sketcher {
     const f = (v: number) => fmtBare(v, units);
     let fields: { key: string; label: string; value: string }[] = [];
     if (t === "line") {
-      const a = this.lastPointId ? this.pv(this.lastPointId) : anchor;
+      const a = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : anchor;
       fields = [{ key: "len", label: "Length", value: f(d2(a, cur)) }, { key: "ang", label: "∠", value: trimNum(normAngle(Math.atan2(cur[1] - a[1], cur[0] - a[0])) * 180 / Math.PI, 1) }];
     } else if (t === "rect" || t === "rectCenter") {
       const k = t === "rectCenter" ? 2 : 1;
       fields = [{ key: "w", label: "W", value: f(Math.abs(cur[0] - anchor[0]) * k) }, { key: "h", label: "H", value: f(Math.abs(cur[1] - anchor[1]) * k) }];
     } else if (t === "circle") fields = [{ key: "d", label: "Ø", value: f(2 * d2(anchor, cur)) }];
     else if (t === "polygon") fields = [{ key: "d", label: "Ø", value: f(2 * d2(anchor, cur)) }, { key: "n", label: "Sides", value: String(this.polySides) }];
-    else if (t === "slot") fields = [{ key: "l", label: "L", value: f(d2(anchor, cur)) }, { key: "w", label: "W", value: "" }];
-    else if (t === "arc") fields = [];
+    else if (t === "slot") {
+      const [p0, p1] = this.pts;
+      let w = 0;
+      if (p0 && p1) { const l = d2(p0, p1) || 1; const n: V2 = [-(p1[1] - p0[1]) / l, (p1[0] - p0[0]) / l]; w = 2 * Math.abs((cur[0] - p0[0]) * n[0] + (cur[1] - p0[1]) * n[1]); }
+      fields = [{ key: "l", label: "L", value: f(p0 && p1 ? d2(p0, p1) : d2(anchor, cur)) }, { key: "w", label: "W", value: w ? f(w) : "" }];
+    } else if (t === "arc") {
+      const [p0, p1, p2] = this.pts;
+      const cc = p0 && p1 && p2 ? circumcenter(p0, p1, p2) : null;
+      fields = cc ? [{ key: "r", label: "R", value: f(d2(cc, p0)) }] : [];
+    }
     if (!fields.length) { this.closePill(); return; }
-    this.showPill(null, fields, (vals) => this.pillCommit(vals), false);
+    this.showPill(null, fields, () => (this.pending ? this.acceptPending() : this.typedBeforeClick()), focus);
   }
-  private pillCommit(vals: Record<string, string>) {
-    const t = this.tool;
-    const units = this.host.units();
-    const ctx = { ...this.host.ctx(), units };
-    try {
-      if (t === "line") {
-        const a = this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
-        if (!a) return;
-        const cur = this.cursor?.p ?? [a[0] + 10, a[1]];
-        const len = vals.len ? evaluate(vals.len, ctx) : d2(a, cur);
-        const angDeg = vals.ang ? evaluate(vals.ang, { ...ctx, angle: true }) : Math.atan2(cur[1] - a[1], cur[0] - a[0]) * 180 / Math.PI;
-        const ang = angDeg * Math.PI / 180;
-        const p2: V2 = [a[0] + len * Math.cos(ang), a[1] + len * Math.sin(ang)];
-        const nd = ((angDeg % 360) + 360) % 360;
-        const hv = Math.abs(nd) < 1e-6 || Math.abs(nd - 180) < 1e-6 ? "h" : Math.abs(nd - 90) < 1e-6 || Math.abs(nd - 270) < 1e-6 ? "v" : null;
-        this.commitLine(p2, { p: p2, kind: "free" }, hv, vals.len ? { len, exprLen: vals.len } : undefined);
-        return;
-      }
-      if (this.pts.length >= 1) {
-        // fill in missing clicks from typed values
-        const p0 = this.pts[0];
-        const cur = this.cursor?.p ?? [p0[0] + 10, p0[1] + 10];
-        if (this.pts.length === 1) this.pts.push(cur);
-        if (t === "slot" && this.pts.length === 2) this.pts.push(cur);
-        this.ptSnaps.push({ p: cur, kind: "free" }, { p: cur, kind: "free" });
-        this.commitShape(vals);
-      }
-    } catch { this.host.toast("That isn't a number I understand", "error"); }
+  /** Enter pressed while still drawing (before the last click): use the typed size */
+  private typedBeforeClick() {
+    if (!this.pts.length && !(this.tool === "line" && this.chainStart)) return;
+    if (this.tool === "line") {
+      const a = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
+      const cur = this.cursor?.p ?? [a[0] + 10, a[1]];
+      this.pendingLine = { p: cur, snap: { p: cur, kind: "free" }, hv: null };
+    } else {
+      const p0 = this.pts[0];
+      const cur = this.cursor?.p ?? [p0[0] + 10, p0[1] + 10];
+      while (this.pts.length < (this.tool === "arc" || this.tool === "slot" ? 3 : 2)) { this.pts.push(cur); this.ptSnaps.push({ p: cur, kind: "free" }); }
+    }
+    this.pending = true;
+    this.pendingBase = this.pts.map((p) => [p[0], p[1]] as V2);
+    this.acceptPending();
   }
   private showPill(at: V2 | null, fields: { key: string; label: string; value: string }[], onOk: (v: Record<string, string>) => void, focus: boolean, toggles?: { label: string; active: boolean; on: () => void }[]) {
     this.closePill();
@@ -829,10 +962,10 @@ export class Sketcher {
       const input = h("input", { class: "dim-input", value: f.value, inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": f.label || "Value", enterkeyhint: "done" }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); submit(); }
-        if (e.key === "Escape") { e.preventDefault(); this.closePill(); (document.activeElement as HTMLElement)?.blur(); }
+        if (e.key === "Escape") { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (this.pending) this.cancelPending(); else this.closePill(); }
         e.stopPropagation();
       });
-      input.addEventListener("input", () => { (input as any).dirty = true; });
+      input.addEventListener("input", () => { (input as any).dirty = true; this.previewTyped(); });
       input.addEventListener("focus", () => input.select());
       this.pillInputs.push({ key: f.key, input });
       wrap.append(h("label", { class: "dim-field" }, f.label ? h("span", null, f.label) : null, input));
@@ -840,7 +973,7 @@ export class Sketcher {
     if (toggles) wrap.append(h("div", { class: "dim-toggles" }, ...toggles.map((t) => h("button", { class: "chip" + (t.active ? " on" : ""), onclick: (e: Event) => { e.stopPropagation(); t.on(); } }, t.label))));
     const submit = () => {
       const vals: Record<string, string> = {};
-      for (const p of this.pillInputs) if ((p.input as any).dirty || focus) vals[p.key] = p.input.value.trim();
+      for (const p of this.pillInputs) if ((p.input as any).dirty || at) vals[p.key] = p.input.value.trim();
       onOk(vals);
     };
     wrap.append(h("button", { class: "dim-ok", "aria-label": "Apply", onclick: (e: Event) => { e.stopPropagation(); submit(); } }, icon("check", 18)));
@@ -854,10 +987,14 @@ export class Sketcher {
       (this as any)._pillLbl = { remove: () => wrap.remove(), set: () => {} };
     }
     this.pill = wrap;
-    if (focus && this.pillInputs[0]) setTimeout(() => this.pillInputs[0].input.focus(), 30);
+    if (focus && this.pillInputs[0]) {
+      // focus synchronously inside the tap so phones raise the keyboard
+      const inp = this.pillInputs[0].input;
+      inp.focus({ preventScroll: true }); inp.select();
+    }
   }
   private updatePill() {
-    if (!this.pill || this.dimPending) return;
+    if (!this.pill || this.dimPending || this.pending) return;
     const cur = this.cursor?.p; if (!cur) return;
 
     // live values for untouched fields
@@ -881,7 +1018,10 @@ export class Sketcher {
   }
   /** Finish button on touch: end current chain */
   done() { this.finishChain(); this.render(); }
-  get busy() { return this.pts.length > 0 || !!this.chainStart || !!this.dimPending; }
+  get busy() { return this.pts.length > 0 || !!this.chainStart || !!this.dimPending || this.pending; }
+  get isPending() { return this.pending; }
+  accept() { if (this.pending) this.acceptPending(); }
+  cancel() { if (this.pending) this.cancelPending(); else { this.finishChain(); this.render(); } }
 
   // -------------------------------------------------------------- rendering
   private lineMat(color: number, width: number, dashed = false, opacity = 1) {
@@ -1062,35 +1202,38 @@ export class Sketcher {
     let p = cur.p;
     let hv: "h" | "v" | null = null;
     const t = this.tool;
-    if (t === "line" && (this.pts.length || this.lastPointId)) {
-      const a = this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
+    // while a shape is pending its last click is fixed: draw from the stored points
+    const pts = this.pending && t !== "line" ? this.pts.slice(0, -1) : this.pts;
+    if (this.pending && t !== "line" && pts.length) p = this.pts[this.pts.length - 1];
+    if (t === "line" && (pts.length || this.lastPointId)) {
+      const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
       const inf = this.infer(a, cur, touch); p = inf.p; hv = inf.hv;
       push(a, p);
-    } else if ((t === "rect") && this.pts.length === 1) {
-      const a = this.pts[0]; push(a, [p[0], a[1]]); push([p[0], a[1]], p); push(p, [a[0], p[1]]); push([a[0], p[1]], a);
-    } else if (t === "rectCenter" && this.pts.length === 1) {
-      const c = this.pts[0]; const dx = p[0] - c[0], dy = p[1] - c[1];
+    } else if ((t === "rect") && pts.length === 1) {
+      const a = pts[0]; push(a, [p[0], a[1]]); push([p[0], a[1]], p); push(p, [a[0], p[1]]); push([a[0], p[1]], a);
+    } else if (t === "rectCenter" && pts.length === 1) {
+      const c = pts[0]; const dx = p[0] - c[0], dy = p[1] - c[1];
       const q = [[c[0] - dx, c[1] - dy], [c[0] + dx, c[1] - dy], [c[0] + dx, c[1] + dy], [c[0] - dx, c[1] + dy]] as V2[];
       for (let i = 0; i < 4; i++) push(q[i], q[(i + 1) % 4]);
-    } else if ((t === "circle") && this.pts.length === 1) circ(this.pts[0], d2(this.pts[0], p));
-    else if (t === "polygon" && this.pts.length === 1) {
-      const c = this.pts[0], R0 = d2(c, p), a0 = Math.atan2(p[1] - c[1], p[0] - c[0]), n = this.polySides;
+    } else if ((t === "circle") && pts.length === 1) circ(pts[0], d2(pts[0], p));
+    else if (t === "polygon" && pts.length === 1) {
+      const c = pts[0], R0 = d2(c, p), a0 = Math.atan2(p[1] - c[1], p[0] - c[0]), n = this.polySides;
       for (let i = 0; i < n; i++) push([c[0] + R0 * Math.cos(a0 + 2 * Math.PI * i / n), c[1] + R0 * Math.sin(a0 + 2 * Math.PI * i / n)], [c[0] + R0 * Math.cos(a0 + 2 * Math.PI * (i + 1) / n), c[1] + R0 * Math.sin(a0 + 2 * Math.PI * (i + 1) / n)]);
     } else if (t === "arc") {
-      if (this.pts.length === 1) push(this.pts[0], p);
-      if (this.pts.length === 2) {
-        const cc = circumcenter(this.pts[0], this.pts[1], p);
+      if (pts.length === 1) push(pts[0], p);
+      if (pts.length === 2) {
+        const cc = circumcenter(pts[0], pts[1], p);
         if (cc) {
-          const r = d2(cc, this.pts[0]);
-          const a0 = Math.atan2(this.pts[0][1] - cc[1], this.pts[0][0] - cc[0]), a1 = Math.atan2(this.pts[1][1] - cc[1], this.pts[1][0] - cc[0]), am = Math.atan2(p[1] - cc[1], p[0] - cc[0]);
+          const r = d2(cc, pts[0]);
+          const a0 = Math.atan2(pts[0][1] - cc[1], pts[0][0] - cc[0]), a1 = Math.atan2(pts[1][1] - cc[1], pts[1][0] - cc[0]), am = Math.atan2(p[1] - cc[1], p[0] - cc[0]);
           const ccw = angleInArc(am, a0, a1);
           if (ccw) circ(cc, r, a0, normAngle(a1 - a0)); else circ(cc, r, a1, normAngle(a0 - a1));
         }
       }
     } else if (t === "slot") {
-      if (this.pts.length === 1) push(this.pts[0], p);
-      if (this.pts.length === 2) {
-        const [a, b] = this.pts; const len = d2(a, b) || 1; const n: V2 = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
+      if (pts.length === 1) push(pts[0], p);
+      if (pts.length === 2) {
+        const [a, b] = pts; const len = d2(a, b) || 1; const n: V2 = [-(b[1] - a[1]) / len, (b[0] - a[0]) / len];
         const r = Math.abs((p[0] - a[0]) * n[0] + (p[1] - a[1]) * n[1]);
         push([a[0] + n[0] * r, a[1] + n[1] * r], [b[0] + n[0] * r, b[1] + n[1] * r]); push([a[0] - n[0] * r, a[1] - n[1] * r], [b[0] - n[0] * r, b[1] - n[1] * r]);
         const ang = Math.atan2(n[1], n[0]); circ(b, r, ang - Math.PI, Math.PI); circ(a, r, ang, Math.PI);
@@ -1110,7 +1253,7 @@ export class Sketcher {
     }
     if (hv) {
       const L = this.host.vp.distance * 4;
-      const a = this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
+      const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
       this.previewGroup.add(this.segObj(hv === "h" ? [a[0] - L, a[1], 0, a[0] + L, a[1], 0] : [a[0], a[1] - L, 0, a[0], a[1] + L, 0], 0x2e8c86, 1, true, 0.6));
     }
     if (this.pill) this.updatePill();

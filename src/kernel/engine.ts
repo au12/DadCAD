@@ -145,6 +145,14 @@ function nearestFace(s: Shape, p: Vec3): R.Face | null {
   return bd <= tol ? best : null;
 }
 
+/** true when the material surrounds the cylinder (a hole), false for a shaft/boss */
+export function cylinderIsInternal(face: R.Face): boolean {
+  const cyl = (face as any)._geomAdaptor().Cylinder();
+  const direct = cyl.Position().Direct();
+  const backward = (face as any).orientation === "backward";
+  return backward === direct;
+}
+
 function faceNormal(f: R.Face, at?: Vec3): Vec3 {
   let n = (at ? f.normalAt(at) : f.normalAt()).toTuple() as Vec3;
   n = norm(n);
@@ -500,13 +508,8 @@ export class Engine {
         let zmin = uv.vMin as number, zmax = uv.vMax as number;
         if (!(zmax > zmin)) throw new Error("Couldn't measure the cylinder length");
         // outward (shaft) or inward (hole)? compare the face normal with the radial direction
-        const uMid = (uv.uMin + uv.uMax) / 2, vMid = (zmin + zmax) / 2;
-        const onSurf = (face as any).pointOnSurface(0.5, 0.5).toTuple() as Vec3;
-        void uMid; void vMid;
-        const n = faceNormal(face, onSurf);
-        const axisPt = add(loc, scale(dir, dot(sub(onSurf, loc), dir)));
-        const radial = sub(onSurf, axisPt);
-        const internal = dot(n, radial) < 0;
+        // shaft or hole? decided by which side the material is on (face orientation vs. the cylinder's frame)
+        const internal = cylinderIsInternal(face);
         const dims = threadDims(f.spec, ctx);
         const full = zmax - zmin;
         let len = f.full ? full : Math.min(full, E(f.length));
@@ -663,6 +666,7 @@ export class Engine {
     const center = f.center.toTuple() as Vec3;
     let normal: Vec3 | null = null, origin: Vec3 | null = null, radius: number | null = null, axis: Vec3 | null = null;
     let xDir: Vec3 | null = null;
+    let internal: boolean | null = null;
     try {
       if (type === "PLANE") {
         const pl = (f as any)._geomAdaptor().Plane().Position();
@@ -672,6 +676,7 @@ export class Engine {
       } else if (type === "CYLINDRE") {
         const c = (f as any)._geomAdaptor().Cylinder();
         const ax = c.Axis(); radius = c.Radius();
+        internal = cylinderIsInternal(f);
         axis = [ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()];
         origin = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
         normal = faceNormal(f);
@@ -680,7 +685,7 @@ export class Engine {
       }
     } catch { /* best effort */ }
     let area = 0; try { area = R.measureArea(f); } catch { /* */ }
-    return { type, center, normal, origin, radius, axis, xDir, area };
+    return { type, center, normal, origin, radius, axis, xDir, area, internal };
   }
 
   edgeInfo(bodyId: string, index: number) {

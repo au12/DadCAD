@@ -41,9 +41,10 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Sketching (built for thumbs first)
 - **Tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, polygon (any number of sides), slot, point, dimension, trim, construction geometry.
-- **Smart snapping:** endpoints, midpoints, on-curve, origin, axes, and an adaptive grid. Lines snap horizontal/vertical with a guide.
+- **Precise placement:** press to drop the start point and keep your finger down to slide it around — a live X/Y readout shows exactly where it lands (with snapping) until you let go.
+- **Configurable snapping:** one switch turns it all on or off, and *Snap to…* picks exactly what to snap to: endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, and the grid (auto step that follows zoom, or a fixed 0.1 / 0.5 / 1 / 5 / 10 mm or 1/64–1/4" step). Remembered on each device.
 - **Auto-constraints while you draw:** shared points, horizontal/vertical, midpoint and on-curve constraints are added for you.
-- **The dimension pill:** while drawing, a pill at the top of the screen shows live sizes. Type into it (or just start typing on a keyboard) and press Enter — the shape is created *with* those dimensions locked in.
+- **Size it as you go:** after the last tap the shape waits for you — the size box at the top is already selected (the phone keyboard pops up) so you can type the exact numbers. The preview updates as you type; **Enter** or **✓** finishes the shape with those dimensions locked in, **Esc**/Cancel throws it away. Don't care about exact sizes? Just tap where the next shape starts — the pending one is kept as drawn.
 - **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock. Select geometry and the applicable constraints appear as buttons.
 - **Dimensions:** length, horizontal / vertical / aligned distance, point-to-line, radius, diameter, angle. Tap a dimension to edit it. Values can be expressions and parameters (`len/4`, `3/8in`, `bolt_d + 0.4`).
 - **Real constraint solver:** FreeCAD's *planegcs* compiled to WebAssembly. Drag points and everything that's constrained follows.
@@ -64,7 +65,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 | | Delete body (non-destructive, it's in the timeline) | |
 
 ### Threads that actually screw together
-- Pick a round face and DadCAD **suggests the size** from the diameter (a Ø10 shaft → M10×1.5; a Ø6.6 hole → M8×1.25).
+- Pick a round face and DadCAD works out whether it's a **shaft (external thread) or a hole (internal thread)** and **suggests the size** from the diameter (a Ø10 shaft → M10×1.5; a Ø6.65 hole → internal M8×1.25). Holes are re-cut to the thread's major diameter so a real bolt screws in.
 - Full ISO metric coarse + fine table, UNC and UNF from #2 up to 1½", or any custom major diameter/pitch.
 - **Print clearance** (default 0.15 mm per side) shrinks external threads and grows internal ones so printed parts thread together. Bump it to 0.2–0.25 mm for a looser FDM fit; drop it to 0.05–0.1 for resin.
 - Threads are true B-rep geometry (an exact twisted extrusion of the ISO 68-1 / UTS basic profile), so they survive booleans and export to STEP.
@@ -163,7 +164,7 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 
 ### Your first part in 60 seconds
 1. Tap **Sketch** and tap the floor plane (or any flat face).
-2. The **Rectangle** tool is ready. Tap one corner, tap another — then type the width in the pill, `Tab`, the height, `Enter`.
+2. The **Rectangle** tool is ready. Tap one corner (hold and slide to fine-tune it), tap the other — the size box is already selected: type the width, `Tab`, the height, `Enter`.
 3. Draw a **Circle** inside it if you want a hole. It's a hole automatically.
 4. Tap **Finish sketch**, then **Extrude** in the action bar. Set the distance, tap **Add**.
 5. Tap an edge → **Fillet**. Tap the top face → **Hole**. Tap a round face → **Thread**.
@@ -183,7 +184,7 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 
 **Model mode:** `S` sketch · `E` extrude · `R` revolve · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `Del` delete selected bodies · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
-**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `S` select · `X` construction toggle · start typing a number to fill the dimension pill · `Enter` apply · `Esc` end the current shape / back to select · `Del` delete selection.
+**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `S` select · `X` construction toggle · after the last click the size box is focused — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 
 ### Units
 Each part is millimetres or inches (Settings → default units for new parts). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.

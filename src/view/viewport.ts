@@ -637,6 +637,8 @@ export class Viewport {
     const el = this.canvas;
     el.style.touchAction = "none";
     el.addEventListener("contextmenu", (e) => e.preventDefault());
+    // touches emit compatibility mouse events afterwards; their default action would blur a size box we just focused
+    el.addEventListener("mousedown", (e) => e.preventDefault());
     el.addEventListener("pointerdown", (e) => this.onDown(e));
     el.addEventListener("pointermove", (e) => this.onMove(e));
     el.addEventListener("pointerup", (e) => this.onUp(e));

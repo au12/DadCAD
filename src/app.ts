@@ -9,7 +9,7 @@ import {
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type FaceInfo } from "./kernel/client";
 import type { EvalResult, FeatureStatus } from "./kernel/engine";
-import { buildSketchDisplay, Sketcher, type SketchTool } from "./sketcher/sketcher";
+import { buildSketchDisplay, DEFAULT_SNAP, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { Store, type ProjectInfo } from "./storage/store";
 import { downloadBlob, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
@@ -48,7 +48,7 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, gridSnap: true, ortho: false };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig };
   private el: Record<string, HTMLElement> = {};
   private sketchDisplays: THREE.Object3D[] = [];
   private openTray: string | null = null;
@@ -66,7 +66,8 @@ export class App {
     });
     this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
     this.store.onStatus = (s) => this.renderSyncStatus(s);
-    this.settings = await this.store.getSetting("settings", this.settings);
+    this.settings = { ...this.settings, ...(await this.store.getSetting("settings", this.settings)) };
+    this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
     this.applyTheme();
     this.vp.setOrtho(this.settings.ortho);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
@@ -372,7 +373,7 @@ export class App {
     const idx = this.doc.features.indexOf(sk);
     this.kernel.evaluate({ ...this.doc, rollback: idx }).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
     this.renderSketchDisplays();
-    this.sketcher.gridSnap = this.settings.gridSnap;
+    this.sketcher.snapCfg = this.settings.snap;
     this.sketcher.begin(sk);
     this.renderTimeline();
     if (sk.entities.some((e) => !["axX", "axY"].includes(e.id))) setTimeout(() => this.vp.fit(true), 420);
@@ -417,7 +418,8 @@ export class App {
       ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
-      h("button", { class: "tool" + (sk.gridSnap ? " on" : ""), title: "Snap to grid", onclick: () => { sk.gridSnap = !sk.gridSnap; this.settings.gridSnap = sk.gridSnap; this.saveSettings(); this.renderSketchUI(); } }, icon("grid", 22), h("span", null, "Grid snap")),
+      h("button", { class: "tool" + (this.settings.snap.enabled ? " on" : ""), title: "Snapping on/off", "aria-pressed": String(this.settings.snap.enabled), onclick: () => { this.settings.snap.enabled = !this.settings.snap.enabled; this.saveSettings(); this.renderSketchUI(); this.toast(this.settings.snap.enabled ? "Snapping on" : "Snapping off — points go exactly where you tap"); } }, icon("snap", 22), h("span", null, "Snap")),
+      h("button", { class: "tool", title: "Snap settings", onclick: () => this.snapDialog() }, icon("sliders", 22), h("span", null, "Snap to…")),
       h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
     // context: constraints for selection
     const cons = sk.applicableConstraints();
@@ -426,12 +428,16 @@ export class App {
       for (const c of cons) ctx.append(h("button", { class: "chip", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
       ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
       ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
+    } else if (sk.isPending) {
+      ctx.append(h("span", { class: "hint-text" }, "Type an exact size, then Enter or ✓"),
+        h("button", { class: "chip primary", onclick: () => sk.accept() }, icon("check", 18), "Add"),
+        h("button", { class: "chip", onclick: () => sk.cancel() }, icon("close", 18), "Cancel"));
     } else if (sk.busy) {
       ctx.append(h("button", { class: "chip", onclick: () => sk.done() }, icon("check", 18), "Done with this shape"));
     } else {
       const hint: Record<string, string> = {
         select: "Tap to select · drag points to move · double-tap a dimension to edit",
-        line: "Tap points to draw lines · tap the first point to close", rect: "Tap two corners — then type the size",
+        line: "Press to place the start (drag to adjust) · tap the end · type the length", rect: "Press a corner (drag to adjust) · tap the other corner · type the size",
         rectCenter: "Tap the center, then a corner", circle: "Tap the center, then the edge", arc: "Tap start, end, then a point on the arc",
         polygon: "Tap the center, then a corner", slot: "Tap both ends, then the width", point: "Tap to place points",
         dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a line segment to trim it back to the nearest crossing",
@@ -988,6 +994,34 @@ export class App {
     render();
   }
   private saveSettings() { this.store.setSetting("settings", this.settings); }
+  snapDialog() {
+    const c = this.settings.snap;
+    const u = this.doc.units;
+    const render = () => {
+      const row = (key: keyof SnapConfig, label: string, desc: string) => {
+        const on = !!c[key];
+        return h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), disabled: key !== "enabled" && !c.enabled,
+          onclick: () => { (c as any)[key] = !on; this.saveSettings(); render(); this.renderSketchUI(); } },
+          h("span", { class: "toggle-text" }, h("span", null, label), desc ? h("small", null, desc) : null), h("span", { class: "switch" }, h("span", { class: "knob" })));
+      };
+      const steps = u === "in" ? [["Auto", 0], ["1/64\"", 25.4 / 64], ["1/32\"", 25.4 / 32], ["1/16\"", 25.4 / 16], ["1/8\"", 3.175], ["1/4\"", 6.35]] : [["Auto", 0], ["0.1", 0.1], ["0.5", 0.5], ["1", 1], ["5", 5], ["10", 10]];
+      this.modal("Snapping", h("div", null,
+        row("enabled", "Snapping", "Master switch — off places points exactly where you tap"),
+        h("div", { class: "group" + (c.enabled ? "" : " disabled") },
+          row("endpoints", "Endpoints & points", "Ends of lines and arcs, loose points"),
+          row("centers", "Centres", "Circle and arc centres"),
+          row("midpoints", "Midpoints", "Middle of lines (adds a midpoint constraint)"),
+          row("curves", "On lines & curves", "Anywhere along existing geometry"),
+          row("origin", "Origin", "The sketch's 0,0 point"),
+          row("axes", "Axes", "The sketch's X and Y axes"),
+          row("hv", "Horizontal / vertical", "Lines lock level or plumb when close"),
+          row("grid", "Grid", "Round positions to the grid"),
+          c.grid ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Grid step", h("span", { class: "unit" }, u === "in" ? "inches" : "mm")),
+            h("div", { class: "segmented" }, ...steps.map(([l, v]) => h("button", { class: "seg" + (Math.abs(c.gridStep - (v as number)) < 1e-9 ? " on" : ""), disabled: !c.enabled, onclick: () => { c.gridStep = v as number; this.saveSettings(); render(); } }, l as string)))) : null),
+        h("p", { class: "note" }, "Auto grid follows your zoom level: zoom in for finer steps. Settings apply everywhere and are remembered on this device.")));
+    };
+    render();
+  }
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";

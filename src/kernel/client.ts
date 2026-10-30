@@ -4,7 +4,7 @@ import type { BodyMesh, EvalResult, MeasureRef } from "./engine";
 
 type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
 
-export interface FaceInfo { type: string; center: Vec3; normal: Vec3 | null; origin: Vec3 | null; radius: number | null; axis: Vec3 | null; xDir: Vec3 | null; area: number }
+export interface FaceInfo { type: string; center: Vec3; normal: Vec3 | null; origin: Vec3 | null; radius: number | null; axis: Vec3 | null; xDir: Vec3 | null; area: number; internal: boolean | null }
 export interface EdgeInfo { type: string; mid: Vec3; start: Vec3; end: Vec3; length: number; radius: number | null; center: Vec3 | null }
 export interface Props { volume: number; area: number; centerOfMass: Vec3; bbox: [Vec3, Vec3] | null; mass: number }
 
