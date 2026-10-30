@@ -2,18 +2,18 @@
 <Container version="2">
   <Name>DadCAD</Name>
   <Repository>ghcr.io/au12/dadcad:latest</Repository>
-  <Registry>https://github.com/au12/dadcad/pkgs/container/dadcad</Registry>
+  <Registry>https://github.com/au12/DadCAD/pkgs/container/dadcad</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/au12/dadcad/issues</Support>
-  <Project>https://github.com/au12/dadcad</Project>
+  <Support>https://github.com/au12/DadCAD/issues</Support>
+  <Project>https://github.com/au12/DadCAD</Project>
   <Overview>DadCAD is a quick, touch-first parametric CAD app for 3D printing. Sketch with constraints, extrude, fillet, add real printable threads, measure and export STL / 3MF / STEP — from your phone, tablet or desktop. Installs as a PWA and keeps working offline; projects sync to this container when it's reachable.</Overview>
   <Category>Productivity: Tools: MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:3000]/</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/au12/dadcad/main/unraid/dadcad.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/au12/dadcad/main/assets/icon.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/au12/DadCAD/main/unraid/dadcad.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/au12/DadCAD/main/assets/icon.png</Icon>
   <ExtraParams>--restart unless-stopped</ExtraParams>
   <PostArgs/>
   <CPUset/>

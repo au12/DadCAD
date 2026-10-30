@@ -133,7 +133,7 @@ services:
 
 An Unraid template lives at [`unraid/dadcad.xml`](unraid/dadcad.xml). Either:
 
-1. **Docker → Add Container → Template:** paste the raw URL `https://raw.githubusercontent.com/au12/dadcad/main/unraid/dadcad.xml`, or
+1. **Docker → Add Container → Template:** paste the raw URL `https://raw.githubusercontent.com/au12/DadCAD/main/unraid/dadcad.xml`, or
 2. copy the XML to `/boot/config/plugins/dockerMan/templates-user/my-DadCAD.xml` and pick **DadCAD** from the template dropdown.
 
 Defaults: port `3000`, projects in `/mnt/user/appdata/dadcad`.

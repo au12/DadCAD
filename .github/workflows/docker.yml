@@ -12,7 +12,7 @@ permissions:
   packages: write
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE: ghcr.io/au12/dadcad  # GHCR image names must be lowercase
 
 jobs:
   build:
