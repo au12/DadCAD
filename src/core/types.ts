@@ -1,0 +1,269 @@
+// DadCAD document model. Everything is plain JSON so it can live in IndexedDB,
+// be synced to the server and be shipped to the kernel worker unchanged.
+
+import type { Units } from "./expr";
+
+export type Vec3 = [number, number, number];
+export type V2 = [number, number];
+/** Numeric field: a number or an expression string ("20", "w/2", "3/8in"). */
+export type Expr = string;
+
+export interface PlaneDef { origin: Vec3; xDir: Vec3; normal: Vec3; label?: string }
+
+export const STD_PLANES: Record<"XY" | "XZ" | "YZ", PlaneDef> = {
+  XY: { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" },
+  XZ: { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, -1, 0], label: "Front (XZ)" },
+  YZ: { origin: [0, 0, 0], xDir: [0, 1, 0], normal: [1, 0, 0], label: "Right (YZ)" },
+};
+
+// ---------- sketch ----------
+export interface SkPoint { id: string; x: number; y: number; fixed?: boolean }
+export type SkEntity =
+  | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean }
+  | { id: string; kind: "circle"; c: string; r: number; construction?: boolean }
+  | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean } // CCW s→e
+  | { id: string; kind: "point"; p: string; construction?: boolean };
+
+export type SkConstraintType =
+  | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"
+  | "fix" | "midpoint" | "concentric" | "onEntity" | "symmetric"
+  | "distance" | "hdistance" | "vdistance" | "radius" | "diameter" | "angle";
+
+export interface SkConstraint {
+  id: string;
+  type: SkConstraintType;
+  refs: string[];          // ids of points / entities
+  expr?: Expr;             // for dimensional constraints
+  value?: number;          // last evaluated value (mm or degrees)
+  label?: V2;              // dimension label offset (sketch units)
+  at?: V2;                 // fix constraint position
+  neg?: boolean;           // signed constraints (angle) keep their orientation
+}
+
+export const DIMENSIONAL: SkConstraintType[] = ["distance", "hdistance", "vdistance", "radius", "diameter", "angle"];
+
+// ---------- references into B-rep (geometric signatures survive re-computation) ----------
+export interface EdgeRef { body: string; p: Vec3 }          // point on (middle of) edge
+export interface FaceRef { body: string; p: Vec3; n?: Vec3 } // point on face (+ normal hint)
+
+export type BoolOp = "new" | "join" | "cut" | "intersect";
+
+export interface ProfileRef { sketch: string; seeds: V2[] | "all" }
+
+interface FeatureBase { id: string; name: string; suppressed?: boolean; error?: string }
+
+export interface SketchFeature extends FeatureBase {
+  type: "sketch";
+  plane: PlaneDef;
+  points: SkPoint[];
+  entities: SkEntity[];
+  constraints: SkConstraint[];
+  visible?: boolean;
+}
+
+export interface ExtrudeFeature extends FeatureBase {
+  type: "extrude";
+  profile: ProfileRef;
+  mode: "one" | "symmetric" | "two";
+  distance: Expr;
+  distance2: Expr;
+  taper: Expr;          // degrees
+  flip?: boolean;
+  op: BoolOp;
+  targets: string[];    // bodies for join/cut/intersect ([] = automatic)
+  component?: string;
+}
+
+export interface RevolveFeature extends FeatureBase {
+  type: "revolve";
+  profile: ProfileRef;
+  axis: "X" | "Y" | string; // sketch axis or sketch line id
+  angle: Expr;
+  op: BoolOp;
+  targets: string[];
+  component?: string;
+}
+
+export type PrimitiveShape = "box" | "cylinder" | "sphere" | "cone" | "torus" | "tube" | "prism" | "wedge";
+
+export interface PrimitiveFeature extends FeatureBase {
+  type: "primitive";
+  shape: PrimitiveShape;
+  params: Record<string, Expr>;
+  plane: PlaneDef;
+  offset: [Expr, Expr, Expr];  // in plane coordinates
+  rotate: Expr;                // degrees about plane normal
+  centered: boolean;
+  op: BoolOp;
+  targets: string[];
+  component?: string;
+}
+
+export interface FilletFeature extends FeatureBase { type: "fillet"; edges: EdgeRef[]; radius: Expr }
+export interface ChamferFeature extends FeatureBase { type: "chamfer"; edges: EdgeRef[]; distance: Expr }
+export interface ShellFeature extends FeatureBase { type: "shell"; body: string; faces: FaceRef[]; thickness: Expr }
+
+export interface ThreadSpec {
+  standard: "ISO" | "UNC" | "UNF" | "custom";
+  label: string;         // e.g. "M8x1.25"
+  major: Expr;           // used when custom
+  pitch: Expr;           // used when custom
+  leftHand?: boolean;
+  clearance: Expr;       // printing allowance per side (mm)
+}
+
+export interface HoleFeature extends FeatureBase {
+  type: "hole";
+  plane: PlaneDef;              // hole axis = -normal (drills into the face)
+  points: [Expr, Expr][];       // positions in plane coords
+  kind: "simple" | "counterbore" | "countersink";
+  diameter: Expr;
+  depth: Expr;
+  through: boolean;
+  cbDiameter: Expr; cbDepth: Expr;
+  csDiameter: Expr; csAngle: Expr;
+  tapped: boolean;
+  thread: ThreadSpec;
+  targets: string[];
+}
+
+export interface ThreadFeature extends FeatureBase {
+  type: "thread";
+  face: FaceRef;
+  spec: ThreadSpec;
+  full: boolean;
+  length: Expr;
+  offset: Expr;
+  chamfer: boolean;
+}
+
+export interface MoveFeature extends FeatureBase {
+  type: "move";
+  bodies: string[];
+  translate: [Expr, Expr, Expr];
+  axis: "X" | "Y" | "Z";
+  angle: Expr;
+  pivot: [Expr, Expr, Expr];
+  copy: boolean;
+}
+
+export interface PatternFeature extends FeatureBase {
+  type: "pattern";
+  bodies: string[];
+  kind: "linear" | "circular";
+  dir: "X" | "Y" | "Z";
+  count: Expr; spacing: Expr;
+  count2: Expr; spacing2: Expr; dir2: "X" | "Y" | "Z" | "none";
+  axis: "X" | "Y" | "Z";
+  center: [Expr, Expr, Expr];
+  angle: Expr;               // total angle for circular
+  join: boolean;
+}
+
+export interface MirrorFeature extends FeatureBase {
+  type: "mirror";
+  bodies: string[];
+  plane: "XY" | "XZ" | "YZ";
+  offset: Expr;
+  join: boolean;
+}
+
+export interface CombineFeature extends FeatureBase {
+  type: "combine";
+  target: string;
+  tools: string[];
+  op: "join" | "cut" | "intersect";
+  keepTools: boolean;
+}
+
+export interface SplitFeature extends FeatureBase {
+  type: "split";
+  body: string;
+  plane: "XY" | "XZ" | "YZ";
+  offset: Expr;
+}
+
+export interface TextFeature extends FeatureBase {
+  type: "text";
+  text: string;
+  plane: PlaneDef;
+  offset: [Expr, Expr];
+  size: Expr;
+  depth: Expr;
+  rotate: Expr;
+  align: "left" | "center" | "right";
+  op: BoolOp;
+  targets: string[];
+}
+
+export interface ImportFeature extends FeatureBase {
+  type: "import";
+  format: "step" | "stl";
+  fileName: string;
+  data: string; // base64
+  component?: string;
+}
+
+export interface DeleteFeature extends FeatureBase { type: "delete"; bodies: string[] }
+
+export type Feature =
+  | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
+  | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
+  | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature;
+
+export type FeatureType = Feature["type"];
+
+export interface BodyMeta { name: string; color?: string; visible?: boolean; component?: string }
+export interface Component { id: string; name: string; visible?: boolean; color?: string }
+export interface Param { name: string; expr: Expr; comment?: string }
+
+export interface CadDoc {
+  format: "dadcad";
+  version: 1;
+  id: string;
+  name: string;
+  units: Units;
+  created: number;
+  modified: number;
+  features: Feature[];
+  rollback: number | null;          // evaluate features[0..rollback)
+  bodies: Record<string, BodyMeta>; // keyed by body id
+  components: Component[];
+  params: Param[];
+  material: { name: string; density: number }; // g/cm³ for print weight
+  thumbnail?: string;
+}
+
+export const MATERIALS = [
+  { name: "PLA", density: 1.24 }, { name: "PETG", density: 1.27 }, { name: "ABS", density: 1.04 },
+  { name: "ASA", density: 1.07 }, { name: "TPU", density: 1.21 }, { name: "Nylon", density: 1.14 },
+  { name: "PC", density: 1.2 }, { name: "Resin", density: 1.15 }, { name: "Aluminum", density: 2.7 },
+  { name: "Steel", density: 7.85 }, { name: "Wood (oak)", density: 0.75 },
+];
+
+export const BODY_COLORS = ["#7aa2c9", "#e8a25c", "#8cc084", "#d97d8f", "#b39ddb", "#e6c75a", "#5fb8b0", "#c48b6c"];
+
+let idCounter = 0;
+export function uid(prefix = ""): string {
+  idCounter = (idCounter + 1) % 1e6;
+  return prefix + Date.now().toString(36).slice(-5) + Math.random().toString(36).slice(2, 6) + idCounter.toString(36);
+}
+
+export function newDoc(name = "Untitled part", units: Units = "mm"): CadDoc {
+  const now = Date.now();
+  return {
+    format: "dadcad", version: 1, id: uid("d"), name, units, created: now, modified: now,
+    features: [], rollback: null, bodies: {}, components: [{ id: "root", name: "Main", visible: true }],
+    params: [], material: { name: "PLA", density: 1.24 },
+  };
+}
+
+export function activeFeatures(doc: CadDoc): Feature[] {
+  return doc.rollback == null ? doc.features : doc.features.slice(0, doc.rollback);
+}
+
+export const FEATURE_LABEL: Record<FeatureType, string> = {
+  sketch: "Sketch", extrude: "Extrude", revolve: "Revolve", primitive: "Shape", fillet: "Fillet",
+  chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
+  mirror: "Mirror", combine: "Combine", split: "Split", text: "Text", import: "Import", delete: "Delete",
+};

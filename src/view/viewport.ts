@@ -1,0 +1,880 @@
+// 3D viewport: rendering, touch-first camera navigation, picking, highlighting, section view.
+import * as THREE from "three";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import type { BodyMesh } from "../kernel/engine";
+import type { PlaneDef, V2, Vec3 } from "../core/types";
+import { sliceMesh } from "./section";
+
+export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "profile" | "cylFace";
+
+export type Pick =
+  | { kind: "face"; body: string; index: number; point: Vec3; normal: Vec3; faceType: string }
+  | { kind: "edge"; body: string; index: number; point: Vec3 }
+  | { kind: "body"; body: string; point: Vec3 }
+  | { kind: "stdPlane"; name: "XY" | "XZ" | "YZ"; point: Vec3 }
+  | { kind: "profile"; sketch: string; seed: V2; point: Vec3 };
+
+export interface InputHandler {
+  /** return true to consume the gesture */
+  down?(e: PointerEvent): boolean;
+  move?(e: PointerEvent): void;
+  up?(e: PointerEvent): void;
+  hover?(e: PointerEvent): void;
+  cancel?(): void;
+}
+
+export interface BodyVisual { color: string; visible: boolean; ghost?: boolean }
+
+interface BodyObj {
+  id: string; mesh: BodyMesh; group: THREE.Group; solid: THREE.Mesh; edges: THREE.LineSegments;
+}
+
+const C = {
+  bgTop: new THREE.Color("#eef2f3"), bgBottom: new THREE.Color("#cfd8de"),
+  bgTopDark: new THREE.Color("#2a333b"), bgBottomDark: new THREE.Color("#161c21"),
+  edge: new THREE.Color("#26323b"), edgeDark: new THREE.Color("#0c1014"),
+  hover: new THREE.Color("#f2b33d"), select: new THREE.Color("#f2b33d"),
+  cap: new THREE.Color("#c8473f"),
+};
+
+export class Viewport {
+  el: HTMLElement;
+  canvas: HTMLCanvasElement;
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  persp: THREE.PerspectiveCamera;
+  ortho: THREE.OrthographicCamera;
+  camera: THREE.Camera;
+  isOrtho = false;
+  target = new THREE.Vector3(0, 0, 0);
+  distance = 150;
+  readonly bodiesGroup = new THREE.Group();
+  readonly sketchGroup = new THREE.Group();
+  readonly overlayGroup = new THREE.Group();
+  readonly helpers = new THREE.Group();
+  private planesGroup = new THREE.Group();
+  private grid = new THREE.Group();
+  private bodies = new Map<string, BodyObj>();
+  private hoverObj: THREE.Object3D | null = null;
+  private selObjs: THREE.Object3D[] = [];
+  private labels = new Set<{ el: HTMLElement; pos: THREE.Vector3; offset?: [number, number] }>();
+  private labelLayer: HTMLElement;
+  private needsRender = true;
+  private anim: { t0: number; dur: number; from: CamState; to: CamState } | null = null;
+  private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; t: number; type: string; button: number }>();
+  private gesture: "none" | "orbit" | "pan" | "pinch" | "handler" | "tapCandidate" = "none";
+  private pinch0: { d: number; mid: [number, number]; dist: number; target: THREE.Vector3 } | null = null;
+  handler: InputHandler | null = null;
+  filter: PickFilter = "any";
+  rotateEnabled = true;
+  onTap: (p: Pick | null, e: PointerEvent) => void = () => {};
+  onLongPress: (p: Pick | null, e: PointerEvent) => void = () => {};
+  onHover: (p: Pick | null) => void = () => {};
+  onCameraChange: () => void = () => {};
+  /** extra pick candidates (profiles) supplied by the app */
+  profilePicker: ((ray: THREE.Ray) => Pick | null) | null = null;
+  section: { normal: Vec3; offset: number } | null = null;
+  private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private dark = false;
+  private bgTex: THREE.CanvasTexture;
+  private longTimer: number | null = null;
+  private viewCube!: ViewCube;
+
+  constructor(el: HTMLElement) {
+    this.el = el;
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "vp-canvas";
+    el.append(this.canvas);
+    this.labelLayer = document.createElement("div");
+    this.labelLayer.className = "vp-labels";
+    el.append(this.labelLayer);
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, stencil: true, preserveDrawingBuffer: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.localClippingEnabled = true;
+    this.persp = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
+    this.ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, -100000, 100000);
+    for (const c of [this.persp, this.ortho]) c.up.set(0, 0, 1);
+    this.camera = this.persp;
+    this.bgTex = this.makeBg();
+    this.scene.background = this.bgTex;
+
+    const hemi = new THREE.HemisphereLight(0xffffff, 0x8c9aa6, 1.6);
+    hemi.position.set(0, 0, 1);
+    this.scene.add(hemi);
+    const key = new THREE.DirectionalLight(0xffffff, 1.4);
+    key.position.set(0.6, -0.4, 1);
+    this.persp.add(key); this.ortho.add(key.clone());
+    this.scene.add(this.persp, this.ortho);
+    this.scene.add(this.helpers, this.bodiesGroup, this.sketchGroup, this.overlayGroup);
+    this.helpers.add(this.grid, this.planesGroup);
+    this.buildGrid(10, 400);
+    this.buildPlanes();
+    this.planesGroup.visible = false;
+
+    this.setView([1, -1.25, 0.9], [0, 0, 1], false, [0, 0, 0], 220);
+    this.resize();
+    new ResizeObserver(() => this.resize()).observe(el);
+    this.bindInput();
+    this.viewCube = new ViewCube(this);
+    const loop = () => { this.frame(); requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
+  }
+
+  // ------------------------------------------------------------------ setup
+  private makeBg() {
+    const c = document.createElement("canvas"); c.width = 2; c.height = 256;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.paintBg(c);
+    return tex;
+  }
+  private paintBg(c: HTMLCanvasElement) {
+    const g = c.getContext("2d")!;
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, "#" + (this.dark ? C.bgTopDark : C.bgTop).getHexString());
+    grd.addColorStop(1, "#" + (this.dark ? C.bgBottomDark : C.bgBottom).getHexString());
+    g.fillStyle = grd; g.fillRect(0, 0, 2, 256);
+  }
+  setDark(dark: boolean) {
+    this.dark = dark;
+    this.paintBg(this.bgTex.image as HTMLCanvasElement);
+    this.bgTex.needsUpdate = true;
+    for (const b of this.bodies.values()) (b.edges.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
+    this.buildGrid(this.gridStep, this.gridSize);
+    this.requestRender();
+  }
+
+  private gridStep = 10; private gridSize = 400;
+  buildGrid(step: number, size: number) {
+    this.gridStep = step; this.gridSize = size;
+    this.grid.clear();
+    const mk = (s: number, col: string, op: number) => {
+      const div = Math.max(2, Math.round(size / s));
+      const g = new THREE.GridHelper(div * s, div, col, col);
+      g.rotation.x = Math.PI / 2;
+      const m = g.material as THREE.LineBasicMaterial; m.transparent = true; m.opacity = op; m.depthWrite = false;
+      return g;
+    };
+    const minor = this.dark ? "#3b4650" : "#9fb0bb";
+    const major = this.dark ? "#56636e" : "#7f939f";
+    this.grid.add(mk(step, minor, 0.22), mk(step * 5, major, 0.45));
+    const axis = (a: Vec3, col: string) => {
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a).multiplyScalar(-size / 2), new THREE.Vector3(...a).multiplyScalar(size / 2)]);
+      const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.7 }));
+      l.renderOrder = -1; return l;
+    };
+    this.grid.add(axis([1, 0, 0], "#c8473f"), axis([0, 1, 0], "#3f9a4c"));
+    this.grid.renderOrder = -2;
+    this.requestRender();
+  }
+  setGridVisible(v: boolean) { this.grid.visible = v; this.requestRender(); }
+
+  private buildPlanes() {
+    const mk = (name: "XY" | "XZ" | "YZ", color: string) => {
+      const s = 40;
+      const geo = new THREE.PlaneGeometry(s, s);
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false });
+      const m = new THREE.Mesh(geo, mat);
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.8 }));
+      m.add(edge);
+      if (name === "XZ") m.rotation.x = Math.PI / 2;
+      if (name === "YZ") m.rotation.y = Math.PI / 2;
+      m.position.set(name === "YZ" ? 0 : s / 2, name === "XZ" ? 0 : s / 2, name === "XY" ? 0 : s / 2);
+      if (name === "YZ") m.position.set(0, s / 2, s / 2);
+      if (name === "XZ") m.position.set(s / 2, 0, s / 2);
+      m.userData = { stdPlane: name, baseColor: color };
+      this.planesGroup.add(m);
+    };
+    mk("XY", "#4f7fb5"); mk("XZ", "#3f9a4c"); mk("YZ", "#c8473f");
+  }
+  showPlanes(v: boolean) {
+    this.planesGroup.visible = v;
+    // scale planes to the model
+    const s = Math.max(20, Math.min(200, this.sceneRadius() * 0.8)) / 40;
+    this.planesGroup.scale.setScalar(s);
+    this.requestRender();
+  }
+
+  // ------------------------------------------------------------------ bodies
+  setBodies(meshes: BodyMesh[], visual: (id: string) => BodyVisual) {
+    const keep = new Set(meshes.map((m) => m.id));
+    for (const [id, b] of this.bodies) if (!keep.has(id)) { this.disposeBody(b); this.bodies.delete(id); }
+    let order = 0;
+    for (const m of meshes) {
+      const old = this.bodies.get(m.id);
+      if (old && old.mesh === m) { this.applyVisual(old, visual(m.id)); continue; }
+      if (old) { this.disposeBody(old); this.bodies.delete(m.id); }
+      const b = this.buildBody(m, order++);
+      this.bodies.set(m.id, b);
+      this.applyVisual(b, visual(m.id));
+    }
+    this.clearHighlights();
+    this.updateGridForScene();
+    if (this.section) this.updateCaps();
+    this.requestRender();
+  }
+  refreshVisuals(visual: (id: string) => BodyVisual) {
+    for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
+    this.requestRender();
+  }
+  private applyVisual(b: BodyObj, v: BodyVisual) {
+    b.group.visible = v.visible;
+    const mat = b.solid.material as THREE.MeshStandardMaterial;
+    mat.color.set(v.color);
+    mat.transparent = !!v.ghost; mat.opacity = v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
+  }
+  private buildBody(m: BodyMesh, order: number): BodyObj {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(m.vertices, 3));
+    g.setAttribute("normal", new THREE.BufferAttribute(m.normals, 3));
+    g.setIndex(new THREE.BufferAttribute(m.triangles, 1));
+    g.computeBoundingSphere(); g.computeBoundingBox();
+    const mat = new THREE.MeshStandardMaterial({
+      color: "#7aa2c9", roughness: 0.55, metalness: 0.05, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+      clippingPlanes: this.section ? [this.clip] : [], side: THREE.DoubleSide,
+    });
+    const solid = new THREE.Mesh(g, mat);
+    solid.userData = { body: m.id };
+    const eg = new THREE.BufferGeometry();
+    eg.setAttribute("position", new THREE.BufferAttribute(m.edges, 3));
+    const edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: this.dark ? C.edgeDark : C.edge, transparent: true, opacity: 0.85, clippingPlanes: this.section ? [this.clip] : [] }));
+    edges.raycast = () => {};
+    const group = new THREE.Group();
+    group.add(solid, edges);
+    this.bodiesGroup.add(group);
+    return { id: m.id, mesh: m, group, solid, edges };
+  }
+  private disposeBody(b: BodyObj) {
+    this.bodiesGroup.remove(b.group);
+    b.solid.geometry.dispose(); (b.solid.material as THREE.Material).dispose();
+    b.edges.geometry.dispose(); (b.edges.material as THREE.Material).dispose();
+  }
+  bodyIds() { return [...this.bodies.keys()]; }
+  getBodyMesh(id: string) { return this.bodies.get(id)?.mesh; }
+
+  sceneBox(): THREE.Box3 {
+    const box = new THREE.Box3();
+    for (const b of this.bodies.values()) if (b.group.visible) box.expandByObject(b.solid);
+    this.sketchGroup.updateMatrixWorld(true);
+    this.sketchGroup.traverse((o) => { if (((o as any).isLine || (o as any).isMesh || (o as any).isLineSegments2) && !o.userData.noFit && !this.previewish(o)) box.expandByObject(o); });
+    return box;
+  }
+  private previewish(o: THREE.Object3D) { for (let p: THREE.Object3D | null = o; p; p = p.parent) if (p.userData.noFit) return true; return false; }
+  sceneRadius() {
+    const box = this.sceneBox();
+    if (box.isEmpty()) return 50;
+    return box.getSize(new THREE.Vector3()).length() / 2;
+  }
+  private updateGridForScene() {
+    const r = this.sceneRadius();
+    const step = r > 400 ? 50 : r > 120 ? 10 : r > 30 ? 5 : 1;
+    const size = Math.max(200, Math.ceil((r * 4) / (step * 5)) * step * 5);
+    if (step !== this.gridStep || size !== this.gridSize) this.buildGrid(step, size);
+  }
+
+  // ------------------------------------------------------------------ section
+  private capGroup = new THREE.Group();
+  setSection(sec: { normal: Vec3; offset: number } | null) {
+    this.section = sec;
+    if (sec) this.clip.set(new THREE.Vector3(...sec.normal).negate(), sec.offset);
+    for (const b of this.bodies.values()) {
+      (b.solid.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
+      (b.edges.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
+      (b.solid.material as THREE.Material).needsUpdate = true;
+      (b.edges.material as THREE.Material).needsUpdate = true;
+    }
+    this.updateCaps();
+    this.requestRender();
+  }
+  sectionArea = 0;
+  /** caps are sliced from the display meshes — instant, even for threaded parts */
+  private updateCaps() {
+    this.capGroup.traverse((o: any) => { o.geometry?.dispose?.(); o.material?.dispose?.(); });
+    this.capGroup.clear();
+    this.sectionArea = 0;
+    if (!this.capGroup.parent) this.scene.add(this.capGroup);
+    const sec = this.section; if (!sec) return;
+    for (const b of this.bodies.values()) {
+      if (!b.group.visible) continue;
+      const cap = sliceMesh(b.mesh, sec.normal, sec.offset);
+      if (!cap) continue;
+      this.sectionArea += cap.area;
+      const col = (b.solid.material as THREE.MeshStandardMaterial).color.clone().lerp(C.cap, 0.6);
+      const m = new THREE.Mesh(cap.geometry, new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+      m.raycast = () => {};
+      this.capGroup.add(m);
+    }
+    this.requestRender();
+  }
+
+  // ------------------------------------------------------------------ highlights
+  private faceObj(b: BodyObj, index: number, color: THREE.Color, opacity = 0.55): THREE.Mesh {
+    const fg = b.mesh.faceGroups;
+    const start = fg[index * 2], count = fg[index * 2 + 1];
+    const idx = b.mesh.triangles.subarray(start * 3, (start + count) * 3);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", (b.solid.geometry as THREE.BufferGeometry).getAttribute("position"));
+    g.setIndex(new THREE.BufferAttribute(idx.slice(), 1));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2, side: THREE.DoubleSide, clippingPlanes: this.section ? [this.clip] : [] }));
+    m.raycast = () => {};
+    return m;
+  }
+  private edgeObj(b: BodyObj, index: number, color: THREE.Color, width = 4): THREE.Object3D {
+    const eg = b.mesh.edgeGroups;
+    const start = eg[index * 2], count = eg[index * 2 + 1];
+    const pos = b.mesh.edges.subarray(start * 3, (start + count) * 3);
+    const g = new LineSegmentsGeometry().setPositions(Array.from(pos));
+    const mat = new LineMaterial({ color: color.getHex(), linewidth: width, depthTest: false, transparent: true });
+    mat.resolution.set(this.el.clientWidth, this.el.clientHeight);
+    const l = new LineSegments2(g, mat);
+    l.renderOrder = 999; l.raycast = () => {};
+    return l;
+  }
+  highlightObj(p: Pick, color: THREE.Color, strong = false): THREE.Object3D | null {
+    if (p.kind === "face") { const b = this.bodies.get(p.body); return b ? this.faceObj(b, p.index, color, strong ? 0.6 : 0.35) : null; }
+    if (p.kind === "edge") { const b = this.bodies.get(p.body); return b ? this.edgeObj(b, p.index, color, strong ? 5 : 4) : null; }
+    if (p.kind === "body") {
+      const b = this.bodies.get(p.body); if (!b) return null;
+      const g = new THREE.Group();
+      const n = b.mesh.faceGroups.length / 2;
+      const m = this.faceObj(b, 0, color, strong ? 0.4 : 0.25);
+      // whole body: reuse full index
+      (m.geometry as THREE.BufferGeometry).setIndex(new THREE.BufferAttribute(b.mesh.triangles, 1));
+      void n; g.add(m); return g;
+    }
+    if (p.kind === "stdPlane") {
+      const pl = this.planesGroup.children.find((c) => c.userData.stdPlane === p.name) as THREE.Mesh | undefined;
+      if (!pl) return null;
+      const m = new THREE.Mesh(pl.geometry, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }));
+      m.position.copy(pl.position); m.rotation.copy(pl.rotation); m.scale.copy(this.planesGroup.scale);
+      m.position.multiply(this.planesGroup.scale);
+      m.raycast = () => {};
+      return m;
+    }
+    return null;
+  }
+  setHover(p: Pick | null) {
+    if (this.hoverObj) { this.overlayGroup.remove(this.hoverObj); disposeObj(this.hoverObj); this.hoverObj = null; }
+    if (p && p.kind !== "profile") { this.hoverObj = this.highlightObj(p, C.hover); if (this.hoverObj) this.overlayGroup.add(this.hoverObj); }
+    this.requestRender();
+  }
+  setSelection(picks: Pick[]) {
+    for (const o of this.selObjs) { this.overlayGroup.remove(o); disposeObj(o); }
+    this.selObjs = [];
+    for (const p of picks) { const o = this.highlightObj(p, C.select, true); if (o) { this.selObjs.push(o); this.overlayGroup.add(o); } }
+    this.requestRender();
+  }
+  clearHighlights() { this.setHover(null); this.setSelection([]); }
+
+  // ------------------------------------------------------------------ labels (HTML overlay)
+  addLabel(el: HTMLElement, pos: Vec3, offset?: [number, number]) {
+    const l = { el, pos: new THREE.Vector3(...pos), offset };
+    this.labels.add(l); this.labelLayer.append(el); this.requestRender();
+    return {
+      set: (p: Vec3) => { l.pos.set(...p); this.requestRender(); },
+      remove: () => { this.labels.delete(l); el.remove(); },
+    };
+  }
+  private updateLabels() {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    for (const l of this.labels) {
+      const v = l.pos.clone().project(this.camera);
+      const off = l.offset ?? [0, 0];
+      const hidden = v.z > 1 || v.z < -1;
+      l.el.style.display = hidden ? "none" : "";
+      l.el.style.transform = `translate(${((v.x + 1) / 2) * w + off[0]}px, ${((1 - v.y) / 2) * h + off[1]}px) translate(-50%, -50%)`;
+    }
+  }
+  worldToScreen(p: Vec3): [number, number] {
+    const v = new THREE.Vector3(...p).project(this.camera);
+    return [((v.x + 1) / 2) * this.el.clientWidth, ((1 - v.y) / 2) * this.el.clientHeight];
+  }
+  /** world size of one CSS pixel at the target distance */
+  pixelSize(): number {
+    const h = this.el.clientHeight || 1;
+    return (2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2))) / h;
+  }
+
+  // ------------------------------------------------------------------ camera
+  private state(): CamState {
+    return { target: this.target.clone(), pos: this.camera.position.clone(), up: this.camera.up.clone(), dist: this.distance };
+  }
+  private applyState(s: CamState) {
+    this.target.copy(s.target); this.distance = s.dist;
+    for (const c of [this.persp, this.ortho]) { c.position.copy(s.pos); c.up.copy(s.up); c.lookAt(this.target); }
+    this.updateProjection();
+    this.onCameraChange();
+    this.requestRender();
+  }
+  private insets = { right: 0, bottom: 0 };
+  /** keep the model centred in the part of the view not covered by panels */
+  setInsets(right: number, bottom: number) {
+    this.insets = { right: Math.max(0, right), bottom: Math.max(0, bottom) };
+    this.updateProjection(); this.requestRender();
+  }
+  private updateProjection() {
+    const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
+    const { right, bottom } = this.insets;
+    for (const c of [this.persp, this.ortho] as (THREE.PerspectiveCamera | THREE.OrthographicCamera)[]) {
+      if (right || bottom) c.setViewOffset(w + right, h + bottom, right, bottom, w, h); else c.clearViewOffset();
+    }
+    this.persp.aspect = w / h;
+    this.persp.near = Math.max(0.01, this.distance / 1000); this.persp.far = this.distance * 1000 + 10000;
+    this.persp.updateProjectionMatrix();
+    const halfH = this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
+    this.ortho.left = -halfH * (w / h); this.ortho.right = halfH * (w / h); this.ortho.top = halfH; this.ortho.bottom = -halfH;
+    this.ortho.updateProjectionMatrix();
+    // keep the ortho camera far back so nothing gets clipped
+    const dir = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize();
+    this.ortho.position.copy(this.target).addScaledVector(dir, Math.max(this.distance, 5000));
+    this.ortho.lookAt(this.target);
+    for (const o of this.overlayGroup.children) {
+      const m = (o as any).material; if (m?.isLineMaterial) m.resolution.set(w, h);
+    }
+  }
+  setOrtho(o: boolean) { this.isOrtho = o; this.camera = o ? this.ortho : this.persp; this.updateProjection(); this.requestRender(); this.onCameraChange(); }
+
+  setView(dir: Vec3, up: Vec3 = [0, 0, 1], animate = true, target?: Vec3, dist?: number) {
+    const d = new THREE.Vector3(...dir).normalize();
+    const tgt = target ? new THREE.Vector3(...target) : this.target.clone();
+    const dd = dist ?? this.distance;
+    const to: CamState = { target: tgt, pos: tgt.clone().addScaledVector(d, dd), up: new THREE.Vector3(...up), dist: dd };
+    if (!animate) return this.applyState(to);
+    this.anim = { t0: performance.now(), dur: 380, from: this.state(), to };
+    this.requestRender();
+  }
+  viewDir(): Vec3 { const d = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize(); return [d.x, d.y, d.z]; }
+  fit(animate = true, box?: THREE.Box3) {
+    const b = box ?? this.sceneBox();
+    if (b.isEmpty()) { this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, [0, 0, 0], 150); return; }
+    const c = b.getCenter(new THREE.Vector3()), r = Math.max(5, b.getSize(new THREE.Vector3()).length() / 2);
+    const w = Math.max(1, this.el.clientWidth - this.insets.right), hh = Math.max(1, this.el.clientHeight - this.insets.bottom);
+    const fullH = this.el.clientHeight + this.insets.bottom;
+    const vf = THREE.MathUtils.degToRad(this.persp.fov) * (hh / fullH);
+    const hf = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2) * (w / fullH));
+    const dist = (r / Math.tan(Math.min(vf, hf) / 2)) * 1.08;
+    this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, c.toArray() as Vec3, Math.min(dist, 50000));
+  }
+  lookAtPlane(pl: PlaneDef, animate = true) {
+    const n = new THREE.Vector3(...pl.normal);
+    const x = new THREE.Vector3(...pl.xDir);
+    const y = new THREE.Vector3().crossVectors(n, x).normalize();
+    const tgt = new THREE.Vector3(...pl.origin);
+    // keep current target projected onto the plane if it is close, otherwise plane origin
+    this.setView(n.toArray() as Vec3, y.toArray() as Vec3, animate, tgt.toArray() as Vec3, Math.max(60, this.distance));
+  }
+  orbit(dxPx: number, dyPx: number) {
+    if (!this.rotateEnabled) return;
+    const speed = 0.0055;
+    const off = new THREE.Vector3().subVectors(this.persp.position, this.target);
+    const up = this.persp.up.clone();
+    // turntable around world Z (if up is Z-ish) else around camera up
+    const zUp = Math.abs(up.z) > 0.5;
+    const yawAxis = zUp ? new THREE.Vector3(0, 0, Math.sign(up.z) || 1) : up.clone().normalize();
+    off.applyAxisAngle(yawAxis, -dxPx * speed);
+    const right = new THREE.Vector3().crossVectors(off, yawAxis).normalize();
+    const pitched = off.clone().applyAxisAngle(right, -dyPx * speed);
+    // prevent flipping over the pole for turntable
+    if (!zUp || Math.abs(pitched.clone().normalize().dot(yawAxis)) < 0.995) off.copy(pitched);
+    const pos = this.target.clone().add(off);
+    if (!zUp) {
+      const newUp = up.applyAxisAngle(right, -dyPx * speed);
+      this.persp.up.copy(newUp); this.ortho.up.copy(newUp);
+    } else { this.persp.up.set(0, 0, Math.sign(up.z) || 1); this.ortho.up.copy(this.persp.up); }
+    this.persp.position.copy(pos);
+    this.persp.lookAt(this.target);
+    this.updateProjection(); this.onCameraChange(); this.requestRender();
+  }
+  pan(dxPx: number, dyPx: number) {
+    const ps = this.pixelSize();
+    const cam = this.persp;
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    const upv = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const d = right.multiplyScalar(-dxPx * ps).add(upv.multiplyScalar(dyPx * ps));
+    this.target.add(d); this.persp.position.add(d);
+    this.updateProjection(); this.onCameraChange(); this.requestRender();
+  }
+  zoomAt(factor: number, clientX: number, clientY: number) {
+    const rect = this.el.getBoundingClientRect();
+    const p = this.pointOnViewPlane(clientX - rect.left, clientY - rect.top);
+    const newDist = Math.min(1e5, Math.max(0.5, this.distance * factor));
+    const f = newDist / this.distance;
+    const newTarget = p.clone().add(this.target.clone().sub(p).multiplyScalar(f));
+    const dir = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize();
+    this.distance = newDist;
+    this.target.copy(newTarget);
+    this.persp.position.copy(newTarget).addScaledVector(dir, newDist);
+    this.updateProjection(); this.onCameraChange(); this.requestRender();
+  }
+  /** point under screen pixel on the plane through the target facing the camera */
+  pointOnViewPlane(x: number, y: number): THREE.Vector3 {
+    const ray = this.rayAt(x, y);
+    const n = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize();
+    const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(n, this.target);
+    return ray.intersectPlane(pl, new THREE.Vector3()) ?? this.target.clone();
+  }
+  rayAt(x: number, y: number): THREE.Ray {
+    const ndc = new THREE.Vector2((x / this.el.clientWidth) * 2 - 1, -(y / this.el.clientHeight) * 2 + 1);
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(ndc, this.camera);
+    return rc.ray;
+  }
+  rayFromEvent(e: { clientX: number; clientY: number }) {
+    const r = this.el.getBoundingClientRect();
+    return this.rayAt(e.clientX - r.left, e.clientY - r.top);
+  }
+  /** intersect a pointer with an arbitrary plane */
+  planePoint(e: { clientX: number; clientY: number }, pl: PlaneDef): Vec3 | null {
+    const ray = this.rayFromEvent(e);
+    const p = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(...pl.normal), new THREE.Vector3(...pl.origin));
+    const out = ray.intersectPlane(p, new THREE.Vector3());
+    if (!out) {
+      // ray parallel: project the view-plane point instead
+      const r = this.el.getBoundingClientRect();
+      const q = this.pointOnViewPlane(e.clientX - r.left, e.clientY - r.top);
+      p.projectPoint(q, q);
+      return q.toArray() as Vec3;
+    }
+    return out.toArray() as Vec3;
+  }
+
+  // ------------------------------------------------------------------ picking
+  pick(clientX: number, clientY: number, filter: PickFilter = this.filter, touch = false): Pick | null {
+    if (filter === "none") return null;
+    const rect = this.el.getBoundingClientRect();
+    const x = clientX - rect.left, y = clientY - rect.top;
+    const ray = this.rayAt(x, y);
+    const rc = new THREE.Raycaster(); rc.ray.copy(ray);
+    if (this.section) {
+      // ignore hits on the clipped-away side
+    }
+    if (filter === "profile") return this.profilePicker?.(ray) ?? null;
+    if (filter === "plane" && this.planesGroup.visible) {
+      const hits = rc.intersectObjects(this.planesGroup.children, false);
+      const faceHit = this.pickFace(rc, "planarFace");
+      if (hits.length && (!faceHit || hits[0].distance < faceHit.dist)) {
+        // several translucent planes overlap on screen: prefer the one facing the camera
+        const facing = (o: THREE.Object3D) => { const n = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion); return Math.abs(n.dot(ray.direction)); };
+        const h = [...hits].sort((a, b) => facing(b.object) - facing(a.object))[0];
+        return { kind: "stdPlane", name: h.object.userData.stdPlane, point: h.point.toArray() as Vec3 };
+      }
+      return faceHit?.pick ?? null;
+    }
+    if (filter === "edge" || filter === "any") {
+      const e = this.pickEdge(x, y, touch ? (filter === "edge" ? 24 : 14) : 8);
+      if (e) {
+        if (filter === "edge") return e;
+        // prefer edges only if close; faces otherwise
+        return e;
+      }
+      if (filter === "edge") return null;
+    }
+    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
+    if (!fh) return null;
+    if (filter === "body") { const p = fh.pick as any; return { kind: "body", body: p.body, point: p.point }; }
+    return fh.pick;
+  }
+  private pickFace(rc: THREE.Raycaster, which: "any" | "planarFace" | "cylFace"): { pick: Pick; dist: number } | null {
+    const objs = [...this.bodies.values()].filter((b) => b.group.visible && !(b.solid.material as THREE.Material).transparent).map((b) => b.solid);
+    const hits = rc.intersectObjects(objs, false).filter((h) => !this.section || this.clip.distanceToPoint(h.point) >= -1e-6);
+    for (const h of hits) {
+      const id = h.object.userData.body as string;
+      const b = this.bodies.get(id)!;
+      const tri = h.faceIndex ?? 0;
+      const fi = findGroup(b.mesh.faceGroups, tri);
+      if (fi < 0) continue;
+      const ft = b.mesh.faceTypes[fi] ?? "";
+      if (which === "planarFace" && ft !== "PLANE") return null;
+      if (which === "cylFace" && ft !== "CYLINDRE") continue;
+      const n = h.face?.normal?.clone() ?? new THREE.Vector3(0, 0, 1);
+      if (n.dot(rc.ray.direction) > 0) n.negate();
+      return { pick: { kind: "face", body: id, index: fi, point: h.point.toArray() as Vec3, normal: n.toArray() as Vec3, faceType: ft }, dist: h.distance };
+    }
+    return null;
+  }
+  private pickEdge(x: number, y: number, tolPx: number): Pick | null {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    const v = new THREE.Vector3(), v2 = new THREE.Vector3();
+    let best: { d: number; body: string; index: number; point: Vec3 } | null = null;
+    // occlusion test via face raycast depth
+    const rc = new THREE.Raycaster(); rc.ray.copy(this.rayAt(x, y));
+    const solids = [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.solid);
+    const hit = rc.intersectObjects(solids, false).filter((hh) => !this.section || this.clip.distanceToPoint(hh.point) >= -1e-6)[0];
+    const camPos = this.camera === this.persp ? this.persp.position : null;
+    for (const b of this.bodies.values()) {
+      if (!b.group.visible) continue;
+      const pos = b.mesh.edges, eg = b.mesh.edgeGroups;
+      for (let gi = 0; gi < eg.length / 2; gi++) {
+        const s = eg[gi * 2], c = eg[gi * 2 + 1];
+        for (let k = s; k + 1 < s + c; k += 2) {
+          v.set(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); v2.set(pos[k * 3 + 3], pos[k * 3 + 4], pos[k * 3 + 5]);
+          if (this.section && (this.clip.distanceToPoint(v) < -1e-6 && this.clip.distanceToPoint(v2) < -1e-6)) continue;
+          const a = v.clone().project(this.camera), bb = v2.clone().project(this.camera);
+          if (a.z > 1 || bb.z > 1) continue;
+          const ax = ((a.x + 1) / 2) * w, ay = ((1 - a.y) / 2) * h, bx = ((bb.x + 1) / 2) * w, by = ((1 - bb.y) / 2) * h;
+          const vx = bx - ax, vy = by - ay; const l2 = vx * vx + vy * vy || 1e-9;
+          const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2));
+          const d = Math.hypot(ax + vx * t - x, ay + vy * t - y);
+          if (d <= tolPx && (!best || d < best.d)) {
+            const wp = v.clone().lerp(v2, t);
+            // hidden behind a face?
+            if (hit && camPos) {
+              const dEdge = wp.distanceTo(camPos);
+              if (dEdge > hit.distance + Math.max(0.5, this.pixelSize() * 6)) continue;
+            }
+            best = { d, body: b.id, index: gi, point: wp.toArray() as Vec3 };
+          }
+        }
+      }
+    }
+    return best ? { kind: "edge", body: best.body, index: best.index, point: best.point } : null;
+  }
+
+  // ------------------------------------------------------------------ input
+  private bindInput() {
+    const el = this.canvas;
+    el.style.touchAction = "none";
+    el.addEventListener("contextmenu", (e) => e.preventDefault());
+    el.addEventListener("pointerdown", (e) => this.onDown(e));
+    el.addEventListener("pointermove", (e) => this.onMove(e));
+    el.addEventListener("pointerup", (e) => this.onUp(e));
+    el.addEventListener("pointercancel", (e) => this.onCancel(e));
+    el.addEventListener("pointerleave", () => { if (!this.pointers.size) { this.setHover(null); this.onHover(null); } });
+    el.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (e.ctrlKey && !e.deltaMode) { this.zoomAt(Math.exp(e.deltaY * 0.01), e.clientX, e.clientY); return; } // trackpad pinch
+      this.zoomAt(Math.exp((e.deltaMode ? e.deltaY * 30 : e.deltaY) * 0.0015), e.clientX, e.clientY);
+    }, { passive: false });
+  }
+  private onDown(e: PointerEvent) {
+    this.canvas.setPointerCapture(e.pointerId);
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), type: e.pointerType, button: e.button });
+    this.clearLong();
+    if (this.pointers.size === 2) {
+      if (this.gesture === "handler") this.handler?.cancel?.();
+      const [a, b] = [...this.pointers.values()];
+      this.pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), mid: [(a.x + b.x) / 2, (a.y + b.y) / 2], dist: this.distance, target: this.target.clone() };
+      this.gesture = "pinch";
+      return;
+    }
+    if (this.pointers.size > 2) return;
+    if (e.pointerType === "mouse" && (e.button === 1 || e.button === 2)) { this.gesture = "pan"; return; }
+    if (this.handler?.down?.(e)) { this.gesture = "handler"; return; }
+    this.gesture = "tapCandidate";
+    if (e.pointerType !== "mouse") {
+      this.longTimer = window.setTimeout(() => {
+        if (this.gesture === "tapCandidate") {
+          this.gesture = "none";
+          this.onLongPress(this.pick(e.clientX, e.clientY, this.filter, true), e);
+        }
+      }, 550);
+    }
+  }
+  private onMove(e: PointerEvent) {
+    const p = this.pointers.get(e.pointerId);
+    if (!p) {
+      if (e.pointerType === "mouse") {
+        if (this.handler?.hover) this.handler.hover(e);
+        else this.hoverPick(e);
+      }
+      return;
+    }
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (this.gesture === "handler") { this.handler?.move?.(e); return; }
+    if (this.gesture === "pinch" && this.pointers.size >= 2 && this.pinch0) {
+      const [a, b] = [...this.pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const mid: [number, number] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+      // pan by mid movement, zoom about mid
+      const prevMid = (this as any)._lastMid ?? this.pinch0.mid;
+      this.pan(mid[0] - prevMid[0], mid[1] - prevMid[1]);
+      (this as any)._lastMid = mid;
+      const prevD = (this as any)._lastD ?? this.pinch0.d;
+      if (d > 10 && prevD > 10) this.zoomAt(prevD / d, mid[0], mid[1]);
+      (this as any)._lastD = d;
+      return;
+    }
+    if (this.gesture === "tapCandidate") {
+      const moved = Math.hypot(e.clientX - p.sx, e.clientY - p.sy);
+      if (moved > (p.type === "mouse" ? 4 : 9)) {
+        this.clearLong();
+        this.gesture = e.shiftKey || !this.rotateEnabled ? "pan" : "orbit";
+      } else return;
+    }
+    if (this.gesture === "orbit") this.orbit(dx, dy);
+    else if (this.gesture === "pan") this.pan(dx, dy);
+  }
+  private onUp(e: PointerEvent) {
+    const p = this.pointers.get(e.pointerId);
+    this.pointers.delete(e.pointerId);
+    this.clearLong();
+    if (this.gesture === "handler") { this.handler?.up?.(e); this.gesture = "none"; return; }
+    if (this.gesture === "pinch") {
+      if (this.pointers.size < 2) { this.gesture = this.pointers.size ? "none" : "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; }
+      return;
+    }
+    if (this.gesture === "tapCandidate" && p) {
+      const pk = this.pick(e.clientX, e.clientY, this.filter, e.pointerType !== "mouse");
+      this.onTap(pk, e);
+    }
+    if (!this.pointers.size) this.gesture = "none";
+  }
+  private onCancel(e: PointerEvent) {
+    this.pointers.delete(e.pointerId);
+    this.clearLong();
+    if (this.gesture === "handler") this.handler?.cancel?.();
+    if (!this.pointers.size) { this.gesture = "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; }
+  }
+  private clearLong() { if (this.longTimer) { clearTimeout(this.longTimer); this.longTimer = null; } }
+  private hoverRaf = 0;
+  private hoverPick(e: PointerEvent) {
+    if (this.hoverRaf) return;
+    this.hoverRaf = requestAnimationFrame(() => {
+      this.hoverRaf = 0;
+      const pk = this.pick(e.clientX, e.clientY);
+      this.setHover(pk);
+      this.onHover(pk);
+    });
+  }
+
+  // ------------------------------------------------------------------ loop
+  requestRender() { this.needsRender = true; }
+  resize() {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    if (!w || !h) return;
+    this.renderer.setSize(w, h, false);
+    this.updateProjection();
+    this.requestRender();
+  }
+  private frame() {
+    if (this.anim) {
+      const t = Math.min(1, (performance.now() - this.anim.t0) / this.anim.dur);
+      const k = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+      const a = this.anim.from, b = this.anim.to;
+      const tgt = a.target.clone().lerp(b.target, k);
+      const da = a.pos.clone().sub(a.target).normalize(), db = b.pos.clone().sub(b.target).normalize();
+      const dir = slerpDir(da, db, k);
+      const dist = a.dist + (b.dist - a.dist) * k;
+      const up = slerpDir(a.up.clone().normalize(), b.up.clone().normalize(), k);
+      this.applyState({ target: tgt, pos: tgt.clone().addScaledVector(dir, dist), up, dist });
+      if (t >= 1) this.anim = null;
+    }
+    if (!this.needsRender) return;
+    this.needsRender = false;
+    this.updateLabels();
+    this.renderer.render(this.scene, this.camera);
+    this.viewCube?.render();
+  }
+  snapshot(w = 320, h = 240): string {
+    this.renderer.render(this.scene, this.camera);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const g = c.getContext("2d")!;
+    const sw = this.canvas.width, sh = this.canvas.height;
+    const s = Math.max(w / sw, h / sh);
+    g.drawImage(this.canvas, (w - sw * s) / 2, (h - sh * s) / 2, sw * s, sh * s);
+    return c.toDataURL("image/webp", 0.7);
+  }
+}
+
+interface CamState { target: THREE.Vector3; pos: THREE.Vector3; up: THREE.Vector3; dist: number }
+
+function slerpDir(a: THREE.Vector3, b: THREE.Vector3, t: number) {
+  const dot = Math.max(-1, Math.min(1, a.dot(b)));
+  if (dot > 0.9999) return a.clone().lerp(b, t).normalize();
+  if (dot < -0.9999) {
+    const perp = Math.abs(a.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const axis = new THREE.Vector3().crossVectors(a, perp).normalize();
+    return a.clone().applyAxisAngle(axis, Math.PI * t);
+  }
+  const th = Math.acos(dot);
+  const s = Math.sin(th);
+  return a.clone().multiplyScalar(Math.sin((1 - t) * th) / s).add(b.clone().multiplyScalar(Math.sin(t * th) / s)).normalize();
+}
+function findGroup(groups: Int32Array, tri: number): number {
+  let lo = 0, hi = groups.length / 2 - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const s = groups[mid * 2], c = groups[mid * 2 + 1];
+    if (tri < s) hi = mid - 1; else if (tri >= s + c) lo = mid + 1; else return mid;
+  }
+  return -1;
+}
+function disposeObj(o: THREE.Object3D) {
+  o.traverse((x: any) => { if (x.geometry && x.geometry !== undefined && !x.userData?.sharedGeo) x.geometry.dispose?.(); if (x.material) x.material.dispose?.(); });
+}
+
+// ---------------------------------------------------------------- view cube
+class ViewCube {
+  canvas: HTMLCanvasElement;
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  cam = new THREE.OrthographicCamera(-1.6, 1.6, 1.6, -1.6, 0.1, 10);
+  cube: THREE.Mesh;
+  constructor(private vp: Viewport) {
+    this.canvas = document.createElement("canvas");
+    this.canvas.className = "viewcube";
+    vp.el.append(this.canvas);
+    this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: true });
+    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setSize(84, 84, false);
+    const faces: [string, Vec3, Vec3][] = [
+      ["Right", [1, 0, 0], [0, 0, 1]], ["Left", [-1, 0, 0], [0, 0, 1]], ["Back", [0, 1, 0], [0, 0, 1]],
+      ["Front", [0, -1, 0], [0, 0, 1]], ["Top", [0, 0, 1], [0, 1, 0]], ["Bottom", [0, 0, -1], [0, -1, 0]],
+    ];
+    const mats = faces.map(([label]) => {
+      const c = document.createElement("canvas"); c.width = c.height = 128;
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#f6f7f5"; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = "#8a99a4"; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
+      g.fillStyle = "#1f2933"; g.font = "bold 30px 'Atkinson Hyperlegible', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(label, 64, 66);
+      const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+      return new THREE.MeshBasicMaterial({ map: t });
+    });
+    // BoxGeometry material order: +x,-x,+y,-y,+z,-z ; fix text orientation for Z-up by rotating textures
+    this.cube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), mats);
+    this.fixUVs();
+    this.scene.add(this.cube);
+    const axes = new THREE.AxesHelper(1.5); axes.position.set(-1.01, -1.01, -1.01); this.scene.add(axes);
+    this.canvas.addEventListener("pointerup", (e) => {
+      const r = this.canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      const rc = new THREE.Raycaster(); rc.setFromCamera(ndc, this.cam);
+      const h = rc.intersectObject(this.cube)[0];
+      if (!h) return;
+      // snap to face, edge or corner depending on where it was hit
+      const p = h.point.clone();
+      const dir: Vec3 = [snap(p.x), snap(p.y), snap(p.z)];
+      if (!dir.some((x) => x !== 0)) return;
+      const up: Vec3 = Math.abs(dir[2]) === 1 && dir[0] === 0 && dir[1] === 0 ? [0, dir[2] > 0 ? 1 : -1, 0] : [0, 0, 1];
+      vp.setView(dir, up);
+    });
+  }
+  private fixUVs() {
+    // BoxGeometry maps textures with +Y up for side faces; with our Z-up world, rotate per face
+    const g = this.cube.geometry as THREE.BoxGeometry;
+    const uv = g.getAttribute("uv") as THREE.BufferAttribute;
+    const rot = (face: number, turns: number) => {
+      for (let i = face * 4; i < face * 4 + 4; i++) {
+        let u = uv.getX(i) - 0.5, v = uv.getY(i) - 0.5;
+        for (let t = 0; t < turns; t++) [u, v] = [-v, u];
+        uv.setXY(i, u + 0.5, v + 0.5);
+      }
+    };
+    // faces: 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z
+    rot(0, 3); rot(1, 1); rot(2, 2); rot(3, 0); rot(4, 0); rot(5, 2);
+    // +y and -y: Box maps them looking down the Y axis with Z as "v"; adjust
+    uv.needsUpdate = true;
+  }
+  render() {
+    const dir = new THREE.Vector3().subVectors(this.vp.persp.position, this.vp.target).normalize();
+    this.cam.position.copy(dir.multiplyScalar(5));
+    this.cam.up.copy(this.vp.persp.up);
+    this.cam.lookAt(0, 0, 0);
+    this.renderer.render(this.scene, this.cam);
+  }
+}
+const snap = (v: number) => (v > 0.6 ? 1 : v < -0.6 ? -1 : 0);

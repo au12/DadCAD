@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>DadCAD</Name>
+  <Repository>ghcr.io/au12/dadcad:latest</Repository>
+  <Registry>https://github.com/au12/dadcad/pkgs/container/dadcad</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/au12/dadcad/issues</Support>
+  <Project>https://github.com/au12/dadcad</Project>
+  <Overview>DadCAD is a quick, touch-first parametric CAD app for 3D printing. Sketch with constraints, extrude, fillet, add real printable threads, measure and export STL / 3MF / STEP — from your phone, tablet or desktop. Installs as a PWA and keeps working offline; projects sync to this container when it's reachable.</Overview>
+  <Category>Productivity: Tools: MediaApp:Other</Category>
+  <WebUI>http://[IP]:[PORT:3000]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/au12/dadcad/main/unraid/dadcad.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/au12/dadcad/main/assets/icon.png</Icon>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>For offline/PWA install on phones, serve it over HTTPS (e.g. Nginx Proxy Manager).</Requires>
+  <Config Name="Web UI port" Target="3000" Default="3000" Mode="tcp" Description="Port for the DadCAD web app and API." Type="Port" Display="always" Required="true" Mask="false">3000</Config>
+  <Config Name="Projects" Target="/data" Default="/mnt/user/appdata/dadcad" Mode="rw" Description="Where your parts are stored (one .dadcad JSON file per part, plus a trash folder)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/dadcad</Config>
+  <Config Name="Basic auth user" Target="BASIC_AUTH_USER" Default="" Mode="" Description="Optional. Set a user + password to require a login (leave blank if your reverse proxy already handles auth)." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Basic auth password" Target="BASIC_AUTH_PASS" Default="" Mode="" Description="Optional password for the user above." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Max project size (MB)" Target="MAX_UPLOAD_MB" Default="64" Mode="" Description="Largest project the server will accept (imported STEP/STL files live inside the project)." Type="Variable" Display="advanced" Required="false" Mask="false">64</Config>
+</Container>

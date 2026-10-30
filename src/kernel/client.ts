@@ -1,0 +1,69 @@
+// Main-thread side of the kernel worker: promise RPC + "latest wins" evaluation queue.
+import type { CadDoc, Vec3 } from "../core/types";
+import type { BodyMesh, EvalResult, MeasureRef } from "./engine";
+
+type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
+
+export interface FaceInfo { type: string; center: Vec3; normal: Vec3 | null; origin: Vec3 | null; radius: number | null; axis: Vec3 | null; xDir: Vec3 | null; area: number }
+export interface EdgeInfo { type: string; mid: Vec3; start: Vec3; end: Vec3; length: number; radius: number | null; center: Vec3 | null }
+export interface Props { volume: number; area: number; centerOfMass: Vec3; bbox: [Vec3, Vec3] | null; mass: number }
+
+export class Kernel {
+  private worker: Worker;
+  private seq = 0;
+  private pending = new Map<number, Pending>();
+  private evalRunning = false;
+  private evalNext: { doc: CadDoc; resolve: (r: EvalResult | null) => void } | null = null;
+  busy = 0;
+  onBusy: (busy: boolean) => void = () => {};
+  ready: Promise<void>;
+
+  constructor() {
+    this.worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+    this.worker.onmessage = (ev) => {
+      const { id, ok, result, error } = ev.data;
+      const p = this.pending.get(id); if (!p) return;
+      this.pending.delete(id);
+      this.setBusy(-1);
+      ok ? p.resolve(result) : p.reject(new Error(error));
+    };
+    this.worker.onerror = (e) => console.error("kernel worker error", e);
+    this.ready = this.call("init", {});
+  }
+
+  private setBusy(d: number) { this.busy += d; this.onBusy(this.busy > 0); }
+
+  call<T = any>(cmd: string, args: any): Promise<T> {
+    const id = ++this.seq;
+    this.setBusy(1);
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.worker.postMessage({ id, cmd, args });
+    });
+  }
+
+  /** Evaluate a document; if called again while busy, only the most recent request runs. Superseded calls resolve null. */
+  evaluate(doc: CadDoc): Promise<EvalResult | null> {
+    return new Promise((resolve) => {
+      if (this.evalNext) this.evalNext.resolve(null);
+      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), resolve };
+      this.pump();
+    });
+  }
+  private async pump() {
+    if (this.evalRunning || !this.evalNext) return;
+    const job = this.evalNext; this.evalNext = null;
+    this.evalRunning = true;
+    try { job.resolve(await this.call<EvalResult>("evaluate", { doc: job.doc })); }
+    catch (e) { console.error(e); job.resolve(null); }
+    finally { this.evalRunning = false; this.pump(); }
+  }
+
+  faceInfo(body: string, index: number) { return this.call<FaceInfo | null>("faceInfo", { body, index }); }
+  edgeInfo(body: string, index: number) { return this.call<EdgeInfo | null>("edgeInfo", { body, index }); }
+  properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
+  measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
+  interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine") { return this.call<BodyMesh[]>("exportMesh", { ids, quality }); }
+  exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
+}

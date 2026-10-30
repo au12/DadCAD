@@ -1,0 +1,506 @@
+// Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
+import type { App } from "../app";
+import { evaluate, fmtBare, trimNum, type Units } from "../core/expr";
+import { findRegions, type Region } from "../core/regions";
+import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "../core/threads";
+import type {
+  BoolOp, Feature, FeatureType, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
+} from "../core/types";
+import { STD_PLANES, uid } from "../core/types";
+import { planeFromNormal, toLocal } from "../core/vec";
+import type { Pick, PickFilter } from "../view/viewport";
+import { h, icon, clear } from "./dom";
+
+// ------------------------------------------------------------------ field model
+export type Field =
+  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string }
+  | { kind: "segment"; key: string; label?: string; options: { value: any; label: string; icon?: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
+  | { kind: "select"; key: string; label: string; options: (f: any, app: App) => { value: string; label: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
+  | { kind: "toggle"; key: string; label: string; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
+  | { kind: "text"; key: string; label: string; show?: (f: any) => boolean }
+  | { kind: "vec"; key: string; label: string; n: 2 | 3; unit?: "len"; show?: (f: any) => boolean }
+  | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean }
+  | { kind: "thread"; key: string; show?: (f: any) => boolean }
+  | { kind: "holePoints"; key: string }
+  | { kind: "note"; text: (f: any, app: App) => string; show?: (f: any) => boolean };
+
+export interface FeatureDef {
+  type: FeatureType;
+  label: string;
+  icon: string;
+  help: string;
+  create: (app: App, opt?: any) => Feature | null;
+  fields: (f: any, app: App) => Field[];
+  onPick?: (f: any, app: App, field: string, p: Pick) => Promise<void> | void;
+}
+
+const LEN = (u: Units, mm: number) => (u === "in" ? trimNum(mm / 25.4, 3) : trimNum(mm, 2));
+
+const OPS: { value: BoolOp; label: string }[] = [
+  { value: "new", label: "New body" }, { value: "join", label: "Join" }, { value: "cut", label: "Cut" }, { value: "intersect", label: "Intersect" },
+];
+const AXES = [{ value: "X", label: "X" }, { value: "Y", label: "Y" }, { value: "Z", label: "Z" }];
+const PLANES3 = [{ value: "XY", label: "XY" }, { value: "XZ", label: "XZ" }, { value: "YZ", label: "YZ" }];
+
+function lastSketch(app: App): SketchFeature | undefined {
+  const fs = app.activeFeatures();
+  for (let i = fs.length - 1; i >= 0; i--) if (fs[i].type === "sketch" && !fs[i].suppressed) return fs[i] as SketchFeature;
+}
+/** Top-level regions (not islands sitting in another region's hole) — the usual intent. */
+export function defaultSeeds(sk: SketchFeature): V2[] {
+  const regions = findRegions(sk);
+  const inHole = (r: Region) => regions.some((o) => o !== r && o.holes.some((hh) => regionsInside(r.seed, hh.poly)));
+  return regions.filter((r) => !inHole(r)).map((r) => r.seed);
+}
+function regionsInside(p: V2, poly: V2[]) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+function threadSpecDefault(app: App): ThreadSpec {
+  return { standard: app.doc.units === "in" ? "UNC" : "ISO", label: app.doc.units === "in" ? "1/4-20 UNC" : "M6x1", major: "6", pitch: "1", clearance: "0.15", leftHand: false };
+}
+
+export const FEATURES: Record<string, FeatureDef> = {
+  extrude: {
+    type: "extrude", label: "Extrude", icon: "extrude",
+    help: "Pull a closed sketch shape into 3D. Tap shapes in the sketch to include or exclude them.",
+    create: (app) => {
+      const sk = lastSketch(app);
+      if (!sk) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
+      const onFace = sk.plane.label === "face";
+      return { id: uid("f"), name: "", type: "extrude", profile: { sketch: sk.id, seeds: defaultSeeds(sk) }, mode: "one", distance: LEN(app.doc.units, 10), distance2: LEN(app.doc.units, 5), taper: "0", flip: false, op: onFace && app.bodyIds().length ? "join" : app.bodyIds().length ? "new" : "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
+      { kind: "segment", key: "op", options: OPS, onChange: (f, app) => { const sk = app.feature(f.profile.sketch) as SketchFeature | undefined; if (sk?.plane.label === "face") f.flip = f.op === "cut"; } },
+      { kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true },
+      { kind: "segment", key: "mode", label: "Direction", options: [{ value: "one", label: "One side" }, { value: "symmetric", label: "Symmetric" }, { value: "two", label: "Two sides" }] },
+      { kind: "expr", key: "distance2", label: "Other side", unit: "len", show: (f) => f.mode === "two" },
+      { kind: "toggle", key: "flip", label: "Flip direction", show: (f) => f.mode === "one" },
+      { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
+    ],
+  },
+  revolve: {
+    type: "revolve", label: "Revolve", icon: "revolve",
+    help: "Spin a sketch shape around an axis — great for knobs, spools and bottles.",
+    create: (app) => {
+      const sk = lastSketch(app);
+      if (!sk) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
+      return { id: uid("f"), name: "", type: "revolve", profile: { sketch: sk.id, seeds: defaultSeeds(sk) }, axis: "Y", angle: "360", op: app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
+      { kind: "select", key: "axis", label: "Axis", options: (f, app) => {
+        const sk = app.feature(f.profile.sketch) as SketchFeature | undefined;
+        const lines = sk ? sk.entities.filter((e) => e.kind === "line" && !["axX", "axY"].includes(e.id)) : [];
+        return [{ value: "X", label: "Sketch X axis" }, { value: "Y", label: "Sketch Y axis" }, ...lines.map((l, i) => ({ value: l.id, label: `${(l as any).construction ? "Construction line" : "Line"} ${i + 1}` }))];
+      } },
+      { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
+      { kind: "segment", key: "op", options: OPS },
+    ],
+  },
+  primitive: {
+    type: "primitive", label: "Shape", icon: "box",
+    help: "Drop a ready-made solid. Tap a face or plane to place it there.",
+    create: (app, shape: PrimitiveShape = "box") => {
+      const u = app.doc.units;
+      const p: Record<PrimitiveShape, Record<string, string>> = {
+        box: { width: LEN(u, 20), depth: LEN(u, 20), height: LEN(u, 20) },
+        cylinder: { diameter: LEN(u, 20), height: LEN(u, 20) },
+        tube: { diameter: LEN(u, 20), inner: LEN(u, 14), height: LEN(u, 20) },
+        sphere: { diameter: LEN(u, 20) },
+        cone: { diameter: LEN(u, 20), top: "0", height: LEN(u, 20) },
+        torus: { diameter: LEN(u, 30), tube: LEN(u, 8) },
+        prism: { diameter: LEN(u, 20), sides: "6", height: LEN(u, 10) },
+        wedge: { width: LEN(u, 20), depth: LEN(u, 20), height: LEN(u, 15) },
+      };
+      const sel = app.selectedPlane();
+      return { id: uid("f"), name: "", type: "primitive", shape, params: p[shape], plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", centered: false, op: app.bodyIds().length && sel ? "join" : "new", targets: [] } as Feature;
+    },
+    fields: (f) => {
+      const names: Record<string, string> = { width: "Width", depth: "Depth", height: "Height", diameter: "Diameter", inner: "Inner Ø", top: "Top Ø", tube: "Tube Ø", sides: "Sides" };
+      return [
+        { kind: "segment", key: "shape", options: (["box", "cylinder", "tube", "sphere", "cone", "torus", "prism", "wedge"] as const).map((s) => ({ value: s, label: "", icon: s === "box" ? "box" : s })), onChange: (ff, app) => { const d = FEATURES.primitive.create(app, ff.shape) as any; ff.params = d.params; } },
+        ...Object.keys(f.params).map((k) => ({ kind: "expr", key: `params.${k}`, label: names[k] ?? k, unit: k === "sides" ? "count" : "len" }) as Field),
+        { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+        { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
+        { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+        { kind: "toggle", key: "centered", label: "Centre on plane" },
+        { kind: "segment", key: "op", options: OPS },
+      ];
+    },
+  },
+  fillet: {
+    type: "fillet", label: "Fillet", icon: "fillet",
+    help: "Round over edges. Tap edges to add them; tap again to remove.",
+    create: (app) => ({ id: uid("f"), name: "", type: "fillet", edges: app.selectedEdges(), radius: LEN(app.doc.units, 2) } as Feature),
+    fields: () => [
+      { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
+      { kind: "expr", key: "radius", label: "Radius", unit: "len" },
+    ],
+  },
+  chamfer: {
+    type: "chamfer", label: "Chamfer", icon: "chamfer",
+    help: "Bevel edges — the 3D-printing-friendly alternative to fillets on overhangs.",
+    create: (app) => ({ id: uid("f"), name: "", type: "chamfer", edges: app.selectedEdges(), distance: LEN(app.doc.units, 1) } as Feature),
+    fields: () => [
+      { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
+      { kind: "expr", key: "distance", label: "Distance", unit: "len" },
+    ],
+  },
+  shell: {
+    type: "shell", label: "Shell", icon: "shell",
+    help: "Hollow a body out. Tap the faces that should be open (e.g. the top of a box).",
+    create: (app) => {
+      const faces = app.selectedFaces();
+      return { id: uid("f"), name: "", type: "shell", body: faces[0]?.body ?? app.bodyIds()[0] ?? "", faces, thickness: LEN(app.doc.units, 2) } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "faces", label: "Open faces", filter: "face", multi: true, what: "faces to remove" },
+      { kind: "expr", key: "thickness", label: "Wall", unit: "len" },
+    ],
+  },
+  hole: {
+    type: "hole", label: "Hole", icon: "hole",
+    help: "Tap a flat face to drop holes. Plain, counterbored, countersunk or threaded.",
+    create: (app) => {
+      const u = app.doc.units;
+      const f = { id: uid("f"), name: "", type: "hole", plane: null as any, points: [], kind: "simple", diameter: LEN(u, 5), depth: LEN(u, 10), through: true, cbDiameter: LEN(u, 9), cbDepth: LEN(u, 3), csDiameter: LEN(u, 10), csAngle: "90", tapped: false, thread: threadSpecDefault(app), targets: [] } as any;
+      const sel = app.selection[0];
+      if (sel?.kind === "face" && sel.faceType === "PLANE") {
+        f.plane = app.planeFromPick(sel);
+        if (f.plane) { const l = toLocal(f.plane, sel.point); f.points = [[trimNum(l[0], 3), trimNum(l[1], 3)].map((x) => u === "in" ? trimNum(+x / 25.4, 4) : x)]; }
+      }
+      return f;
+    },
+    fields: () => [
+      { kind: "holePoints", key: "points" },
+      { kind: "segment", key: "kind", options: [{ value: "simple", label: "Simple" }, { value: "counterbore", label: "Counterbore" }, { value: "countersink", label: "Countersink" }] },
+      { kind: "toggle", key: "tapped", label: "Threaded (tapped)" },
+      { kind: "thread", key: "thread", show: (f) => f.tapped },
+      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped },
+      { kind: "toggle", key: "through", label: "Through all" },
+      { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
+      { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
+      { kind: "expr", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
+      { kind: "expr", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
+      { kind: "expr", key: "csAngle", label: "Countersink angle", unit: "angle", show: (f) => f.kind === "countersink" },
+      { kind: "note", text: (f, app) => holeNote(f, app) },
+    ],
+  },
+  thread: {
+    type: "thread", label: "Thread", icon: "thread",
+    help: "Turn a round shaft or hole into a real, printable thread. Size is suggested from the diameter.",
+    create: (app) => {
+      const sel = app.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") as Extract<Pick, { kind: "face" }> | undefined;
+      const f = { id: uid("f"), name: "", type: "thread", face: sel ? { body: sel.body, p: sel.point } : null, spec: threadSpecDefault(app), full: true, length: LEN(app.doc.units, 10), offset: "0", chamfer: false } as any;
+      if (sel) void suggestThread(app, f, sel);
+      return f;
+    },
+    fields: () => [
+      { kind: "pick", key: "face", label: "Round face", filter: "cylFace", multi: false, what: "a shaft or hole" },
+      { kind: "thread", key: "spec" },
+      { kind: "toggle", key: "full", label: "Full length" },
+      { kind: "expr", key: "length", label: "Length", unit: "len", show: (f) => !f.full },
+      { kind: "expr", key: "offset", label: "Start offset", unit: "len", show: (f) => !f.full },
+      { kind: "note", text: () => "Clearance widens holes / shrinks shafts so printed parts actually screw together. 0.1–0.2 mm suits most FDM printers." },
+    ],
+    onPick: async (f, app, field, p) => { if (field === "face" && p.kind === "face") await suggestThread(app, f, p); },
+  },
+  move: {
+    type: "move", label: "Move", icon: "move",
+    help: "Move, rotate or copy bodies.",
+    create: (app) => ({ id: uid("f"), name: "", type: "move", bodies: app.selectedBodies(), translate: ["0", "0", "0"], axis: "Z", angle: "0", pivot: ["0", "0", "0"], copy: false } as Feature),
+    fields: () => [
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
+      { kind: "vec", key: "translate", label: "Move X, Y, Z", n: 3, unit: "len" },
+      { kind: "segment", key: "axis", label: "Rotate about", options: AXES },
+      { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
+      { kind: "vec", key: "pivot", label: "Pivot point", n: 3, unit: "len" },
+      { kind: "toggle", key: "copy", label: "Keep original (copy)" },
+    ],
+  },
+  pattern: {
+    type: "pattern", label: "Pattern", icon: "pattern",
+    help: "Repeat bodies in a row, grid or circle.",
+    create: (app) => ({ id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), kind: "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature),
+    fields: () => [
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
+      { kind: "segment", key: "kind", options: [{ value: "linear", label: "Row / grid" }, { value: "circular", label: "Circular" }] },
+      { kind: "segment", key: "dir", label: "Direction", options: AXES, show: (f) => f.kind === "linear" },
+      { kind: "expr", key: "count", label: "Count", unit: "count" },
+      { kind: "expr", key: "spacing", label: "Spacing", unit: "len", signed: true, show: (f) => f.kind === "linear" },
+      { kind: "segment", key: "dir2", label: "Second direction", options: [{ value: "none", label: "None" }, ...AXES], show: (f) => f.kind === "linear" },
+      { kind: "expr", key: "count2", label: "Count", unit: "count", show: (f) => f.kind === "linear" && f.dir2 !== "none" },
+      { kind: "expr", key: "spacing2", label: "Spacing", unit: "len", signed: true, show: (f) => f.kind === "linear" && f.dir2 !== "none" },
+      { kind: "segment", key: "axis", label: "Axis", options: AXES, show: (f) => f.kind === "circular" },
+      { kind: "vec", key: "center", label: "Axis through", n: 3, unit: "len", show: (f) => f.kind === "circular" },
+      { kind: "expr", key: "angle", label: "Total angle", unit: "angle", show: (f) => f.kind === "circular" },
+      { kind: "toggle", key: "join", label: "Join into one body" },
+    ],
+  },
+  mirror: {
+    type: "mirror", label: "Mirror", icon: "mirror",
+    help: "Mirror bodies across a plane. Model half, mirror the rest.",
+    create: (app) => ({ id: uid("f"), name: "", type: "mirror", bodies: app.selectedBodies(), plane: "YZ", offset: "0", join: true } as Feature),
+    fields: () => [
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
+      { kind: "segment", key: "plane", label: "Mirror plane", options: PLANES3 },
+      { kind: "expr", key: "offset", label: "Plane offset", unit: "len", signed: true },
+      { kind: "toggle", key: "join", label: "Join with original" },
+    ],
+  },
+  combine: {
+    type: "combine", label: "Combine", icon: "combine",
+    help: "Join, cut or intersect bodies with each other.",
+    create: (app) => { const b = app.selectedBodies(); return { id: uid("f"), name: "", type: "combine", target: b[0] ?? "", tools: b.slice(1), op: "cut", keepTools: false } as Feature; },
+    fields: () => [
+      { kind: "pick", key: "target", label: "Target body", filter: "body", multi: false, what: "the body to change" },
+      { kind: "pick", key: "tools", label: "Tool bodies", filter: "body", multi: true, what: "tool bodies" },
+      { kind: "segment", key: "op", options: [{ value: "join", label: "Join" }, { value: "cut", label: "Cut" }, { value: "intersect", label: "Intersect" }] },
+      { kind: "toggle", key: "keepTools", label: "Keep tool bodies" },
+    ],
+  },
+  split: {
+    type: "split", label: "Split", icon: "split",
+    help: "Cut a body in two along a plane — handy for printing big parts in pieces.",
+    create: (app) => ({ id: uid("f"), name: "", type: "split", body: app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: "XY", offset: LEN(app.doc.units, 5) } as Feature),
+    fields: () => [
+      { kind: "pick", key: "body", label: "Body", filter: "body", multi: false, what: "a body" },
+      { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
+      { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true },
+    ],
+  },
+  text: {
+    type: "text", label: "Text", icon: "text",
+    help: "Emboss or engrave text — labels, names, version numbers.",
+    create: (app) => {
+      const sel = app.selectedPlane();
+      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: ["0", "0"], size: LEN(app.doc.units, 8), depth: LEN(app.doc.units, 1), rotate: "0", align: "center", op: sel && app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "text", key: "text", label: "Text" },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "expr", key: "size", label: "Height", unit: "len" },
+      { kind: "expr", key: "depth", label: "Depth", unit: "len" },
+      { kind: "segment", key: "op", options: [{ value: "join", label: "Emboss" }, { value: "cut", label: "Engrave" }, { value: "new", label: "New body" }] },
+      { kind: "segment", key: "align", label: "Align", options: [{ value: "left", label: "Left" }, { value: "center", label: "Centre" }, { value: "right", label: "Right" }] },
+      { kind: "vec", key: "offset", label: "Position X, Y", n: 2, unit: "len" },
+      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+    ],
+  },
+  delete: {
+    type: "delete", label: "Delete bodies", icon: "trash",
+    help: "Remove bodies from the model (stays in the timeline, so you can bring them back).",
+    create: (app) => ({ id: uid("f"), name: "", type: "delete", bodies: app.selectedBodies() } as Feature),
+    fields: () => [{ kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" }],
+  },
+};
+
+function holeNote(f: any, app: App): string {
+  if (!f.plane) return "Tap a flat face to place the first hole.";
+  if (f.tapped) {
+    try {
+      const t = THREADS[f.thread.standard as "ISO"]?.find((x) => x.label === f.thread.label);
+      if (t) return `Prints a real ${t.label} thread. For a heat-set insert or a bolt to self-tap, use a plain hole Ø${fmtBare(tapDrill(t.major, t.pitch), app.doc.units)} instead.`;
+    } catch { /* */ }
+  }
+  return `${f.points.length} hole${f.points.length === 1 ? "" : "s"}. Tap the face again to add more.`;
+}
+
+async function suggestThread(app: App, f: any, p: Pick) {
+  if (p.kind !== "face") return;
+  f.face = { body: p.body, p: p.point };
+  const info = await app.kernel.faceInfo(p.body, p.index);
+  if (!info?.radius) return;
+  const d = info.radius * 2;
+  const internal = info.normal && info.origin ? isInternal(info, p.point) : false;
+  const std = f.spec.standard === "custom" ? (app.doc.units === "in" ? "UNC" : "ISO") : f.spec.standard;
+  let t;
+  if (internal) {
+    // a hole: match the thread whose minor diameter (or nominal) is closest
+    const list = THREADS[std as "ISO"];
+    t = list.reduce((best, x) => {
+      const score = Math.min(Math.abs(minorDiameter(x.major, x.pitch) - d), Math.abs(x.major - d));
+      const bs = Math.min(Math.abs(minorDiameter(best.major, best.pitch) - d), Math.abs(best.major - d));
+      return score < bs ? x : best;
+    }, list[0]);
+  } else t = closestThread(std as "ISO", d);
+  f.spec.standard = std; f.spec.label = t.label;
+  app.toast(`${internal ? "Hole" : "Shaft"} is Ø${fmtBare(d, app.doc.units)} → ${t.label}`);
+  app.refreshSheet();
+}
+function isInternal(info: { normal: Vec3 | null; origin: Vec3 | null; axis: Vec3 | null }, pt: Vec3) {
+  const o = info.origin!, a = info.axis!, n = info.normal!;
+  const v: Vec3 = [pt[0] - o[0], pt[1] - o[1], pt[2] - o[2]];
+  const t = v[0] * a[0] + v[1] * a[1] + v[2] * a[2];
+  const r: Vec3 = [v[0] - a[0] * t, v[1] - a[1] * t, v[2] - a[2] * t];
+  return r[0] * n[0] + r[1] * n[1] + r[2] * n[2] < 0;
+}
+
+// ------------------------------------------------------------------ path helpers
+export function getPath(o: any, path: string) { return path.split(".").reduce((x, k) => x?.[k], o); }
+export function setPath(o: any, path: string, v: any) {
+  const ks = path.split("."); let x = o;
+  for (let i = 0; i < ks.length - 1; i++) x = x[ks[i]];
+  x[ks[ks.length - 1]] = v;
+}
+
+// ------------------------------------------------------------------ the feature sheet (form renderer)
+export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElement) {
+  clear(root);
+  const u = app.doc.units;
+  for (const fld of def.fields(f, app)) {
+    if ((fld as any).show && !(fld as any).show(f)) continue;
+    switch (fld.kind) {
+      case "expr": root.append(exprField(app, f, fld, u)); break;
+      case "segment": {
+        const cur = getPath(f, fld.key);
+        root.append(h("div", { class: "field" }, fld.label ? h("div", { class: "field-label" }, fld.label) : null,
+          h("div", { class: "segmented" + (fld.options.every((o) => o.icon && !o.label) ? " icons" : ""), role: "radiogroup" },
+            ...fld.options.map((o) => h("button", {
+              class: "seg" + (o.value === cur ? " on" : ""), role: "radio", "aria-checked": String(o.value === cur), title: o.label || String(o.value),
+              onclick: () => { setPath(f, fld.key, o.value); fld.onChange?.(f, app); app.draftChanged(true); },
+            }, o.icon ? icon(o.icon, 20) : null, o.label ? h("span", null, o.label) : null)))));
+        break;
+      }
+      case "select": {
+        const sel = h("select", { class: "input", onchange: (e: Event) => { setPath(f, fld.key, (e.target as HTMLSelectElement).value); fld.onChange?.(f, app); app.draftChanged(true); } },
+          ...fld.options(f, app).map((o) => h("option", { value: o.value, selected: o.value === getPath(f, fld.key) }, o.label)));
+        root.append(h("label", { class: "field" }, h("div", { class: "field-label" }, fld.label), sel));
+        break;
+      }
+      case "toggle": {
+        const on = !!getPath(f, fld.key);
+        root.append(h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), onclick: () => { setPath(f, fld.key, !on); fld.onChange?.(f, app); app.draftChanged(true); } },
+          h("span", null, fld.label), h("span", { class: "switch" }, h("span", { class: "knob" }))));
+        break;
+      }
+      case "text": {
+        const inp = h("input", { class: "input", value: getPath(f, fld.key) ?? "", oninput: (e: Event) => { setPath(f, fld.key, (e.target as HTMLInputElement).value); app.draftChanged(false); } });
+        root.append(h("label", { class: "field" }, h("div", { class: "field-label" }, fld.label), inp));
+        break;
+      }
+      case "vec": {
+        const arr = getPath(f, fld.key) as string[];
+        const row = h("div", { class: "vec" });
+        arr.forEach((v, i) => {
+          const inp = h("input", { class: "input num", value: v, inputmode: "text", "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.draftChanged(true); } });
+          row.append(h("label", { class: "vec-cell" }, h("span", null, "XYZ"[i]), inp));
+        });
+        root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label, fld.unit === "len" ? h("span", { class: "unit" }, u) : null), row));
+        break;
+      }
+      case "pick": root.append(pickField(app, f, fld)); break;
+      case "thread": root.append(threadField(app, getPath(f, fld.key) as ThreadSpec)); break;
+      case "holePoints": root.append(holePointsField(app, f)); break;
+      case "note": { const t = fld.text(f, app); if (t) root.append(h("p", { class: "note" }, t)); break; }
+    }
+  }
+}
+
+function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: Units) {
+  const cur = String(getPath(f, fld.key) ?? "");
+  const unit = fld.unit === "angle" ? "°" : fld.unit === "count" ? "" : u;
+  const ctx = { ...app.evalCtx(), units: u, angle: fld.unit === "angle" || fld.unit === "count" };
+  const inp = h("input", { class: "input num", value: cur, inputmode: fld.signed ? "text" : "decimal", autocomplete: "off", spellcheck: "false", enterkeyhint: "done" }) as HTMLInputElement;
+  const err = h("div", { class: "field-err" });
+  const commit = (live: boolean) => {
+    const v = inp.value.trim();
+    try { evaluate(v, ctx); err.textContent = ""; inp.classList.remove("bad"); setPath(f, fld.key, v); app.draftChanged(!live); }
+    catch (e: any) { if (!live) { err.textContent = e.message; inp.classList.add("bad"); } }
+  };
+  inp.addEventListener("input", () => commit(true));
+  inp.addEventListener("change", () => commit(false));
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { commit(false); inp.blur(); } if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1, e.shiftKey ? 10 : 1); } });
+  const step = (dir: number, mult = 1) => {
+    let v: number;
+    try { v = evaluate(inp.value, ctx); } catch { v = 0; }
+    const display = fld.unit === "len" && u === "in" ? v / 25.4 : v;
+    const s = (fld.step ?? (fld.unit === "angle" ? 15 : fld.unit === "count" ? 1 : u === "in" ? 0.0625 : stepFor(display))) * mult;
+    let nv = Math.round((display + dir * s) / s) * s;
+    if (!fld.signed && fld.unit !== "angle") nv = Math.max(fld.unit === "count" ? 1 : s, nv);
+    inp.value = trimNum(nv, 4);
+    commit(false);
+  };
+  const minus = h("button", { class: "step", "aria-label": "Decrease", onclick: () => step(-1) }, "−");
+  const plus = h("button", { class: "step", "aria-label": "Increase", onclick: () => step(1) }, "+");
+  return h("div", { class: "field" },
+    h("div", { class: "field-label" }, fld.label, unit ? h("span", { class: "unit" }, unit) : null),
+    h("div", { class: "num-row" }, minus, inp, plus),
+    err);
+}
+const stepFor = (v: number) => { const a = Math.abs(v); return a >= 100 ? 10 : a >= 20 ? 5 : a >= 5 ? 1 : a >= 1 ? 0.5 : 0.1; };
+
+function pickField(app: App, f: any, fld: Extract<Field, { kind: "pick" }>) {
+  const val = getPath(f, fld.key);
+  const active = app.activePick === fld.key;
+  let summary = "";
+  if (fld.key === "profile") { const n = val.seeds === "all" ? "all" : val.seeds.length; summary = `${n} shape${n === 1 ? "" : "s"}`; }
+  else if (Array.isArray(val)) summary = val.length ? `${val.length} selected` : `Tap ${fld.what}`;
+  else if (fld.filter === "plane") summary = val ? (val.label === "face" ? "Face" : val.label ?? "Plane") : `Tap ${fld.what}`;
+  else summary = val ? (fld.filter === "body" ? app.bodyName(val) : "Selected") : `Tap ${fld.what}`;
+  const chips: HTMLElement[] = [];
+  if (fld.filter === "body") {
+    for (const id of app.bodyIds()) {
+      const on = Array.isArray(val) ? val.includes(id) : val === id;
+      chips.push(h("button", { class: "chip" + (on ? " on" : ""), onclick: () => { app.togglePickValue(f, fld, id); } }, h("i", { class: "swatch", style: { background: app.bodyColor(id) } }), app.bodyName(id)));
+    }
+  }
+  return h("div", { class: "field pick" + (active ? " active" : "") },
+    h("button", { class: "pick-head", onclick: () => app.setActivePick(fld.key) },
+      h("span", { class: "field-label" }, fld.label),
+      h("span", { class: "pick-val" + (summary.startsWith("Tap") ? " empty" : "") }, summary),
+      Array.isArray(val) && val.length ? h("span", { class: "pick-clear", role: "button", "aria-label": "Clear", onclick: (e: Event) => { e.stopPropagation(); setPath(f, fld.key, []); app.draftChanged(true); } }, icon("close", 16)) : null),
+    chips.length ? h("div", { class: "chips" }, ...chips) : null);
+}
+
+function threadField(app: App, spec: ThreadSpec) {
+  const std = h("div", { class: "segmented" }, ...(["ISO", "UNC", "UNF", "custom"] as const).map((s) => h("button", {
+    class: "seg" + (spec.standard === s ? " on" : ""), onclick: () => {
+      spec.standard = s;
+      if (s !== "custom") { const t = THREADS[s].find((x) => x.label === spec.label) ?? (s === "ISO" ? THREADS.ISO.find((x) => x.label === "M6x1")! : THREADS[s].find((x) => x.size === "1/4")!); spec.label = t.label; spec.major = String(t.major); spec.pitch = String(t.pitch); }
+      app.draftChanged(true);
+    },
+  }, s === "ISO" ? "Metric" : s === "custom" ? "Custom" : s)));
+  const rows: HTMLElement[] = [h("div", { class: "field" }, h("div", { class: "field-label" }, "Standard"), std)];
+  if (spec.standard !== "custom") {
+    const sel = h("select", { class: "input", onchange: (e: Event) => { spec.label = (e.target as HTMLSelectElement).value; app.draftChanged(true); } },
+      ...THREADS[spec.standard].map((t) => h("option", { value: t.label, selected: t.label === spec.label }, t.label)));
+    rows.push(h("label", { class: "field" }, h("div", { class: "field-label" }, "Size"), sel));
+  } else {
+    rows.push(exprField(app, spec, { kind: "expr", key: "major", label: "Major Ø", unit: "len" }, "mm"));
+    rows.push(exprField(app, spec, { kind: "expr", key: "pitch", label: "Pitch", unit: "len", step: 0.25 }, "mm"));
+  }
+  rows.push(exprField(app, spec, { kind: "expr", key: "clearance", label: "Print clearance", unit: "len", step: 0.05 }, "mm"));
+  rows.push(h("button", { class: "toggle-row" + (spec.leftHand ? " on" : ""), onclick: () => { spec.leftHand = !spec.leftHand; app.draftChanged(true); } }, h("span", null, "Left-hand thread"), h("span", { class: "switch" }, h("span", { class: "knob" }))));
+  return h("div", { class: "group" }, ...rows);
+}
+
+function holePointsField(app: App, f: any) {
+  const u = app.doc.units;
+  const list = h("div", { class: "hole-list" });
+  (f.points as [string, string][]).forEach((pt, i) => {
+    const mk = (k: 0 | 1) => h("input", { class: "input num", value: pt[k], inputmode: "text", "aria-label": k ? "Y" : "X", onchange: (e: Event) => { pt[k] = (e.target as HTMLInputElement).value || "0"; app.draftChanged(true); } });
+    list.append(h("div", { class: "hole-row" }, h("span", { class: "hole-n" }, String(i + 1)), h("label", { class: "vec-cell" }, h("span", null, "X"), mk(0)), h("label", { class: "vec-cell" }, h("span", null, "Y"), mk(1)),
+      h("button", { class: "icon-btn", "aria-label": "Remove hole", onclick: () => { f.points.splice(i, 1); app.draftChanged(true); } }, icon("trash", 18))));
+  });
+  return h("div", { class: "field pick" + (app.activePick === "points" ? " active" : "") },
+    h("button", { class: "pick-head", onclick: () => app.setActivePick("points") },
+      h("span", { class: "field-label" }, "Positions"), h("span", { class: "pick-val" + (f.points.length ? "" : " empty") }, f.plane ? `${f.points.length} on face` : "Tap a flat face"), h("span", { class: "unit" }, u)),
+    list);
+}
+
+export const PRIMITIVES: { shape: PrimitiveShape; label: string; icon: string }[] = [
+  { shape: "box", label: "Box", icon: "box" }, { shape: "cylinder", label: "Cylinder", icon: "cylinder" }, { shape: "tube", label: "Tube", icon: "tube" },
+  { shape: "sphere", label: "Sphere", icon: "sphere" }, { shape: "cone", label: "Cone", icon: "cone" }, { shape: "torus", label: "Torus", icon: "torus" },
+  { shape: "prism", label: "Prism", icon: "prism" }, { shape: "wedge", label: "Wedge", icon: "wedge" },
+];
+
+export { planeFromNormal, clearanceHole };
+export type { PlaneDef };

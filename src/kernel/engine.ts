@@ -1,0 +1,812 @@
+// The DadCAD modeling engine: evaluates a CadDoc feature timeline with OpenCascade
+// (via replicad) and produces meshes + metadata. Pure module – runs in a Web Worker
+// in the app and in Node for tests.
+import * as R from "replicad";
+import { evaluate, type EvalCtx } from "../core/expr";
+import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
+import { solveSketch, solverReady } from "../core/solver";
+import { findThread, minorDiameter, fundamentalH } from "../core/threads";
+import type {
+  BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, SketchFeature, ThreadSpec, Vec3,
+} from "../core/types";
+import { activeFeatures } from "../core/types";
+import { add, cross, dot, norm, scale, sub, toWorld, yDir } from "../core/vec";
+
+type Shape = R.Shape3D;
+export interface BodyState { shape: Shape; threaded?: boolean; source: string }
+type State = Map<string, BodyState>;
+
+export interface FeatureStatus { id: string; error?: string; warning?: string; ms: number }
+export interface BodyMesh {
+  id: string;
+  vertices: Float32Array; normals: Float32Array; triangles: Uint32Array;
+  faceGroups: Int32Array;  // [start,count] pairs (triangle-index ranges)
+  edges: Float32Array; edgeGroups: Int32Array; // [start,count] pairs (vertex ranges in lines)
+  faceTypes: string[];
+  bbox: [Vec3, Vec3];
+}
+export interface EvalResult {
+  bodies: BodyMesh[];
+  status: FeatureStatus[];
+  sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[] }>;
+  ms: number;
+}
+
+// ---------------------------------------------------------------- helpers
+function ctxOf(doc: CadDoc): EvalCtx {
+  const params: Record<string, number> = {};
+  for (const p of doc.params) {
+    try { params[p.name] = evaluate(p.expr, { params, units: doc.units }); } catch { /* ignore */ }
+  }
+  return { params, units: doc.units };
+}
+
+const rPlane = (pl: PlaneDef) => new R.Plane(pl.origin, pl.xDir, pl.normal);
+
+function loopDrawing(l: Loop): R.Drawing {
+  if (l.segs.length === 1) {
+    const s = l.segs[0];
+    if (s.kind === "circle") return R.drawCircle(s.r).translate(s.c[0], s.c[1]);
+    if (s.kind === "arc") return R.drawCircle(s.r).translate(s.c[0], s.c[1]);
+  }
+  let pen = R.draw(l.segs[0].kind === "circle" ? [0, 0] : (l.segs[0] as any).a);
+  for (let i = 0; i < l.segs.length; i++) {
+    const s = l.segs[i];
+    const last = i === l.segs.length - 1;
+    if (s.kind === "line") { if (!last) pen = pen.lineTo(s.b) as any; }
+    else if (s.kind === "arc") pen = pen.threePointsArcTo(s.b, s.m) as any;
+  }
+  return pen.close();
+}
+function regionDrawing(r: Region): R.Drawing {
+  let d = loopDrawing(r.outer);
+  for (const h of r.holes) d = d.cut(loopDrawing(h));
+  return d;
+}
+function profileDrawing(sk: SketchFeature, seeds: [number, number][] | "all"): R.Drawing {
+  const regions = regionsForSeeds(findRegions(sk), seeds);
+  if (!regions.length) throw new Error("No closed profile selected");
+  let d = regionDrawing(regions[0]);
+  for (const r of regions.slice(1)) d = d.fuse(regionDrawing(r));
+  return d;
+}
+
+const bbCache = new WeakMap<object, [Vec3, Vec3]>();
+/** Fast bounding box (uses triangulation when available; replicad's optimal box is very slow on threads). */
+function bboxOf(s: R.AnyShape): [Vec3, Vec3] {
+  const hit = bbCache.get(s); if (hit) return hit;
+  const oc: any = R.getOC();
+  const box = new oc.Bnd_Box();
+  oc.BRepBndLib.Add(s.wrapped, box, true);
+  const mn = box.CornerMin(), mx = box.CornerMax();
+  const out: [Vec3, Vec3] = [[mn.X(), mn.Y(), mn.Z()], [mx.X(), mx.Y(), mx.Z()]];
+  mn.delete?.(); mx.delete?.(); box.delete();
+  bbCache.set(s, out);
+  return out;
+}
+function bboxOverlap(a: [Vec3, Vec3], b: [Vec3, Vec3], tol = 1e-4) {
+  for (let i = 0; i < 3; i++) if (a[1][i] < b[0][i] - tol || b[1][i] < a[0][i] - tol) return false;
+  return true;
+}
+function diag(b: [Vec3, Vec3]) { return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); }
+function isEmpty(s: Shape | null | undefined) {
+  if (!s) return true;
+  try { return s.isNull || s.faces.length === 0; } catch { return true; }
+}
+
+/** Rotate+translate a shape built in the local Z-up frame onto a plane. */
+function placeOnPlane<T extends R.AnyShape>(s: T, pl: PlaneDef): T {
+  const x = norm(pl.xDir), z = norm(pl.normal), y = norm(cross(z, x));
+  // rotation matrix columns = x,y,z ; convert to axis-angle
+  const m = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
+  const tr = m[0][0] + m[1][1] + m[2][2];
+  let ang = Math.acos(Math.max(-1, Math.min(1, (tr - 1) / 2)));
+  let out: any = s;
+  if (ang > 1e-9) {
+    let axis: Vec3;
+    if (Math.abs(ang - Math.PI) < 1e-6) {
+      // 180°: axis from diagonal
+      const xx = Math.sqrt(Math.max(0, (m[0][0] + 1) / 2)), yy = Math.sqrt(Math.max(0, (m[1][1] + 1) / 2)), zz = Math.sqrt(Math.max(0, (m[2][2] + 1) / 2));
+      axis = [xx, m[0][1] >= 0 ? yy : -yy, m[0][2] >= 0 ? zz : -zz];
+      if (xx < 1e-6) axis = [0, yy, m[1][2] >= 0 ? zz : -zz];
+    } else {
+      axis = [m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]];
+    }
+    out = out.rotate((ang * 180) / Math.PI, [0, 0, 0], norm(axis));
+  }
+  return out.translate(pl.origin) as T;
+}
+
+let relaxedHits = 0;
+/** Edge references are stored as a point on the edge; after upstream edits we take the nearest edge,
+ *  first strictly, then (with a warning) within a looser radius. */
+function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
+  let best: R.Edge | null = null, bd = Infinity;
+  const v = R.makeVertex(p);
+  for (const e of s.edges) {
+    let d: number;
+    try { d = R.measureDistanceBetween(v, e); } catch { continue; }
+    if (d < bd) { bd = d; best = e; }
+  }
+  const dg = diag(bboxOf(s));
+  if (bd <= Math.max(0.5, dg * 0.02)) return best;
+  if (bd <= Math.max(2, dg * 0.12)) { relaxedHits++; return best; }
+  return null;
+}
+function nearestFace(s: Shape, p: Vec3): R.Face | null {
+  let best: R.Face | null = null, bd = Infinity;
+  const v = R.makeVertex(p);
+  for (const f of s.faces) {
+    let d: number;
+    try { d = R.measureDistanceBetween(v, f); } catch { continue; }
+    if (d < bd) { bd = d; best = f; }
+  }
+  const tol = Math.max(0.5, diag(bboxOf(s)) * 0.02);
+  return bd <= tol ? best : null;
+}
+
+function faceNormal(f: R.Face, at?: Vec3): Vec3 {
+  let n = (at ? f.normalAt(at) : f.normalAt()).toTuple() as Vec3;
+  n = norm(n);
+  if ((f as any).orientation === "backward") n = scale(n, -1);
+  return n;
+}
+
+// ---------------------------------------------------------------- threads
+export interface ThreadDims { major: number; pitch: number; minor: number }
+export function threadDims(spec: ThreadSpec, ctx0: EvalCtx): ThreadDims {
+  const ctx = { ...ctx0, units: "mm" as const }; // thread sizes and clearances are always millimetres
+  let major: number, pitch: number;
+  if (spec.standard === "custom") {
+    major = evaluate(spec.major, ctx); pitch = evaluate(spec.pitch, ctx);
+  } else {
+    const t = findThread(spec.label);
+    if (!t) throw new Error(`Unknown thread ${spec.label}`);
+    major = t.major; pitch = t.pitch;
+  }
+  if (!(pitch > 0) || !(major > pitch)) throw new Error("Invalid thread size");
+  return { major, pitch, minor: minorDiameter(major, pitch) };
+}
+
+/** ISO/UTS basic 60° profile: radius as a function of axial position (crest centred at u=0). */
+function threadRadius(u: number, P: number, rMaj: number, rMin: number) {
+  let f = ((u / P) % 1 + 1) % 1; if (f > 0.5) f = 1 - f;
+  const crest = 1 / 16, root = 1 / 8;
+  if (f <= crest) return rMaj;
+  if (f >= 0.5 - root) return rMin;
+  return rMaj + ((rMin - rMaj) * (f - crest)) / (0.5 - root - crest);
+}
+
+/**
+ * A threaded solid (external rod or internal void) along +Z from z=0 to z=len.
+ * Built as a twisted extrusion of the exact cross-section — fast and boolean-friendly.
+ * radialOffset < 0 shrinks (external clearance), > 0 grows (internal clearance).
+ */
+export function threadedSolid(d: ThreadDims, len: number, radialOffset: number, leftHand = false): Shape {
+  const rMaj = d.major / 2 + radialOffset;
+  const rMin = d.major / 2 - (5 / 8) * fundamentalH(d.pitch) + radialOffset;
+  const n = 120;
+  const pts: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    const th = (2 * Math.PI * i) / n;
+    const rr = threadRadius((d.pitch * i) / n, d.pitch, rMaj, rMin);
+    pts.push([rr * Math.cos(th), rr * Math.sin(th)]);
+  }
+  pts.push(pts[0]);
+  const sec = R.drawPointsInterpolation(pts, { tolerance: 1e-4 }, { closeShape: true });
+  const turns = (360 * len) / d.pitch;
+  return sec.sketchOnPlane("XY").extrude(len, { twistAngle: leftHand ? -turns : turns }) as Shape;
+}
+
+// ---------------------------------------------------------------- engine
+const meshCache = new WeakMap<object, BodyMesh>();
+interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature }
+
+function hashStr(s: string, h = 2166136261): string {
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36);
+}
+
+export class Engine {
+  chain: CacheEntry[] = [];
+  state: State = new Map();
+  doc: CadDoc | null = null;
+  ctx: EvalCtx = {};
+
+  async evaluate(doc: CadDoc): Promise<EvalResult> {
+    const t0 = performance.now();
+    this.doc = doc;
+    const ctx = (this.ctx = ctxOf(doc));
+    const feats = activeFeatures(doc);
+    const base = hashStr(JSON.stringify({ u: doc.units, p: doc.params }));
+    let key = base;
+    let state: State = new Map();
+    const status: FeatureStatus[] = [];
+    const sketches = new Map<string, SketchFeature>();
+    const sketchUpdates: EvalResult["sketchUpdates"] = {};
+    const newChain: CacheEntry[] = [];
+    let reuse = true;
+    for (let i = 0; i < feats.length; i++) {
+      const f = feats[i];
+      key = hashStr(JSON.stringify(f), parseInt(key, 36));
+      const cached = this.chain[i];
+      if (reuse && cached && cached.key === key) {
+        state = cached.state; status.push(cached.status);
+        if (cached.sketch) sketches.set(f.id, cached.sketch);
+        newChain.push(cached);
+        continue;
+      }
+      reuse = false;
+      const ts = performance.now();
+      const st: FeatureStatus = { id: f.id, ms: 0 };
+      let sketchCopy: SketchFeature | undefined;
+      if (f.suppressed) { /* skip */ }
+      else if (f.type === "sketch") {
+        sketchCopy = JSON.parse(JSON.stringify(f)) as SketchFeature;
+        if (doc.params.length && solverReady() && sketchCopy.constraints.some((c) => c.expr && /[A-Za-z_]/.test(c.expr.replace(/\b(mm|cm|in|ft|deg|rad|m)\b/g, "")))) {
+          const r = solveSketch(sketchCopy, ctx);
+          if (r.ok) sketchUpdates[f.id] = { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
+          else st.warning = "Sketch could not satisfy all dimensions";
+        }
+        sketches.set(f.id, sketchCopy);
+      } else {
+        try {
+          state = f.type === "import" ? await this.importFeature(f, new Map(state)) : this.apply(f, new Map(state), sketches, ctx);
+        } catch (e: any) {
+          if (e instanceof Warning) { state = e.state; st.warning = e.message; }
+          else st.error = errMsg(e);
+        }
+      }
+      st.ms = Math.round(performance.now() - ts);
+      status.push(st);
+      newChain.push({ key, state, status: st, sketch: sketchCopy });
+    }
+    this.chain = newChain;
+    this.state = state;
+    const bodies: BodyMesh[] = [];
+    for (const [id, b] of state) {
+      try {
+        let m = meshCache.get(b.shape);
+        if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
+        bodies.push({ ...m, id });
+      } catch (e) { /* skip broken mesh */ }
+    }
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0) };
+  }
+
+  // ------------------------------------------------------------ boolean helpers
+  private autoTargets(state: State, tool: Shape, op: BoolOp, targets: string[]): string[] {
+    const live = targets.filter((t) => state.has(t));
+    if (live.length) return live;
+    const tb = bboxOf(tool);
+    const hits = [...state.keys()].filter((k) => bboxOverlap(bboxOf(state.get(k)!.shape), tb));
+    if (op === "join") return hits.length ? [hits[hits.length - 1]] : [];
+    return hits;
+  }
+
+  private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false): State {
+    if (isEmpty(tool)) throw new Error("Feature produced no geometry");
+    if (op === "new") { state.set(id, { shape: tool, threaded, source: id }); return state; }
+    const tg = this.autoTargets(state, tool, op, targets);
+    if (!tg.length) {
+      if (op === "join") { state.set(id, { shape: tool, threaded, source: id }); return state; }
+      throw new Error(op === "cut" ? "Nothing to cut — the tool doesn't touch any body" : "No body to intersect");
+    }
+    if (op === "join") {
+      const first = state.get(tg[0])!;
+      let s = first.shape.fuse(tool) as Shape;
+      let th = first.threaded || threaded;
+      for (const t of tg.slice(1)) { const b = state.get(t)!; s = s.fuse(b.shape) as Shape; th = th || !!b.threaded; state.delete(t); }
+      state.set(tg[0], { ...first, shape: s, threaded: th });
+      return state;
+    }
+    for (const t of tg) {
+      const b = state.get(t)!;
+      const res = (op === "cut" ? b.shape.cut(tool) : b.shape.intersect(tool)) as Shape;
+      if (isEmpty(res)) state.delete(t);
+      else state.set(t, { ...b, shape: res, threaded: b.threaded || threaded });
+    }
+    return state;
+  }
+
+  private body(state: State, id: string): BodyState {
+    const b = state.get(id);
+    if (!b) throw new Error("Referenced body no longer exists");
+    return b;
+  }
+
+  // ------------------------------------------------------------ features
+  apply(f: Feature, state: State, sketches: Map<string, SketchFeature>, ctx: EvalCtx): State {
+    const E = (x: string) => evaluate(x, ctx);
+    const A = (x: string) => evaluate(x, { ...ctx, angle: true });
+    const N = (x: string) => evaluate(x, { ...ctx, angle: true }); // counts are unitless
+    switch (f.type) {
+      case "extrude": {
+        const sk = sketches.get(f.profile.sketch);
+        if (!sk) throw new Error("Sketch missing");
+        const drawing = profileDrawing(sk, f.profile.seeds);
+        let d1 = E(f.distance), d2 = f.mode === "two" ? E(f.distance2) : 0;
+        if (f.flip) d1 = -d1;
+        let start = 0, total = d1;
+        if (f.mode === "symmetric") { start = -Math.abs(d1) / 2; total = Math.abs(d1); }
+        else if (f.mode === "two") { start = -Math.abs(d2); total = d1 + Math.abs(d2); }
+        if (Math.abs(total) < 1e-6) throw new Error("Distance can't be zero");
+        if (total < 0) { start += total; total = -total; }
+        const pl = { ...sk.plane, origin: add(sk.plane.origin, scale(norm(sk.plane.normal), start)) };
+        const solid = drawing.sketchOnPlane(rPlane(pl)).extrude(total) as Shape;
+        return this.applyOp(state, f.id, solid, f.op, f.targets);
+      }
+      case "revolve": {
+        const sk = sketches.get(f.profile.sketch);
+        if (!sk) throw new Error("Sketch missing");
+        const drawing = profileDrawing(sk, f.profile.seeds);
+        let o2: [number, number] = [0, 0], d2: [number, number] = [1, 0];
+        if (f.axis === "Y") d2 = [0, 1];
+        else if (f.axis !== "X") {
+          const ln = sk.entities.find((e) => e.id === f.axis);
+          if (!ln || ln.kind !== "line") throw new Error("Pick a line as the axis");
+          const p1 = sk.points.find((p) => p.id === ln.p1)!, p2 = sk.points.find((p) => p.id === ln.p2)!;
+          o2 = [p1.x, p1.y]; d2 = [p2.x - p1.x, p2.y - p1.y];
+        }
+        const origin = toWorld(sk.plane, o2[0], o2[1]);
+        const dir = norm(sub(toWorld(sk.plane, o2[0] + d2[0], o2[1] + d2[1]), origin));
+        const ang = A(f.angle);
+        const sketch = drawing.sketchOnPlane(rPlane(sk.plane));
+        const solid = sketch.revolve(dir, { origin, angle: Math.min(360, Math.abs(ang)) }) as Shape;
+        return this.applyOp(state, f.id, ang < 0 ? (solid.rotate(ang, origin, dir) as Shape) : solid, f.op, f.targets);
+      }
+      case "primitive": {
+        const p = (k: string) => (k === "sides" ? N : E)(f.params[k] ?? "0");
+        let s: Shape;
+        let h = 0;
+        switch (f.shape) {
+          case "box": { const w = p("width"), d = p("depth"); h = p("height"); s = R.makeBaseBox(w, d, h) as Shape; break; }
+          case "cylinder": { h = p("height"); s = R.makeCylinder(p("diameter") / 2, h) as Shape; break; }
+          case "tube": {
+            h = p("height"); const od = p("diameter"), id = p("inner");
+            if (id >= od) throw new Error("Inner diameter must be smaller");
+            s = R.drawCircle(od / 2).cut(R.drawCircle(id / 2)).sketchOnPlane("XY").extrude(h) as Shape; break;
+          }
+          case "sphere": { const r = p("diameter") / 2; h = 2 * r; s = R.makeSphere(r).translate(0, 0, r) as Shape; break; }
+          case "cone": {
+            h = p("height"); const r1 = p("diameter") / 2, r2 = Math.max(0, p("top") / 2);
+            if (!(r1 > 0) && !(r2 > 0)) throw new Error("Give the cone a diameter");
+            let pen: any = R.draw([0, 0]);
+            if (r1 > 1e-6) pen = pen.hLine(r1);
+            pen = pen.lineTo([r2, h]);
+            if (r2 > 1e-6) pen = pen.hLineTo(0);
+            s = (pen.close() as R.Drawing).sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape; break;
+          }
+          case "torus": {
+            const R0 = p("diameter") / 2, r = p("tube") / 2; h = 2 * r;
+            if (r >= R0) throw new Error("Tube must be thinner than the ring");
+            s = R.drawCircle(r).translate(R0, r).sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape; break;
+          }
+          case "prism": {
+            h = p("height"); const n = Math.max(3, Math.round(p("sides")));
+            s = R.drawPolysides(p("diameter") / 2, n).sketchOnPlane("XY").extrude(h) as Shape; break;
+          }
+          case "wedge": {
+            const w = p("width"), d = p("depth"); h = p("height");
+            s = R.draw([-w / 2, 0]).hLine(w).lineTo([-w / 2, h]).close().sketchOnPlane("XZ").extrude(-d).translate(0, -d / 2, 0) as Shape;
+            s = s.translate(0, d, 0) as Shape;
+            break;
+          }
+          default: throw new Error("Unknown shape");
+        }
+        if (f.centered) s = s.translate(0, 0, -h / 2) as Shape;
+        const rot = A(f.rotate || "0");
+        if (Math.abs(rot) > 1e-9) s = s.rotate(rot, [0, 0, 0], [0, 0, 1]) as Shape;
+        const off = f.offset.map((x) => E(x || "0")) as Vec3;
+        s = s.translate(off) as Shape;
+        s = placeOnPlane(s, f.plane);
+        return this.applyOp(state, f.id, s, f.op, f.targets);
+      }
+      case "fillet":
+      case "chamfer": {
+        const size = E(f.type === "fillet" ? f.radius : f.distance);
+        if (!(size > 0)) throw new Error("Size must be positive");
+        const byBody = groupRefs(f.edges);
+        if (!byBody.size) throw new Error("Select at least one edge");
+        relaxedHits = 0;
+        for (const [bid, refs] of byBody) {
+          const b = this.body(state, bid);
+          const edges = refs.map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as R.Edge[];
+          if (!edges.length) throw new Error("Selected edges were not found (geometry changed?)");
+          const res = f.type === "fillet"
+            ? b.shape.fillet(size, (e) => e.inList(edges))
+            : b.shape.chamfer(size, (e) => e.inList(edges));
+          if (isEmpty(res as Shape)) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed — try a smaller size`);
+          state.set(bid, { ...b, shape: res as Shape });
+        }
+        if (relaxedHits) throw new Warning(`${relaxedHits} edge${relaxedHits > 1 ? "s" : ""} moved after an earlier change — check the selection`, state);
+        return state;
+      }
+      case "shell": {
+        const b = this.body(state, f.body);
+        const th = E(f.thickness);
+        const faces = f.faces.map((r) => nearestFace(b.shape, r.p)).filter(Boolean) as R.Face[];
+        let res: Shape;
+        if (!faces.length) {
+          // closed hollow: cut an inward offset copy
+          const inner = (R as any).makeOffset ? null : null;
+          void inner;
+          throw new Error("Pick at least one face to open");
+        } else res = b.shape.shell(th, (fi) => fi.inList(faces)) as Shape;
+        if (isEmpty(res)) throw new Error("Shell failed — try a thinner wall");
+        state.set(f.body, { ...b, shape: res });
+        return state;
+      }
+      case "hole": {
+        const d = E(f.diameter);
+        const through = f.through;
+        // "through" depth = how far the bodies extend below the hole plane (+ margin)
+        let big = 1;
+        const nrm = norm(f.plane.normal);
+        for (const b of state.values()) {
+          const bb = bboxOf(b.shape);
+          for (const cx of [bb[0][0], bb[1][0]]) for (const cy of [bb[0][1], bb[1][1]]) for (const cz of [bb[0][2], bb[1][2]])
+            big = Math.max(big, -dot(sub([cx, cy, cz], f.plane.origin), nrm) + 0.5);
+        }
+        const depth = through ? big : E(f.depth);
+        if (!(d > 0) || !(depth > 0)) throw new Error("Diameter and depth must be positive");
+        let tool: Shape | null = null;
+        let tDims: ThreadDims | null = null;
+        if (f.tapped) tDims = threadDims(f.thread, ctx);
+        for (const [xs, ys] of f.points) {
+          const x = E(xs), y = E(ys);
+          let t: Shape;
+          if (tDims) {
+            const clr = evaluate(f.thread.clearance || "0", { ...ctx, units: "mm" });
+            const tl = through ? big : depth;
+            t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
+          } else {
+            t = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
+            if (!through) {
+              // drill point (118°)
+              const tipH = (d / 2) / Math.tan((59 * Math.PI) / 180);
+              const tip = R.draw([0, 0]).hLine(d / 2).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape;
+              t = t.fuse(tip) as Shape;
+            }
+          }
+          if (f.kind === "counterbore") {
+            const cd = E(f.cbDiameter), ch = E(f.cbDepth);
+            if (cd > d && ch > 0) t = t.fuse(R.makeCylinder(cd / 2, ch + 0.01).translate(0, 0, -ch) as Shape) as Shape;
+          } else if (f.kind === "countersink") {
+            const cd = E(f.csDiameter), ang = A(f.csAngle);
+            if (cd > d) {
+              const ch = (cd - d) / 2 / Math.tan(((ang / 2) * Math.PI) / 180);
+              const cone = R.draw([0, 0.01]).hLine(cd / 2).lineTo([d / 2, -ch]).hLineTo(0).close().sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape;
+              t = t.fuse(cone) as Shape;
+            }
+          }
+          t = placeOnPlane(t.translate(x, y, 0) as Shape, f.plane);
+          tool = tool ? (tool.fuse(t) as Shape) : t;
+        }
+        if (!tool) throw new Error("Place at least one hole");
+        return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims);
+      }
+      case "thread": {
+        const b = this.body(state, f.face.body);
+        const face = nearestFace(b.shape, f.face.p);
+        if (!face || face.geomType !== "CYLINDRE") throw new Error("Pick a cylindrical face (shaft or hole)");
+        const cyl = (face as any)._geomAdaptor().Cylinder();
+        const ax = cyl.Axis();
+        const loc: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+        let dir: Vec3 = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()]);
+        const radius = cyl.Radius();
+        // extent along the axis: the cylinder's V parameter is the axial distance from loc
+        const uv = (face as any).UVBounds;
+        let zmin = uv.vMin as number, zmax = uv.vMax as number;
+        if (!(zmax > zmin)) throw new Error("Couldn't measure the cylinder length");
+        // outward (shaft) or inward (hole)? compare the face normal with the radial direction
+        const uMid = (uv.uMin + uv.uMax) / 2, vMid = (zmin + zmax) / 2;
+        const onSurf = (face as any).pointOnSurface(0.5, 0.5).toTuple() as Vec3;
+        void uMid; void vMid;
+        const n = faceNormal(face, onSurf);
+        const axisPt = add(loc, scale(dir, dot(sub(onSurf, loc), dir)));
+        const radial = sub(onSurf, axisPt);
+        const internal = dot(n, radial) < 0;
+        const dims = threadDims(f.spec, ctx);
+        const full = zmax - zmin;
+        let len = f.full ? full : Math.min(full, E(f.length));
+        const off = f.full ? 0 : Math.max(0, E(f.offset || "0"));
+        if (off + len > full + 1e-6) len = full - off;
+        if (!(len > 0)) throw new Error("Thread length must be positive");
+        const clr = evaluate(f.spec.clearance || "0", { ...ctx, units: "mm" });
+        // start from the far end (zmax) towards zmin – "top" of the face
+        const z0 = zmax - off - len;
+        const frame = (s: Shape) => {
+          // local Z axis → dir, origin at loc + z0
+          const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
+          return placeOnPlane(s, pl);
+        };
+        const sizeNote = Math.abs(radius * 2 - (internal ? dims.minor : dims.major));
+        let res: Shape;
+        if (!internal) {
+          const thr = frame(threadedSolid(dims, len, -Math.max(0, clr), f.spec.leftHand));
+          const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(Math.max(0.05, dims.minor / 2 - 0.5))).sketchOnPlane("XY").extrude(len) as Shape);
+          res = b.shape.cut(ring).fuse(thr) as Shape;
+        } else {
+          const fill = frame(R.makeCylinder(radius + 0.002, len) as Shape);
+          const voidS = frame(threadedSolid(dims, len, Math.max(0, clr), f.spec.leftHand));
+          res = b.shape.fuse(fill).cut(voidS) as Shape;
+        }
+        if (isEmpty(res)) throw new Error("Thread failed");
+        state.set(f.face.body, { ...b, shape: res, threaded: true });
+        if (sizeNote > 0.6) throw new Warning(`Face is Ø${(radius * 2).toFixed(2)} but ${f.spec.label || "thread"} expects Ø${(internal ? dims.minor : dims.major).toFixed(2)}`, state);
+        return state;
+      }
+      case "move": {
+        const t = f.translate.map((x) => E(x || "0")) as Vec3;
+        const ang = A(f.angle || "0");
+        const piv = f.pivot.map((x) => E(x || "0")) as Vec3;
+        const axis: Vec3 = f.axis === "X" ? [1, 0, 0] : f.axis === "Y" ? [0, 1, 0] : [0, 0, 1];
+        f.bodies.forEach((bid, i) => {
+          const b = this.body(state, bid);
+          let s = b.shape.clone() as Shape;
+          if (Math.abs(ang) > 1e-9) s = s.rotate(ang, piv, axis) as Shape;
+          s = s.translate(t) as Shape;
+          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id });
+          else state.set(bid, { ...b, shape: s });
+        });
+        return state;
+      }
+      case "pattern": {
+        const n1 = Math.max(1, Math.round(N(f.count))), sp1 = E(f.spacing || "0");
+        if (n1 > 200) throw new Error("That's a lot of copies — 200 max");
+        const ax = (k: string): Vec3 => (k === "X" ? [1, 0, 0] : k === "Y" ? [0, 1, 0] : [0, 0, 1]);
+        f.bodies.forEach((bid, bi) => {
+          const b = this.body(state, bid);
+          const copies: Shape[] = [];
+          if (f.kind === "linear") {
+            const n2 = f.dir2 !== "none" ? Math.max(1, Math.round(N(f.count2))) : 1;
+            const sp2 = f.dir2 !== "none" ? E(f.spacing2 || "0") : 0;
+            for (let i = 0; i < n1; i++) for (let j = 0; j < n2; j++) {
+              if (i === 0 && j === 0) continue;
+              let v = scale(ax(f.dir), i * sp1);
+              if (f.dir2 !== "none") v = add(v, scale(ax(f.dir2), j * sp2));
+              copies.push(b.shape.clone().translate(v) as Shape);
+            }
+          } else {
+            const total = A(f.angle || "360");
+            const c = f.center.map((x) => E(x || "0")) as Vec3;
+            const step = Math.abs(total) >= 359.999 ? total / n1 : total / Math.max(1, n1 - 1);
+            for (let i = 1; i < n1; i++) copies.push(b.shape.clone().rotate(step * i, c, ax(f.axis)) as Shape);
+          }
+          if (f.join) {
+            let s = b.shape;
+            for (const cp of copies) s = s.fuse(cp) as Shape;
+            state.set(bid, { ...b, shape: s });
+          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id }));
+        });
+        return state;
+      }
+      case "mirror": {
+        const off = E(f.offset || "0");
+        const normal: Vec3 = f.plane === "XY" ? [0, 0, 1] : f.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
+        f.bodies.forEach((bid, i) => {
+          const b = this.body(state, bid);
+          const m = b.shape.clone().mirror(normal as any, scale(normal, off)) as Shape;
+          if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape });
+          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id });
+        });
+        return state;
+      }
+      case "combine": {
+        const tb = this.body(state, f.target);
+        let s = tb.shape; let th = !!tb.threaded;
+        for (const t of f.tools) {
+          if (t === f.target) continue;
+          const b = this.body(state, t);
+          s = (f.op === "join" ? s.fuse(b.shape) : f.op === "cut" ? s.cut(b.shape) : s.intersect(b.shape)) as Shape;
+          th = th || !!b.threaded;
+          if (!f.keepTools) state.delete(t);
+        }
+        if (isEmpty(s)) throw new Error("Result is empty");
+        state.set(f.target, { ...tb, shape: s, threaded: th });
+        return state;
+      }
+      case "split": {
+        const b = this.body(state, f.body);
+        const off = E(f.offset || "0");
+        const res: any = (b.shape as any).split(namedPlane(f.plane, off));
+        const pos = res.positive as Shape | null, neg = res.negative as Shape | null;
+        if (isEmpty(pos) || isEmpty(neg)) throw new Error("The plane doesn't cut through this body");
+        state.set(f.body, { ...b, shape: neg! });
+        state.set(f.id, { ...b, shape: pos!, source: f.id });
+        return state;
+      }
+      case "text": {
+        if (!f.text.trim()) throw new Error("Type some text");
+        const size = E(f.size), depth = E(f.depth);
+        let bp: any = R.drawText(f.text, { fontSize: size, fontFamily: "default" });
+        const bb = bp.boundingBox;
+        const w = bb.width;
+        const dx = f.align === "center" ? -w / 2 : f.align === "right" ? -w : 0;
+        const off = f.offset.map((x) => E(x || "0"));
+        bp = bp.translate(dx - bb.bounds[0][0] + off[0], -bb.bounds[0][1] + off[1]);
+        const rot = A(f.rotate || "0");
+        if (Math.abs(rot) > 1e-9) bp = bp.rotate(rot, [off[0], off[1]]);
+        let pl = f.plane;
+        if (f.op === "cut") pl = { ...pl, origin: add(pl.origin, scale(norm(pl.normal), -Math.abs(depth))) };
+        const solid = bp.sketchOnPlane(rPlane(pl)).extrude(Math.abs(depth) + (f.op === "cut" ? 0.01 : 0)) as Shape;
+        return this.applyOp(state, f.id, solid, f.op, f.targets);
+      }
+      case "import":
+        return state;
+      case "delete": {
+        for (const b of f.bodies) state.delete(b);
+        return state;
+      }
+      case "sketch":
+        return state;
+    }
+  }
+
+  private async importFeature(f: Extract<Feature, { type: "import" }>, state: State): Promise<State> {
+    const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+    const blob = new Blob([bin]);
+    const shape = (f.format === "step" ? await R.importSTEP(blob) : await R.importSTL(blob)) as Shape;
+    if (isEmpty(shape)) throw new Error("File contained no solid geometry");
+    state.set(f.id, { shape, source: f.id });
+    return state;
+  }
+
+  // ------------------------------------------------------------ queries
+  getBody(id: string): BodyState | undefined { return this.state.get(id); }
+
+  faceInfo(bodyId: string, index: number) {
+    const b = this.state.get(bodyId); if (!b) return null;
+    const f = b.shape.faces[index]; if (!f) return null;
+    const type = f.geomType;
+    const center = f.center.toTuple() as Vec3;
+    let normal: Vec3 | null = null, origin: Vec3 | null = null, radius: number | null = null, axis: Vec3 | null = null;
+    let xDir: Vec3 | null = null;
+    try {
+      if (type === "PLANE") {
+        const pl = (f as any)._geomAdaptor().Plane().Position();
+        normal = faceNormal(f, center);
+        origin = center;
+        const xd = pl.XDirection(); xDir = [xd.X(), xd.Y(), xd.Z()];
+      } else if (type === "CYLINDRE") {
+        const c = (f as any)._geomAdaptor().Cylinder();
+        const ax = c.Axis(); radius = c.Radius();
+        axis = [ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()];
+        origin = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+        normal = faceNormal(f);
+      } else {
+        normal = faceNormal(f);
+      }
+    } catch { /* best effort */ }
+    let area = 0; try { area = R.measureArea(f); } catch { /* */ }
+    return { type, center, normal, origin, radius, axis, xDir, area };
+  }
+
+  edgeInfo(bodyId: string, index: number) {
+    const b = this.state.get(bodyId); if (!b) return null;
+    const e = b.shape.edges[index]; if (!e) return null;
+    const mid = e.pointAt(0.5).toTuple() as Vec3;
+    const start = e.startPoint.toTuple() as Vec3, end = e.endPoint.toTuple() as Vec3;
+    let radius: number | null = null, center: Vec3 | null = null;
+    if (e.geomType === "CIRCLE") {
+      try {
+        const c = (e as any)._geomAdaptor().Circle();
+        radius = c.Radius(); const l = c.Location(); center = [l.X(), l.Y(), l.Z()];
+      } catch { /* */ }
+    }
+    return { type: e.geomType, mid, start, end, length: e.length, radius, center };
+  }
+
+  properties(ids: string[], density: number) {
+    let vol = 0, area = 0; const com: Vec3 = [0, 0, 0];
+    let bb: [Vec3, Vec3] | null = null;
+    for (const id of ids) {
+      const b = this.state.get(id); if (!b) continue;
+      const vp = R.measureShapeVolumeProperties(b.shape);
+      const v = vp.volume; const c = vp.centerOfMass as Vec3;
+      vol += v; for (let i = 0; i < 3; i++) com[i] += c[i] * v;
+      try { area += R.measureArea(b.shape); } catch { /* */ }
+      const bx = bboxOf(b.shape);
+      bb = bb ? [[Math.min(bb[0][0], bx[0][0]), Math.min(bb[0][1], bx[0][1]), Math.min(bb[0][2], bx[0][2])], [Math.max(bb[1][0], bx[1][0]), Math.max(bb[1][1], bx[1][1]), Math.max(bb[1][2], bx[1][2])]] : bx;
+    }
+    if (vol) for (let i = 0; i < 3; i++) com[i] /= vol;
+    return { volume: vol, area, centerOfMass: com, bbox: bb, mass: (vol / 1000) * density };
+  }
+
+  measure(a: MeasureRef, b: MeasureRef | null) {
+    const sa = this.refShape(a); if (!sa) return null;
+    if (!b) return null;
+    const sb = this.refShape(b); if (!sb) return null;
+    const d = R.measureDistanceBetween(sa, sb);
+    return { distance: d };
+  }
+  private refShape(r: MeasureRef): R.AnyShape | null {
+    if (r.kind === "point") return R.makeVertex(r.p);
+    const b = this.state.get(r.body); if (!b) return null;
+    if (r.kind === "face") return b.shape.faces[r.index] ?? null;
+    if (r.kind === "edge") return b.shape.edges[r.index] ?? null;
+    return b.shape;
+  }
+
+  interference(ids: string[]) {
+    const out: { a: string; b: string; volume: number }[] = [];
+    for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+      const A = this.state.get(ids[i]), B = this.state.get(ids[j]);
+      if (!A || !B || !bboxOverlap(bboxOf(A.shape), bboxOf(B.shape))) continue;
+      try {
+        const x = A.shape.intersect(B.shape) as Shape;
+        if (!isEmpty(x)) { const v = R.measureVolume(x); if (v > 1e-6) out.push({ a: ids[i], b: ids[j], volume: v }); }
+      } catch { /* */ }
+    }
+    return out;
+  }
+
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine") {
+    return ids.filter((id) => this.state.has(id)).map((id) => meshBody(id, this.state.get(id)!, quality, false));
+  }
+
+  exportSTEP(items: { id: string; name: string; color?: string }[]): Blob {
+    const shapes = items.filter((i) => this.state.has(i.id)).map((i) => ({ shape: this.state.get(i.id)!.shape, name: i.name, color: i.color }));
+    if (!shapes.length) throw new Error("Nothing to export");
+    return R.exportSTEP(shapes as any);
+  }
+}
+
+export type MeasureRef =
+  | { kind: "point"; p: Vec3 }
+  | { kind: "face" | "edge"; body: string; index: number }
+  | { kind: "body"; body: string };
+
+export class Warning extends Error {
+  constructor(msg: string, public state: State) { super(msg); }
+}
+
+/** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
+function namedPlane(name: "XY" | "XZ" | "YZ", offset: number): R.Plane {
+  const n: Vec3 = name === "XY" ? [0, 0, 1] : name === "XZ" ? [0, 1, 0] : [1, 0, 0];
+  const x: Vec3 = name === "YZ" ? [0, 1, 0] : [1, 0, 0];
+  return new R.Plane(scale(n, offset), x, n);
+}
+
+function anyPerp(d: Vec3): Vec3 {
+  const a: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  return norm(cross(cross(d, a), d)).map((x) => -x) as Vec3;
+}
+
+function groupRefs<T extends EdgeRef | FaceRef>(refs: T[]): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const r of refs) { const l = m.get(r.body) ?? []; l.push(r); m.set(r.body, l); }
+  return m;
+}
+
+function errMsg(e: any): string {
+  if (e instanceof Error) return e.message;
+  if (typeof e === "number" || (e && e.constructor?.name === "Exception")) return "Geometry kernel couldn't compute this — try different values";
+  return String(e?.message ?? e ?? "Error");
+}
+
+export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
+  const bb = bboxOf(b.shape);
+  const dg = diag(bb);
+  let tol = Math.min(0.5, Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
+  let ang = quality === "fine" ? 0.15 : quality === "normal" ? 0.25 : 0.35;
+  if (b.threaded) { tol = Math.max(tol, quality === "fine" ? 0.03 : quality === "normal" ? 0.06 : 0.12); ang = Math.max(ang, quality === "fine" ? 0.3 : quality === "normal" ? 0.45 : 0.5); }
+  const m = b.shape.mesh({ tolerance: tol, angularTolerance: ang });
+  const faceGroups = new Int32Array(m.faceGroups.length * 2);
+  m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
+  let edges = new Float32Array(0), edgeGroups = new Int32Array(0);
+  if (withEdges) {
+    const em = b.shape.meshEdges({ tolerance: tol, angularTolerance: ang });
+    edges = new Float32Array(em.lines);
+    edgeGroups = new Int32Array(em.edgeGroups.length * 2);
+    em.edgeGroups.forEach((g, i) => { edgeGroups[i * 2] = g.start; edgeGroups[i * 2 + 1] = g.count; });
+  }
+  const faceTypes = withEdges ? b.shape.faces.map((f) => f.geomType) : [];
+  return {
+    id, vertices: new Float32Array(m.vertices), normals: new Float32Array(m.normals), triangles: new Uint32Array(m.triangles),
+    faceGroups, edges, edgeGroups, faceTypes, bbox: bb,
+  };
+}
+
+export { yDir };

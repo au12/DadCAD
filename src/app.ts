@@ -1,0 +1,1317 @@
+// DadCAD application controller: document, history, modes, selection and all chrome.
+import * as THREE from "three";
+import { evaluate, fmt, fmtBare, trimNum, type EvalCtx, type Units } from "./core/expr";
+import { findRegions, pointInRegion } from "./core/regions";
+import {
+  activeFeatures, BODY_COLORS, FEATURE_LABEL, MATERIALS, newDoc, STD_PLANES, uid,
+  type BodyMeta, type CadDoc, type EdgeRef, type FaceRef, type Feature, type FeatureType, type PlaneDef, type SketchFeature, type V2, type Vec3,
+} from "./core/types";
+import { planeFromNormal, toLocal, toWorld } from "./core/vec";
+import { Kernel, type FaceInfo } from "./kernel/client";
+import type { EvalResult, FeatureStatus } from "./kernel/engine";
+import { buildSketchDisplay, Sketcher, type SketchTool } from "./sketcher/sketcher";
+import { Store, type ProjectInfo } from "./storage/store";
+import { downloadBlob, safeName, to3MF, toSTL } from "./io/export";
+import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
+import { $, clear, h, icon } from "./ui/dom";
+import { Viewport, type Pick, type PickFilter } from "./view/viewport";
+
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section";
+
+const DAD_TIPS = [
+  "Why did the CAD file go to therapy? Too many unresolved constraints.",
+  "Measure twice, print once. Or print four times. We don't judge.",
+  "Fun fact: a fillet is just an edge that went to finishing school.",
+  "Nap time is a 2-hour build volume. Use it wisely.",
+  "Works offline — for when the Wi-Fi is down and the kids are up.",
+];
+
+export class App {
+  doc: CadDoc = newDoc();
+  kernel = new Kernel();
+  store = new Store();
+  vp!: Viewport;
+  sketcher!: Sketcher;
+  mode: Mode = "model";
+  selection: Pick[] = [];
+  draft: Feature | null = null;
+  draftIsNew = false;
+  activePick: string | null = null;
+  status = new Map<string, FeatureStatus>();
+  lastResult: EvalResult | null = null;
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+  private saveTimer = 0;
+  private previewTimer = 0;
+  private editingSketch: SketchFeature | null = null;
+  private sketchBefore = "";
+  private measurePicks: Pick[] = [];
+  private measureLabels: { remove: () => void }[] = [];
+  private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, gridSnap: true, ortho: false };
+  private el: Record<string, HTMLElement> = {};
+  private sketchDisplays: THREE.Object3D[] = [];
+  private openTray: string | null = null;
+
+  // ================================================================ boot
+  async start(root: HTMLElement) {
+    this.buildShell(root);
+    this.vp = new Viewport(this.el.viewport);
+    this.vp.onTap = (p, e) => this.onTap(p, e);
+    this.vp.onLongPress = (p) => this.onLongPress(p);
+    this.vp.profilePicker = (ray) => this.pickProfile(ray);
+    this.sketcher = new Sketcher({
+      vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
+      commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
+    });
+    this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
+    this.store.onStatus = (s) => this.renderSyncStatus(s);
+    this.settings = await this.store.getSetting("settings", this.settings);
+    this.applyTheme();
+    this.vp.setOrtho(this.settings.ortho);
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
+    window.addEventListener("keydown", (e) => this.onKey(e));
+    window.addEventListener("resize", () => this.updateInsets());
+    window.addEventListener("online", () => this.store.syncAll());
+    window.addEventListener("beforeunload", () => { if (this.saveTimer) this.saveNow(); });
+
+    await this.store.probe();
+    const last = await this.store.lastOpen();
+    const doc = last ? await this.store.load(last) : null;
+    if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
+    try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
+    this.el.splash?.classList.add("gone");
+    setTimeout(() => this.el.splash?.remove(), 600);
+  }
+
+  private demoDoc(): CadDoc {
+    const d = newDoc("My first part", this.settings.units);
+    return d;
+  }
+
+  // ================================================================ document & history
+  loadDoc(doc: CadDoc) {
+    if (this.mode !== "model") this.exitMode(false);
+    this.doc = doc;
+    this.lastSnapshot = JSON.stringify(doc);
+    this.undoStack = []; this.redoStack = [];
+    this.selection = [];
+    this.renderTop();
+    this.rebuild(true);
+  }
+  activeFeatures() { return activeFeatures(this.doc); }
+  feature(id: string) { return this.doc.features.find((f) => f.id === id); }
+  evalCtx(): EvalCtx {
+    const params: Record<string, number> = {};
+    for (const p of this.doc.params) { try { params[p.name] = evaluate(p.expr, { params, units: this.doc.units }); } catch { /* */ } }
+    return { params, units: this.doc.units };
+  }
+  /** Snapshot for undo, then save. */
+  commit(_label: string, rebuild = true) {
+    this.undoStack.push(this.lastSnapshot ?? JSON.stringify(this.doc));
+    if (this.undoStack.length > 120) this.undoStack.shift();
+    this.redoStack = [];
+    this.doc.modified = Date.now();
+    this.lastSnapshot = JSON.stringify(this.doc);
+    this.scheduleSave();
+    this.renderTop();
+    if (rebuild) this.rebuild();
+  }
+  private lastSnapshot: string | null = null;
+  undo() {
+    if (this.mode === "feature") { this.cancelFeature(); return; }
+    const prev = this.undoStack.pop(); if (!prev) return;
+    this.redoStack.push(JSON.stringify(this.doc));
+    this.restore(prev);
+  }
+  redo() {
+    const next = this.redoStack.pop(); if (!next) return;
+    this.undoStack.push(JSON.stringify(this.doc));
+    this.restore(next);
+  }
+  private restore(json: string) {
+    const doc = JSON.parse(json) as CadDoc;
+    this.doc = doc; this.lastSnapshot = json;
+    if (this.mode === "sketch" && this.editingSketch) {
+      const sk = doc.features.find((f) => f.id === this.editingSketch!.id) as SketchFeature | undefined;
+      if (sk) { this.editingSketch = sk; this.sketcher.sk = sk; this.sketcher.selection.clear(); this.sketcher.render(); this.renderSketchUI(); }
+      else this.exitMode(false);
+    }
+    this.scheduleSave(); this.renderTop();
+    if (this.mode !== "sketch") this.rebuild();
+  }
+  private scheduleSave() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = window.setTimeout(() => this.saveNow(), 700);
+  }
+  async saveNow() {
+    clearTimeout(this.saveTimer); this.saveTimer = 0;
+    try { if (this.mode === "model") this.doc.thumbnail = this.vp.snapshot(240, 180); } catch { /* */ }
+    await this.store.save(this.doc);
+  }
+
+  // ================================================================ evaluation
+  private rebuildSeq = 0;
+  async rebuild(fit = false) {
+    const seq = ++this.rebuildSeq;
+    const res = await this.kernel.evaluate(this.docForEval());
+    if (!res || seq !== this.rebuildSeq) return;
+    this.applyResult(res);
+    if (fit) setTimeout(() => this.vp.fit(false), 30);
+  }
+  private docForEval(): CadDoc {
+    if (!this.draft) return this.doc;
+    const d: CadDoc = { ...this.doc, features: [...this.doc.features] };
+    if (this.draftIsNew) {
+      const at = d.rollback ?? d.features.length;
+      d.features.splice(at, 0, this.draft);
+      if (d.rollback != null) d.rollback++;
+    } else {
+      const i = d.features.findIndex((f) => f.id === this.draft!.id);
+      if (i >= 0) d.features[i] = this.draft;
+      // evaluate up to and including the edited feature
+      if (i >= 0) d.rollback = i + 1;
+    }
+    return d;
+  }
+  private applyResult(res: EvalResult) {
+    this.lastResult = res;
+    this.status = new Map(res.status.map((s) => [s.id, s]));
+    for (const [id, upd] of Object.entries(res.sketchUpdates)) {
+      const sk = this.feature(id) as SketchFeature | undefined;
+      if (sk) for (const p of upd.points) { const q = sk.points.find((x) => x.id === p.id); if (q) { q.x = p.x; q.y = p.y; } }
+    }
+    // body metadata for new bodies
+    let n = Object.keys(this.doc.bodies).length;
+    for (const b of res.bodies) {
+      if (!this.doc.bodies[b.id]) {
+        const src = b.id.split(":")[0];
+        const parent = Object.entries(this.doc.bodies).find(([k]) => k === src);
+        this.doc.bodies[b.id] = { name: `Body ${++n}`, color: parent?.[1].color ?? BODY_COLORS[(n - 1) % BODY_COLORS.length], visible: true, component: "root" };
+      }
+    }
+    const ghost = this.mode === "feature" && this.draft && !this.draftIsNew;
+    void ghost;
+    this.vp.setBodies(res.bodies, (id) => this.bodyVisual(id));
+    this.renderSketchDisplays();
+    this.renderTimeline();
+    this.renderBrowser();
+    this.updateSelectionHighlight();
+    if (this.mode === "feature") this.renderSheetStatus();
+  }
+  bodyVisual(id: string) {
+    const m = this.doc.bodies[id];
+    const comp = this.doc.components.find((c) => c.id === (m?.component ?? "root"));
+    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: false };
+  }
+  bodyIds(): string[] { return this.lastResult?.bodies.map((b) => b.id) ?? []; }
+  bodyName(id: string) { return this.doc.bodies[id]?.name ?? id; }
+  bodyColor(id: string) { return this.doc.bodies[id]?.color ?? "#7aa2c9"; }
+
+  // ================================================================ selection helpers (used by feature defaults)
+  selectedEdges(): EdgeRef[] { return this.selection.filter((p) => p.kind === "edge").map((p) => ({ body: (p as any).body, p: this.edgeMid(p) })); }
+  selectedFaces(): FaceRef[] { return this.selection.filter((p) => p.kind === "face").map((p: any) => ({ body: p.body, p: p.point, n: p.normal })); }
+  selectedBodies(): string[] { return [...new Set(this.selection.filter((p) => "body" in p).map((p: any) => p.body as string))]; }
+  selectedPlane(): PlaneDef | null {
+    const p = this.selection[0];
+    return p ? this.planeFromPick(p) : null;
+  }
+  planeFromPick(p: Pick): PlaneDef | null {
+    if (p.kind === "stdPlane") return { ...STD_PLANES[p.name] };
+    if (p.kind === "face" && p.faceType === "PLANE") {
+      const pl = planeFromNormal(this.snapPoint(p.point), p.normal, "face");
+      // put the origin where the face plane meets the projection of the world origin (keeps coords sane)
+      const o = pl.origin; const n = pl.normal;
+      const d = o[0] * n[0] + o[1] * n[1] + o[2] * n[2];
+      pl.origin = [n[0] * d, n[1] * d, n[2] * d].map((v) => +v.toFixed(6)) as Vec3;
+      return pl;
+    }
+    return null;
+  }
+  private snapPoint(p: Vec3): Vec3 { return p.map((v) => Math.round(v * 1e5) / 1e5) as Vec3; }
+  private edgeMid(p: Pick): Vec3 {
+    if (p.kind !== "edge") return [0, 0, 0];
+    const m = this.vp.getBodyMesh(p.body); if (!m) return p.point;
+    // midpoint of the polyline making this edge (by arc length)
+    const s = m.edgeGroups[p.index * 2], c = m.edgeGroups[p.index * 2 + 1];
+    const pts: Vec3[] = [];
+    for (let k = s; k < s + c; k++) pts.push([m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]]);
+    let total = 0; const segs: number[] = [];
+    for (let k = 0; k + 1 < pts.length; k += 2) { const l = Math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1], pts[k + 1][2] - pts[k][2]); segs.push(l); total += l; }
+    let acc = 0;
+    for (let k = 0, j = 0; k + 1 < pts.length; k += 2, j++) {
+      if (acc + segs[j] >= total / 2) { const t = (total / 2 - acc) / (segs[j] || 1); return [0, 1, 2].map((i) => pts[k][i] + (pts[k + 1][i] - pts[k][i]) * t) as Vec3; }
+      acc += segs[j];
+    }
+    return p.point;
+  }
+
+  // ================================================================ input routing
+  private onTap(p: Pick | null, e: PointerEvent) {
+    if (this.mode === "pickPlane") {
+      if (!p) return;
+      const pl = this.planeFromPick(p);
+      if (!pl) { this.toast("Pick a flat face or one of the origin planes", "warn"); return; }
+      this.vp.showPlanes(false);
+      this.createSketch(pl);
+      return;
+    }
+    if (this.mode === "feature" && this.draft) { this.onFeaturePick(p, e); return; }
+    if (this.mode === "measure") { this.onMeasurePick(p); return; }
+    if (this.mode === "section") return;
+    // model mode selection
+    const additive = e.pointerType !== "mouse" || e.shiftKey || e.ctrlKey || e.metaKey;
+    if (!p) { this.selection = []; }
+    else {
+      const i = this.selection.findIndex((s) => samePick(s, p));
+      if (i >= 0) this.selection.splice(i, 1);
+      else if (additive) this.selection.push(p);
+      else this.selection = [p];
+    }
+    this.updateSelectionHighlight();
+    this.renderContext();
+  }
+  private onLongPress(p: Pick | null) {
+    if (this.mode !== "model" || !p || !("body" in p)) return;
+    const b: Pick = { kind: "body", body: (p as any).body, point: p.point };
+    this.selection = [b];
+    this.updateSelectionHighlight(); this.renderContext();
+    navigator.vibrate?.(15);
+  }
+  private updateSelectionHighlight() {
+    if (this.mode === "feature" && this.draft) { this.vp.setSelection(this.draftPicks()); return; }
+    if (this.mode === "measure") { this.vp.setSelection(this.measurePicks); return; }
+    // drop picks for bodies that no longer exist
+    const ids = new Set(this.bodyIds());
+    this.selection = this.selection.filter((p) => !("body" in p) || ids.has((p as any).body));
+    this.vp.setSelection(this.selection);
+  }
+
+  private onKey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
+    if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); return; }
+    if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this.saveNow(); this.toast("Saved"); return; }
+    if (e.key === "Escape") {
+      if (document.querySelector(".modal")) { this.closeModal(); return; }
+      if (this.mode === "feature") this.cancelFeature();
+      else if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane") this.exitMode();
+      else if (this.mode === "model") { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); }
+      return;
+    }
+    if (this.mode === "feature" && e.key === "Enter") { this.okFeature(); return; }
+    if (this.mode !== "model" || mod) return;
+    const k = e.key.toLowerCase();
+    const map: Record<string, () => void> = {
+      s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
+      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"),
+      delete: () => this.deleteSelectionBodies(), backspace: () => this.deleteSelectionBodies(),
+      "0": () => this.vp.setView([1, -1.25, 0.9]), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
+    };
+    if (e.shiftKey && k === "f") { this.vp.fit(); return; }
+    map[k]?.();
+  }
+
+  // ================================================================ modes
+  exitMode(rebuild = true) {
+    const m = this.mode;
+    if (m === "sketch") this.finishSketch(false);
+    if (m === "feature") { this.draft = null; this.activePick = null; this.el.sheet.classList.remove("open"); }
+    if (m === "measure") { this.clearMeasure(); }
+    if (m === "section") { this.vp.setSection(null); }
+    if (m === "pickPlane") this.vp.showPlanes(false);
+    this.mode = "model";
+    this.vp.filter = "any";
+    document.body.dataset.mode = "model";
+    this.el.panel.classList.remove("open");
+    this.el.sheet.classList.remove("open");
+    this.updateInsets();
+    this.renderHint(null);
+    this.renderContext();
+    this.renderDock();
+    this.renderTop();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section") this.rebuild();
+    else this.renderSketchDisplays();
+  }
+  private setMode(m: Mode) {
+    if (this.mode !== "model" && this.mode !== m) this.exitMode(false);
+    this.mode = m;
+    document.body.dataset.mode = m;
+    this.el.empty.classList.remove("on");
+    this.closeTray();
+    this.renderDock();
+    this.renderTop();
+  }
+
+  // ---------------------------------------------------------------- sketch
+  startSketch() {
+    const pl = this.selectedPlane();
+    if (pl) { this.createSketch(pl); return; }
+    this.setMode("pickPlane");
+    this.vp.showPlanes(true);
+    this.vp.filter = "plane";
+    this.renderHint("Tap a plane or a flat face to sketch on", () => this.exitMode());
+  }
+  private createSketch(pl: PlaneDef) {
+    const n = this.doc.features.filter((f) => f.type === "sketch").length + 1;
+    const sk: SketchFeature = { id: uid("s"), name: `Sketch ${n}`, type: "sketch", plane: pl, points: [], entities: [], constraints: [] };
+    const at = this.doc.rollback ?? this.doc.features.length;
+    this.doc.features.splice(at, 0, sk);
+    if (this.doc.rollback != null) this.doc.rollback++;
+    this.commit("New sketch", false);
+    this.editSketch(sk);
+  }
+  editSketch(sk: SketchFeature) {
+    this.setMode("sketch");
+    this.selection = []; this.vp.clearHighlights();
+    this.editingSketch = sk;
+    this.sketchBefore = JSON.stringify(sk);
+    // show the model as it was before this sketch
+    const idx = this.doc.features.indexOf(sk);
+    this.kernel.evaluate({ ...this.doc, rollback: idx }).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
+    this.renderSketchDisplays();
+    this.sketcher.gridSnap = this.settings.gridSnap;
+    this.sketcher.begin(sk);
+    this.renderTimeline();
+    if (sk.entities.some((e) => !["axX", "axY"].includes(e.id))) setTimeout(() => this.vp.fit(true), 420);
+    this.sketcher.setTool(sk.entities.filter((e) => !["axX", "axY"].includes(e.id)).length ? "select" : "rect");
+    this.renderSketchUI();
+    this.renderHint(null);
+  }
+  finishSketch(exit = true) {
+    if (!this.editingSketch) return;
+    const sk = this.editingSketch;
+    this.sketcher.end();
+    this.editingSketch = null;
+    this.el.sketchbar.classList.remove("open");
+    this.vp.setOrtho(this.settings.ortho);
+    this.vp.filter = "any";
+    if (JSON.stringify(sk) !== this.sketchBefore) { this.doc.modified = Date.now(); this.scheduleSave(); }
+    if (exit) {
+      this.mode = "model"; document.body.dataset.mode = "model";
+      this.renderDock(); this.renderTop();
+      this.rebuild();
+      const idx = this.doc.features.indexOf(sk);
+      const used = this.doc.features.slice(idx + 1).some((f) => (f as any).profile?.sketch === sk.id);
+      const hasRegions = defaultSeeds(sk).length > 0;
+      this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true);
+      if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
+      else this.renderContext();
+    }
+  }
+  private renderSketchUI() {
+    const bar = this.el.sketchbar;
+    if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
+    bar.classList.add("open");
+    const sk = this.sketcher;
+    const tools: { t: SketchTool; label: string; icon: string; key: string }[] = [
+      { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
+      { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" },
+      { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
+      { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
+    ];
+    clear(bar);
+    const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools" },
+      ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
+      h("span", { class: "sep" }),
+      h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
+      h("button", { class: "tool" + (sk.gridSnap ? " on" : ""), title: "Snap to grid", onclick: () => { sk.gridSnap = !sk.gridSnap; this.settings.gridSnap = sk.gridSnap; this.saveSettings(); this.renderSketchUI(); } }, icon("grid", 22), h("span", null, "Grid snap")),
+      h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
+    // context: constraints for selection
+    const cons = sk.applicableConstraints();
+    const ctx = h("div", { class: "sk-context" });
+    if (sk.selection.size) {
+      for (const c of cons) ctx.append(h("button", { class: "chip", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
+      ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
+      ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
+    } else if (sk.busy) {
+      ctx.append(h("button", { class: "chip", onclick: () => sk.done() }, icon("check", 18), "Done with this shape"));
+    } else {
+      const hint: Record<string, string> = {
+        select: "Tap to select · drag points to move · double-tap a dimension to edit",
+        line: "Tap points to draw lines · tap the first point to close", rect: "Tap two corners — then type the size",
+        rectCenter: "Tap the center, then a corner", circle: "Tap the center, then the edge", arc: "Tap start, end, then a point on the arc",
+        polygon: "Tap the center, then a corner", slot: "Tap both ends, then the width", point: "Tap to place points",
+        dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a line segment to trim it back to the nearest crossing",
+      };
+      ctx.append(h("span", { class: "hint-text" }, hint[sk.tool] ?? ""));
+    }
+    bar.append(ctx, toolsRow);
+    this.renderTop();
+  }
+
+  // ---------------------------------------------------------------- features
+  startFeature(type: FeatureType, opt?: any) {
+    const def = FEATURES[type]; if (!def) return;
+    if (this.mode !== "model") this.exitMode(false);
+    const f = def.create(this, opt);
+    if (!f) return;
+    f.name = `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
+    this.openFeature(f, true);
+  }
+  editFeature(f: Feature) {
+    if (f.type === "sketch") { if (this.mode !== "model") this.exitMode(false); this.editSketch(f); return; }
+    if (f.type === "import") { this.toast("Imported geometry can't be edited — re-import to replace it", "warn"); return; }
+    if (this.mode !== "model") this.exitMode(false);
+    this.openFeature(JSON.parse(JSON.stringify(f)), false);
+  }
+  private openFeature(f: Feature, isNew: boolean) {
+    this.setMode("feature");
+    this.draft = f; this.draftIsNew = isNew;
+    const def = FEATURES[f.type];
+    // default active picker: first pick field without a value, else first pick field
+    const fields = def.fields(f, this).filter((x) => x.kind === "pick" || x.kind === "holePoints") as any[];
+    const empty = fields.find((x) => { const v = getPath(f, x.key); return !v || (Array.isArray(v) && !v.length) || (x.key === "profile" && v.seeds !== "all" && !v.seeds.length); });
+    this.setActivePick((empty ?? fields[0])?.key ?? null, false);
+    this.renderSheet();
+    this.el.sheet.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets(true));
+    this.renderSketchDisplays();
+    this.draftChanged(true);
+  }
+  setActivePick(key: string | null, render = true) {
+    this.activePick = key;
+    const def = this.draft ? FEATURES[this.draft.type] : null;
+    const fld = def?.fields(this.draft, this).find((x: any) => x.key === key) as any;
+    let filter: PickFilter = "none";
+    if (key === "points") filter = "planarFace";
+    else if (fld?.kind === "pick") filter = fld.filter;
+    this.vp.filter = filter;
+    this.vp.showPlanes(filter === "plane");
+    this.renderSketchDisplays();
+    if (render) this.renderSheet();
+  }
+  /** called whenever a field changes */
+  draftChanged(rerender: boolean) {
+    if (!this.draft) return;
+    if (rerender) this.renderSheet();
+    this.vp.setSelection(this.draftPicks());
+    clearTimeout(this.previewTimer);
+    this.previewTimer = window.setTimeout(() => this.rebuild(), 220);
+  }
+  refreshSheet() { if (this.mode === "feature") this.renderSheet(); this.draftChanged(false); }
+  okFeature() {
+    if (!this.draft) return;
+    const st = this.status.get(this.draft.id);
+    const f = this.draft;
+    if (this.draftIsNew) {
+      const at = this.doc.rollback ?? this.doc.features.length;
+      this.doc.features.splice(at, 0, f);
+      if (this.doc.rollback != null) this.doc.rollback++;
+    } else {
+      const i = this.doc.features.findIndex((x) => x.id === f.id);
+      if (i >= 0) this.doc.features[i] = f;
+    }
+    this.draft = null; this.activePick = null;
+    this.el.sheet.classList.remove("open");
+    this.updateInsets();
+    this.selection = [];
+    this.mode = "model"; document.body.dataset.mode = "model";
+    this.vp.filter = "any"; this.vp.showPlanes(false);
+    this.renderDock(); this.renderContext();
+    this.commit(f.name);
+    if (st?.error) this.toast(`${f.name}: ${st.error}`, "error");
+  }
+  cancelFeature() {
+    this.draft = null; this.activePick = null;
+    this.el.sheet.classList.remove("open");
+    this.exitMode(true);
+  }
+  draftPicks(): Pick[] {
+    const f = this.draft as any; if (!f) return [];
+    const out: Pick[] = [];
+    const addEdge = (r: EdgeRef) => { const p = this.nearestEdgePick(r); if (p) out.push(p); };
+    const addFace = (r: FaceRef) => { const p = this.nearestFacePick(r); if (p) out.push(p); };
+    if (f.edges) f.edges.forEach(addEdge);
+    if (f.faces) f.faces.forEach(addFace);
+    if (f.face) addFace(f.face);
+    for (const k of ["bodies", "targets", "tools"]) if (Array.isArray(f[k])) for (const b of f[k]) out.push({ kind: "body", body: b, point: [0, 0, 0] });
+    if (typeof f.body === "string" && f.type === "split") out.push({ kind: "body", body: f.body, point: [0, 0, 0] });
+    if (typeof f.target === "string" && f.target) out.push({ kind: "body", body: f.target, point: [0, 0, 0] });
+    return out;
+  }
+  /** find the displayed edge whose sampled points pass closest to a stored reference point */
+  private nearestEdgePick(r: EdgeRef): Pick | null {
+    const m = this.vp.getBodyMesh(r.body); if (!m) return null;
+    let best = -1, bd = Infinity;
+    for (let gi = 0; gi < m.edgeGroups.length / 2; gi++) {
+      const s = m.edgeGroups[gi * 2], c = m.edgeGroups[gi * 2 + 1];
+      for (let k = s; k + 1 < s + c; k += 2) {
+        const d = segDist(r.p, [m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]], [m.edges[k * 3 + 3], m.edges[k * 3 + 4], m.edges[k * 3 + 5]]);
+        if (d < bd) { bd = d; best = gi; }
+      }
+    }
+    return best >= 0 && bd < 2 ? { kind: "edge", body: r.body, index: best, point: r.p } : null;
+  }
+  private nearestFacePick(r: FaceRef): Pick | null {
+    const m = this.vp.getBodyMesh(r.body); if (!m) return null;
+    let best = -1, bd = Infinity;
+    const v = m.vertices, t = m.triangles;
+    for (let i = 0; i < t.length; i += 3) {
+      const a = t[i] * 3; const d = Math.hypot(v[a] - r.p[0], v[a + 1] - r.p[1], v[a + 2] - r.p[2]);
+      const cx = (v[a] + v[t[i + 1] * 3] + v[t[i + 2] * 3]) / 3, cy = (v[a + 1] + v[t[i + 1] * 3 + 1] + v[t[i + 2] * 3 + 1]) / 3, cz = (v[a + 2] + v[t[i + 1] * 3 + 2] + v[t[i + 2] * 3 + 2]) / 3;
+      const dc = Math.hypot(cx - r.p[0], cy - r.p[1], cz - r.p[2]);
+      const dd = Math.min(d, dc);
+      if (dd < bd) { bd = dd; best = i / 3; }
+    }
+    if (best < 0) return null;
+    const fg = m.faceGroups;
+    for (let gi = 0; gi < fg.length / 2; gi++) if (best >= fg[gi * 2] && best < fg[gi * 2] + fg[gi * 2 + 1]) return { kind: "face", body: r.body, index: gi, point: r.p, normal: r.n ?? [0, 0, 1], faceType: m.faceTypes[gi] };
+    return null;
+  }
+  private async onFeaturePick(p: Pick | null, _e: PointerEvent) {
+    const f = this.draft as any;
+    const key = this.activePick;
+    if (!key || !p) return;
+    const def = FEATURES[f.type];
+    const fld = def.fields(f, this).find((x: any) => x.key === key) as Field | undefined;
+    if (key === "points") {
+      if (p.kind !== "face") return;
+      const pl = this.planeFromPick(p);
+      if (!pl) { this.toast("Holes go on flat faces", "warn"); return; }
+      const u = this.doc.units;
+      const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, u === "in" ? 4 : 2);
+      if (!f.plane || Math.abs(dot3(pl.normal, f.plane.normal) - 1) > 1e-6 || Math.abs(dot3(sub3(pl.origin, f.plane.origin), pl.normal)) > 1e-4) {
+        f.plane = pl; f.points = [];
+      }
+      const l = toLocal(f.plane, this.snapPoint(p.point));
+      f.points.push([cv(l[0]), cv(l[1])]);
+      this.draftChanged(true);
+      return;
+    }
+    if (!fld || fld.kind !== "pick") return;
+    if (fld.key === "profile") {
+      if (p.kind !== "profile") return;
+      const prof = f.profile;
+      if (prof.sketch !== p.sketch) { prof.sketch = p.sketch; prof.seeds = []; }
+      if (prof.seeds === "all") prof.seeds = defaultSeeds(this.feature(p.sketch) as SketchFeature);
+      const sk = this.feature(p.sketch) as SketchFeature;
+      const regions = findRegions(sk);
+      const reg = regions.filter((r) => pointInRegion(p.seed, r)).sort((a, b) => a.area - b.area)[0];
+      const i = prof.seeds.findIndex((s: V2) => reg && pointInRegion(s, reg));
+      if (i >= 0) prof.seeds.splice(i, 1); else prof.seeds.push(p.seed);
+      this.renderSketchDisplays();
+      this.draftChanged(true);
+      return;
+    }
+    const cur = getPath(f, fld.key);
+    if (fld.filter === "edge" && p.kind === "edge") {
+      const ref: EdgeRef = { body: p.body, p: this.edgeMid(p) };
+      const i = (cur as EdgeRef[]).findIndex((r) => r.body === ref.body && Math.hypot(r.p[0] - ref.p[0], r.p[1] - ref.p[1], r.p[2] - ref.p[2]) < 1e-3);
+      if (i >= 0) cur.splice(i, 1); else cur.push(ref);
+    } else if ((fld.filter === "face" || fld.filter === "cylFace") && p.kind === "face") {
+      const ref: FaceRef = { body: p.body, p: p.point, n: p.normal };
+      if (fld.multi) {
+        const exist = (cur as FaceRef[]).findIndex((r) => { const q = this.nearestFacePick(r); return q && q.kind === "face" && q.body === p.body && q.index === p.index; });
+        if (exist >= 0) cur.splice(exist, 1); else cur.push(ref);
+        if (f.type === "shell") f.body = p.body;
+      } else setPath(f, fld.key, ref);
+      await def.onPick?.(f, this, fld.key, p);
+    } else if (fld.filter === "body" && "body" in p) {
+      this.togglePickValue(f, fld, (p as any).body);
+      return;
+    } else if (fld.filter === "plane") {
+      const pl = this.planeFromPick(p);
+      if (!pl) { this.toast("Pick a flat face or an origin plane", "warn"); return; }
+      setPath(f, fld.key, pl);
+      if (f.type === "primitive" || f.type === "text") {
+        // place where tapped
+        const loc = toLocal(pl, this.snapPoint(p.point));
+        const u = this.doc.units; const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, 2);
+        if (p.kind === "face") { f.offset[0] = cv(loc[0]); f.offset[1] = cv(loc[1]); if (f.op === "new" && this.bodyIds().length) f.op = "join"; }
+      }
+    } else return;
+    this.draftChanged(true);
+  }
+  togglePickValue(f: any, fld: Extract<Field, { kind: "pick" }>, id: string) {
+    const cur = getPath(f, fld.key);
+    if (fld.multi) { const arr = cur as string[]; const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); }
+    else setPath(f, fld.key, cur === id ? "" : id);
+    this.draftChanged(true);
+  }
+  private renderSheet() {
+    const f = this.draft; if (!f) return;
+    const def = FEATURES[f.type];
+    const s = this.el.sheet;
+    clear(s);
+    const body = h("div", { class: "sheet-body" });
+    renderFields(this, f, def, body);
+    const nameInput = h("input", { class: "sheet-title", value: f.name, "aria-label": "Feature name", onchange: (e: Event) => { f.name = (e.target as HTMLInputElement).value || f.name; } });
+    s.append(
+      h("div", { class: "sheet-grip", onclick: () => { s.classList.toggle("peek"); setTimeout(() => this.updateInsets(true), 260); }, "aria-label": "Collapse panel" }, h("span")),
+      h("header", { class: "sheet-head" }, h("span", { class: "sheet-icon" }, icon(def.icon, 22)), nameInput,
+        h("button", { class: "icon-btn", title: "Help", onclick: () => this.toast(def.help) }, icon("help", 20))),
+      h("div", { class: "sheet-status", id: "sheet-status" }),
+      body,
+      h("footer", { class: "sheet-foot" },
+        h("button", { class: "btn ghost", onclick: () => this.cancelFeature() }, "Cancel"),
+        h("button", { class: "btn primary", onclick: () => this.okFeature() }, icon("check", 18), this.draftIsNew ? "Add" : "Update")));
+    this.renderSheetStatus();
+  }
+  private renderSheetStatus() {
+    const el = $("#sheet-status"); if (!el || !this.draft) return;
+    const st = this.status.get(this.draft.id);
+    clear(el);
+    el.className = "sheet-status" + (st?.error ? " err" : st?.warning ? " warn" : "");
+    if (st?.error) el.append(icon("warning", 16), st.error);
+    else if (st?.warning) el.append(icon("warning", 16), st.warning);
+    else if (st) el.append(h("span", { class: "ok-dot" }), `Preview ready · ${st.ms} ms`);
+  }
+
+  // ---------------------------------------------------------------- sketch displays & profile picking
+  private renderSketchDisplays() {
+    for (const o of this.sketchDisplays) this.vp.sketchGroup.remove(o);
+    this.sketchDisplays = [];
+    const feats = this.mode === "feature" && this.draft ? this.docForEval().features.slice(0, (this.docForEval().rollback ?? 1e9)) : this.activeFeatures();
+    const consumed = new Set(feats.map((f: any) => f.profile?.sketch).filter(Boolean));
+    const profilePicking = this.mode === "feature" && this.activePick === "profile";
+    const draftSketch = (this.draft as any)?.profile?.sketch;
+    const seeds = (this.draft as any)?.profile?.seeds;
+    for (const f of feats) {
+      if (f.type !== "sketch" || f.suppressed) continue;
+      if (this.mode === "sketch" && this.editingSketch?.id === f.id) continue;
+      const vis = f.visible ?? !consumed.has(f.id);
+      const isDraft = f.id === draftSketch;
+      if (!vis && !(this.mode === "feature" && isDraft)) continue;
+      if (this.mode === "feature" && (this.draft?.type === "extrude" || this.draft?.type === "revolve") && !isDraft && !profilePicking) continue;
+      const g = buildSketchDisplay(f, { showFills: profilePicking || isDraft, highlightSeeds: isDraft && Array.isArray(seeds) ? seeds : undefined, resolution: [this.vp.el.clientWidth, this.vp.el.clientHeight], dark: document.documentElement.dataset.theme === "dark" });
+      this.vp.sketchGroup.add(g); this.sketchDisplays.push(g);
+    }
+    this.vp.requestRender();
+  }
+  private pickProfile(ray: THREE.Ray): Pick | null {
+    const rc = new THREE.Raycaster(); rc.ray.copy(ray);
+    const meshes: THREE.Object3D[] = [];
+    for (const g of this.sketchDisplays) { g.updateMatrixWorld(true); g.traverse((o) => { if ((o as any).isMesh && o.userData.region) meshes.push(o); }); }
+    const hit = rc.intersectObjects(meshes, false)[0];
+    if (!hit) return null;
+    const sk = this.feature(hit.object.userData.sketch) as SketchFeature;
+    const loc = toLocal(sk.plane, hit.point.toArray() as Vec3);
+    return { kind: "profile", sketch: sk.id, seed: [+loc[0].toFixed(4), +loc[1].toFixed(4)], point: hit.point.toArray() as Vec3 };
+  }
+
+  // ---------------------------------------------------------------- measure / inspect
+  enterMeasure() {
+    this.setMode("measure");
+    this.measurePicks = this.selection.slice(0, 2);
+    this.vp.filter = "any";
+    this.el.panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+    this.renderMeasure();
+  }
+  private onMeasurePick(p: Pick | null) {
+    if (!p) { this.measurePicks = []; }
+    else {
+      const i = this.measurePicks.findIndex((s) => samePick(s, p));
+      if (i >= 0) this.measurePicks.splice(i, 1);
+      else { this.measurePicks.push(p); if (this.measurePicks.length > 2) this.measurePicks.shift(); }
+    }
+    this.vp.setSelection(this.measurePicks);
+    this.renderMeasure();
+  }
+  private clearMeasure() { for (const l of this.measureLabels) l.remove(); this.measureLabels = []; this.measurePicks = []; this.el.panel.classList.remove("open"); }
+  private async renderMeasure() {
+    const panel = this.el.panel;
+    for (const l of this.measureLabels) l.remove(); this.measureLabels = [];
+    const u = this.doc.units;
+    const rows: [string, string][] = [];
+    const picks = this.measurePicks;
+    const info = await Promise.all(picks.map(async (p) => {
+      if (p.kind === "face") return { p, f: await this.kernel.faceInfo(p.body, p.index) };
+      if (p.kind === "edge") return { p, e: await this.kernel.edgeInfo(p.body, p.index) };
+      return { p };
+    }));
+    for (const it of info as any[]) {
+      if (it.f) {
+        const f: FaceInfo = it.f;
+        rows.push([`${f.type === "PLANE" ? "Flat face" : f.type === "CYLINDRE" ? "Round face" : "Face"}`, `area ${fmtBare(f.area, u)}${u === "in" ? " in²" : " mm²"}`]);
+        if (f.radius) rows.push(["Diameter", fmt(f.radius * 2, u)]);
+      }
+      if (it.e) {
+        rows.push([it.e.type === "CIRCLE" ? "Circular edge" : "Edge", `length ${fmt(it.e.length, u)}`]);
+        if (it.e.radius) rows.push(["Diameter", fmt(it.e.radius * 2, u)]);
+      }
+    }
+    if (picks.length === 2) {
+      const toRef = (p: Pick): any => p.kind === "face" || p.kind === "edge" ? { kind: p.kind, body: p.body, index: p.index } : p.kind === "body" ? { kind: "body", body: p.body } : { kind: "point", p: p.point };
+      const r = await this.kernel.measure(toRef(picks[0]), toRef(picks[1]));
+      if (r) rows.unshift(["Minimum distance", fmt(r.distance, u)]);
+      const [a, b] = info as any[];
+      const ca = a.f?.radius ? a.f.origin : a.e?.center, cb = b.f?.radius ? b.f.origin : b.e?.center;
+      if (a.e?.center && b.e?.center) rows.push(["Center to center", fmt(Math.hypot(...sub3(a.e.center, b.e.center)), u)]);
+      void ca; void cb;
+      if (a.f?.type === "PLANE" && b.f?.type === "PLANE" && a.f.normal && b.f.normal) {
+        const ang = Math.acos(Math.min(1, Math.abs(dot3(a.f.normal, b.f.normal)))) * 180 / Math.PI;
+        rows.push(["Angle between faces", `${trimNum(ang, 2)}°`]);
+      }
+      const d = sub3(picks[1].point, picks[0].point);
+      rows.push(["Picked points ΔX / ΔY / ΔZ", d.map((x) => fmtBare(x, u)).join(" / ")]);
+      const mid = picks[0].point.map((v, i) => (v + picks[1].point[i]) / 2) as Vec3;
+      if (r) this.measureLabels.push(this.vp.addLabel(h("div", { class: "measure-tag" }, fmt(r.distance, u)), mid));
+    }
+    clear(panel);
+    panel.append(
+      h("header", { class: "panel-head" }, icon("measure", 20), h("h2", null, "Measure"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      picks.length ? h("dl", { class: "readout" }, ...rows.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)])) : h("p", { class: "note" }, "Tap one or two faces, edges or bodies."),
+      h("div", { class: "panel-actions" },
+        h("button", { class: "chip", onclick: () => this.showProperties() }, icon("props", 18), "Mass & size"),
+        h("button", { class: "chip", onclick: () => this.enterSection() }, icon("section", 18), "Section view"),
+        h("button", { class: "chip", onclick: () => this.checkInterference() }, icon("interfere", 18), "Check overlaps")),
+    );
+  }
+  async showProperties() {
+    const ids = this.selectedBodies().length ? this.selectedBodies() : this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    if (!ids.length) { this.toast("Nothing to measure yet"); return; }
+    const p = await this.kernel.properties(ids, this.doc.material.density);
+    const u = this.doc.units;
+    const vol = u === "in" ? `${trimNum(p.volume / 16387.064, 3)} in³` : `${trimNum(p.volume / 1000, 2)} cm³`;
+    const size = p.bbox ? [0, 1, 2].map((i) => fmtBare(p.bbox![1][i] - p.bbox![0][i], u)).join(" × ") + " " + u : "—";
+    const mat = h("select", { class: "input", onchange: (e: Event) => { const m = MATERIALS.find((x) => x.name === (e.target as HTMLSelectElement).value)!; this.doc.material = { ...m }; this.commit("Material", false); this.showProperties(); } },
+      ...MATERIALS.map((m) => h("option", { value: m.name, selected: m.name === this.doc.material.name }, `${m.name} (${m.density} g/cm³)`)));
+    this.modal("Mass & size", h("div", null,
+      h("p", { class: "note" }, ids.length === 1 ? this.bodyName(ids[0]) : `${ids.length} bodies`),
+      h("dl", { class: "readout" },
+        h("dt", null, "Bounding box"), h("dd", null, size),
+        h("dt", null, "Volume"), h("dd", null, vol),
+        h("dt", null, "Surface area"), h("dd", null, u === "in" ? `${trimNum(p.area / 645.16, 2)} in²` : `${trimNum(p.area / 100, 2)} cm²`),
+        h("dt", null, "Weight if solid"), h("dd", null, `${trimNum(p.mass, 1)} g`),
+        h("dt", null, "Center of mass"), h("dd", null, p.centerOfMass.map((v) => fmtBare(v, u)).join(", "))),
+      h("label", { class: "field" }, h("div", { class: "field-label" }, "Material"), mat),
+      h("p", { class: "note" }, "Printed weight is usually 30–60% of solid weight, depending on infill and walls.")));
+  }
+  async checkInterference() {
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    if (ids.length < 2) { this.toast("Need at least two bodies to check"); return; }
+    const res = await this.kernel.interference(ids);
+    if (!res.length) this.toast("No overlaps — parts are clear of each other ✓");
+    else this.toast(res.map((r) => `${this.bodyName(r.a)} ∩ ${this.bodyName(r.b)}: ${trimNum(r.volume, 2)} mm³`).join(" · "), "warn");
+  }
+  enterSection() {
+    this.setMode("section");
+    this.el.panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+    const box = this.vp.sceneBox();
+    if (!box.isEmpty()) { const c = box.getCenter(new THREE.Vector3()); this.sectionState.offset = this.sectionState.plane === "XY" ? c.z : this.sectionState.plane === "XZ" ? c.y : c.x; }
+    this.renderSection();
+  }
+  private async renderSection() {
+    const s = this.sectionState;
+    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
+    const nn: Vec3 = s.flip ? [-n[0], -n[1], -n[2]] : n;
+    this.vp.setSection({ normal: nn, offset: s.flip ? -s.offset : s.offset });
+    const box = this.vp.sceneBox();
+    const ax = s.plane === "XY" ? "z" : s.plane === "XZ" ? "y" : "x";
+    const lo = box.isEmpty() ? -50 : (box.min as any)[ax] - 1, hi = box.isEmpty() ? 50 : (box.max as any)[ax] + 1;
+    const u = this.doc.units;
+    const panel = this.el.panel; clear(panel);
+    const areaEl = h("dd", null, "…");
+    const slider = h("input", { type: "range", class: "slider", min: String(lo), max: String(hi), step: String((hi - lo) / 400), value: String(s.offset), "aria-label": "Section position",
+      oninput: (e: Event) => { s.offset = +(e.target as HTMLInputElement).value; this.vp.setSection({ normal: nn, offset: s.flip ? -s.offset : s.offset }); posEl.textContent = fmt(s.offset, u); this.updateSectionArea(areaEl); } }) as HTMLInputElement;
+    const posEl = h("span", { class: "unit" }, fmt(s.offset, u));
+    panel.append(
+      h("header", { class: "panel-head" }, icon("section", 20), h("h2", null, "Section view"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("div", { class: "segmented" }, ...(["XY", "XZ", "YZ"] as const).map((p) => h("button", { class: "seg" + (s.plane === p ? " on" : ""), onclick: () => { s.plane = p; this.enterSection(); } }, p))),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Position", posEl), slider),
+      h("button", { class: "toggle-row" + (s.flip ? " on" : ""), onclick: () => { s.flip = !s.flip; this.renderSection(); } }, h("span", null, "Flip side"), h("span", { class: "switch" }, h("span", { class: "knob" }))),
+      h("dl", { class: "readout" }, h("dt", null, "Cut area"), areaEl),
+      h("p", { class: "note" }, "Check wall thickness, hidden pockets and thread engagement before you print."));
+    this.updateSectionArea(areaEl);
+  }
+  private updateSectionArea(el: HTMLElement) {
+    const a = this.vp.sectionArea;
+    el.textContent = this.doc.units === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, 2)} mm²`;
+  }
+
+  // ---------------------------------------------------------------- body actions
+  deleteSelectionBodies() {
+    const ids = this.selectedBodies(); if (!ids.length) return;
+    const f: Feature = { id: uid("f"), name: `Delete ${ids.length > 1 ? ids.length + " bodies" : this.bodyName(ids[0])}`, type: "delete", bodies: ids };
+    const at = this.doc.rollback ?? this.doc.features.length;
+    this.doc.features.splice(at, 0, f);
+    if (this.doc.rollback != null) this.doc.rollback++;
+    this.selection = [];
+    this.commit("Delete");
+  }
+  setBodyMeta(id: string, patch: Partial<BodyMeta>) {
+    this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), ...patch };
+    this.commit("Body", false);
+    this.vp.refreshVisuals((x) => this.bodyVisual(x));
+    this.renderBrowser();
+  }
+
+  // ---------------------------------------------------------------- timeline actions
+  rollbackTo(i: number | null) {
+    this.doc.rollback = i == null || i >= this.doc.features.length ? null : i;
+    this.commit("Rollback");
+  }
+  deleteFeature(f: Feature) {
+    const i = this.doc.features.indexOf(f); if (i < 0) return;
+    this.doc.features.splice(i, 1);
+    if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+    this.commit("Delete " + f.name);
+  }
+  toggleSuppress(f: Feature) { f.suppressed = !f.suppressed; this.commit(f.suppressed ? "Suppress" : "Unsuppress"); }
+
+  // ================================================================ files
+  async exportDialog() {
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    if (!ids.length) { this.toast("Nothing to export yet — make a body first"); return; }
+    let chosen = new Set(this.selectedBodies().length ? this.selectedBodies() : ids);
+    let quality: "draft" | "normal" | "fine" = "normal";
+    const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad") => {
+      const list = [...chosen];
+      const base = safeName(this.doc.name);
+      try {
+        if (fmtName === "dadcad") { downloadBlob(JSON.stringify(this.doc), `${base}.dadcad`, "application/json"); }
+        else if (fmtName === "step") {
+          const buf = await this.kernel.exportSTEP(list.map((id) => ({ id, name: this.bodyName(id), color: this.bodyColor(id) })));
+          downloadBlob(buf, `${base}.step`, "model/step");
+        } else {
+          this.toast("Meshing for export…");
+          const meshes = await this.kernel.exportMesh(list, quality);
+          if (fmtName === "stl") downloadBlob(toSTL(meshes), `${base}.stl`, "model/stl");
+          else downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id))) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+        }
+        this.closeModal();
+      } catch (e: any) { this.toast("Export failed: " + e.message, "error"); }
+    };
+    const render = () => {
+      const body = h("div", null,
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Bodies"),
+          h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id))))),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
+          h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
+        h("div", { class: "export-grid" },
+          exportCard("3MF", "Best for slicers — keeps each body as its own part, with colours.", () => go("3mf")),
+          exportCard("STL", "Works with every slicer and printer.", () => go("stl")),
+          exportCard("STEP", "Exact geometry for other CAD tools (Fusion, FreeCAD, Onshape).", () => go("step")),
+          exportCard("DadCAD", "The full editable project file, timeline and all.", () => go("dadcad"))));
+      this.modal("Export", body, true);
+    };
+    render();
+  }
+  importFile() {
+    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.dadcad,.json" }) as HTMLInputElement;
+    inp.onchange = async () => {
+      const file = inp.files?.[0]; if (!file) return;
+      const ext = file.name.split(".").pop()!.toLowerCase();
+      if (ext === "dadcad" || ext === "json") {
+        try {
+          const doc = JSON.parse(await file.text()) as CadDoc;
+          if (doc.format !== "dadcad") throw new Error("Not a DadCAD file");
+          doc.id = uid("d"); doc.modified = Date.now();
+          await this.store.save(doc); this.loadDoc(doc); this.toast(`Opened ${doc.name}`);
+        } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
+        return;
+      }
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (buf.length > 25e6) { this.toast("That file is over 25 MB — too big to import here", "error"); return; }
+      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+      const f: Feature = { id: uid("f"), name: `Import ${file.name}`, type: "import", format: ext === "stl" ? "stl" : "step", fileName: file.name, data: btoa(bin) };
+      this.doc.features.splice(this.doc.rollback ?? this.doc.features.length, 0, f);
+      if (this.doc.rollback != null) this.doc.rollback++;
+      this.commit("Import");
+      this.toast(ext === "stl" ? "Imported mesh — booleans work, fillets on mesh faces won't" : "Imported STEP");
+      setTimeout(() => this.vp.fit(), 600);
+    };
+    inp.click();
+  }
+  async projectsDialog() {
+    const list = await this.store.list();
+    const grid = h("div", { class: "project-grid" },
+      h("button", { class: "project new", onclick: () => this.newProject() }, icon("plus", 34), h("span", null, "New part")),
+      ...list.map((p) => projectCard(p, () => this.openProject(p.id), () => this.confirmDelete(p))));
+    this.modal("Your parts", h("div", null,
+      h("div", { class: "row-actions" },
+        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(); } }, icon("import", 18), "Open file…"),
+        h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
+      grid), true);
+  }
+  private async openProject(id: string) {
+    await this.saveNow();
+    const d = await this.store.load(id);
+    if (d) { this.loadDoc(d); this.closeModal(); }
+    else this.toast("Couldn't load that part", "error");
+  }
+  async newProject() {
+    await this.saveNow();
+    const d = newDoc("Untitled part", this.settings.units);
+    this.loadDoc(d);
+    await this.store.save(d);
+    this.closeModal();
+    this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true, [0, 0, 0], 150);
+    this.toast(DAD_TIPS[Math.floor(Math.random() * DAD_TIPS.length)]);
+  }
+  private confirmDelete(p: ProjectInfo) {
+    this.modal("Delete part?", h("div", null,
+      h("p", null, `“${p.name}” will be removed from this device${this.store.serverOk ? " and your server" : ""}. This can't be undone.`),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, "Keep it"),
+        h("button", { class: "btn danger", onclick: async () => { await this.store.remove(p.id); if (p.id === this.doc.id) await this.newProject(); this.projectsDialog(); } }, "Delete"))));
+  }
+  paramsDialog() {
+    const u = this.doc.units;
+    const render = () => {
+      const ctx = this.evalCtx();
+      const rows = this.doc.params.map((p, i) => {
+        let val = ""; try { val = fmt(evaluate(p.expr, { params: ctx.params, units: u }), u); } catch (e: any) { val = "⚠ " + e.message; }
+        return h("div", { class: "param-row" },
+          h("input", { class: "input", value: p.name, "aria-label": "Name", onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value.trim(); if (/^[A-Za-z_]\w*$/.test(v)) { p.name = v; this.commit("Parameter"); } else this.toast("Names: letters, numbers, underscore", "warn"); render(); } }),
+          h("span", { class: "eq" }, "="),
+          h("input", { class: "input num", value: p.expr, "aria-label": "Value", onchange: (e: Event) => { p.expr = (e.target as HTMLInputElement).value.trim(); this.commit("Parameter"); render(); } }),
+          h("span", { class: "param-val" }, val),
+          h("button", { class: "icon-btn", "aria-label": "Delete", onclick: () => { this.doc.params.splice(i, 1); this.commit("Parameter"); render(); } }, icon("trash", 18)));
+      });
+      this.modal("Parameters", h("div", null,
+        h("p", { class: "note" }, "Name a value once, use it anywhere: type wall*2 or bolt_d + 0.4 into any dimension. Change it here and the whole part updates."),
+        ...rows,
+        h("button", { class: "chip", onclick: () => { let k = 1; while (this.doc.params.some((p) => p.name === `p${k}`)) k++; this.doc.params.push({ name: `p${k}`, expr: u === "in" ? "1" : "10" }); this.commit("Parameter"); render(); } }, icon("plus", 18), "Add parameter")), true);
+    };
+    render();
+  }
+  settingsDialog() {
+    const s = this.settings;
+    const render = () => {
+      const seg = (opts: [string, string][], cur: string, on: (v: string) => void) => h("div", { class: "segmented" }, ...opts.map(([v, l]) => h("button", { class: "seg" + (cur === v ? " on" : ""), onclick: () => { on(v); render(); } }, l)));
+      this.modal("Settings", h("div", null,
+        this.doc.features.length
+          ? h("p", { class: "note" }, `This part is in ${this.doc.units === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
+          : h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's units"), seg([["mm", "Millimetres"], ["in", "Inches"]], this.doc.units, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
+        h("p", { class: "note" }, `Storage: ${this.store.serverOk ? "this device + your DadCAD server" : "this device only (server not reachable — changes sync when it is)"}.`),
+        h("p", { class: "note" }, "DadCAD v" + __APP_VERSION__ + " · OpenCascade geometry kernel · FreeCAD planegcs solver.")), true);
+    };
+    render();
+  }
+  private saveSettings() { this.store.setSetting("settings", this.settings); }
+  private applyTheme() {
+    const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1f2933" : "#f2f4f1");
+    this.vp?.setDark(dark);
+    if (this.mode === "sketch") this.sketcher.render();
+    this.renderSketchDisplays?.();
+  }
+
+  /** tell the viewport which part of it is hidden behind the sheet / side panel */
+  updateInsets(fit = false) {
+    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const sheetOpen = this.el.sheet.classList.contains("open") || this.el.panel.classList.contains("open");
+    const el = this.el.sheet.classList.contains("open") ? this.el.sheet : this.el.panel;
+    const right = desktop && sheetOpen ? el.offsetWidth + 24 : 0;
+    const bottom = !desktop && sheetOpen ? (this.el.sheet.classList.contains("peek") ? 118 : el.offsetHeight) : 0;
+    this.vp.setInsets(right, bottom);
+    if (fit) this.vp.fit(true);
+  }
+
+  // ================================================================ chrome
+  private buildShell(root: HTMLElement) {
+    const E = this.el;
+    E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo()), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
+    E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
+    E.sync = h("span", { class: "sync", title: "Storage status" });
+    E.busy = h("span", { class: "busy", "aria-hidden": "true" });
+    E.undo = h("button", { class: "icon-btn", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo"));
+    E.redo = h("button", { class: "icon-btn", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo"));
+    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish sketch");
+    E.top = h("header", { class: "topbar" },
+      h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => this.projectsDialog() }, logo(26)),
+      E.title, E.busy, h("span", { class: "grow" }), E.sync, E.undo, E.redo,
+      h("button", { class: "icon-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers")),
+      E.finish);
+    E.viewport = h("div", { class: "viewport", id: "viewport" });
+    E.hint = h("div", { class: "hint" });
+    E.context = h("div", { class: "context-bar" });
+    E.viewBtns = h("div", { class: "view-btns" },
+      h("button", { class: "icon-btn", title: "Fit all (Shift+F)", "aria-label": "Fit all", onclick: () => this.vp.fit() }, icon("fit", 20)),
+      h("button", { class: "icon-btn home-btn", title: "Home view", "aria-label": "Home view", onclick: () => { this.vp.setView([1, -1.25, 0.9]); setTimeout(() => this.vp.fit(), 400); } }, icon("home", 20)));
+    E.sheet = h("section", { class: "sheet", "aria-label": "Feature options" });
+    E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
+    E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
+    E.sketchbar = h("div", { class: "sketchbar" });
+    E.timeline = h("div", { class: "timeline", role: "list", "aria-label": "Timeline" });
+    E.tray = h("div", { class: "tray" });
+    E.dock = h("nav", { class: "dock", "aria-label": "Tools" });
+    E.toasts = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
+    E.empty = h("div", { class: "empty-state" },
+      h("p", { class: "empty-title" }, "What are we making?"),
+      h("div", { class: "empty-actions" },
+        h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Start a sketch"),
+        h("button", { class: "btn ghost", onclick: () => this.startFeature("primitive", "box") }, icon("box", 18), "Drop in a box"),
+        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part")));
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
+    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
+    this.renderDock();
+  }
+  private renderTop() {
+    const E = this.el;
+    if (document.activeElement !== E.title) (E.title as HTMLInputElement).value = this.doc.name;
+    E.undo.toggleAttribute("disabled", !this.undoStack.length && this.mode !== "feature");
+    E.redo.toggleAttribute("disabled", !this.redoStack.length);
+    E.finish.style.display = this.mode === "sketch" ? "" : "none";
+    document.title = `${this.doc.name} · DadCAD`;
+  }
+  private renderSyncStatus(s: { online: boolean; syncing: boolean; error?: string }) {
+    const el = this.el.sync; clear(el);
+    el.append(icon(s.online ? "cloud" : "cloudOff", 18));
+    el.className = "sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
+    el.title = s.online ? (s.syncing ? "Syncing to server…" : "Saved to server") : "Offline — saved on this device";
+  }
+  private renderHint(text: string | null, onCancel?: () => void) {
+    const el = this.el.hint; clear(el);
+    el.classList.toggle("on", !!text);
+    if (text) { el.append(h("span", null, text)); if (onCancel) el.append(h("button", { class: "chip", onclick: onCancel }, "Cancel")); }
+  }
+  private dockGroups(): { id: string; label: string; icon: string; tools: { label: string; icon: string; run: () => void; key?: string }[] }[] {
+    return [
+      { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
+      { id: "create", label: "Create", icon: "create", tools: [
+        { label: "Extrude", icon: "extrude", key: "E", run: () => this.startFeature("extrude") },
+        { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
+        ...PRIMITIVES.map((p) => ({ label: p.label, icon: p.icon, run: () => this.startFeature("primitive", p.shape) })),
+        { label: "Hole", icon: "hole", key: "H", run: () => this.startFeature("hole") },
+        { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
+        { label: "Text", icon: "text", run: () => this.startFeature("text") },
+        { label: "Import", icon: "import", run: () => this.importFile() },
+      ] },
+      { id: "modify", label: "Modify", icon: "modify", tools: [
+        { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
+        { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
+        { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
+        { label: "Move / copy", icon: "move", run: () => this.startFeature("move") },
+        { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
+        { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
+        { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
+        { label: "Split", icon: "split", run: () => this.startFeature("split") },
+        { label: "Delete body", icon: "trash", run: () => this.startFeature("delete") },
+        { label: "Parameters", icon: "params", run: () => this.paramsDialog() },
+      ] },
+      { id: "inspect", label: "Inspect", icon: "inspect", tools: [
+        { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
+        { label: "Section", icon: "section", run: () => this.enterSection() },
+        { label: "Mass & size", icon: "props", run: () => this.showProperties() },
+        { label: "Overlaps", icon: "interfere", run: () => this.checkInterference() },
+      ] },
+      { id: "file", label: "File", icon: "file", tools: [
+        { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
+        { label: "New part", icon: "plus", run: () => this.newProject() },
+        { label: "Export", icon: "export", run: () => this.exportDialog() },
+        { label: "Import", icon: "import", run: () => this.importFile() },
+        { label: "Settings", icon: "settings", run: () => this.settingsDialog() },
+      ] },
+    ];
+  }
+  private renderDock() {
+    const dock = this.el.dock; clear(dock);
+    for (const g of this.dockGroups()) {
+      dock.append(h("button", {
+        class: "dock-btn" + (this.openTray === g.id ? " on" : "") + (g.id === "sketch" && this.mode === "sketch" ? " on" : ""),
+        "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,
+        onclick: () => {
+          if (g.id === "sketch") { this.closeTray(); if (this.mode === "sketch") this.finishSketch(true); else this.startSketch(); return; }
+          this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
+        },
+      }, icon(g.icon, 24), h("span", null, g.label)));
+    }
+    // desktop: show every group's tools inline in the rail
+    const rail = h("div", { class: "rail-tools" });
+    for (const g of this.dockGroups()) {
+      if (!g.tools.length) continue;
+      rail.append(h("div", { class: "rail-group" }, h("div", { class: "rail-label" }, g.label),
+        ...g.tools.map((t) => h("button", { class: "rail-btn", title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => t.run() }, icon(t.icon, 20), h("span", null, t.label)))));
+    }
+    dock.append(rail);
+  }
+  private showTray(id: string) {
+    const g = this.dockGroups().find((x) => x.id === id)!;
+    this.openTray = id;
+    const tray = this.el.tray; clear(tray);
+    tray.append(...g.tools.map((t) => h("button", { class: "tray-btn", onclick: () => { this.closeTray(); t.run(); } }, icon(t.icon, 26), h("span", null, t.label))));
+    tray.classList.add("open");
+    this.renderDock();
+  }
+  private closeTray() { this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock(); }
+
+  private renderContext(actions?: { label: string; icon: string; run: () => void; primary?: boolean }[], title?: string) {
+    const el = this.el.context; clear(el);
+    if (this.mode !== "model") { el.classList.remove("on"); return; }
+    let acts = actions;
+    if (!acts) {
+      const sel = this.selection;
+      acts = [];
+      const faces = sel.filter((p) => p.kind === "face") as Extract<Pick, { kind: "face" }>[];
+      const edges = sel.filter((p) => p.kind === "edge");
+      const bodies = sel.filter((p) => p.kind === "body");
+      if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
+      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") });
+      if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
+      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") });
+      if (bodies.length) {
+        const id = (bodies[0] as any).body;
+        acts.push({ label: "Move", icon: "move", run: () => this.startFeature("move") }, { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") }, { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
+          { label: "Hide", icon: "eyeOff", run: () => { for (const b of bodies) this.setBodyMeta((b as any).body, { visible: false }); this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } },
+          { label: "Rename", icon: "edit", run: () => this.renameBody(id) },
+          { label: "Delete", icon: "trash", run: () => this.deleteSelectionBodies() });
+      }
+      if (sel.length === 2) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
+      if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
+      title = sel.length ? describeSelection(sel) : undefined;
+    }
+    el.classList.toggle("on", !!acts.length);
+    if (!acts.length) return;
+    if (title) el.append(h("span", { class: "ctx-title" }, title));
+    el.append(...acts.map((a) => h("button", { class: "chip" + (a.primary ? " primary" : ""), onclick: () => a.run() }, icon(a.icon, 18), a.label)));
+  }
+  renameBody(id: string) {
+    const inp = h("input", { class: "input", value: this.bodyName(id) }) as HTMLInputElement;
+    this.modal("Rename body", h("div", null, inp, h("div", { class: "row-actions end" },
+      h("button", { class: "btn primary", onclick: () => { this.setBodyMeta(id, { name: inp.value.trim() || this.bodyName(id) }); this.closeModal(); } }, "Rename"))));
+    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+  }
+
+  private renderTimeline() {
+    const tl = this.el.timeline; clear(tl);
+    const fs = this.doc.features;
+    this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
+    const rb = this.doc.rollback ?? fs.length;
+    if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Your timeline is empty. Start with a sketch, or drop in a shape from Create.")); return; }
+    fs.forEach((f, i) => {
+      if (i === rb) tl.append(rollbackMarker(() => this.rollbackTo(null)));
+      const st = this.status.get(f.id);
+      const def = FEATURES[f.type];
+      const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : def?.icon ?? "dot";
+      const chip = h("button", {
+        class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
+        role: "listitem", title: `${f.name}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
+        onclick: () => this.editFeature(f),
+        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.featureMenu(f, i); },
+      }, icon(ic, 20), h("span", null, f.name));
+      let lt = 0;
+      chip.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") lt = window.setTimeout(() => { this.featureMenu(f, i); lt = -1; }, 500); });
+      chip.addEventListener("pointerup", (e) => { if (lt > 0) clearTimeout(lt); if (lt === -1) { e.preventDefault(); e.stopPropagation(); } });
+      chip.addEventListener("click", (e) => { if (lt === -1) { e.stopImmediatePropagation(); lt = 0; } }, true);
+      chip.addEventListener("pointerleave", () => { if (lt > 0) clearTimeout(lt); });
+      tl.append(chip);
+    });
+    if (rb >= fs.length) tl.append(rollbackMarker(null));
+    // keep the end visible
+    requestAnimationFrame(() => { tl.scrollLeft = tl.scrollWidth; });
+  }
+  private featureMenu(f: Feature, i: number) {
+    const st = this.status.get(f.id);
+    this.modal(f.name, h("div", { class: "menu-list" },
+      st?.error ? h("p", { class: "sheet-status err" }, icon("warning", 16), st.error) : null,
+      menuItem("edit", "Edit", () => { this.closeModal(); this.editFeature(f); }),
+      menuItem("edit", "Rename", () => { const inp = h("input", { class: "input", value: f.name }) as HTMLInputElement; this.modal("Rename", h("div", null, inp, h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => { f.name = inp.value.trim() || f.name; this.commit("Rename"); this.closeModal(); } }, "Rename")))); }),
+      f.type === "sketch" ? menuItem((f as SketchFeature).visible === false ? "eye" : "eyeOff", (f as SketchFeature).visible === false ? "Show sketch" : "Hide sketch", () => { (f as SketchFeature).visible = (f as SketchFeature).visible === false; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.closeModal(); }) : null,
+      menuItem("rollback", "Roll back to here", () => { this.closeModal(); this.rollbackTo(i + 1 >= this.doc.features.length ? null : i + 1); }),
+      menuItem("suppress", f.suppressed ? "Unsuppress" : "Suppress", () => { this.closeModal(); this.toggleSuppress(f); }),
+      menuItem("trash", "Delete", () => { this.closeModal(); this.deleteFeature(f); }, true)));
+  }
+  toggleBrowser() { this.el.browser.classList.toggle("open"); this.renderBrowser(); }
+  private renderBrowser() {
+    const b = this.el.browser;
+    if (!b.classList.contains("open")) return;
+    clear(b);
+    const ids = this.bodyIds();
+    const sketches = this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[];
+    const consumed = new Set(this.activeFeatures().map((f: any) => f.profile?.sketch).filter(Boolean));
+    b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
+    for (const comp of this.doc.components) {
+      const inComp = ids.filter((id) => (this.doc.bodies[id]?.component ?? "root") === comp.id);
+      const head = h("div", { class: "comp-head" },
+        h("button", { class: "icon-btn sm", "aria-label": comp.visible === false ? "Show component" : "Hide component", onclick: () => { comp.visible = comp.visible === false; this.commit("Component", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); } }, icon(comp.visible === false ? "eyeOff" : "eye", 18)),
+        h("input", { class: "comp-name", value: comp.name, "aria-label": "Component name", onchange: (e: Event) => { comp.name = (e.target as HTMLInputElement).value || comp.name; this.commit("Component", false); } }),
+        comp.id !== "root" ? h("button", { class: "icon-btn sm", "aria-label": "Remove component", onclick: () => { for (const id of inComp) this.doc.bodies[id].component = "root"; this.doc.components = this.doc.components.filter((c) => c !== comp); this.commit("Component", false); this.renderBrowser(); } }, icon("trash", 16)) : null);
+      const list = h("ul", { class: "tree" }, ...inComp.map((id) => {
+        const m = this.doc.bodies[id];
+        const color = h("input", { type: "color", class: "swatch-input", value: m?.color ?? "#7aa2c9", "aria-label": "Body colour", onchange: (e: Event) => this.setBodyMeta(id, { color: (e.target as HTMLInputElement).value }) });
+        const compSel = this.doc.components.length > 1 ? h("select", { class: "mini-select", "aria-label": "Component", onchange: (e: Event) => this.setBodyMeta(id, { component: (e.target as HTMLSelectElement).value }) }, ...this.doc.components.map((c) => h("option", { value: c.id, selected: c.id === (m?.component ?? "root") }, c.name))) : null;
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": m?.visible === false ? "Show" : "Hide", onclick: () => this.setBodyMeta(id, { visible: m?.visible === false }) }, icon(m?.visible === false ? "eyeOff" : "eye", 18)),
+          color,
+          h("button", { class: "tree-name", onclick: () => { this.selection = [{ kind: "body", body: id, point: [0, 0, 0] }]; this.updateSelectionHighlight(); this.renderContext(); } }, m?.name ?? id),
+          compSel,
+          h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => this.renameBody(id) }, icon("edit", 16)));
+      }));
+      b.append(h("section", { class: "comp" }, head, inComp.length ? list : h("p", { class: "note sm" }, "No bodies here")));
+    }
+    b.append(h("button", { class: "chip", onclick: () => { this.doc.components.push({ id: uid("c"), name: `Component ${this.doc.components.length + 1}`, visible: true }); this.commit("Component", false); this.renderBrowser(); } }, icon("component", 18), "New component"));
+    if (sketches.length) {
+      b.append(h("h3", { class: "browser-sub" }, "Sketches"), h("ul", { class: "tree" }, ...sketches.map((s) => {
+        const vis = s.visible ?? !consumed.has(s.id);
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": vis ? "Hide" : "Show", onclick: () => { s.visible = !vis; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.renderBrowser(); } }, icon(vis ? "eye" : "eyeOff", 18)),
+          h("button", { class: "tree-name", onclick: () => this.editFeature(s) }, s.name));
+      })));
+    }
+    b.append(h("h3", { class: "browser-sub" }, "Parameters"), h("button", { class: "chip", onclick: () => this.paramsDialog() }, icon("params", 18), `${this.doc.params.length} parameter${this.doc.params.length === 1 ? "" : "s"}`));
+  }
+
+  // ---------------------------------------------------------------- modal & toast
+  modal(title: string, content: HTMLElement, wide = false) {
+    this.closeModal();
+    const m = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title, onclick: (e: Event) => { if (e.target === m) this.closeModal(); } },
+      h("div", { class: "modal-card" + (wide ? " wide" : "") },
+        h("header", { class: "panel-head" }, h("h2", null, title), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.closeModal() }, icon("close", 20))),
+        content));
+    document.body.append(m);
+  }
+  closeModal() { document.querySelectorAll(".modal").forEach((m) => m.remove()); }
+  toast(msg: string, kind: "info" | "warn" | "error" = "info") {
+    const t = h("div", { class: "toast " + kind }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg));
+    this.el.toasts.append(t);
+    setTimeout(() => t.classList.add("out"), kind === "error" ? 6000 : 3800);
+    setTimeout(() => t.remove(), kind === "error" ? 6500 : 4300);
+  }
+}
+
+// ================================================================ small helpers
+function samePick(a: Pick, b: Pick) {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "face" || a.kind === "edge") return a.body === (b as any).body && a.index === (b as any).index;
+  if (a.kind === "body") return a.body === (b as any).body;
+  if (a.kind === "stdPlane") return a.name === (b as any).name;
+  return false;
+}
+function describeSelection(sel: Pick[]) {
+  const c = { face: 0, edge: 0, body: 0 } as Record<string, number>;
+  for (const p of sel) c[p.kind] = (c[p.kind] ?? 0) + 1;
+  return Object.entries(c).filter(([, n]) => n).map(([k, n]) => `${n} ${k}${n > 1 ? "s" : ""}`).join(", ");
+}
+const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+function segDist(p: Vec3, a: Vec3, b: Vec3) {
+  const ab = sub3(b, a), ap = sub3(p, a);
+  const t = Math.max(0, Math.min(1, dot3(ap, ab) / (dot3(ab, ab) || 1e-12)));
+  return Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
+}
+function rollbackMarker(onClick: (() => void) | null) {
+  return h("button", { class: "tl-marker", title: onClick ? "Roll forward to the end" : "End of timeline", "aria-label": "Rollback marker", onclick: () => onClick?.() });
+}
+function menuItem(ic: string, label: string, run: () => void, danger = false) {
+  return h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: run }, icon(ic, 20), h("span", null, label));
+}
+function exportCard(title: string, desc: string, run: () => void) {
+  return h("button", { class: "export-card", onclick: run }, h("strong", null, title), h("span", null, desc));
+}
+function projectCard(p: ProjectInfo, open: () => void, del: () => void) {
+  const d = new Date(p.modified);
+  return h("div", { class: "project" },
+    h("button", { class: "project-open", onclick: open },
+      p.thumbnail ? h("img", { src: p.thumbnail, alt: "" }) : h("div", { class: "thumb-empty" }, icon("box", 34)),
+      h("span", { class: "project-name" }, p.name),
+      h("span", { class: "project-meta" }, d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), " ", p.location === "local" ? "· this device" : p.location === "server" ? "· server" : "")),
+    h("button", { class: "icon-btn sm project-del", "aria-label": `Delete ${p.name}`, onclick: del }, icon("trash", 16)));
+}
+export function logo(size = 64): SVGSVGElement {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#1f2933"/><path d="M13 19h11a13 13 0 0 1 0 26H13z" fill="none" stroke="#f2b33d" stroke-width="5.2"/><circle cx="24" cy="32" r="3.4" fill="#f2b33d"/><path d="M54.36 41.29A12.5 12.5 0 1 1 54.36 22.71" fill="none" stroke="#f2f4f1" stroke-width="5.2" stroke-linecap="round"/></svg>`;
+  return wrap.firstChild as SVGSVGElement;
+}
+declare const __APP_VERSION__: string;
+export { toWorld };

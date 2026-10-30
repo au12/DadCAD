@@ -1,0 +1,130 @@
+// Minimal DOM helpers — no framework, just fast.
+export type Child = Node | string | number | null | undefined | false | Child[];
+type Attrs = Record<string, any>;
+
+export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs | null = null, ...children: Child[]): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === "class") el.className = v;
+      else if (k === "style" && typeof v === "object") Object.assign(el.style, v);
+      else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === "html") el.innerHTML = v;
+      else if (k in el && typeof v !== "string") (el as any)[k] = v;
+      else el.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  append(el, children);
+  return el;
+}
+export function append(el: Element, children: Child[]) {
+  for (const c of children.flat(Infinity as 1)) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+}
+export function clear(el: Element) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T | null;
+
+export function icon(name: string, size = 22): SVGSVGElement {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
+  return wrap.firstChild as SVGSVGElement;
+}
+
+export const ICONS: Record<string, string> = {
+  dot: `<circle cx="12" cy="12" r="2"/>`,
+  sketch: `<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/>`,
+  create: `<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>`,
+  modify: `<path d="M4 20h7a9 9 0 0 0 9-9V4"/><path d="M4 16h5a7 7 0 0 0 7-7V4"/>`,
+  inspect: `<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>`,
+  file: `<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>`,
+  extrude: `<path d="M4 15l8 4 8-4-8-4z"/><path d="M12 11V3M9 6l3-3 3 3"/>`,
+  revolve: `<path d="M12 3v18"/><path d="M17 7a7 3 0 1 1-10 0"/><path d="M16 4l1 3-3 1"/>`,
+  box: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>`,
+  cylinder: `<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>`,
+  sphere: `<circle cx="12" cy="12" r="8"/><path d="M4 12c0 2 3.6 3.5 8 3.5s8-1.5 8-3.5"/>`,
+  cone: `<path d="M12 3L5 18c0 1.7 3.1 3 7 3s7-1.3 7-3z"/>`,
+  torus: `<ellipse cx="12" cy="12" rx="9" ry="5"/><ellipse cx="12" cy="11.5" rx="3.5" ry="1.6"/>`,
+  tube: `<ellipse cx="12" cy="6" rx="7" ry="3"/><ellipse cx="12" cy="6" rx="3" ry="1.2"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>`,
+  prism: `<path d="M12 3l7 4v10l-7 4-7-4V7z"/><path d="M5 7l7 4 7-4M12 11v10"/>`,
+  wedge: `<path d="M4 18h16L4 6z"/><path d="M4 18l3 2h16l-3-2"/>`,
+  fillet: `<path d="M4 20V10a6 6 0 0 1 6-6h10"/><path d="M4 4h3M4 4v3" opacity=".5"/>`,
+  chamfer: `<path d="M4 20V10l6-6h10"/><path d="M4 4h3M4 4v3" opacity=".5"/>`,
+  shell: `<path d="M3 8l9-4 9 4v9l-9 4-9-4z"/><path d="M7 9.5l5-2.2 5 2.2v5.5l-5 2.2-5-2.2z"/>`,
+  hole: `<ellipse cx="12" cy="7" rx="8" ry="3"/><ellipse cx="12" cy="7" rx="3" ry="1.2"/><path d="M9 7v9c0 .7 1.3 1.2 3 1.2s3-.5 3-1.2V7"/>`,
+  thread: `<path d="M8 3v18M16 3v18"/><path d="M8 5l8 2M8 9l8 2M8 13l8 2M8 17l8 2"/>`,
+  move: `<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>`,
+  pattern: `<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1" opacity=".6"/><rect x="3" y="15" width="6" height="6" rx="1" opacity=".6"/><rect x="15" y="15" width="6" height="6" rx="1" opacity=".4"/>`,
+  mirror: `<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 7L4 17h5zM15 7l5 10h-5z"/>`,
+  combine: `<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>`,
+  split: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M2 12h20" stroke-dasharray="3 2"/>`,
+  text: `<path d="M5 6V4h14v2M12 4v16M9 20h6"/>`,
+  import: `<path d="M12 3v12M8 11l4 4 4-4"/><path d="M4 17v3h16v-3"/>`,
+  export: `<path d="M12 15V3M8 7l4-4 4 4"/><path d="M4 17v3h16v-3"/>`,
+  measure: `<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>`,
+  section: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 12l8 4 8-4" /><path d="M12 4v16" opacity=".4"/>`,
+  props: `<path d="M5 4h14v16H5z"/><path d="M8 8h8M8 12h8M8 16h5"/>`,
+  interfere: `<rect x="3" y="7" width="11" height="11" rx="1"/><rect x="10" y="3" width="11" height="11" rx="1"/><path d="M10 7h4v7h-4z" fill="currentColor" opacity=".35"/>`,
+  line: `<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.6"/><circle cx="19" cy="5" r="1.6"/>`,
+  rect: `<rect x="4" y="6" width="16" height="12" rx="0.5"/>`,
+  rectCenter: `<rect x="4" y="6" width="16" height="12" rx="0.5"/><path d="M11 12h2M12 11v2"/>`,
+  circle: `<circle cx="12" cy="12" r="8"/><path d="M11 12h2M12 11v2"/>`,
+  arc: `<path d="M4 18A9 9 0 0 1 20 12"/><circle cx="4" cy="18" r="1.4"/><circle cx="20" cy="12" r="1.4"/>`,
+  polygon: `<path d="M12 3l8 6-3 10H7L4 9z"/>`,
+  slot: `<rect x="3" y="8" width="18" height="8" rx="4"/>`,
+  point: `<circle cx="12" cy="12" r="2.5" fill="currentColor"/>`,
+  construction: `<path d="M5 19L19 5" stroke-dasharray="3 3"/>`,
+  dimension: `<path d="M4 8v8M20 8v8M4 12h16M7 10l-3 2 3 2M17 10l3 2-3 2"/>`,
+  trash: `<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>`,
+  undo: `<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>`,
+  redo: `<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>`,
+  check: `<path d="M5 12l5 5 9-10"/>`,
+  close: `<path d="M6 6l12 12M18 6L6 18"/>`,
+  menu: `<path d="M4 7h16M4 12h16M4 17h16"/>`,
+  layers: `<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/>`,
+  eye: `<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`,
+  eyeOff: `<path d="M3 3l18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.8M6.6 6.6C3.8 8.5 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.4 4.5-1.1"/>`,
+  home: `<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>`,
+  fit: `<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>`,
+  ortho: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>`,
+  persp: `<path d="M6 7l6-3 6 3 2 10-8 4-8-4z"/><path d="M6 7l6 4 6-4M12 11v10"/>`,
+  cloud: `<path d="M7 18a5 5 0 0 1-.5-10A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/>`,
+  cloudOff: `<path d="M3 3l18 18"/><path d="M7 18a5 5 0 0 1-1.6-9.7M9.5 5.6A6 6 0 0 1 18 9a4.5 4.5 0 0 1 2.7 7.7M16 18H7"/>`,
+  plus: `<path d="M12 5v14M5 12h14"/>`,
+  folder: `<path d="M3 6h7l2 2h9v11H3z"/>`,
+  settings: `<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>`,
+  copy: `<rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/>`,
+  rollback: `<path d="M12 4v16"/><path d="M8 8l4-4 4 4"/>`,
+  edit: `<path d="M4 20l4-1 11-11-3-3L5 16z"/>`,
+  suppress: `<circle cx="12" cy="12" r="8"/><path d="M6.5 6.5l11 11"/>`,
+  help: `<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01"/>`,
+  horizontal: `<path d="M4 12h16"/><path d="M8 9h8" opacity=".4"/>`,
+  vertical: `<path d="M12 4v16"/>`,
+  coincident: `<circle cx="12" cy="12" r="3"/><path d="M4 20l5-5M20 4l-5 5"/>`,
+  parallel: `<path d="M6 18L14 4M10 20L18 6"/>`,
+  perpendicular: `<path d="M5 19h14M12 19V5"/><path d="M12 15h4v4" opacity=".5"/>`,
+  equal: `<path d="M5 9h14M5 15h14"/>`,
+  tangent: `<circle cx="12" cy="14" r="5"/><path d="M3 9h18"/>`,
+  fix: `<path d="M12 3v7M8 10h8l-1 5H9z"/><path d="M12 15v6"/>`,
+  midpoint: `<path d="M4 18L20 6"/><path d="M10 9l4 6"/>`,
+  concentric: `<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/>`,
+  onEntity: `<path d="M4 18a10 10 0 0 1 16-10"/><circle cx="9.5" cy="10.5" r="2" fill="currentColor"/>`,
+  symmetric: `<path d="M12 3v18" stroke-dasharray="2 2"/><circle cx="6" cy="12" r="2"/><circle cx="18" cy="12" r="2"/>`,
+  trim: `<path d="M4 12h6M14 12h6" /><path d="M9 6l6 12" stroke-dasharray="2 2"/>`,
+  look: `<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2"/>`,
+  grid: `<path d="M4 4h16v16H4zM4 10h16M4 15h16M10 4v16M15 4v16"/>`,
+  snap: `<path d="M7 4v7a5 5 0 0 0 10 0V4"/><path d="M5 4h4M15 4h4"/>`,
+  sun: `<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>`,
+  params: `<path d="M5 6h14M5 12h14M5 18h14"/><circle cx="9" cy="6" r="2" fill="var(--bg)"/><circle cx="15" cy="12" r="2" fill="var(--bg)"/><circle cx="8" cy="18" r="2" fill="var(--bg)"/>`,
+  component: `<rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/><path d="M11 7h4v6"/>`,
+  sliders: `<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>`,
+  chevron: `<path d="M9 6l6 6-6 6"/>`,
+  chevronDown: `<path d="M6 9l6 6 6-6"/>`,
+  more: `<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>`,
+  warning: `<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.01"/>`,
+  download: `<path d="M12 4v11M7 10l5 5 5-5"/><path d="M4 20h16"/>`,
+  upload: `<path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 20h16"/>`,
+  bolt: `<path d="M8 3h8l1 4H7z"/><path d="M10 7v14M14 7v14M10 10l4 1M10 13l4 1M10 16l4 1"/>`,
+};
