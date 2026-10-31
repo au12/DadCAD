@@ -10,6 +10,7 @@ import { STD_PLANES, uid } from "../core/types";
 import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
+import { ALLOWED_STRAIN, snapStrain } from "../kernel/generators";
 
 // ------------------------------------------------------------------ field model
 export type Field =
@@ -354,6 +355,93 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
     ],
   },
+  knurl: {
+    type: "knurl", label: "Knurl", icon: "knurl",
+    help: "Add grip to knobs and thumb screws. Tap the round outside of a shaft. Diamond knurls take a few seconds to compute.",
+    create: (app) => {
+      const sel = app.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") as Extract<Pick, { kind: "face" }> | undefined;
+      const u = app.doc.units;
+      return { id: uid("f"), name: "", type: "knurl", face: sel ? { body: sel.body, p: sel.point } : null, pattern: "diamond", pitch: LEN(u, 1.6), depth: LEN(u, 0.5), angle: "30", full: true, length: LEN(u, 10), offset: "0" } as any;
+    },
+    fields: () => [
+      { kind: "pick", key: "face", label: "Round face", filter: "cylFace", multi: false, what: "the outside of a shaft" },
+      { kind: "segment", key: "pattern", options: [{ value: "diamond", label: "Diamond" }, { value: "straight", label: "Straight" }] },
+      { kind: "expr", key: "pitch", label: "Pitch", unit: "len", step: 0.1 },
+      { kind: "expr", key: "depth", label: "Depth", unit: "len", step: 0.1 },
+      { kind: "expr", key: "angle", label: "Groove angle", unit: "angle", show: (f) => f.pattern === "diamond", step: 5 },
+      { kind: "toggle", key: "full", label: "Full length" },
+      { kind: "expr", key: "length", label: "Length", unit: "len", show: (f) => !f.full },
+      { kind: "expr", key: "offset", label: "From the top", unit: "len", show: (f) => !f.full },
+      { kind: "note", text: () => "1.2–2 mm pitch and 0.4–0.6 mm depth print crisply with a 0.4 mm nozzle." },
+    ],
+  },
+  gear: {
+    type: "gear", label: "Gear", icon: "gear",
+    help: "Involute spur, helical or herringbone gears. Gears mesh when they share the same module and pressure angle.",
+    create: (app) => {
+      const sel = app.selectedPlane();
+      return { id: uid("f"), name: "", type: "gear", module: "1.5", teeth: "20", pressure: "20", thickness: LEN(app.doc.units, 6), bore: LEN(app.doc.units, 5), backlash: "0.1", helix: "0", herringbone: false, plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", op: "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "expr", key: "teeth", label: "Teeth", unit: "count" },
+      { kind: "expr", key: "module", label: "Module (tooth size)", unit: "count", step: 0.25, hint: "mm" },
+      { kind: "expr", key: "thickness", label: "Thickness", unit: "len" },
+      { kind: "expr", key: "bore", label: "Bore Ø (0 = solid)", unit: "len" },
+      { kind: "expr", key: "helix", label: "Helix angle", unit: "angle", signed: true, step: 5 },
+      { kind: "toggle", key: "herringbone", label: "Herringbone (V-shaped teeth)", show: (f) => String(f.helix).trim() !== "0" },
+      { kind: "expr", key: "pressure", label: "Pressure angle", unit: "angle", step: 2.5 },
+      { kind: "expr", key: "backlash", label: "Print clearance (backlash)", unit: "count", step: 0.05, hint: "mm" },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
+      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+      { kind: "segment", key: "op", options: OPS },
+      { kind: "note", text: (f, app) => gearNote(f, app) },
+    ],
+  },
+  hinge: {
+    type: "hinge", label: "Hinge", icon: "hinge",
+    help: "A print-in-place hinge: two leaves on a captive pin, printed flat and already assembled.",
+    create: (app) => {
+      const u = app.doc.units, sel = app.selectedPlane();
+      return { id: uid("f"), name: "", type: "hinge", length: LEN(u, 40), width: LEN(u, 15), thickness: LEN(u, 3), diameter: LEN(u, 8), knuckles: "5", clearance: "0.35", holes: true, holeD: LEN(u, 3.4), plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0" } as Feature;
+    },
+    fields: () => [
+      { kind: "expr", key: "length", label: "Length (along the pin)", unit: "len" },
+      { kind: "expr", key: "width", label: "Leaf width", unit: "len" },
+      { kind: "expr", key: "thickness", label: "Leaf thickness", unit: "len" },
+      { kind: "expr", key: "diameter", label: "Knuckle Ø", unit: "len" },
+      { kind: "expr", key: "knuckles", label: "Knuckles (odd)", unit: "count", step: 2 },
+      { kind: "expr", key: "clearance", label: "Print clearance", unit: "count", step: 0.05, hint: "mm" },
+      { kind: "toggle", key: "holes", label: "Countersunk screw holes" },
+      { kind: "expr", key: "holeD", label: "Screw hole Ø", unit: "len", show: (f) => f.holes },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
+      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+      { kind: "note", text: () => "Print it flat as modelled. 0.3–0.4 mm clearance frees up on most printers — flex it gently after printing." },
+    ],
+  },
+  snapfit: {
+    type: "snapfit", label: "Snap-fit", icon: "snapfit",
+    help: "A cantilever snap hook for lids and clips, with a strain check for your material.",
+    create: (app) => {
+      const u = app.doc.units, sel = app.selectedPlane();
+      return { id: uid("f"), name: "", type: "snapfit", length: LEN(u, 15), thickness: LEN(u, 2), width: LEN(u, 6), overhang: LEN(u, 1), insertion: "30", retention: "90", rootR: LEN(u, 0.8), plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", op: sel && app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "expr", key: "length", label: "Beam length", unit: "len" },
+      { kind: "expr", key: "thickness", label: "Beam thickness", unit: "len", step: 0.1 },
+      { kind: "expr", key: "width", label: "Width", unit: "len" },
+      { kind: "expr", key: "overhang", label: "Hook overhang", unit: "len", step: 0.1 },
+      { kind: "expr", key: "insertion", label: "Lead-in angle", unit: "angle", step: 5 },
+      { kind: "segment", key: "retention", label: "Hold", options: [{ value: "90", label: "Permanent (90°)" }, { value: "45", label: "Removable (45°)" }] },
+      { kind: "expr", key: "rootR", label: "Root fillet", unit: "len", step: 0.1 },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
+      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+      { kind: "segment", key: "op", options: OPS },
+      { kind: "note", text: (f, app) => snapNote(f, app) },
+    ],
+  },
   orient: {
     type: "orient", label: "Print orientation", icon: "orient",
     help: "Turns bodies for printing and sets them on the bed. Made by Print check (Inspect → Print check).",
@@ -373,6 +461,28 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [{ kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" }],
   },
 };
+
+function gearNote(f: any, app: App): string {
+  try {
+    const ctx = { ...app.evalCtx(), units: "mm" as Units, angle: true };
+    const m = evaluate(f.module, ctx), z = Math.round(evaluate(f.teeth, ctx));
+    const u = app.doc.units;
+    return `Pitch Ø ${fmtBare(m * z, u)} · outside Ø ${fmtBare(m * (z + 2), u)} ${u}. Two module-${trimNum(m, 3)} gears mesh with their centres (teeth₁ + teeth₂) × ${trimNum(m / 2, 3)} mm apart.`;
+  } catch { return ""; }
+}
+function snapNote(f: any, app: App): string {
+  try {
+    const ctx = { ...app.evalCtx(), units: app.doc.units };
+    const L = evaluate(f.length, ctx), t = evaluate(f.thickness, ctx), y = evaluate(f.overhang, ctx);
+    const eps = snapStrain({ length: L, thickness: t, overhang: y });
+    const mat = app.doc.material.name;
+    const allow = ALLOWED_STRAIN[mat] ?? 0.03;
+    const pct = (x: number) => trimNum(x * 100, 1) + " %";
+    return eps <= allow
+      ? `Bends ${pct(eps)} going in — fine for ${mat} (keep under about ${pct(allow)}).`
+      : `Bends ${pct(eps)} going in — too much for ${mat} (about ${pct(allow)} max). Make the beam longer or thinner, or the hook smaller.`;
+  } catch { return ""; }
+}
 
 /** sketches before the feature being edited, newest first */
 function recentSketches(app: App): SketchFeature[] {

@@ -238,6 +238,36 @@ export interface OrientFeature extends FeatureBase {
   center: boolean;           // centre on the origin in X/Y
 }
 
+export interface KnurlFeature extends FeatureBase {
+  type: "knurl";
+  face: FaceRef;             // outside of a round shaft / knob
+  pattern: "diamond" | "straight";
+  pitch: Expr; depth: Expr; angle: Expr; // angle: diamond groove angle from the axis
+  full: boolean; length: Expr; offset: Expr;
+}
+
+/** generators placed like primitives: on a plane, offset in its coordinates, turned about its normal */
+interface Placed { plane: PlaneDef; offset: [Expr, Expr, Expr]; rotate: Expr }
+
+export interface GearFeature extends FeatureBase, Placed {
+  type: "gear";
+  module: Expr; teeth: Expr; pressure: Expr; thickness: Expr; bore: Expr; backlash: Expr;
+  helix: Expr; herringbone: boolean;
+  op: BoolOp; targets: string[];
+}
+
+export interface HingeFeature extends FeatureBase, Placed {
+  type: "hinge";
+  length: Expr; width: Expr; thickness: Expr; diameter: Expr; knuckles: Expr; clearance: Expr;
+  holes: boolean; holeD: Expr;
+}
+
+export interface SnapFitFeature extends FeatureBase, Placed {
+  type: "snapfit";
+  length: Expr; thickness: Expr; width: Expr; overhang: Expr; insertion: Expr; retention: Expr; rootR: Expr;
+  op: BoolOp; targets: string[];
+}
+
 export interface LoftFeature extends FeatureBase {
   type: "loft";
   sections: string[];        // sketch ids, in timeline order; one closed shape each
@@ -250,7 +280,8 @@ export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature
-  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature;
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
+  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -308,6 +339,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit",
 };
 
 /** sketches a feature consumes (profiles, sweep paths, loft sections) */

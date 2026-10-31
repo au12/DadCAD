@@ -12,6 +12,7 @@ import type {
 import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, type ProjPrim } from "../sketcher/ops";
+import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 
 type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
@@ -755,6 +756,56 @@ export class Engine {
         ids.forEach((id, i) => state.set(id, { ...state.get(id)!, shape: shapes[i] }));
         return state;
       }
+      case "knurl": {
+        const b = this.body(state, f.face.body);
+        const face = nearestFace(b.shape, f.face.p);
+        if (!face || face.geomType !== "CYLINDRE") throw new Error("Pick the round outside of a shaft or knob");
+        if (cylinderIsInternal(face)) throw new Error("Knurling goes on the outside of round parts, not in holes");
+        const cyl = (face as any)._geomAdaptor().Cylinder();
+        const ax = cyl.Axis();
+        const loc: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+        const dir: Vec3 = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()]);
+        const radius = cyl.Radius();
+        const uv = (face as any).UVBounds;
+        const zmin = uv.vMin as number, zmax = uv.vMax as number;
+        const full = zmax - zmin;
+        if (!(full > 0)) throw new Error("Couldn't measure the round face");
+        let len = f.full ? full : Math.min(full, E(f.length));
+        const off = f.full ? 0 : Math.max(0, E(f.offset || "0"));
+        if (off + len > full + 1e-6) len = full - off;
+        if (!(len > 0.5)) throw new Error("Knurl length must be more than 0.5 mm");
+        const pitch = E(f.pitch), depth = E(f.depth);
+        if (!(pitch >= 0.4)) throw new Error("Pitch should be at least 0.4 mm");
+        if (!(depth > 0) || depth > pitch) throw new Error("Depth should be more than zero and at most the pitch");
+        if (depth > radius * 0.3) throw new Error("That's too deep for this diameter");
+        if ((2 * Math.PI * radius) / pitch > 400) throw new Error("Too fine for this diameter — use a bigger pitch");
+        const rin = Math.max(radius * 0.4, radius - depth - 0.4);
+        const z0 = zmax - off - len;
+        const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
+        const ko = { r: radius, length: len, pitch, depth, angle: A(f.angle || "30"), pattern: f.pattern };
+        const ring = placeOnPlane(knurlRing(ko, rin), pl);
+        // the band's inner wall uses the ring's own polygon, so the two meet face-to-face and glue quickly
+        const band = placeOnPlane(R.drawCircle(radius + 2).cut(knurlInner(ko, rin)).sketchOnPlane("XY").extrude(len) as Shape, pl);
+        const res = b.shape.cut(band).fuse(ring, { optimisation: "commonFace" }) as Shape;
+        if (isEmpty(res)) throw new Error("Knurl failed");
+        state.set(f.face.body, { ...b, shape: res });
+        return state;
+      }
+      case "gear": {
+        const MM = (x: string) => evaluate(x, { ...ctx, units: "mm" }); // module and clearances are always millimetres
+        const s = gearSolid({ module: MM(f.module), teeth: N(f.teeth), pressure: A(f.pressure || "20"), thickness: E(f.thickness), bore: E(f.bore || "0"), backlash: MM(f.backlash || "0"), helix: A(f.helix || "0"), herringbone: f.herringbone });
+        return this.applyOp(state, f.id, placeGen(s, f, E, A), f.op, f.targets);
+      }
+      case "hinge": {
+        const [a, b] = hingeLeaves({ length: E(f.length), width: E(f.width), thickness: E(f.thickness), diameter: E(f.diameter), knuckles: N(f.knuckles), clearance: evaluate(f.clearance, { ...ctx, units: "mm" }), holes: f.holes, holeD: E(f.holeD || "0") });
+        state.set(f.id, { shape: placeGen(a, f, E, A), source: f.id });
+        state.set(f.id + ":b", { shape: placeGen(b, f, E, A), source: f.id });
+        return state;
+      }
+      case "snapfit": {
+        const s = snapHook({ length: E(f.length), thickness: E(f.thickness), width: E(f.width), overhang: E(f.overhang), insertion: A(f.insertion || "30"), retention: A(f.retention || "90"), rootR: E(f.rootR || "0") });
+        return this.applyOp(state, f.id, placeGen(s, f, E, A), f.op, f.targets);
+      }
       case "loft": {
         if (f.sections.length < 2) throw new Error("Pick at least two section sketches");
         const wires: R.Wire[] = [];
@@ -935,6 +986,15 @@ export class Warning extends Error {
 }
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
+/** generators: turn about local Z, shift by the offset, then put on the chosen plane */
+function placeGen(s: Shape, f: { plane: PlaneDef; offset: [string, string, string]; rotate: string }, E: (x: string) => number, A: (x: string) => number): Shape {
+  const rot = A(f.rotate || "0");
+  if (Math.abs(rot) > 1e-9) s = s.rotate(rot, [0, 0, 0], [0, 0, 1]) as Shape;
+  const off = f.offset.map((x) => E(x || "0")) as Vec3;
+  if (Math.hypot(...off) > 1e-12) s = s.translate(off) as Shape;
+  return placeOnPlane(s, f.plane);
+}
+
 /** one connected chain of curves in a sketch → a 3D wire */
 function pathWire(sk: SketchFeature): R.Wire {
   const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };

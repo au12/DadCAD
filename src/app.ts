@@ -191,7 +191,8 @@ export class App {
     for (const b of res.bodies) {
       if (!this.doc.bodies[b.id]) {
         const src = b.id.split(":")[0];
-        const parent = Object.entries(this.doc.bodies).find(([k]) => k === src);
+        // copies inherit their parent's colour; a hinge's second leaf is its own part, so it gets a fresh one
+        const parent = this.feature(src)?.type === "hinge" ? undefined : Object.entries(this.doc.bodies).find(([k]) => k === src);
         this.doc.bodies[b.id] = { name: `Body ${++n}`, color: parent?.[1].color ?? BODY_COLORS[(n - 1) % BODY_COLORS.length], visible: true, component: "root" };
       }
     }
@@ -1315,6 +1316,9 @@ export class App {
         { label: "Text", icon: "text", run: () => this.startFeature("text") },
         { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
         { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },
+        { label: "Gear", icon: "gear", run: () => this.startFeature("gear") },
+        { label: "Hinge", icon: "hinge", run: () => this.startFeature("hinge") },
+        { label: "Snap-fit", icon: "snapfit", run: () => this.startFeature("snapfit") },
         { label: "Import", icon: "import", run: () => this.importFile() },
       ] },
       { id: "modify", label: "Modify", icon: "modify", tools: [
@@ -1323,6 +1327,7 @@ export class App {
         { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
         { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
         { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
+        { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
         { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
         { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
         { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
@@ -1390,7 +1395,7 @@ export class App {
       const bodies = sel.filter((p) => p.kind === "body");
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
-      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") });
+      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") });
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") });
       // body actions live in the body context menu (bodiesMenu), never in this bar
