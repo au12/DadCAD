@@ -106,7 +106,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Simple assemblies
 - Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & Sketches panel) and show/hide them together.
-- Move/rotate/copy bodies, pattern and mirror them, check for **overlaps** between parts before you print.
+- Move/rotate/copy bodies, pattern and mirror them, check for **overlaps** between parts before you print. Where two bodies share a face, it's drawn in **zebra stripes** of both colours so you can see where each one ends.
 - **3MF export keeps every body as its own object** (with its colour), so your slicer gets a ready-to-arrange multi-part plate.
 
 ### Files

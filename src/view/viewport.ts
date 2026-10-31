@@ -30,7 +30,12 @@ export interface BodyVisual { color: string; visible: boolean; ghost?: boolean }
 
 interface BodyObj {
   id: string; mesh: BodyMesh; group: THREE.Group; solid: THREE.Mesh; edges: THREE.LineSegments;
+  /** striped copy of the surface, only on bodies that overlap an earlier one (see rankDepth) */
+  zebra?: THREE.Mesh;
 }
+
+/** shared by every zebra material: stripe width follows the zoom so stripes stay ~10 px wide */
+const ZEBRA_PERIOD = { value: 4 };
 
 const C = {
   bgTop: new THREE.Color("#eef2f3"), bgBottom: new THREE.Color("#cfd8de"),
@@ -236,7 +241,48 @@ export class Viewport {
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       // factor separates sloped/grazing faces, units separates faces seen head-on
       mat.polygonOffsetFactor = 1 + rank * 1.5; mat.polygonOffsetUnits = 1 + rank * 4;
+      this.setZebra(b, rank > 0);
     }
+  }
+  /**
+   * Where a later body's face lies on an earlier body's face, that face would only show the earlier body's
+   * colour. A second, striped pass of the later body — pulled slightly towards the camera and with every
+   * other stripe cut away — interleaves both colours there, so you can see exactly where the bodies overlap.
+   * Everywhere else it lands on the body's own identical surface (invisible) or hides behind real geometry.
+   */
+  private setZebra(b: BodyObj, on: boolean) {
+    if (!on) {
+      if (b.zebra) { b.group.remove(b.zebra); (b.zebra.material as THREE.Material).dispose(); b.zebra = undefined; }
+      return;
+    }
+    if (b.zebra) return;
+    const base = b.solid.material as THREE.MeshStandardMaterial;
+    const mat = new THREE.MeshStandardMaterial({
+      color: base.color.clone(), roughness: base.roughness, metalness: base.metalness, side: THREE.FrontSide,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4, clippingPlanes: base.clippingPlanes,
+      depthWrite: false, // so the edge lines drawn after it stay solid instead of being striped away
+    });
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.zebraPeriod = ZEBRA_PERIOD;
+      sh.vertexShader = sh.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vZebraPos;\nvarying vec3 vZebraN;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvZebraPos = (modelMatrix * vec4(position, 1.0)).xyz;\nvZebraN = normalize(mat3(modelMatrix) * normal);");
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vZebraPos;\nvarying vec3 vZebraN;\nuniform float zebraPeriod;")
+        .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
+          // diagonal stripes in the face's own plane, anchored to the model (they don't swim while orbiting)
+          vec3 zn = normalize(vZebraN);
+          vec3 zup = abs(zn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+          vec3 zt = normalize(cross(zup, zn));
+          vec3 zb = cross(zn, zt);
+          if (fract(dot(vZebraPos, zt + zb) / zebraPeriod) < 0.5) discard;`);
+    };
+    mat.customProgramCacheKey = () => "dadcad-zebra";
+    const z = new THREE.Mesh(b.solid.geometry, mat);
+    z.raycast = () => {};
+    z.renderOrder = 1;
+    b.zebra = z;
+    b.group.add(z);
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
@@ -248,6 +294,7 @@ export class Viewport {
     const mat = b.solid.material as THREE.MeshStandardMaterial;
     b.solid.userData.baseColor = v.color;
     mat.color.set(this.overhang != null ? 0xffffff : v.color);
+    if (b.zebra) { (b.zebra.material as THREE.MeshStandardMaterial).color.set(v.color); b.zebra.visible = !v.ghost && this.overhang == null; }
     mat.transparent = !!v.ghost; mat.opacity = v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
   }
   private buildBody(m: BodyMesh, order: number): BodyObj {
@@ -266,6 +313,7 @@ export class Viewport {
     eg.setAttribute("position", new THREE.BufferAttribute(m.edges, 3));
     const edges = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: this.dark ? C.edgeDark : C.edge, transparent: true, opacity: 0.85, clippingPlanes: this.section ? [this.clip] : [] }));
     edges.raycast = () => {};
+    edges.renderOrder = 2; // after the zebra stripes
     const group = new THREE.Group();
     group.add(solid, edges);
     this.bodiesGroup.add(group);
@@ -273,6 +321,7 @@ export class Viewport {
   }
   private disposeBody(b: BodyObj) {
     this.bodiesGroup.remove(b.group);
+    if (b.zebra) (b.zebra.material as THREE.Material).dispose();
     b.solid.geometry.dispose(); (b.solid.material as THREE.Material).dispose();
     b.edges.geometry.dispose(); (b.edges.material as THREE.Material).dispose();
   }
@@ -309,6 +358,7 @@ export class Viewport {
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       const g = b.solid.geometry;
       const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
+      if (b.zebra) b.zebra.visible = this.overhang == null; // stripes would hide the overhang shading
       if (this.overhang == null || !b.group.visible) {
         if (g.getAttribute("color")) g.deleteAttribute("color");
         if (mat.vertexColors) { mat.vertexColors = false; mat.needsUpdate = true; }
@@ -331,6 +381,7 @@ export class Viewport {
     for (const b of this.bodies.values()) {
       (b.solid.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
       (b.edges.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
+      if (b.zebra) { (b.zebra.material as THREE.Material).clippingPlanes = sec ? [this.clip] : []; (b.zebra.material as THREE.Material).needsUpdate = true; }
       (b.solid.material as THREE.Material).needsUpdate = true;
       (b.edges.material as THREE.Material).needsUpdate = true;
     }
@@ -844,6 +895,7 @@ export class Viewport {
     if (!this.needsRender) return;
     this.needsRender = false;
     this.updateLabels();
+    ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 20); // ~10 px stripes at the orbit target
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
   }
