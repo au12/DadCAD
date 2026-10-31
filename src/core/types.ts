@@ -18,11 +18,12 @@ export const STD_PLANES: Record<"XY" | "XZ" | "YZ", PlaneDef> = {
 
 // ---------- sketch ----------
 export interface SkPoint { id: string; x: number; y: number; fixed?: boolean }
+/** `ref` = projected from the model: fixed in place, drawn in the reference colour */
 export type SkEntity =
-  | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean }
-  | { id: string; kind: "circle"; c: string; r: number; construction?: boolean }
-  | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean } // CCW s→e
-  | { id: string; kind: "point"; p: string; construction?: boolean };
+  | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean; ref?: boolean }
+  | { id: string; kind: "circle"; c: string; r: number; construction?: boolean; ref?: boolean }
+  | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean; ref?: boolean } // CCW s→e
+  | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean };
 
 export type SkConstraintType =
   | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"

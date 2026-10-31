@@ -12,8 +12,13 @@ import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import type { Viewport } from "../view/viewport";
 import { h, icon } from "../ui/dom";
+import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, type ProjPrim } from "./ops";
 
-export type SketchTool = "select" | "line" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim";
+export type SketchTool = "select" | "line" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
+  | "fillet" | "offset" | "mirror" | "pattern" | "project";
+/** tools that work on existing geometry (tap to pick) rather than drawing new points */
+const PICK_TOOLS: SketchTool[] = ["dimension", "trim", "fillet", "offset", "mirror", "pattern", "project"];
+export interface OpAction { label: string; icon: string; run: () => void; primary?: boolean; on?: boolean; disabled?: boolean }
 
 export interface SketchHost {
   vp: Viewport;
@@ -24,6 +29,9 @@ export interface SketchHost {
   changed: () => void;
   finish: () => void;
   exit: () => void;
+  /** project the model edge / face under a screen point; resolves to sketch primitives or null */
+  project: (clientX: number, clientY: number, touch: boolean) => Promise<ProjPrim[] | null>;
+  hoverModel: (clientX: number, clientY: number) => void;
 }
 
 interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis"; ref?: string; entity?: string }
@@ -43,6 +51,7 @@ export interface SnapConfig {
 export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true };
 
 const COL = {
+  ref: 0x8e5bd6, refDark: 0xb894f0,
   line: 0x1f2933, lineDark: 0xe8edf0, constr: 0x6f8291, sel: 0xf2b33d, hover: 0xf2b33d, ok: 0x2e8c86, fill: 0x2e8c86, pending: 0x2e8c86,
 };
 
@@ -79,6 +88,16 @@ export class Sketcher {
   private hoverId: string | null = null;
   private lastTap = { t: 0, x: 0, y: 0 };
   active = false;
+  // editing tools (fillet / offset / mirror / pattern)
+  private opTarget: string | null = null;              // fillet: corner point · offset: entity
+  private opPhase: "select" | "line" | "params" = "select";
+  private opVals: Record<string, string> = {};
+  private opError = "";
+  private opHighlight = new Set<string>();
+  private patKind: "linear" | "circular" = "linear";
+  private patCenter: V2 = [0, 0];
+  private offFlip = false;
+  private projecting = false;
 
   constructor(private host: SketchHost) {
     this.group.add(this.gridGroup, this.drawGroup, this.previewGroup);
@@ -130,13 +149,17 @@ export class Sketcher {
     this.finishChain();
     this.tool = t;
     this.resetTool();
-    if (t !== "select") this.selection.clear();
+    if (t === "mirror" || t === "pattern") {
+      // keep what was selected: entities only (whole shapes)
+      for (const id of [...this.selection]) { const e = this.ent(id); if (!e || isSystem(id)) this.selection.delete(id); }
+    } else if (t !== "select") this.selection.clear();
     this.render();
     this.host.changed();
   }
   private resetTool() {
     this.pts = []; this.ptSnaps = []; this.chainStart = null; this.lastPointId = null; this.dimPending = null;
     this.pending = false; this.pendingLine = null; this.pendingBase = []; this.firstDrag = false; this.hideCoord();
+    this.opTarget = null; this.opPhase = "select"; this.opError = ""; this.opHighlight.clear(); this.offFlip = false;
     this.closePill();
     this.previewGroup.clear();
   }
@@ -320,7 +343,8 @@ export class Sketcher {
     if (e.key === "Escape") {
       e.preventDefault();
       (document.activeElement as HTMLElement)?.blur?.();
-      if (this.pending) this.cancelPending();
+      if (this.opBusy) this.opBack();
+      else if (this.pending) this.cancelPending();
       else if (this.dimPending) { this.dimPending = null; this.closePill(); this.render(); }
       else if (this.pts.length || this.chainStart || this.firstDrag) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); this.host.changed(); }
       else if (this.selection.size) { this.selection.clear(); this.render(); this.host.changed(); }
@@ -331,7 +355,8 @@ export class Sketcher {
     // Enter confirms: the pending shape, a pending dimension, a line chain — or, when idle, finishes the sketch
     if (e.key === "Enter" && !inField) {
       e.preventDefault();
-      if (this.pending) this.acceptPending();
+      if (this.opBusy || ((this.tool === "mirror" || this.tool === "pattern") && this.selection.size)) this.opEnter();
+      else if (this.pending) this.acceptPending();
       else if (this.dimPending) this.commitPendingDim();
       else if (this.pts.length || this.chainStart) { this.finishChain(); this.render(); this.host.changed(); }
       else this.host.finish();
@@ -342,15 +367,16 @@ export class Sketcher {
     if (/^[0-9.]$/.test(e.key) && this.pill && this.pillInputs.length) {
       const inp = this.pillInputs[0].input; inp.focus(); inp.value = ""; return; // the keypress lands in the field
     }
-    const map: Record<string, SketchTool> = { l: "line", r: "rect", c: "circle", a: "arc", p: "polygon", s: "select", d: "dimension", t: "trim", o: "slot" };
+    const map: Record<string, SketchTool> = { l: "line", r: "rect", c: "circle", a: "arc", p: "polygon", s: "select", d: "dimension", t: "trim", o: "slot", f: "fillet", m: "mirror" };
     if (!e.ctrlKey && !e.metaKey && map[e.key.toLowerCase()]) { this.setTool(map[e.key.toLowerCase()]); e.preventDefault(); }
     if (e.key.toLowerCase() === "x" && !e.ctrlKey) { this.toggleConstruction(); }
   };
 
   private onHover(e: PointerEvent) {
     const raw = this.local(e); if (!raw) return;
-    if (this.tool === "select" || this.tool === "dimension" || this.tool === "trim") {
-      const hit = this.hitTest(raw, false);
+    if (this.tool === "project") { this.host.hoverModel(e.clientX, e.clientY); return; }
+    if (this.tool === "select" || PICK_TOOLS.includes(this.tool)) {
+      const hit = this.opHoverHit(raw);
       if (hit !== this.hoverId) { this.hoverId = hit; this.render(); }
       return;
     }
@@ -371,14 +397,14 @@ export class Sketcher {
       const p = this.sk.points.find((x) => x.id === hit);
       const en = this.ent(hit);
       if (p && !p.fixed) this.drag = { point: hit, start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
-      else if (en && !isSystem(en.id)) {
+      else if (en && !isSystem(en.id) && !en.ref) {
         const ids = this.entityPoints(en);
         this.drag = { points: ids.map((id) => ({ id, off: [this.pt(id).x - raw[0], this.pt(id).y - raw[1]] })), start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
       } else this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
       (this.drag as any).hit = hit;
       return true;
     }
-    if (this.tool === "dimension" || this.tool === "trim") {
+    if (PICK_TOOLS.includes(this.tool)) {
       this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
       return true;
     }
@@ -411,7 +437,7 @@ export class Sketcher {
       }
       return;
     }
-    if (this.tool === "dimension" || this.tool === "trim") return;
+    if (PICK_TOOLS.includes(this.tool)) return;
     this.cursor = this.snap(raw, touch);
     if (this.firstDrag) this.showCoord(this.cursor, touch);
     this.renderPreview(touch);
@@ -436,6 +462,7 @@ export class Sketcher {
     }
     if (this.tool === "dimension") { this.dimensionTap(raw, touch); return; }
     if (this.tool === "trim") { this.trimAt(raw, touch); return; }
+    if (PICK_TOOLS.includes(this.tool)) { if (!d.moved) this.opTap(raw, touch, e); return; }
     this.cursor = this.snap(raw, touch);
     if (this.firstDrag) {
       this.firstDrag = false;
@@ -521,6 +548,7 @@ export class Sketcher {
   }
   /** typed values → live preview while the shape is pending */
   private previewTyped() {
+    if (this.opBusy) { this.captureOpVals(); this.renderOpPreview(); return; }
     if (!this.pending) return;
     const vals = this.pillValues();
     const units = this.host.units();
@@ -806,6 +834,209 @@ export class Sketcher {
     }, true);
   }
 
+  // -------------------------------------------------------------- editing tools
+  /** an editing tool has something in progress (Esc steps back, Enter applies) */
+  get opBusy() { return !!this.opTarget || this.opPhase !== "select"; }
+  private opHoverHit(raw: V2): string | null {
+    const t = this.tool;
+    if (t === "fillet") {
+      const tol = this.tol(10, false);
+      const near = this.sk.points.filter((p) => d2([p.x, p.y], raw) < tol && cornerLines(this.sk, p.id)).sort((a, b) => d2([a.x, a.y], raw) - d2([b.x, b.y], raw));
+      if (near[0]) return near[0].id;
+      const hit = this.hitTest(raw, false); return hit ? this.cornerFrom(hit, raw) : null;
+    }
+    if (t === "offset" || ((t === "mirror" || t === "pattern") && this.opPhase === "select")) return this.hitTest(raw, false, false, true);
+    if (t === "mirror" && this.opPhase === "line") { const hit = this.hitTest(raw, false, true, true); return hit && this.ent(hit)?.kind === "line" && !this.selection.has(hit) ? hit : null; }
+    return this.hitTest(raw, false);
+  }
+  /** a tapped point or line → the corner point to round (tapping a line picks its nearer cornered end) */
+  private cornerFrom(hit: string, raw: V2): string | null {
+    if (this.sk.points.some((p) => p.id === hit)) return cornerLines(this.sk, hit) ? hit : null;
+    const e = this.ent(hit);
+    if (e?.kind !== "line" || isSystem(e.id)) return null;
+    const ends = [e.p1, e.p2].filter((p) => cornerLines(this.sk, p)).sort((a, b) => d2(this.pv(a), raw) - d2(this.pv(b), raw));
+    return ends[0] ?? null;
+  }
+  /** connected shape an entity belongs to (whole outline), or just the entity */
+  private shapeOf(id: string): string[] {
+    const e = this.ent(id); if (!e) return [];
+    if (e.kind === "line" || e.kind === "arc") { try { return chainFrom(this.sk, id).items.map((x) => x.id); } catch { return [id]; } }
+    return [id];
+  }
+  private opTap(raw: V2, touch: boolean, ev: PointerEvent) {
+    const t = this.tool;
+    this.opError = "";
+    if (t === "project") { this.projectAt(ev.clientX, ev.clientY, touch); return; }
+    if (t === "fillet") {
+      const hit = this.hitTest(raw, touch);
+      // several points can sit under the finger (e.g. a corner on the origin): take the nearest real corner
+      const tol = this.tol(10, touch);
+      const near = this.sk.points.filter((p) => d2([p.x, p.y], raw) < tol && cornerLines(this.sk, p.id)).sort((a, b) => d2([a.x, a.y], raw) - d2([b.x, b.y], raw));
+      const corner = near[0]?.id ?? (hit ? this.cornerFrom(hit, raw) : null);
+      if (!corner) { if (this.opTarget) this.opBack(); else this.host.toast("Tap a corner where two lines meet", "info"); return; }
+      this.opTarget = corner;
+      if (!this.opVals.r) this.opVals.r = fmtBare(this.defaultFilletR(corner), this.host.units());
+      this.openOpPill(true);
+    } else if (t === "offset") {
+      const hit = this.hitTest(raw, touch, false, true);
+      const e = hit ? this.ent(hit) : null;
+      if (!e || e.kind === "point" || isSystem(e.id)) { if (this.opTarget) this.opBack(); else this.host.toast("Tap a line, arc or circle", "info"); return; }
+      this.opTarget = e.id;
+      this.opHighlight = new Set(this.shapeOf(e.id));
+      if (!this.opVals.d) this.opVals.d = fmtBare(this.host.units() === "in" ? 25.4 / 16 : 2, this.host.units());
+      this.openOpPill(true);
+    } else if ((t === "mirror" || t === "pattern") && this.opPhase === "select") {
+      const hit = this.hitTest(raw, touch, false, true);
+      if (!hit || isSystem(hit)) return;
+      const ids = this.shapeOf(hit);
+      const all = ids.every((id) => this.selection.has(id));
+      for (const id of ids) all ? this.selection.delete(id) : this.selection.add(id);
+    } else if (t === "mirror" && this.opPhase === "line") {
+      const hit = this.hitTest(raw, touch, true, true);
+      const e = hit ? this.ent(hit) : null;
+      if (!e || e.kind !== "line" || this.selection.has(e.id)) { this.host.toast("Tap a straight line or one of the axes", "info"); return; }
+      const ids = [...this.selection];
+      if (this.mutate("Mirror", () => { applyMirror(this.sk, ids, e.id); })) { this.selection.clear(); this.opPhase = "select"; }
+    } else if (t === "pattern" && this.opPhase === "params" && this.patKind === "circular") {
+      this.patCenter = this.snap(raw, touch).p;
+      this.renderOpPreview();
+    }
+    this.render(); this.host.changed();
+  }
+  private defaultFilletR(corner: string): number {
+    const cl = cornerLines(this.sk, corner)!;
+    const len = (l: SkEntity & { kind: "line" }) => d2(this.pv(l.p1), this.pv(l.p2));
+    const raw = Math.min(len(cl.l1), len(cl.l2)) * 0.2;
+    const nice = [0.5, 1, 2, 3, 5, 8, 10, 15, 20, 25, 50];
+    let r = nice[0]; for (const n of nice) if (n <= raw) r = n;
+    try { planFillet(this.sk, corner, r); } catch { r = raw; }
+    return r;
+  }
+  private openOpPill(focus: boolean) {
+    const t = this.tool, v = this.opVals;
+    let fields: { key: string; label: string; value: string }[] = [];
+    let toggles: { label: string; active: boolean; on: () => void }[] | undefined;
+    if (t === "fillet") fields = [{ key: "r", label: "R", value: v.r ?? "" }];
+    else if (t === "offset") {
+      fields = [{ key: "d", label: "Offset", value: v.d ?? "" }];
+      toggles = [{ label: "⇄ Flip side", active: this.offFlip, on: () => { this.offFlip = !this.offFlip; this.captureOpVals(); this.openOpPill(false); this.renderOpPreview(); this.host.changed(); } }];
+    } else if (t === "pattern") {
+      const u = this.host.units();
+      if (!v.n) v.n = "3";
+      if (!v.sp) v.sp = fmtBare(u === "in" ? 25.4 : 20, u);
+      if (!v.ang) v.ang = "0";
+      if (!v.tot) v.tot = "360";
+      fields = this.patKind === "linear"
+        ? [{ key: "n", label: "Count", value: v.n }, { key: "sp", label: "Spacing", value: v.sp }, { key: "ang", label: "∠", value: v.ang }]
+        : [{ key: "n", label: "Count", value: v.n }, { key: "tot", label: "Angle", value: v.tot }];
+      const kind = (k: "linear" | "circular") => () => { this.captureOpVals(); this.patKind = k; this.openOpPill(false); this.renderOpPreview(); this.host.changed(); };
+      toggles = [{ label: "Row", active: this.patKind === "linear", on: kind("linear") }, { label: "Circle", active: this.patKind === "circular", on: kind("circular") }];
+    }
+    if (!fields.length) return;
+    this.showPill(null, fields, () => this.opEnter(), focus, toggles);
+    // every field counts as typed (the defaults are real values)
+    for (const p of this.pillInputs) (p.input as any).dirty = true;
+    this.renderOpPreview();
+    this.host.changed();
+  }
+  private captureOpVals() { for (const p of this.pillInputs) this.opVals[p.key] = p.input.value.trim(); }
+  private evalVal(v: string | undefined, angle = false, unitless = false): number {
+    if (v == null || v === "") throw new Error("Type a value first");
+    try { return evaluate(v, { ...this.host.ctx(), units: unitless ? "mm" : this.host.units(), angle }); }
+    catch { throw new Error("That isn't a number I understand"); }
+  }
+  /** apply the op to `sk` (the real sketch or a preview clone) */
+  private runOp(sk: SketchFeature) {
+    const t = this.tool, v = this.opVals;
+    if (t === "fillet" && this.opTarget) applyFillet(sk, this.opTarget, this.evalVal(v.r), v.r);
+    else if (t === "offset" && this.opTarget) applyOffset(sk, this.opTarget, this.evalVal(v.d), this.offFlip);
+    else if (t === "pattern") {
+      const n = this.evalVal(v.n, false, true);
+      applyPattern(sk, [...this.selection], this.patKind === "linear"
+        ? { kind: "linear", count: n, spacing: this.evalVal(v.sp), angle: this.evalVal(v.ang, true), total: 0, center: [0, 0] }
+        : { kind: "circular", count: n, spacing: 0, angle: 0, total: this.evalVal(v.tot, true), center: this.patCenter });
+    }
+  }
+  private renderOpPreview() {
+    this.previewGroup.clear();
+    if (!this.opBusy || this.tool === "mirror") { this.host.vp.requestRender(); return; }
+    const before = new Set(this.sk.entities.map((e) => e.id));
+    const clone: SketchFeature = JSON.parse(JSON.stringify(this.sk));
+    try { this.runOp(clone); this.opError = ""; }
+    catch (e: any) { this.opError = e?.message ?? "Can't do that"; this.host.changed(); this.host.vp.requestRender(); return; }
+    const segs: number[] = [];
+    for (const e of clone.entities) if (!before.has(e.id) && e.kind !== "point") segs.push(...segsOf(clone, e));
+    if (segs.length) this.previewGroup.add(this.segObj(segs, COL.pending, 2.4));
+    if (this.tool === "pattern" && this.patKind === "circular") {
+      const c = this.patCenter, r = 7 * this.host.vp.pixelSize(), ring: number[] = [];
+      ring.push(c[0] - r * 1.6, c[1], 0, c[0] + r * 1.6, c[1], 0, c[0], c[1] - r * 1.6, 0, c[0], c[1] + r * 1.6, 0);
+      this.previewGroup.add(this.segObj(ring, COL.sel, 2));
+    }
+    this.host.changed();
+    this.host.vp.requestRender();
+  }
+  /** jump straight from a selection into mirror / pattern */
+  startOp(t: "mirror" | "pattern") { this.setTool(t); if (this.selection.size) this.opEnter(); }
+  /** Enter / ✓ */
+  opEnter() {
+    const t = this.tool;
+    if ((t === "mirror" || t === "pattern") && this.opPhase === "select") {
+      if (!this.selection.size) { this.host.toast("Tap the shapes first", "info"); return; }
+      if (t === "mirror") { this.opPhase = "line"; this.render(); this.host.changed(); return; }
+      this.opPhase = "params"; this.openOpPill(true); return;
+    }
+    if (t === "mirror") return; // waiting for the mirror line tap
+    this.captureOpVals();
+    const label = t === "fillet" ? "Fillet" : t === "offset" ? "Offset" : "Pattern";
+    if (this.mutate(label, () => { this.runOp(this.sk); this.cleanupPoints(); })) {
+      this.opTarget = null; this.opHighlight.clear(); this.opError = "";
+      if (t === "pattern") { this.selection.clear(); this.opPhase = "select"; }
+      this.closePill(); this.previewGroup.clear();
+      this.render(); this.host.changed();
+    }
+  }
+  /** Esc: step back one level */
+  opBack() {
+    if (this.tool === "pattern" && this.opPhase === "params") { this.opPhase = "select"; }
+    else if (this.tool === "mirror" && this.opPhase === "line") { this.opPhase = "select"; }
+    else { this.opTarget = null; this.opHighlight.clear(); }
+    this.opError = "";
+    this.closePill(); this.previewGroup.clear();
+    this.render(); this.host.changed();
+  }
+  private async projectAt(x: number, y: number, touch: boolean) {
+    if (this.projecting) return;
+    this.projecting = true;
+    try {
+      const prims = await this.host.project(x, y, touch);
+      if (!prims) return;
+      if (!prims.length) { this.host.toast("Nothing to project there — that edge points straight at the sketch", "info"); return; }
+      this.mutate("Project", () => { addProjected(this.sk, prims, this.construction); });
+    } finally { this.projecting = false; }
+  }
+  /** what the sketch bar shows for the editing tools */
+  opContext(): { hint: string; actions: OpAction[] } | null {
+    const t = this.tool;
+    const err = this.opError ? ` — ${this.opError}` : "";
+    const apply: OpAction = { label: "Apply", icon: "check", primary: true, run: () => this.opEnter(), disabled: !!this.opError };
+    const back: OpAction = { label: "Cancel", icon: "close", run: () => this.opBack() };
+    if (t === "fillet") return this.opTarget ? { hint: "Type the radius, then Enter or ✓" + err, actions: [apply, back] } : { hint: "Tap a corner where two lines meet", actions: [] };
+    if (t === "offset") return this.opTarget
+      ? { hint: "Type the distance — the whole connected outline is offset" + err, actions: [apply, { label: "Flip side", icon: "flip", on: this.offFlip, run: () => { this.offFlip = !this.offFlip; this.captureOpVals(); this.openOpPill(false); } }, back] }
+      : { hint: "Tap a line, arc or circle to offset its outline", actions: [] };
+    if (t === "mirror" || t === "pattern") {
+      const n = this.selection.size;
+      if (this.opPhase === "select") return {
+        hint: n ? `${n} piece${n === 1 ? "" : "s"} selected — tap more, or carry on` : `Tap the shapes to ${t === "mirror" ? "mirror" : "repeat"} (taps pick whole outlines)`,
+        actions: n ? [{ label: t === "mirror" ? "Next: pick the mirror line" : "Next: count & spacing", icon: "check", primary: true, run: () => this.opEnter() }, { label: "Clear", icon: "close", run: () => { this.selection.clear(); this.render(); this.host.changed(); } }] : [],
+      };
+      if (this.opPhase === "line") return { hint: "Now tap the line or axis to mirror across", actions: [{ label: "Back", icon: "back", run: () => this.opBack() }] };
+      return { hint: (this.patKind === "circular" ? "Tap to move the centre · " : "") + "set the count, then Enter or ✓" + err, actions: [apply, { label: "Back", icon: "back", run: () => this.opBack() }] };
+    }
+    if (t === "project") return { hint: this.construction ? "Tap model edges or faces — they come in as construction lines" : "Tap model edges, or a face to project its whole outline", actions: [] };
+    return null;
+  }
+
   // -------------------------------------------------------------- trim / delete
   private trimAt(raw: V2, touch: boolean) {
     const hit = this.hitTest(raw, touch);
@@ -910,11 +1141,11 @@ export class Sketcher {
   }
 
   // -------------------------------------------------------------- hit testing
-  hitTest(raw: V2, touch: boolean, includeAxes = false): string | null {
+  hitTest(raw: V2, touch: boolean, includeAxes = false, entitiesOnly = false): string | null {
     const tol = this.tol(10, touch);
     // dimension labels / constraint badges are HTML – handled via DOM events; here: points first
     let best: string | null = null, bd = tol;
-    for (const p of this.sk.points) {
+    if (!entitiesOnly) for (const p of this.sk.points) {
       if (p.id === "oX" || p.id === "oY") continue;
       const d = d2(raw, [p.x, p.y]);
       if (d < bd) { bd = d; best = p.id; }
@@ -995,7 +1226,7 @@ export class Sketcher {
       const input = h("input", { class: "dim-input", value: f.value, inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": f.label || "Value", enterkeyhint: "done" }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); submit(); }
-        if (e.key === "Escape") { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (this.pending) this.cancelPending(); else this.closePill(); }
+        if (e.key === "Escape") { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (this.opBusy) this.opBack(); else if (this.pending) this.cancelPending(); else this.closePill(); }
         e.stopPropagation();
       });
       input.addEventListener("input", () => { (input as any).dirty = true; this.previewTyped(); });
@@ -1070,20 +1301,7 @@ export class Sketcher {
     l.renderOrder = 20;
     return l;
   }
-  private entitySegs(e: SkEntity): number[] {
-    const out: number[] = [];
-    const push = (a: V2, b: V2) => out.push(a[0], a[1], 0, b[0], b[1], 0);
-    if (e.kind === "line") push(this.pv(e.p1), this.pv(e.p2));
-    else if (e.kind === "circle" || e.kind === "arc") {
-      const c = this.pv(e.c);
-      let a0 = 0, sw = Math.PI * 2;
-      if (e.kind === "arc") { a0 = Math.atan2(this.pt(e.s).y - c[1], this.pt(e.s).x - c[0]); const a1 = Math.atan2(this.pt(e.e).y - c[1], this.pt(e.e).x - c[0]); sw = normAngle(a1 - a0) || Math.PI * 2; }
-      const n = Math.max(12, Math.ceil(sw / (Math.PI * 2) * 96));
-      let prev: V2 = [c[0] + e.r * Math.cos(a0), c[1] + e.r * Math.sin(a0)];
-      for (let i = 1; i <= n; i++) { const a = a0 + (sw * i) / n; const p: V2 = [c[0] + e.r * Math.cos(a), c[1] + e.r * Math.sin(a)]; push(prev, p); prev = p; }
-    }
-    return out;
-  }
+  private entitySegs(e: SkEntity): number[] { return segsOf(this.sk, e); }
   render() {
     if (!this.active) return;
     this.drawGroup.clear();
@@ -1096,16 +1314,20 @@ export class Sketcher {
       const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: COL.fill, transparent: true, opacity: 0.13, depthTest: false, side: THREE.DoubleSide }));
       m.renderOrder = 10; this.drawGroup.add(m);
     }
-    const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [];
+    const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [], ref: number[] = [], refC: number[] = [];
     for (const e of this.sk.entities) {
       if (isSystem(e.id) || e.kind === "point") continue;
       const s = this.entitySegs(e);
       if (this.selection.has(e.id)) sel.push(...s);
-      else if (this.hoverId === e.id) hov.push(...s);
+      else if (this.hoverId === e.id || this.opHighlight.has(e.id)) hov.push(...s);
+      else if (e.ref) (e.construction ? refC : ref).push(...s);
       else if (e.construction) constr.push(...s);
       else normal.push(...s);
     }
+    const refCol = dark ? COL.refDark : COL.ref;
     if (normal.length) this.drawGroup.add(this.segObj(normal, base, 2.2));
+    if (ref.length) this.drawGroup.add(this.segObj(ref, refCol, 2.2));
+    if (refC.length) this.drawGroup.add(this.segObj(refC, refCol, 1.5, true));
     if (constr.length) this.drawGroup.add(this.segObj(constr, COL.constr, 1.5, true));
     if (hov.length) this.drawGroup.add(this.segObj(hov, COL.hover, 3));
     if (sel.length) this.drawGroup.add(this.segObj(sel, COL.sel, 3.5));
@@ -1123,7 +1345,7 @@ export class Sketcher {
     for (const p of this.sk.points) {
       if (!used.has(p.id)) continue;
       pPos.push(p.x, p.y, 0);
-      c.set(this.selection.has(p.id) ? COL.sel : this.hoverId === p.id ? COL.hover : p.id === ORIGIN ? 0xc8473f : base);
+      c.set(this.selection.has(p.id) ? COL.sel : this.hoverId === p.id || this.opTarget === p.id ? COL.hover : p.id === ORIGIN ? 0xc8473f : p.fixed ? (dark ? COL.refDark : COL.ref) : base);
       pCol.push(c.r, c.g, c.b);
     }
     const pg = new THREE.BufferGeometry();
@@ -1368,6 +1590,23 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
 }
 
 // -------------------------------------------------------------- math helpers
+/** line-segment soup for one entity (sketch plane coordinates, z = 0) */
+export function segsOf(sk: SketchFeature, e: SkEntity): number[] {
+  const out: number[] = [];
+  const P = (id: string): V2 => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
+  const push = (a: V2, b: V2) => out.push(a[0], a[1], 0, b[0], b[1], 0);
+  if (e.kind === "line") push(P(e.p1), P(e.p2));
+  else if (e.kind === "circle" || e.kind === "arc") {
+    const c = P(e.c);
+    let a0 = 0, sw = Math.PI * 2;
+    if (e.kind === "arc") { const s = P(e.s), en = P(e.e); a0 = Math.atan2(s[1] - c[1], s[0] - c[0]); sw = normAngle(Math.atan2(en[1] - c[1], en[0] - c[0]) - a0) || Math.PI * 2; }
+    const n = Math.max(12, Math.ceil(sw / (Math.PI * 2) * 96));
+    let prev: V2 = [c[0] + e.r * Math.cos(a0), c[1] + e.r * Math.sin(a0)];
+    for (let i = 1; i <= n; i++) { const a = a0 + (sw * i) / n; const p: V2 = [c[0] + e.r * Math.cos(a), c[1] + e.r * Math.sin(a)]; push(prev, p); prev = p; }
+  }
+  return out;
+}
+
 function circumcenter(a: V2, b: V2, c: V2): V2 | null {
   const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
   if (Math.abs(d) < 1e-9) return null;

@@ -69,6 +69,12 @@ function constraintPrims(c: SkConstraint, ent: Map<string, SkEntity>, val: numbe
       return [P({ id, type: "equal_radius_ca", c1_id: ka === "c" ? a : b, a2_id: ka === "c" ? b : a } as any)];
     }
     case "tangent": {
+      // curves that share an end point: endpoint tangency (FreeCAD style) — no redundant equations
+      const shared = sharedEnd(ea, eb);
+      if (shared && ea && eb && ea.kind !== "point" && eb.kind !== "point") {
+        const ang = tangentAngleAt(ea, eb, shared, pts);
+        if (ang != null) return [P({ id, type: "angle_via_point", crv1_id: a, crv2_id: b, p_id: shared, angle: ang } as any)];
+      }
       let [x, y] = [ea, eb];
       if (y?.kind === "line") [x, y] = [y, x];
       if (!x || !y) return [];
@@ -139,6 +145,20 @@ function constraintPrims(c: SkConstraint, ent: Map<string, SkEntity>, val: numbe
   return [];
 }
 
+function endIds(e?: SkEntity): string[] { return !e ? [] : e.kind === "line" ? [e.p1, e.p2] : e.kind === "arc" ? [e.s, e.e] : []; }
+function sharedEnd(a?: SkEntity, b?: SkEntity): string | null { const eb = endIds(b); return endIds(a).find((p) => eb.includes(p)) ?? null; }
+/** 0 or π: whichever matches how the two curves currently meet at the shared point */
+function tangentAngleAt(a: SkEntity, b: SkEntity, pid: string, pts: Map<string, SkPoint>): number | null {
+  const dir = (e: SkEntity): [number, number] | null => {
+    const P = pts.get(pid)!;
+    if (e.kind === "line") { const p1 = pts.get(e.p1)!, p2 = pts.get(e.p2)!; return [p2.x - p1.x, p2.y - p1.y]; }
+    if (e.kind === "arc") { const c = pts.get(e.c)!; return [-(P.y - c.y), P.x - c.x]; } // CCW tangent
+    return null;
+  };
+  const u = dir(a), v = dir(b); if (!u || !v) return null;
+  return u[0] * v[0] + u[1] * v[1] >= 0 ? 0 : Math.PI;
+}
+
 export function evalConstraintValue(c: SkConstraint, ctx: EvalCtx): number | undefined {
   if (!c.expr) return c.value;
   try { return evaluate(c.expr, { ...ctx, angle: c.type === "angle" }); } catch { return c.value; }
@@ -154,7 +174,10 @@ export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarg
   for (const p of sk.points) prims.push({ id: p.id, type: "point", x: p.x, y: p.y, fixed: !!p.fixed } as any);
   for (const e of sk.entities) {
     if (e.kind === "line") prims.push({ id: e.id, type: "line", p1_id: e.p1, p2_id: e.p2 } as any);
-    else if (e.kind === "circle") prims.push({ id: e.id, type: "circle", c_id: e.c, radius: e.r } as any);
+    else if (e.kind === "circle") {
+      prims.push({ id: e.id, type: "circle", c_id: e.c, radius: e.r } as any);
+      if (e.ref) prims.push({ id: e.id + "#ref", type: "circle_radius", c_id: e.id, radius: e.r } as any); // projected circles keep their size
+    }
     else if (e.kind === "arc") {
       const c = pts.get(e.c)!, s = pts.get(e.s)!, en = pts.get(e.e)!;
       let a0 = Math.atan2(s.y - c.y, s.x - c.x), a1 = Math.atan2(en.y - c.y, en.x - c.x);

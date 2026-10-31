@@ -64,6 +64,8 @@ export class App {
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
+      project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
+      hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face") ? p : null); },
     });
     this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
     this.store.onStatus = (s) => this.renderSyncStatus(s);
@@ -481,6 +483,20 @@ export class App {
       this.renderContext();
     }
   }
+  private async projectIntoSketch(x: number, y: number, touch: boolean) {
+    const p = this.vp.pick(x, y, "any", touch);
+    if (!p || (p.kind !== "edge" && p.kind !== "face")) { this.toast("Tap an edge or a face of the model", "info"); return null; }
+    try {
+      const pl = this.sketcher.sk.plane;
+      let prims = await this.kernel.project([{ body: p.body, kind: p.kind, index: p.index }], pl);
+      // an edge pointing straight at the sketch flattens to a dot: use the face under the finger instead
+      if (!prims.length && p.kind === "edge") {
+        const f = this.vp.pick(x, y, "face", touch);
+        if (f && f.kind === "face") prims = await this.kernel.project([{ body: f.body, kind: "face", index: f.index }], pl);
+      }
+      return prims;
+    } catch (e) { this.toast("Couldn't project that: " + e, "error"); return null; }
+  }
   private renderSketchUI() {
     const bar = this.el.sketchbar;
     if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
@@ -491,6 +507,9 @@ export class App {
       { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" },
       { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
       { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
+      { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },
+      { t: "mirror", label: "Mirror", icon: "mirror", key: "M" }, { t: "pattern", label: "Pattern", icon: "pattern", key: "" },
+      { t: "project", label: "Project", icon: "project", key: "" },
     ];
     clear(bar);
     const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools" },
@@ -503,8 +522,16 @@ export class App {
     // context: constraints for selection
     const cons = sk.applicableConstraints();
     const ctx = h("div", { class: "sk-context" });
-    if (sk.selection.size) {
+    const op = sk.opContext();
+    if (op) {
+      ctx.append(h("span", { class: "hint-text" }, op.hint));
+      for (const a of op.actions) ctx.append(h("button", { class: "chip" + (a.primary ? " primary" : "") + (a.on ? " on" : ""), disabled: a.disabled, onclick: () => a.run() }, icon(a.icon, 18), a.label));
+    } else if (sk.selection.size) {
       for (const c of cons) ctx.append(h("button", { class: "chip", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
+      if ([...sk.selection].some((id) => sk.ent(id) && !["axX", "axY"].includes(id))) {
+        ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("mirror") }, icon("mirror", 18), "Mirror…"));
+        ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("pattern") }, icon("pattern", 18), "Pattern…"));
+      }
       ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
       ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
     } else if (sk.isPending) {

@@ -50,6 +50,7 @@ self.onmessage = async (ev: MessageEvent) => {
       }
       case "faceInfo": return reply(engine.faceInfo(args.body, args.index));
       case "edgeInfo": return reply(engine.edgeInfo(args.body, args.index));
+      case "project": return reply(engine.project(args.items, args.plane));
       case "properties": return reply(engine.properties(args.ids, args.density));
       case "measure": return reply(engine.measure(args.a, args.b));
       case "interference": return reply(engine.interference(args.ids));

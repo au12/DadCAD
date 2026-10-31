@@ -10,7 +10,8 @@ import type {
   BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
 import { activeFeatures } from "../core/types";
-import { add, cross, dot, norm, scale, sub, toWorld, yDir } from "../core/vec";
+import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
+import type { ProjPrim } from "../sketcher/ops";
 
 type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
@@ -701,6 +702,47 @@ export class Engine {
       } catch { /* */ }
     }
     return { type: e.geomType, mid, start, end, length: e.length, radius, center };
+  }
+
+  /** model edges (or a face's whole outline) flattened onto a sketch plane, as sketch-ready primitives */
+  project(items: { body: string; kind: "edge" | "face"; index: number }[], pl: PlaneDef): ProjPrim[] {
+    const out: ProjPrim[] = [];
+    const loc = (p: Vec3) => toLocal(pl, p);
+    const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
+    for (const it of items) {
+      const b = this.state.get(it.body); if (!b) continue;
+      const edges = it.kind === "face" ? (b.shape.faces[it.index]?.edges ?? []) : [b.shape.edges[it.index]].filter(Boolean);
+      for (const e of edges) {
+        const start = e.startPoint.toTuple() as Vec3, end = e.endPoint.toTuple() as Vec3;
+        const t = e.geomType;
+        if (t === "LINE") { const a = loc(start), b2 = loc(end); if (!near(a, b2)) out.push({ kind: "line", a, b: b2 }); continue; }
+        if (t === "CIRCLE") {
+          try {
+            const circ = (e as any)._geomAdaptor().Circle();
+            const ax = circ.Axis().Direction();
+            if (Math.abs(dot([ax.X(), ax.Y(), ax.Z()], pl.normal)) > 0.9999) {
+              const l = circ.Location(); const c = loc([l.X(), l.Y(), l.Z()]); const r = circ.Radius();
+              const s2 = loc(start), e2 = loc(end);
+              if (near(s2, e2) && e.length > r) { out.push({ kind: "circle", c, r }); continue; }
+              const m = loc(e.pointAt(0.5).toTuple() as Vec3);
+              const ang = (p: [number, number]) => Math.atan2(p[1] - c[1], p[0] - c[0]);
+              const ccw = angleInArc(ang(m), ang(s2), ang(e2));
+              out.push({ kind: "arc", c, r, s: ccw ? s2 : e2, e: ccw ? e2 : s2 });
+              continue;
+            }
+          } catch { /* fall through to sampling */ }
+        }
+        // anything else (tilted circles, splines, ellipses): a fine polyline
+        const n = Math.max(8, Math.min(96, Math.ceil(e.length / 0.75)));
+        const pts: [number, number][] = [];
+        for (let i = 0; i <= n; i++) { const p = loc(e.pointAt(i / n).toTuple() as Vec3); if (!pts.length || !near(pts[pts.length - 1], p)) pts.push(p); }
+        if (pts.length < 2) continue;
+        const closed = near(pts[0], pts[pts.length - 1]);
+        if (closed) pts.pop();
+        if (pts.length >= 2) out.push({ kind: "poly", pts, closed: closed && pts.length > 2 });
+      }
+    }
+    return out;
   }
 
   properties(ids: string[], density: number) {
