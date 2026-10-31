@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 — 2026-10-31
 
 ### Added
 - **Sketch editing tools** — *Fillet* (tap a corner, type the radius), *Offset* (whole connected outline, flip side), *Mirror* (tied with symmetry constraints), *Pattern* (row or circle, tap to place the centre) and *Project* (model edges or a face's whole outline as fixed purple reference geometry). Live previews, typed values, Esc steps back, Enter applies. Selections in Select mode offer *Mirror…* and *Pattern…* directly.
