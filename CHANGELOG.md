@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- **Easier to pick the XY plane** — the origin planes stay put in the positive corner as before, but the XY floor is now larger than the XZ and YZ walls, so a wide L of it sticks out past them. From the default view about two-thirds of the floor can be tapped (it was about a fifth).
+- **Isometric Home view** — new parts, the Home button and the 0 key now show a true isometric view (equal angles to X, Y and Z), framing the origin planes in an empty part. The three origin planes are equal squares fixed in the positive corner; from Home the XY floor is half clear (about a fifth before), the front XZ wall fully tappable and the YZ wall half. Where translucent planes overlap on screen, the one facing you more squarely wins as before, but when they face you about equally the nearest one does — so no plane is ever left untappable from Home. Project thumbnails use the same view.
 - **Bodies & Sketches puts itself away** — choosing anything from a body's menu, opening a sketch, renaming or opening Parameters closes the panel, and so does tapping anywhere outside it (the tap still does its job). The eye buttons, colours and components stay put so you can tweak several in a row.
 - **Zebra stripes where bodies overlap** — faces that bodies share are drawn in interleaved diagonal stripes of their colours, so you can see exactly where one part ends and the other begins. Three, four or more bodies sharing a face each get their own stripe in the cycle; separate groups of overlapping parts are striped independently. Stripes stay about the same width at any zoom, don't swim while you orbit, keep edge lines solid, and step aside for the print check's overhang shading.
 

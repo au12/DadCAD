@@ -15,7 +15,7 @@ import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
 import { $, clear, h, icon } from "./ui/dom";
-import { Viewport, type Pick, type PickFilter } from "./view/viewport";
+import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print";
 
@@ -422,7 +422,7 @@ export class App {
       s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelectionBodies(), backspace: () => this.deleteSelectionBodies(),
-      "0": () => this.vp.setView([1, -1.25, 0.9]), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
+      "0": () => this.vp.home(), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
     if (e.shiftKey && k === "f") { this.vp.fit(); return; }
     map[k]?.();
@@ -517,7 +517,7 @@ export class App {
       const idx = this.doc.features.indexOf(sk);
       const used = this.doc.features.slice(idx + 1).some((f) => sketchesUsedBy(f).includes(sk.id));
       const hasRegions = defaultSeeds(sk).length > 0;
-      this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true);
+      this.vp.setView(HOME_VIEW, [0, 0, 1], true);
       if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
       else this.renderContext();
     }
@@ -1259,7 +1259,7 @@ export class App {
     this.loadDoc(d);
     await this.store.save(d);
     this.closeModal();
-    this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true, [0, 0, 0], 150);
+    this.vp.home();
     this.toast(DAD_TIPS[Math.floor(Math.random() * DAD_TIPS.length)]);
   }
   private confirmDelete(p: ProjectInfo) {
@@ -1376,7 +1376,7 @@ export class App {
     E.context = h("div", { class: "context-bar" });
     E.viewBtns = h("div", { class: "view-btns" },
       h("button", { class: "icon-btn big", title: "Fit all (Shift+F)", "aria-label": "Fit all", onclick: () => this.vp.fit() }, icon("fit", 28)),
-      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => { this.vp.setView([1, -1.25, 0.9]); setTimeout(() => this.vp.fit(), 400); } }, icon("home", 28)));
+      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 28)));
     E.sheet = h("section", { class: "sheet", "aria-label": "Feature options" });
     E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
     E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });

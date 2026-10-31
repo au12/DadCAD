@@ -34,6 +34,9 @@ interface BodyObj {
   zebra?: THREE.Mesh;
 }
 
+/** the starting / Home view: true isometric (equal angles to X, Y and Z), seen from front-right-above */
+export const HOME_VIEW: Vec3 = [1, -1, 1];
+
 /** shared by every zebra material: stripe width follows the zoom so stripes stay ~10 px wide */
 const ZEBRA_PERIOD = { value: 4 };
 
@@ -119,7 +122,7 @@ export class Viewport {
     this.buildPlanes();
     this.planesGroup.visible = false;
 
-    this.setView([1, -1.25, 0.9], [0, 0, 1], false, [0, 0, 0], 220);
+    this.setView(HOME_VIEW, [0, 0, 1], false, [20, 20, 20], 220);
     this.resize();
     new ResizeObserver(() => this.resize()).observe(el);
     this.bindInput();
@@ -178,15 +181,15 @@ export class Viewport {
   setGridVisible(v: boolean) { this.grid.visible = v; this.requestRender(); }
 
   /**
-   * Origin planes as three quarter planes in the positive octant, meeting at the origin (fixed — they never
-   * move with the camera). The XY floor is bigger than the two walls so a generous L of it always sticks out
-   * past them: easy to tap from the usual ¾ views even though the walls stand in front of part of it.
+   * Origin planes as three equal quarter planes in the positive octant, meeting at the origin (fixed — they never
+   * move with the camera). From the isometric Home view the walls cover exactly half of the XY floor, leaving
+   * its far triangle clear to tap.
    */
-  static PLANE_WALL = 0.62; // wall size relative to the XY floor
+  static PLANE_SIZE = 40;
   private buildPlanes() {
-    const S = 40, W = S * Viewport.PLANE_WALL;
+    const S = Viewport.PLANE_SIZE;
     const mk = (name: "XY" | "XZ" | "YZ", color: string) => {
-      const s = name === "XY" ? S : W;
+      const s = S;
       const geo = new THREE.PlaneGeometry(s, s);
       const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false });
       const m = new THREE.Mesh(geo, mat);
@@ -568,14 +571,24 @@ export class Viewport {
     this.requestRender();
   }
   viewDir(): Vec3 { const d = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize(); return [d.x, d.y, d.z]; }
-  fit(animate = true, box?: THREE.Box3) {
-    const b = box ?? this.sceneBox();
-    if (b.isEmpty()) { this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, [0, 0, 0], 150); return; }
+  /** target and distance that frame `box` (or, with nothing in the scene, the origin planes) */
+  private framing(box?: THREE.Box3): { c: Vec3; dist: number } {
+    let b = box ?? this.sceneBox();
+    if (b.isEmpty()) { const S = Viewport.PLANE_SIZE; b = new THREE.Box3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(S, S, S)); }
     const c = b.getCenter(new THREE.Vector3()), r = Math.max(5, b.getSize(new THREE.Vector3()).length() / 2);
     const H = Math.max(1, this.el.clientHeight);
     const visible = Math.max(1, Math.min(this.el.clientWidth - this.insets.right, H - this.insets.bottom));
     const dist = ((r * H) / (visible * Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2))) * 1.08;
-    this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, c.toArray() as Vec3, Math.min(dist, 50000));
+    return { c: c.toArray() as Vec3, dist: Math.min(dist, 50000) };
+  }
+  fit(animate = true, box?: THREE.Box3) {
+    const { c, dist } = this.framing(box);
+    this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, c, dist);
+  }
+  /** the isometric Home view, framing everything (or the origin planes in an empty part) */
+  home(animate = true) {
+    const { c, dist } = this.framing();
+    this.setView(HOME_VIEW, [0, 0, 1], animate, c, dist);
   }
   lookAtPlane(pl: PlaneDef, animate = true) {
     const n = new THREE.Vector3(...pl.normal);
@@ -677,9 +690,14 @@ export class Viewport {
       const faceHit = this.pickFace(rc, "planarFace");
       const front = hits.filter((hh) => !faceHit || hh.distance < faceHit.dist && this.isVisible(hh.point));
       if (front.length) {
-        // several translucent planes overlap on screen: prefer the one facing the camera
-        const facing = (o: THREE.Object3D) => { const n = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion); return Math.abs(n.dot(ray.direction)); };
-        const h = [...front].sort((a, b) => facing(b.object) - facing(a.object))[0];
+        // several translucent planes overlap on screen: prefer the one facing the camera clearly more squarely
+        // (a wall seen edge-on is hard to aim at); when they face it about equally, as in the isometric Home
+        // view, the nearest one wins, like a solid would
+        // (judged from the view direction, not the tap's ray, so the answer doesn't drift across the screen)
+        const look = this.camera.getWorldDirection(new THREE.Vector3());
+        const facing = (o: THREE.Object3D) => { const n = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion); return Math.abs(n.dot(look)); };
+        const best = Math.max(...front.map((hh) => facing(hh.object)));
+        const h = front.filter((hh) => facing(hh.object) > best - 0.1).sort((a, b) => a.distance - b.distance)[0];
         return { kind: "stdPlane", name: h.object.userData.stdPlane, point: h.point.toArray() as Vec3 };
       }
       return faceHit?.pick ?? null;
@@ -935,7 +953,7 @@ export class Viewport {
     const dist = (r / Math.sin(Math.min(half, Math.atan(Math.tan(half) * aspect)))) * 1.04;
     const cam = new THREE.PerspectiveCamera(fovDeg, aspect, dist / 50, dist * 50);
     cam.up.set(0, 0, 1);
-    cam.position.copy(sphere.center).addScaledVector(new THREE.Vector3(1, -1.25, 0.9).normalize(), dist);
+    cam.position.copy(sphere.center).addScaledVector(new THREE.Vector3(...HOME_VIEW).normalize(), dist);
     cam.lookAt(sphere.center);
     const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(0.6, -0.4, 1);
     cam.add(light); this.scene.add(cam);
