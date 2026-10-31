@@ -233,10 +233,32 @@ export class App {
     this.renderTimeline();
     this.renderBrowser();
     this.updateSelectionHighlight();
-    if (this.mode === "feature") this.renderSheetStatus();
+    if (this.mode === "feature") { this.renderSheetStatus(); this.keepDraftInView(res); }
     if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
+  }
+  /** last box the camera framed for the open feature (null until its first preview lands) */
+  private draftFitBox: THREE.Box3 | null = null;
+  /**
+   * While a feature's panel is open, keep what it makes or reshapes fully in view: frame it when the first
+   * preview lands, and again whenever its size or position changes (a longer extrude, a bigger pattern) —
+   * but not when only its detail changes (a fillet radius), so the camera stays put while you fine-tune.
+   */
+  private keepDraftInView(res: EvalResult) {
+    const st = this.draft && res.status.find((s) => s.id === this.draft!.id);
+    if (!st || st.error || !st.bodies?.length) return;
+    const box = new THREE.Box3();
+    for (const b of res.bodies) if (st.bodies.includes(b.id) && this.bodyVisual(b.id).visible) box.union(new THREE.Box3(new THREE.Vector3(...b.bbox[0]), new THREE.Vector3(...b.bbox[1])));
+    if (box.isEmpty()) return;
+    const prev = this.draftFitBox;
+    if (prev) {
+      const tol = Math.max(0.01, box.getSize(new THREE.Vector3()).length() * 0.01);
+      if (prev.min.distanceTo(box.min) < tol && prev.max.distanceTo(box.max) < tol) return;
+    }
+    this.draftFitBox = box;
+    this.updateInsets();
+    this.vp.fit(true, box);
   }
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
@@ -624,7 +646,7 @@ export class App {
   }
   private openFeature(f: Feature, isNew: boolean) {
     this.setMode("feature");
-    this.draft = f; this.draftIsNew = isNew;
+    this.draft = f; this.draftIsNew = isNew; this.draftFitBox = null;
     const def = FEATURES[f.type];
     // default active picker: first pick field without a value, else first pick field
     const fields = def.fields(f, this).filter((x) => x.kind === "pick" || x.kind === "holePoints") as any[];

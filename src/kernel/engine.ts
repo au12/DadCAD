@@ -19,7 +19,8 @@ type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
 type State = Map<string, BodyState>;
 
-export interface FeatureStatus { id: string; error?: string; warning?: string; ms: number }
+/** `bodies`: the bodies this feature added or reshaped (what the camera keeps in view while it's being edited) */
+export interface FeatureStatus { id: string; error?: string; warning?: string; ms: number; bodies?: string[] }
 export interface BodyMesh {
   id: string;
   vertices: Float32Array; normals: Float32Array; triangles: Uint32Array;
@@ -269,12 +270,14 @@ export class Engine {
         }
         sketches.set(f.id, sketchCopy);
       } else {
+        const before = state;
         try {
           state = f.type === "import" ? await this.importFeature(f, new Map(state)) : this.apply(f, new Map(state), sketches, ctx);
         } catch (e: any) {
           if (e instanceof Warning) { state = e.state; st.warning = e.message; }
           else st.error = errMsg(e);
         }
+        if (state !== before) st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
       }
       st.ms = Math.round(performance.now() - ts);
       status.push(st);
