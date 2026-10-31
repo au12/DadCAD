@@ -3,7 +3,9 @@
 ## Unreleased
 
 ### Changed
-- **Bigger chrome buttons** — the storage-status cloud, Bodies & sketches, Fit all and Home view buttons now match the thumb-sized undo/redo buttons. Tapping the cloud saves right away and tells you whether the part went to your server or stayed on the device.
+- **Bigger chrome buttons** — the storage-status cloud, Bodies & Sketches, Fit all and Home view buttons now match the thumb-sized undo/redo buttons. Tapping the cloud saves right away and tells you whether the part went to your server or stayed on the device.
+- **Body menu replaces the body action bar** — tapping a body in *Bodies & Sketches* (or long-pressing / right-clicking it in the view) opens a menu right there with Move / Copy, Pattern, Mirror, Hide/Show, Rename, Mass & Size and Delete. Tap outside or press Esc to dismiss. On phones the panel steps aside when a tool needs the view.
+- **Title case** for *Move / Copy*, *Mass & Size* and *Bodies & Sketches*.
 
 ### Fixed
 - **Grid step is honoured along the axes** — sliding a point along the X or Y axis (or along a horizontal, vertical or sloped sketch line) now steps by the grid instead of giving free values like 8.897; turn *Grid* off for free positions on a line.

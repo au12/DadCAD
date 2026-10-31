@@ -336,6 +336,17 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 10px; border-radius: var(--r-md); font-weight: 700; text-align: left; }
 .menu-item:hover { background: var(--chip); }
 .menu-item.danger { color: var(--red); }
+/* anchored context menu */
+.pop-scrim { position: fixed; inset: 0; z-index: 90; }
+.pop-menu {
+  position: fixed; min-width: 220px; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px); overflow-y: auto;
+  display: flex; flex-direction: column; gap: 2px; padding: 6px; border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow);
+  animation: pop-in 0.12s ease-out;
+}
+.pop-title { font-size: 13px; color: var(--muted); padding: 6px 10px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pop-menu .menu-item { width: 100%; }
+.pop-menu .menu-item:focus-visible { background: var(--chip); outline: none; }
+@keyframes pop-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
 .project { position: relative; border-radius: var(--r-md); background: var(--paper-2); overflow: hidden; }
 :root[data-theme="light"] .project { background: #eef1ed; }

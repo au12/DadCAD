@@ -58,7 +58,7 @@ export class App {
     this.buildShell(root);
     this.vp = new Viewport(this.el.viewport);
     this.vp.onTap = (p, e) => this.onTap(p, e);
-    this.vp.onLongPress = (p) => this.onLongPress(p);
+    this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
@@ -273,12 +273,58 @@ export class App {
     this.updateSelectionHighlight();
     this.renderContext();
   }
-  private onLongPress(p: Pick | null) {
+  private onLongPress(p: Pick | null, e?: PointerEvent) {
     if (this.mode !== "model" || !p || !("body" in p)) return;
-    const b: Pick = { kind: "body", body: (p as any).body, point: p.point };
-    this.selection = [b];
+    if (e?.pointerType !== "mouse") navigator.vibrate?.(15);
+    const x = e?.clientX ?? innerWidth / 2, y = e?.clientY ?? innerHeight / 2;
+    this.bodyMenu((p as any).body, new DOMRect(x, y, 0, 0));
+  }
+  /** context menu for one body: highlights it while open; dismissing clears the selection */
+  bodyMenu(id: string, at: DOMRect) {
+    if (!this.doc.bodies[id] && !this.bodyIds().includes(id)) return;
+    this.selection = [{ kind: "body", body: id, point: [0, 0, 0] }];
     this.updateSelectionHighlight(); this.renderContext();
-    navigator.vibrate?.(15);
+    const hidden = this.doc.bodies[id]?.visible === false;
+    const run = (fn: () => void, needsView = false) => () => {
+      this.closePopMenu(false);
+      // on phones the panel covers the model — get it out of the way for tools that work in the view
+      if (needsView && matchMedia("(max-width: 819px)").matches && this.el.browser.classList.contains("open")) this.toggleBrowser();
+      fn();
+    };
+    this.popMenu(this.bodyName(id), at, [
+      menuItem("move", "Move / Copy", run(() => this.startFeature("move"), true)),
+      menuItem("pattern", "Pattern", run(() => this.startFeature("pattern"), true)),
+      menuItem("mirror", "Mirror", run(() => this.startFeature("mirror"), true)),
+      menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
+      menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
+      menuItem("props", "Mass & Size", run(() => this.showProperties())),
+      menuItem("trash", "Delete", run(() => this.deleteSelectionBodies()), true),
+    ], () => this.clearSelection());
+  }
+  private clearSelection() { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); }
+  private pop: { el: HTMLElement; onDismiss?: () => void } | null = null;
+  /** small anchored menu: below the anchor (above it when there's no room), clamped on screen */
+  popMenu(title: string, at: DOMRect, items: (HTMLElement | null)[], onDismiss?: () => void) {
+    this.closePopMenu(false);
+    const menu = h("div", { class: "pop-menu", role: "menu", "aria-label": title },
+      h("div", { class: "pop-title" }, title), ...items.filter(Boolean).map((b) => { b!.setAttribute("role", "menuitem"); return b!; }));
+    const scrim = h("div", { class: "pop-scrim" }, menu);
+    scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) { e.preventDefault(); this.closePopMenu(true); } });
+    scrim.addEventListener("contextmenu", (e) => e.preventDefault());
+    document.body.append(scrim);
+    const mw = menu.offsetWidth, mh = menu.offsetHeight, pad = 8;
+    let x = at.width ? at.left + 8 : at.left, y = at.bottom + 4;
+    if (y + mh > innerHeight - pad) y = Math.max(pad, (at.height ? at.top : at.top) - mh - 4);
+    x = Math.min(Math.max(pad, x), innerWidth - mw - pad);
+    menu.style.left = `${x}px`; menu.style.top = `${y}px`;
+    this.pop = { el: scrim, onDismiss };
+    menu.querySelector<HTMLElement>(".menu-item")?.focus({ preventScroll: true });
+  }
+  closePopMenu(dismissed: boolean) {
+    const p = this.pop; if (!p) return false;
+    this.pop = null; p.el.remove();
+    if (dismissed) p.onDismiss?.();
+    return true;
   }
   private updateSelectionHighlight() {
     if (this.mode === "feature" && this.draft) { this.vp.setSelection(this.draftPicks()); return; }
@@ -293,6 +339,8 @@ export class App {
     const t = e.target as HTMLElement;
     const inField = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
     // Esc = cancel / close, Enter = confirm / finish — wherever you are
+    if (e.key === "Escape" && this.pop) { this.closePopMenu(true); e.preventDefault(); e.stopImmediatePropagation(); return; }
+    if (e.key === "Enter" && this.pop) return; // the focused menu item handles Enter
     if (e.key === "Escape" || e.key === "Enter") {
       const modal = document.querySelector(".modal");
       if (modal) {
@@ -793,7 +841,7 @@ export class App {
       h("header", { class: "panel-head" }, icon("measure", 20), h("h2", null, "Measure"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
       picks.length ? h("dl", { class: "readout" }, ...rows.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)])) : h("p", { class: "note" }, "Tap one or two faces, edges or bodies."),
       h("div", { class: "panel-actions" },
-        h("button", { class: "chip", onclick: () => this.showProperties() }, icon("props", 18), "Mass & size"),
+        h("button", { class: "chip", onclick: () => this.showProperties() }, icon("props", 18), "Mass & Size"),
         h("button", { class: "chip", onclick: () => this.enterSection() }, icon("section", 18), "Section view"),
         h("button", { class: "chip", onclick: () => this.checkInterference() }, icon("interfere", 18), "Check overlaps")),
     );
@@ -807,7 +855,7 @@ export class App {
     const size = p.bbox ? [0, 1, 2].map((i) => fmtBare(p.bbox![1][i] - p.bbox![0][i], u)).join(" × ") + " " + u : "—";
     const mat = h("select", { class: "input", onchange: (e: Event) => { const m = MATERIALS.find((x) => x.name === (e.target as HTMLSelectElement).value)!; this.doc.material = { ...m }; this.commit("Material", false); this.showProperties(); } },
       ...MATERIALS.map((m) => h("option", { value: m.name, selected: m.name === this.doc.material.name }, `${m.name} (${m.density} g/cm³)`)));
-    this.modal("Mass & size", h("div", null,
+    this.modal("Mass & Size", h("div", null,
       h("p", { class: "note" }, ids.length === 1 ? this.bodyName(ids[0]) : `${ids.length} bodies`),
       h("dl", { class: "readout" },
         h("dt", null, "Bounding box"), h("dd", null, size),
@@ -1086,7 +1134,7 @@ export class App {
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => this.projectsDialog() }, logo(26)),
       E.title, E.busy, h("span", { class: "grow" }), E.sync, E.undo, E.redo,
-      h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
+      h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
       E.finish);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
@@ -1153,7 +1201,7 @@ export class App {
         { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
         { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
         { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
-        { label: "Move / copy", icon: "move", run: () => this.startFeature("move") },
+        { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
         { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
         { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
         { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
@@ -1164,7 +1212,7 @@ export class App {
       { id: "inspect", label: "Inspect", icon: "inspect", tools: [
         { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
         { label: "Section", icon: "section", run: () => this.enterSection() },
-        { label: "Mass & size", icon: "props", run: () => this.showProperties() },
+        { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
         { label: "Overlaps", icon: "interfere", run: () => this.checkInterference() },
       ] },
       { id: "file", label: "File", icon: "file", tools: [
@@ -1221,13 +1269,8 @@ export class App {
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") });
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") });
-      if (bodies.length) {
-        const id = (bodies[0] as any).body;
-        acts.push({ label: "Move", icon: "move", run: () => this.startFeature("move") }, { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") }, { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
-          { label: "Hide", icon: "eyeOff", run: () => { for (const b of bodies) this.setBodyMeta((b as any).body, { visible: false }); this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } },
-          { label: "Rename", icon: "edit", run: () => this.renameBody(id) },
-          { label: "Delete", icon: "trash", run: () => this.deleteSelectionBodies() });
-      }
+      // body actions live in the body context menu (bodiesMenu), never in this bar
+      if (bodies.length) return void el.classList.remove("on");
       if (sel.length === 2) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
       if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
       title = sel.length ? describeSelection(sel) : undefined;
@@ -1291,7 +1334,7 @@ export class App {
     const ids = this.bodyIds();
     const sketches = this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[];
     const consumed = new Set(this.activeFeatures().map((f: any) => f.profile?.sketch).filter(Boolean));
-    b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
+    b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & Sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
     for (const comp of this.doc.components) {
       const inComp = ids.filter((id) => (this.doc.bodies[id]?.component ?? "root") === comp.id);
       const head = h("div", { class: "comp-head" },
@@ -1305,7 +1348,8 @@ export class App {
         return h("li", { class: "tree-row" },
           h("button", { class: "icon-btn sm", "aria-label": m?.visible === false ? "Show" : "Hide", onclick: () => this.setBodyMeta(id, { visible: m?.visible === false }) }, icon(m?.visible === false ? "eyeOff" : "eye", 18)),
           color,
-          h("button", { class: "tree-name", onclick: () => { this.selection = [{ kind: "body", body: id, point: [0, 0, 0] }]; this.updateSelectionHighlight(); this.renderContext(); } }, m?.name ?? id),
+          h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
+            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id),
           compSel,
           h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => this.renameBody(id) }, icon("edit", 16)));
       }));

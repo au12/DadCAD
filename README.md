@@ -56,7 +56,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 |---|---|---|
 | Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet (any edges) | Measure (distance, diameters, lengths, areas, angles) |
 | Revolve (sketch axes or any sketch line) | Chamfer | Section view (live slider, cut area, coloured caps) |
-| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | Mass & size (volume, area, bounding box, centre of mass, **print weight by material**) |
+| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
 | Hole: simple / counterbore / countersink, depth or through, **tapped** | Move / rotate / copy | Overlap check between bodies (interference) |
 | **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Linear & grid pattern, circular pattern | |
 | Text emboss / engrave | Mirror (with join) | |
@@ -80,7 +80,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Undo / redo** for everything (Ctrl/Cmd+Z, Ctrl/Cmd+Y).
 
 ### Simple assemblies
-- Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & sketches panel) and show/hide them together.
+- Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & Sketches panel) and show/hide them together.
 - Move/rotate/copy bodies, pattern and mirror them, check for **overlaps** between parts before you print.
 - **3MF export keeps every body as its own object** (with its colour), so your slicer gets a ready-to-arrange multi-part plate.
 
@@ -90,11 +90,12 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Storage:** every part autosaves to the device (IndexedDB) and syncs to the server in the background. The cloud icon in the top bar shows the status.
 
 ### Made for real life
-- **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press a body to select the whole thing. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
+- **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press a body for its menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
 - **Large, legible controls** (Atkinson Hyperlegible, built for low-vision readability) and big tap targets.
 - **Light and dark themes** that follow your device.
 - **View cube**, fit-all, perspective/orthographic camera.
-- **Selection-aware action bar**: tap a flat face → *Sketch / Hole / Text / Add shape*; tap a round face → *Thread*; tap edges → *Fillet / Chamfer*; long-press a body → *Move / Pattern / Mirror / Hide / Rename / Delete*.
+- **Selection-aware action bar**: tap a flat face → *Sketch / Hole / Text / Add shape*; tap a round face → *Thread*; tap edges → *Fillet / Chamfer*.
+- **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, Rename, Mass & Size, Delete*.
 
 ---
 
@@ -178,7 +179,7 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 | Pan | two-finger drag | right- or middle-drag, Shift+drag |
 | Zoom | pinch | wheel (zooms to cursor), trackpad pinch |
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
-| Select whole body | long-press | — |
+| Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Feature menu (timeline) | long-press a step | right-click a step |
 | Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit |
 

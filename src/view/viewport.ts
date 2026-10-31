@@ -737,6 +737,9 @@ export class Viewport {
       const pk = this.pick(e.clientX, e.clientY, this.filter, e.pointerType !== "mouse");
       this.onTap(pk, e);
     }
+    // right-click without dragging = context menu (right-drag still pans)
+    if (this.gesture === "pan" && p && p.button === 2 && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 5)
+      this.onLongPress(this.pick(e.clientX, e.clientY, this.filter, false), e);
     if (!this.pointers.size) this.gesture = "none";
   }
   private onCancel(e: PointerEvent) {
