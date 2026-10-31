@@ -81,9 +81,23 @@ export class App {
     window.addEventListener("beforeunload", () => { if (this.saveTimer) this.saveNow(); });
 
     await this.store.probe();
-    const last = await this.store.lastOpen();
-    const doc = last ? await this.store.load(last) : null;
-    if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
+    const shareToken = new URL(location.href).searchParams.get("share");
+    if (shareToken) {
+      // view-only shared link: nothing here is saved, and editing tools are hidden
+      this.readOnly = true;
+      document.body.dataset.readonly = "1";
+      this.renderDock(); this.renderTop();
+      try { this.loadDoc(await this.store.fetchShared(shareToken)); }
+      catch (e: any) {
+        this.loadDoc(this.demoDoc());
+        this.el.splash?.querySelector(".splash-text")?.replaceChildren(String(e?.message ?? e));
+        this.toast(String(e?.message ?? "That link doesn't work any more"), "error");
+      }
+    } else {
+      const last = await this.store.lastOpen();
+      const doc = last ? await this.store.load(last) : null;
+      if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
+    }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
     this.el.splash?.classList.add("gone");
     setTimeout(() => this.el.splash?.remove(), 600);
@@ -113,6 +127,7 @@ export class App {
   }
   /** Snapshot for undo, then save. */
   commit(_label: string, rebuild = true) {
+    if (this.readOnly) { if (rebuild) this.rebuild(); return; } // view tweaks (hide/show) only, nothing recorded
     this.undoStack.push(this.lastSnapshot ?? JSON.stringify(this.doc));
     if (this.undoStack.length > 120) this.undoStack.shift();
     this.redoStack = [];
@@ -145,12 +160,20 @@ export class App {
     this.scheduleSave(); this.renderTop();
     if (this.mode !== "sketch") this.rebuild();
   }
+  /** opened from a share link: look, measure, download — never save */
+  readOnly = false;
+  private viewOnly(): boolean {
+    if (this.readOnly) this.toast("This is a view-only link — tap “Copy to my parts” to edit your own copy", "info");
+    return this.readOnly;
+  }
   private scheduleSave() {
+    if (this.readOnly) return;
     clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.saveNow(), 700);
   }
   async saveNow() {
     clearTimeout(this.saveTimer); this.saveTimer = 0;
+    if (this.readOnly) return;
     try {
       // only when the model on screen is the whole, finished model (not mid-feature or rolled back to a sketch)
       if (this.mode === "model" || this.mode === "section" || this.mode === "measure") {
@@ -305,6 +328,13 @@ export class App {
       if (needsView && matchMedia("(max-width: 819px)").matches && this.el.browser.classList.contains("open")) this.toggleBrowser();
       fn();
     };
+    if (this.readOnly) {
+      this.popMenu(this.bodyName(id), at, [
+        menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
+        menuItem("props", "Mass & Size", run(() => this.showProperties())),
+      ], () => this.clearSelection());
+      return;
+    }
     this.popMenu(this.bodyName(id), at, [
       menuItem("move", "Move / Copy", run(() => this.startFeature("move"), true)),
       menuItem("pattern", "Pattern", run(() => this.startFeature("pattern"), true)),
@@ -387,6 +417,7 @@ export class App {
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this.saveNow(); this.toast("Saved"); return; }
     if (this.mode !== "model" || mod) return;
     const k = e.key.toLowerCase();
+    if (this.readOnly && !["m", "p", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
       s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
@@ -404,7 +435,12 @@ export class App {
     if (m === "feature") { this.draft = null; this.activePick = null; this.el.sheet.classList.remove("open"); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
-    if (m === "print") { this.vp.setOverhang(null); this.printState.picking = false; this.printState.suggestions = null; }
+    if (m === "print") {
+      this.vp.setOverhang(null); this.printState.picking = false; this.printState.suggestions = null;
+      // back to where you were looking before the print check swung the camera underneath
+      const v = this.printState.view;
+      if (v) { this.vp.setView(v.dir, [0, 0, 1], true, v.target, v.dist); this.printState.view = null; }
+    }
     if (m === "pickPlane") this.vp.showPlanes(false);
     this.mode = "model";
     this.vp.filter = "any";
@@ -431,6 +467,7 @@ export class App {
 
   // ---------------------------------------------------------------- sketch
   startSketch() {
+    if (this.viewOnly()) return;
     const pl = this.selectedPlane();
     if (pl) { this.createSketch(pl); return; }
     this.setMode("pickPlane");
@@ -570,6 +607,7 @@ export class App {
 
   // ---------------------------------------------------------------- features
   startFeature(type: FeatureType, opt?: any) {
+    if (this.viewOnly()) return;
     const def = FEATURES[type]; if (!def) return;
     if (this.mode !== "model") this.exitMode(false);
     const f = def.create(this, opt);
@@ -578,6 +616,7 @@ export class App {
     this.openFeature(f, true);
   }
   editFeature(f: Feature) {
+    if (this.viewOnly()) return;
     if (f.type === "sketch") { if (this.mode !== "model") this.exitMode(false); this.editSketch(f); return; }
     if (f.type === "import") { this.toast("Imported geometry can't be edited — re-import to replace it", "warn"); return; }
     if (this.mode !== "model") this.exitMode(false);
@@ -950,10 +989,60 @@ export class App {
     el.textContent = this.doc.units === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, 2)} mm²`;
   }
 
+  // ---------------------------------------------------------------- share links
+  async shareDialog() {
+    if (this.readOnly) return;
+    if (!(await this.store.probe())) { this.toast("Sharing needs your DadCAD server, and it isn't reachable right now", "warn"); return; }
+    await this.saveNow();
+    if (!(await this.store.pushNow(this.doc))) { this.toast("Couldn't upload the part to the server — try again in a moment", "error"); return; }
+    const id = this.doc.id;
+    let token: string | null = null;
+    try { token = await this.store.shareToken(id); } catch (e: any) { this.toast("Sharing failed: " + e.message, "error"); return; }
+    const linkFor = (t: string) => { const u = new URL(document.baseURI); u.search = ""; u.hash = ""; u.searchParams.set("share", t); return u.toString(); };
+    const render = () => {
+      const body = h("div", { class: "share" });
+      if (!token) {
+        body.append(
+          h("p", null, "Make a link anyone can open to look at this part — orbit it, measure it, check it for printing and download STL, 3MF or STEP. They can't change your copy."),
+          h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: async () => {
+            try { token = await this.store.createShare(id); render(); } catch (e: any) { this.toast("Sharing failed: " + e.message, "error"); }
+          } }, icon("link", 18), "Create link")));
+      } else {
+        const url = linkFor(token);
+        const inp = h("input", { class: "input share-url", value: url, readonly: true, "aria-label": "Share link", onfocus: (e: Event) => (e.target as HTMLInputElement).select() }) as HTMLInputElement;
+        const copy = async () => { try { await navigator.clipboard.writeText(url); this.toast("Link copied"); } catch { inp.focus(); inp.select(); this.toast("Press Ctrl+C / ⌘C to copy"); } };
+        body.append(
+          h("p", null, "Anyone with this link can view and download the part. It always shows your latest saved version."),
+          inp,
+          h("div", { class: "row-actions" },
+            h("button", { class: "btn primary", onclick: copy }, icon("copy", 18), "Copy link"),
+            (navigator as any).share ? h("button", { class: "btn ghost", onclick: () => (navigator as any).share({ title: this.doc.name, text: `${this.doc.name} — made in DadCAD`, url }).catch(() => {}) }, icon("share", 18), "Share…") : "",
+            h("span", { class: "grow" }),
+            h("button", { class: "btn ghost danger-text", onclick: async () => {
+              try { await this.store.stopSharing(id); token = null; this.toast("Link turned off — it won't open any more"); render(); } catch (e: any) { this.toast("Couldn't turn it off: " + e.message, "error"); }
+            } }, "Stop sharing")));
+      }
+      this.modal("Share link", body);
+    };
+    render();
+  }
+  /** shared part → a fresh, editable part of your own */
+  async copySharedToMine() {
+    const doc: CadDoc = JSON.parse(JSON.stringify(this.doc));
+    doc.id = uid("d"); doc.name = `${doc.name} (copy)`; doc.created = doc.modified = Date.now();
+    try {
+      await this.store.save(doc);
+      await this.store.pushNow(doc);
+    } catch (e: any) { this.toast("Couldn't save a copy: " + e.message, "error"); return; }
+    const u = new URL(location.href); u.searchParams.delete("share");
+    location.href = u.toString(); // reopen the editor; the copy is now the last-opened part
+  }
+
   // ---------------------------------------------------------------- print check
-  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null } = { maxAngle: 45, picking: false, suggestions: null };
+  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null; view: { dir: Vec3; target: Vec3; dist: number } | null } = { maxAngle: 45, picking: false, suggestions: null, view: null };
   enterPrint() {
     if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet", "info"); return; }
+    this.printState.view = { dir: this.vp.viewDir(), target: this.vp.target.toArray() as Vec3, dist: this.vp.distance };
     this.setMode("print");
     this.vp.filter = "none";
     this.el.panel.classList.add("open");
@@ -1275,9 +1364,11 @@ export class App {
     E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
     E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
     E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish sketch");
+    E.viewOnly = h("span", { class: "view-only", title: "Shared with you — view only" }, icon("eye", 16), h("span", null, "View only"));
+    E.copyMine = h("button", { class: "btn primary copy-mine", "aria-label": "Copy to my parts", onclick: () => this.copySharedToMine() }, icon("copy", 18), h("span", { class: "long" }, "Copy to my parts"), h("span", { class: "short" }, "Copy"));
     E.top = h("header", { class: "topbar" },
-      h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => this.projectsDialog() }, logo(26)),
-      E.title, E.busy, h("span", { class: "grow" }), E.sync, E.undo, E.redo,
+      h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
+      E.title, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine, E.sync, E.undo, E.redo,
       h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
       E.finish);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
@@ -1306,6 +1397,7 @@ export class App {
   }
   private renderTop() {
     const E = this.el;
+    (E.title as HTMLInputElement).readOnly = this.readOnly;
     if (document.activeElement !== E.title) (E.title as HTMLInputElement).value = this.doc.name;
     E.undo.toggleAttribute("disabled", !this.undoStack.length && this.mode !== "feature");
     E.redo.toggleAttribute("disabled", !this.redoStack.length);
@@ -1330,6 +1422,18 @@ export class App {
     if (text) { el.append(h("span", null, text)); if (onCancel) el.append(h("button", { class: "chip", onclick: onCancel }, "Cancel")); }
   }
   private dockGroups(): { id: string; label: string; icon: string; tools: { label: string; icon: string; run: () => void; key?: string }[] }[] {
+    if (this.readOnly) return [
+      { id: "inspect", label: "Inspect", icon: "inspect", tools: [
+        { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
+        { label: "Section", icon: "section", run: () => this.enterSection() },
+        { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
+        { label: "Print check", icon: "printer", key: "P", run: () => this.enterPrint() },
+      ] },
+      { id: "file", label: "File", icon: "file", tools: [
+        { label: "Download", icon: "download", run: () => this.exportDialog() },
+        { label: "Copy to my parts", icon: "copy", run: () => this.copySharedToMine() },
+      ] },
+    ];
     return [
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       { id: "create", label: "Create", icon: "create", tools: [
@@ -1372,6 +1476,7 @@ export class App {
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
         { label: "New part", icon: "plus", run: () => this.newProject() },
         { label: "Export", icon: "export", run: () => this.exportDialog() },
+        { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
         { label: "Settings", icon: "settings", run: () => this.settingsDialog() },
       ] },
@@ -1425,6 +1530,7 @@ export class App {
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") });
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");
+      if (this.readOnly) acts.length = 0;
       if (sel.length === 2) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
       if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
       title = sel.length ? describeSelection(sel) : undefined;

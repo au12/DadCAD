@@ -1,5 +1,6 @@
 // DadCAD server: static files + a tiny project store. Zero dependencies.
 import http from "node:http";
+import crypto from "node:crypto";
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -11,6 +12,7 @@ const DIST = path.resolve(process.env.DIST_DIR || path.join(__dirname, "..", "di
 const DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, "..", "data"));
 const PROJECTS = path.join(DATA, "projects");
 const TRASH = path.join(DATA, "trash");
+const SHARES = path.join(DATA, "shares.json");
 const MAX_BODY = Number(process.env.MAX_UPLOAD_MB || 64) * 1024 * 1024;
 const USER = process.env.BASIC_AUTH_USER || "";
 const PASS = process.env.BASIC_AUTH_PASS || "";
@@ -26,6 +28,11 @@ const MIME = {
   ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".txt": "text/plain; charset=utf-8",
 };
 const ID = /^[\w-]{1,80}$/;
+const TOKEN = /^[\w-]{16,64}$/;
+
+// share links: token → project. The link always shows the latest saved version; revoking deletes the token.
+async function readShares() { try { return JSON.parse(await fs.readFile(SHARES, "utf8")); } catch { return {}; } }
+async function writeShares(all) { const tmp = `${SHARES}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; await fs.writeFile(tmp, JSON.stringify(all, null, 1)); await fs.rename(tmp, SHARES); }
 
 function send(res, code, body, headers = {}) {
   const data = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
@@ -53,6 +60,19 @@ async function readBody(req) {
 async function api(req, res, url) {
   const parts = url.pathname.replace(/^.*?\/api\//, "").split("/").filter(Boolean);
   if (parts[0] === "health") return send(res, 200, { ok: true, version: VERSION });
+  if (parts[0] === "shared") {
+    // public, read-only: the viewer page fetches the shared part here
+    if (req.method !== "GET") return send(res, 405, { error: "Method not allowed" });
+    const token = parts[1];
+    if (!token || !TOKEN.test(token)) return send(res, 404, { error: "Not found" });
+    const share = (await readShares())[token];
+    if (!share) return send(res, 404, { error: "This link was turned off" });
+    try {
+      const doc = JSON.parse(await fs.readFile(path.join(PROJECTS, `${share.project}.dadcad`), "utf8"));
+      return send(res, 200, doc, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+    } catch { return send(res, 404, { error: "The shared part no longer exists" }); }
+  }
+  if (!authorized(req)) return send(res, 401, { error: "Authentication required" }, { "WWW-Authenticate": 'Basic realm="DadCAD"' });
   if (parts[0] !== "projects") return send(res, 404, { error: "Not found" });
   const id = parts[1];
   if (!id) {
@@ -70,6 +90,25 @@ async function api(req, res, url) {
   }
   if (!ID.test(id)) return send(res, 400, { error: "Bad id" });
   const file = path.join(PROJECTS, `${id}.dadcad`);
+  if (parts[2] === "share") {
+    const all = await readShares();
+    const mine = Object.entries(all).filter(([, v]) => v.project === id).map(([k]) => k);
+    if (req.method === "GET") return send(res, 200, { token: mine[0] ?? null });
+    if (req.method === "POST") {
+      try { await fs.access(file); } catch { return send(res, 404, { error: "Save the part to the server first" }); }
+      if (mine.length) return send(res, 200, { token: mine[0] });
+      const token = crypto.randomBytes(16).toString("base64url");
+      all[token] = { project: id, created: Date.now() };
+      await writeShares(all);
+      return send(res, 200, { token });
+    }
+    if (req.method === "DELETE") {
+      for (const k of mine) delete all[k];
+      await writeShares(all);
+      return send(res, 200, { ok: true, removed: mine.length });
+    }
+    return send(res, 405, { error: "Method not allowed" });
+  }
   if (req.method === "GET") {
     try { return send(res, 200, await fs.readFile(file), { "Content-Type": "application/json", "Cache-Control": "no-store" }); }
     catch { return send(res, 404, { error: "Not found" }); }
@@ -85,13 +124,17 @@ async function api(req, res, url) {
       const cur = JSON.parse(await fs.readFile(file, "utf8"));
       if (cur.modified > doc.modified) return send(res, 409, { error: "Server copy is newer", modified: cur.modified });
     } catch { /* new project */ }
-    const tmp = `${file}.${process.pid}.tmp`;
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; // unique: two saves can race
     await fs.writeFile(tmp, body);
     await fs.rename(tmp, file);
     return send(res, 200, { ok: true });
   }
   if (req.method === "DELETE") {
     try { await fs.rename(file, path.join(TRASH, `${id}-${Date.now()}.dadcad`)); } catch { /* already gone */ }
+    // a deleted part can't stay shared
+    const all = await readShares(); let changed = false;
+    for (const [k, v] of Object.entries(all)) if (v.project === id) { delete all[k]; changed = true; }
+    if (changed) await writeShares(all);
     return send(res, 200, { ok: true });
   }
   return send(res, 405, { error: "Method not allowed" });
@@ -135,9 +178,12 @@ async function serveStatic(req, res, url) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (!authorized(req)) return send(res, 401, "Authentication required", { "WWW-Authenticate": 'Basic realm="DadCAD"' });
     const url = new URL(req.url, "http://x");
+    // the API checks auth itself (shared links are public); static app files are public so a shared link opens
+    // without a password, but the app shell itself still asks for one unless it is opening a shared link
     if (url.pathname.includes("/api/")) return await api(req, res, url);
+    const isAsset = !!path.extname(url.pathname) && !url.pathname.endsWith(".html");
+    if (!isAsset && !url.searchParams.has("share") && !authorized(req)) return send(res, 401, "Authentication required", { "WWW-Authenticate": 'Basic realm="DadCAD"' });
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed");
     return await serveStatic(req, res, url);
   } catch (e) {

@@ -84,6 +84,32 @@ export class Store {
     }, 1200));
   }
 
+  /** upload right now (used before sharing so the link has the latest version) */
+  async pushNow(doc: CadDoc): Promise<boolean> {
+    const t = this.pushTimers.get(doc.id); if (t) { clearTimeout(t); this.pushTimers.delete(doc.id); }
+    if (!this.serverOk && !(await this.probe())) return false;
+    try {
+      const r = await fetch(API(`projects/${encodeURIComponent(doc.id)}`), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) });
+      return r.ok || r.status === 409;
+    } catch { return false; }
+  }
+  // ---- share links (need the server)
+  private async shareCall(id: string, method: "GET" | "POST" | "DELETE"): Promise<string | null> {
+    const r = await fetch(API(`projects/${encodeURIComponent(id)}/share`), { method, cache: "no-store" });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error ?? `Server said ${r.status}`);
+    const j = await r.json();
+    return j.token ?? null;
+  }
+  shareToken(id: string) { return this.shareCall(id, "GET"); }
+  createShare(id: string) { return this.shareCall(id, "POST"); }
+  async stopSharing(id: string) { await this.shareCall(id, "DELETE"); }
+  /** the read-only part behind a share link */
+  async fetchShared(token: string): Promise<CadDoc> {
+    const r = await fetch(API(`shared/${encodeURIComponent(token)}`), { cache: "no-store" });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error ?? "That link doesn't work any more");
+    return (await r.json()) as CadDoc;
+  }
+
   async remove(id: string) {
     await del(id, db);
     const tomb = ((await get("tombstones", meta)) as string[] | undefined) ?? [];
