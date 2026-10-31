@@ -104,6 +104,8 @@ svg { flex: none; }
   font-weight: 700; font-size: 14px; white-space: nowrap; color: var(--fg);
 }
 .chip:hover { filter: brightness(0.97); }
+.chip:disabled { opacity: .45; pointer-events: none; }
+.chip-n { display: inline-grid; place-items: center; min-width: 20px; height: 20px; border-radius: 999px; background: var(--chip-on-fg, #fff); color: var(--chip-on, #1f2933); font-size: 12px; }
 .chip.on { background: var(--chip-on); color: var(--chip-on-fg); }
 .chip.primary { background: var(--marigold); color: var(--marigold-ink); }
 .chip.danger { color: var(--red); }

@@ -22,7 +22,8 @@ export type Field =
   | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean }
   | { kind: "thread"; key: string; show?: (f: any) => boolean }
   | { kind: "holePoints"; key: string }
-  | { kind: "note"; text: (f: any, app: App) => string; show?: (f: any) => boolean };
+  | { kind: "note"; text: (f: any, app: App) => string; show?: (f: any) => boolean }
+  | { kind: "sketchChips"; key: string; label: string; options: (f: any, app: App) => SketchFeature[]; show?: (f: any) => boolean };
 
 export interface FeatureDef {
   type: FeatureType;
@@ -295,6 +296,64 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
     ],
   },
+  pressPull: {
+    type: "pressPull", label: "Push/Pull", icon: "pressPull",
+    help: "Move flat faces in or out. Positive adds material, negative carves it away — quick resizing without a sketch.",
+    create: (app) => ({ id: uid("f"), name: "", type: "pressPull", faces: app.selectedFaces().filter((_, i) => (app.selection.filter((p) => p.kind === "face")[i] as any)?.faceType === "PLANE"), distance: LEN(app.doc.units, 5) } as Feature),
+    fields: () => [
+      { kind: "pick", key: "faces", label: "Flat faces", filter: "planarFace", multi: true, what: "flat faces" },
+      { kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true, hint: "negative pushes in" },
+      { kind: "note", text: () => "Positive pulls the face out, negative pushes it in." },
+    ],
+  },
+  draft: {
+    type: "draft", label: "Draft", icon: "draft",
+    help: "Tilt side walls a few degrees so parts slide out of moulds and print cleaner overhang-free walls.",
+    create: (app) => ({ id: uid("f"), name: "", type: "draft", faces: app.selectedFaces(), angle: "3", pull: "Z", flip: false, neutral: "base" } as Feature),
+    fields: () => [
+      { kind: "pick", key: "faces", label: "Side faces", filter: "face", multi: true, what: "the walls to tilt" },
+      { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
+      { kind: "segment", key: "pull", label: "Pull direction", options: AXES },
+      { kind: "toggle", key: "flip", label: "Reverse pull direction" },
+      { kind: "segment", key: "neutral", label: "Keeps its size", options: [{ value: "base", label: "Base" }, { value: "top", label: "Top" }] },
+      { kind: "note", text: () => "Positive angles make the walls lean in going up the pull direction." },
+    ],
+  },
+  sweep: {
+    type: "sweep", label: "Sweep", icon: "sweep",
+    help: "Run a closed profile along a path — cables, handles, pipes, rails. Draw the path in its own sketch.",
+    create: (app) => {
+      const sks = recentSketches(app);
+      const profile = sks.find((s) => findRegions(s).length > 0);
+      const path = sks.find((s) => s !== profile && pathish(s));
+      if (!profile || !path) { app.toast("Sweep needs two sketches: a closed profile and a path drawn in its own sketch", "warn"); return null; }
+      return { id: uid("f"), name: "", type: "sweep", profile: { sketch: profile.id, seeds: defaultSeeds(profile) }, path: path.id, frenet: false, op: "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
+      { kind: "select", key: "path", label: "Path sketch", options: (f, app) => recentSketches(app).filter((s) => s.id !== f.profile.sketch).map((s) => ({ value: s.id, label: s.name + (pathish(s) ? "" : " (no open path)") })) },
+      { kind: "toggle", key: "frenet", label: "Twist with the path (springs)" },
+      { kind: "segment", key: "op", options: OPS },
+      { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
+      { kind: "note", text: () => "Tip: put the profile's sketch on a plane at the start of the path, facing along it." },
+    ],
+  },
+  loft: {
+    type: "loft", label: "Loft", icon: "loft",
+    help: "Blend between shapes drawn in different sketches — a square base flowing into a round top.",
+    create: (app) => {
+      const sks = recentSketches(app).filter((s) => findRegions(s).length > 0);
+      if (sks.length < 2) { app.toast("Loft needs at least two sketches with one closed shape each", "warn"); return null; }
+      const pick = sks.slice(0, 2);
+      return { id: uid("f"), name: "", type: "loft", sections: timelineOrder(app, pick.map((s) => s.id)), ruled: false, op: "new", targets: [] } as Feature;
+    },
+    fields: () => [
+      { kind: "sketchChips", key: "sections", label: "Sections (in timeline order)", options: (_f, app) => [...recentSketches(app)].reverse().filter((s) => findRegions(s).length > 0) },
+      { kind: "toggle", key: "ruled", label: "Straight sides (ruled)" },
+      { kind: "segment", key: "op", options: OPS },
+      { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
+    ],
+  },
   delete: {
     type: "delete", label: "Delete bodies", icon: "trash",
     help: "Remove bodies from the model (stays in the timeline, so you can bring them back).",
@@ -302,6 +361,20 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [{ kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" }],
   },
 };
+
+/** sketches before the feature being edited, newest first */
+function recentSketches(app: App): SketchFeature[] {
+  return app.activeFeatures().filter((f) => f.type === "sketch" && !f.suppressed).reverse() as SketchFeature[];
+}
+/** does the sketch hold an open path (or any curves at all, for a closed loop path)? */
+function pathish(sk: SketchFeature): boolean {
+  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle") && !e.construction && !["axX", "axY"].includes(e.id));
+  return curves.length > 0 && (findRegions(sk).length === 0 || curves.length <= 2);
+}
+function timelineOrder(app: App, ids: string[]): string[] {
+  const order = app.activeFeatures().map((f) => f.id);
+  return [...ids].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+}
 
 function holeNote(f: any, app: App): string {
   if (!f.plane) return "Tap a flat face to place the first hole.";
@@ -396,6 +469,19 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
       case "thread": root.append(threadField(app, getPath(f, fld.key) as ThreadSpec)); break;
       case "holePoints": root.append(holePointsField(app, f)); break;
       case "note": { const t = fld.text(f, app); if (t) root.append(h("p", { class: "note" }, t)); break; }
+      case "sketchChips": {
+        const cur = getPath(f, fld.key) as string[];
+        const opts = fld.options(f, app);
+        root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label),
+          opts.length ? h("div", { class: "chips" }, ...opts.map((sk) => {
+            const i = cur.indexOf(sk.id);
+            return h("button", { class: "chip" + (i >= 0 ? " on" : ""), "aria-pressed": String(i >= 0), onclick: () => {
+              const next = i >= 0 ? cur.filter((x) => x !== sk.id) : [...cur, sk.id];
+              setPath(f, fld.key, timelineOrder(app, next)); app.draftChanged(true);
+            } }, i >= 0 ? h("b", { class: "chip-n" }, String(i + 1)) : icon("sketch", 16), sk.name);
+          })) : h("p", { class: "note" }, "Draw sketches with one closed shape each first.")));
+        break;
+      }
     }
   }
 }

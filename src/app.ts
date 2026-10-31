@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { evaluate, fmt, fmtBare, trimNum, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
-  activeFeatures, BODY_COLORS, FEATURE_LABEL, MATERIALS, newDoc, STD_PLANES, uid,
+  activeFeatures, BODY_COLORS, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
   type BodyMeta, type CadDoc, type EdgeRef, type FaceRef, type Feature, type FeatureType, type PlaneDef, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
@@ -376,7 +376,7 @@ export class App {
     const k = e.key.toLowerCase();
     const map: Record<string, () => void> = {
       s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
-      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"),
+      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"),
       delete: () => this.deleteSelectionBodies(), backspace: () => this.deleteSelectionBodies(),
       "0": () => this.vp.setView([1, -1.25, 0.9]), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
@@ -464,7 +464,7 @@ export class App {
       this.renderDock(); this.renderTop();
       this.rebuild();
       const idx = this.doc.features.indexOf(sk);
-      const used = this.doc.features.slice(idx + 1).some((f) => (f as any).profile?.sketch === sk.id);
+      const used = this.doc.features.slice(idx + 1).some((f) => sketchesUsedBy(f).includes(sk.id));
       const hasRegions = defaultSeeds(sk).length > 0;
       this.vp.setView([1, -1.25, 0.9], [0, 0, 1], true);
       if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
@@ -713,7 +713,7 @@ export class App {
       const ref: EdgeRef = { body: p.body, p: this.edgeMid(p) };
       const i = (cur as EdgeRef[]).findIndex((r) => r.body === ref.body && Math.hypot(r.p[0] - ref.p[0], r.p[1] - ref.p[1], r.p[2] - ref.p[2]) < 1e-3);
       if (i >= 0) cur.splice(i, 1); else cur.push(ref);
-    } else if ((fld.filter === "face" || fld.filter === "cylFace") && p.kind === "face") {
+    } else if ((fld.filter === "face" || fld.filter === "cylFace" || fld.filter === "planarFace") && p.kind === "face") {
       const ref: FaceRef = { body: p.body, p: p.point, n: p.normal };
       if (fld.multi) {
         const exist = (cur as FaceRef[]).findIndex((r) => { const q = this.nearestFacePick(r); return q && q.kind === "face" && q.body === p.body && q.index === p.index; });
@@ -777,7 +777,7 @@ export class App {
     for (const o of this.sketchDisplays) this.vp.sketchGroup.remove(o);
     this.sketchDisplays = [];
     const feats = this.mode === "feature" && this.draft ? this.docForEval().features.slice(0, (this.docForEval().rollback ?? 1e9)) : this.activeFeatures();
-    const consumed = new Set(feats.map((f: any) => f.profile?.sketch).filter(Boolean));
+    const consumed = new Set(feats.flatMap((f) => sketchesUsedBy(f)));
     const profilePicking = this.mode === "feature" && this.activePick === "profile";
     const draftSketch = (this.draft as any)?.profile?.sketch;
     const seeds = (this.draft as any)?.profile?.seeds;
@@ -785,9 +785,9 @@ export class App {
       if (f.type !== "sketch" || f.suppressed) continue;
       if (this.mode === "sketch" && this.editingSketch?.id === f.id) continue;
       const vis = f.visible ?? !consumed.has(f.id);
-      const isDraft = f.id === draftSketch;
+      const isDraft = f.id === draftSketch || (this.mode === "feature" && !!this.draft && sketchesUsedBy(this.draft).includes(f.id));
       if (!vis && !(this.mode === "feature" && isDraft)) continue;
-      if (this.mode === "feature" && (this.draft?.type === "extrude" || this.draft?.type === "revolve") && !isDraft && !profilePicking) continue;
+      if (this.mode === "feature" && ["extrude", "revolve", "sweep", "loft"].includes(this.draft?.type ?? "") && !isDraft && !profilePicking) continue;
       const g = buildSketchDisplay(f, { showFills: profilePicking || isDraft, highlightSeeds: isDraft && Array.isArray(seeds) ? seeds : undefined, resolution: [this.vp.el.clientWidth, this.vp.el.clientHeight], dark: document.documentElement.dataset.theme === "dark" });
       this.vp.sketchGroup.add(g); this.sketchDisplays.push(g);
     }
@@ -1222,12 +1222,16 @@ export class App {
         { label: "Hole", icon: "hole", key: "H", run: () => this.startFeature("hole") },
         { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
         { label: "Text", icon: "text", run: () => this.startFeature("text") },
+        { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
+        { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },
         { label: "Import", icon: "import", run: () => this.importFile() },
       ] },
       { id: "modify", label: "Modify", icon: "modify", tools: [
         { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
         { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
+        { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
         { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
+        { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
         { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
         { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
         { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
@@ -1292,10 +1296,11 @@ export class App {
       const faces = sel.filter((p) => p.kind === "face") as Extract<Pick, { kind: "face" }>[];
       const edges = sel.filter((p) => p.kind === "edge");
       const bodies = sel.filter((p) => p.kind === "body");
-      if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
+      if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
+      else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") });
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
-      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") });
+      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") });
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");
       if (sel.length === 2) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
@@ -1360,7 +1365,7 @@ export class App {
     clear(b);
     const ids = this.bodyIds();
     const sketches = this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[];
-    const consumed = new Set(this.activeFeatures().map((f: any) => f.profile?.sketch).filter(Boolean));
+    const consumed = new Set(this.activeFeatures().flatMap((f) => sketchesUsedBy(f)));
     b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & Sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
     for (const comp of this.doc.components) {
       const inComp = ids.filter((id) => (this.doc.bodies[id]?.component ?? "root") === comp.id);

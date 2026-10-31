@@ -11,7 +11,7 @@ import type {
 } from "../core/types";
 import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
-import type { ProjPrim } from "../sketcher/ops";
+import { chainFrom, type ProjPrim } from "../sketcher/ops";
 
 type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
@@ -154,11 +154,9 @@ export function cylinderIsInternal(face: R.Face): boolean {
   return backward === direct;
 }
 
+/** outward normal — replicad's normalAt already accounts for the face orientation */
 function faceNormal(f: R.Face, at?: Vec3): Vec3 {
-  let n = (at ? f.normalAt(at) : f.normalAt()).toTuple() as Vec3;
-  n = norm(n);
-  if ((f as any).orientation === "backward") n = scale(n, -1);
-  return n;
+  return norm((at ? f.normalAt(at) : f.normalAt()).toTuple() as Vec3);
 }
 
 // ---------------------------------------------------------------- threads
@@ -645,6 +643,105 @@ export class Engine {
       }
       case "sketch":
         return state;
+      case "pressPull": {
+        const d = E(f.distance);
+        if (Math.abs(d) < 1e-6) throw new Error("Distance can't be zero");
+        const byBody = groupRefs(f.faces);
+        if (!byBody.size) throw new Error("Tap at least one flat face");
+        for (const [bid, refs] of byBody) {
+          let b = this.body(state, bid);
+          for (const r of refs) {
+            const face = nearestFace(b.shape, r.p);
+            if (!face) throw new Error("A selected face was not found (geometry changed?)");
+            if (face.geomType !== "PLANE") throw new Error("Push/Pull works on flat faces");
+            const n = faceNormal(face);
+            const tool = R.basicFaceExtrusion(face, new R.Vector(scale(n, d))) as Shape;
+            const res = (d > 0 ? b.shape.fuse(tool) : b.shape.cut(tool)) as Shape;
+            if (isEmpty(res)) throw new Error("That pushes all the way through the body");
+            b = { ...b, shape: res };
+          }
+          state.set(bid, b);
+        }
+        return state;
+      }
+      case "draft": {
+        const ang = A(f.angle);
+        if (Math.abs(ang) < 1e-6) throw new Error("Angle can't be zero");
+        if (Math.abs(ang) >= 45) throw new Error("Keep draft angles under 45°");
+        const ax: Vec3 = f.pull === "X" ? [1, 0, 0] : f.pull === "Y" ? [0, 1, 0] : [0, 0, 1];
+        const dir = f.flip ? scale(ax, -1) : ax;
+        const byBody = groupRefs(f.faces);
+        if (!byBody.size) throw new Error("Tap the side faces to taper");
+        const oc = R.getOC();
+        for (const [bid, refs] of byBody) {
+          const b = this.body(state, bid);
+          const bb = bboxOf(b.shape);
+          // neutral plane: across the body at its base (or top) along the pull direction
+          const along = (p: Vec3) => dot(p, dir);
+          const corners: Vec3[] = [];
+          for (const x of [bb[0][0], bb[1][0]]) for (const y of [bb[0][1], bb[1][1]]) for (const z of [bb[0][2], bb[1][2]]) corners.push([x, y, z]);
+          const vals = corners.map(along);
+          const level = f.neutral === "top" ? Math.max(...vals) : Math.min(...vals);
+          const origin = scale(dir, level);
+          const faces = refs.map((r) => nearestFace(b.shape, r.p)).filter(Boolean) as R.Face[];
+          if (!faces.length) throw new Error("Selected faces were not found (geometry changed?)");
+          const algo = new oc.BRepOffsetAPI_DraftAngle(b.shape.wrapped);
+          const gdir = new oc.gp_Dir(dir[0], dir[1], dir[2]);
+          const pln = new oc.gp_Pln(new oc.gp_Pnt(origin[0], origin[1], origin[2]), gdir);
+          for (const face of faces) {
+            if (!["PLANE", "CYLINDRE", "CONE"].includes(face.geomType)) throw new Error("Only flat, round or conical faces can be drafted");
+            if (face.geomType === "PLANE" && Math.abs(dot(faceNormal(face), dir)) > 0.999) throw new Error("That face is square to the pull direction — pick the side walls");
+            algo.Add(face.wrapped, gdir, (ang * Math.PI) / 180, pln, true);
+            if (!algo.AddDone()) { algo.Remove(face.wrapped); throw new Error("A face can't be tapered that way (is it parallel to the pull direction?)"); }
+          }
+          const progress = new oc.Message_ProgressRange();
+          algo.Build(progress);
+          if (!algo.IsDone()) throw new Error("Draft failed — try a smaller angle");
+          const res = R.cast(algo.Shape()) as Shape;
+          algo.delete(); progress.delete();
+          if (isEmpty(res)) throw new Error("Draft failed — try a smaller angle");
+          state.set(bid, { ...b, shape: res });
+        }
+        return state;
+      }
+      case "sweep": {
+        const sk = sketches.get(f.profile.sketch);
+        if (!sk) throw new Error("Profile sketch missing");
+        const ps = sketches.get(f.path);
+        if (!ps) throw new Error("Pick the sketch that holds the path");
+        if (ps.id === sk.id) throw new Error("Draw the path in its own sketch");
+        const spine = pathWire(ps);
+        const regions = regionsForSeeds(findRegions(sk), f.profile.seeds);
+        if (!regions.length) throw new Error("No closed profile selected");
+        const sweepLoop = (l: Loop): Shape => {
+          const w = (loopDrawing(l).sketchOnPlane(rPlane(sk.plane)) as any).wire as R.Wire;
+          const out = R.genericSweep(w, spine, { frenet: f.frenet, transitionMode: "right" } as any, false) as Shape;
+          if (isEmpty(out)) throw new Error("Sweep failed — make sure the profile sits at the start of the path");
+          return out;
+        };
+        let solid: Shape | null = null;
+        for (const r of regions) {
+          let s = sweepLoop(r.outer);
+          for (const hh of r.holes) s = s.cut(sweepLoop(hh)) as Shape;
+          solid = solid ? (solid.fuse(s) as Shape) : s;
+        }
+        return this.applyOp(state, f.id, solid!, f.op, f.targets);
+      }
+      case "loft": {
+        if (f.sections.length < 2) throw new Error("Pick at least two section sketches");
+        const wires: R.Wire[] = [];
+        for (const id of f.sections) {
+          const sk = sketches.get(id);
+          if (!sk) throw new Error("A section sketch is missing");
+          const regs = findRegions(sk);
+          const top = regs.filter((r) => !regs.some((o) => o !== r && o.holes.some((hh) => pointInPoly(r.seed, hh.poly))));
+          if (top.length !== 1) throw new Error(`"${sk.name}" needs exactly one closed shape (it has ${top.length})`);
+          wires.push((loopDrawing(top[0].outer).sketchOnPlane(rPlane(sk.plane)) as any).wire as R.Wire);
+        }
+        const solid = R.loft(wires, { ruled: f.ruled }) as Shape;
+        if (isEmpty(solid)) throw new Error("Loft failed — check the section order");
+        return this.applyOp(state, f.id, solid, f.op, f.targets);
+      }
     }
   }
 
@@ -810,6 +907,45 @@ export class Warning extends Error {
 }
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
+/** one connected chain of curves in a sketch → a 3D wire */
+function pathWire(sk: SketchFeature): R.Wire {
+  const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
+  const W = (p: [number, number]) => toWorld(sk.plane, p[0], p[1]);
+  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle") && !e.construction && !["axX", "axY"].includes(e.id));
+  if (!curves.length) throw new Error("The path sketch has no lines or arcs");
+  const seen = new Set<string>();
+  const chains: { id: string; fwd: boolean }[][] = [];
+  for (const e of curves) {
+    if (seen.has(e.id)) continue;
+    const ch = chainFrom(sk, e.id);
+    ch.items.forEach((i) => seen.add(i.id));
+    chains.push(ch.items);
+  }
+  if (chains.length > 1) throw new Error(`The path sketch should hold one connected path (it has ${chains.length})`);
+  const edges: R.Edge[] = [];
+  for (const it of chains[0]) {
+    const e = sk.entities.find((x) => x.id === it.id)!;
+    if (e.kind === "line") edges.push(R.makeLine(W(P(e.p1)), W(P(e.p2))));
+    else if (e.kind === "circle") edges.push(R.makeCircle(e.r, W(P(e.c)), sk.plane.normal));
+    else if (e.kind === "arc") {
+      const c = P(e.c), s = P(e.s), en = P(e.e);
+      const a0 = Math.atan2(s[1] - c[1], s[0] - c[0]);
+      let a1 = Math.atan2(en[1] - c[1], en[0] - c[0]); while (a1 <= a0) a1 += 2 * Math.PI;
+      const am = (a0 + a1) / 2;
+      edges.push(R.makeThreePointArc(W(s), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
+    }
+  }
+  return R.assembleWire(edges);
+}
+function pointInPoly(p: [number, number], poly: [number, number][]) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > p[1]) !== (yj > p[1]) && p[0] < ((xj - xi) * (p[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
 function namedPlane(name: "XY" | "XZ" | "YZ", offset: number): R.Plane {
   const n: Vec3 = name === "XY" ? [0, 0, 1] : name === "XZ" ? [0, 1, 0] : [1, 0, 0];
   const x: Vec3 = name === "YZ" ? [0, 1, 0] : [1, 0, 0];

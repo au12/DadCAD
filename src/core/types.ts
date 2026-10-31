@@ -207,10 +207,40 @@ export interface ImportFeature extends FeatureBase {
 
 export interface DeleteFeature extends FeatureBase { type: "delete"; bodies: string[] }
 
+/** move flat faces along their normal: positive adds material, negative removes it */
+export interface PressPullFeature extends FeatureBase { type: "pressPull"; faces: FaceRef[]; distance: Expr }
+
+export interface DraftFeature extends FeatureBase {
+  type: "draft";
+  faces: FaceRef[];
+  angle: Expr;               // degrees; positive = narrower away from the neutral plane
+  pull: "X" | "Y" | "Z";
+  flip: boolean;             // pull towards -axis
+  neutral: "base" | "top";   // which end keeps its size
+}
+
+export interface SweepFeature extends FeatureBase {
+  type: "sweep";
+  profile: ProfileRef;
+  path: string;              // sketch holding the path (one connected chain)
+  frenet: boolean;           // twist with the path (springs, helix-like paths)
+  op: BoolOp;
+  targets: string[];
+}
+
+export interface LoftFeature extends FeatureBase {
+  type: "loft";
+  sections: string[];        // sketch ids, in timeline order; one closed shape each
+  ruled: boolean;
+  op: BoolOp;
+  targets: string[];
+}
+
 export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
-  | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature;
+  | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -267,4 +297,15 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: "Sketch", extrude: "Extrude", revolve: "Revolve", primitive: "Shape", fillet: "Fillet",
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split", text: "Text", import: "Import", delete: "Delete",
+  pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft",
 };
+
+/** sketches a feature consumes (profiles, sweep paths, loft sections) */
+export function sketchesUsedBy(f: Feature): string[] {
+  const out: string[] = [];
+  const a = f as any;
+  if (a.profile?.sketch) out.push(a.profile.sketch);
+  if (f.type === "sweep" && f.path) out.push(f.path);
+  if (f.type === "loft") out.push(...f.sections);
+  return out;
+}
