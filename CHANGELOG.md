@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Nothing shows or picks through the part** — edges hidden behind the model are no longer highlighted or selectable (hover, tap, and feature picks), in both perspective and orthographic views. Selection highlights are depth-tested, so a selected edge that rotates behind the part disappears instead of drawing over it. The same goes for sketch profiles, origin planes and round faces behind other faces.
+
 ## v0.1.1 — 2026-10-30
 
 ### Changed

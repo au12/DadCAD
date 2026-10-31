@@ -326,10 +326,11 @@ export class Viewport {
     const start = eg[index * 2], count = eg[index * 2 + 1];
     const pos = b.mesh.edges.subarray(start * 3, (start + count) * 3);
     const g = new LineSegmentsGeometry().setPositions(Array.from(pos));
-    const mat = new LineMaterial({ color: color.getHex(), linewidth: width, depthTest: false, transparent: true });
+    // depth-tested so a highlighted edge never shows through the part
+    const mat = new LineMaterial({ color: color.getHex(), linewidth: width, depthTest: true, transparent: true });
     mat.resolution.set(this.el.clientWidth, this.el.clientHeight);
     const l = new LineSegments2(g, mat);
-    l.renderOrder = 999; l.raycast = () => {};
+    l.renderOrder = 10; l.raycast = () => {};
     return l;
   }
   highlightObj(p: Pick, color: THREE.Color, strong = false): THREE.Object3D | null {
@@ -554,10 +555,11 @@ export class Viewport {
     if (filter === "plane" && this.planesGroup.visible) {
       const hits = rc.intersectObjects(this.planesGroup.children, false);
       const faceHit = this.pickFace(rc, "planarFace");
-      if (hits.length && (!faceHit || hits[0].distance < faceHit.dist)) {
+      const front = hits.filter((hh) => !faceHit || hh.distance < faceHit.dist && this.isVisible(hh.point));
+      if (front.length) {
         // several translucent planes overlap on screen: prefer the one facing the camera
         const facing = (o: THREE.Object3D) => { const n = new THREE.Vector3(0, 0, 1).applyQuaternion(o.quaternion); return Math.abs(n.dot(ray.direction)); };
-        const h = [...hits].sort((a, b) => facing(b.object) - facing(a.object))[0];
+        const h = [...front].sort((a, b) => facing(b.object) - facing(a.object))[0];
         return { kind: "stdPlane", name: h.object.userData.stdPlane, point: h.point.toArray() as Vec3 };
       }
       return faceHit?.pick ?? null;
@@ -587,7 +589,7 @@ export class Viewport {
       if (fi < 0) continue;
       const ft = b.mesh.faceTypes[fi] ?? "";
       if (which === "planarFace" && ft !== "PLANE") return null;
-      if (which === "cylFace" && ft !== "CYLINDRE") continue;
+      if (which === "cylFace" && ft !== "CYLINDRE") return null; // only the face you're looking at
       const n = h.face?.normal?.clone() ?? new THREE.Vector3(0, 0, 1);
       if (n.dot(rc.ray.direction) > 0) n.negate();
       return { pick: { kind: "face", body: id, index: fi, point: h.point.toArray() as Vec3, normal: n.toArray() as Vec3, faceType: ft }, dist: h.distance };
@@ -597,17 +599,14 @@ export class Viewport {
   private pickEdge(x: number, y: number, tolPx: number): Pick | null {
     const w = this.el.clientWidth, h = this.el.clientHeight;
     const v = new THREE.Vector3(), v2 = new THREE.Vector3();
-    let best: { d: number; body: string; index: number; point: Vec3 } | null = null;
-    // occlusion test via face raycast depth
-    const rc = new THREE.Raycaster(); rc.ray.copy(this.rayAt(x, y));
-    const solids = [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.solid);
-    const hit = rc.intersectObjects(solids, false).filter((hh) => !this.section || this.clip.distanceToPoint(hh.point) >= -1e-6)[0];
-    const camPos = this.camera === this.persp ? this.persp.position : null;
+    // nearest point of each edge to the cursor, in screen space
+    const cands: { d: number; body: string; index: number; point: THREE.Vector3 }[] = [];
     for (const b of this.bodies.values()) {
       if (!b.group.visible) continue;
       const pos = b.mesh.edges, eg = b.mesh.edgeGroups;
       for (let gi = 0; gi < eg.length / 2; gi++) {
         const s = eg[gi * 2], c = eg[gi * 2 + 1];
+        let best: { d: number; p: THREE.Vector3 } | null = null;
         for (let k = s; k + 1 < s + c; k += 2) {
           v.set(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); v2.set(pos[k * 3 + 3], pos[k * 3 + 4], pos[k * 3 + 5]);
           if (this.section && (this.clip.distanceToPoint(v) < -1e-6 && this.clip.distanceToPoint(v2) < -1e-6)) continue;
@@ -617,19 +616,35 @@ export class Viewport {
           const vx = bx - ax, vy = by - ay; const l2 = vx * vx + vy * vy || 1e-9;
           const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2));
           const d = Math.hypot(ax + vx * t - x, ay + vy * t - y);
-          if (d <= tolPx && (!best || d < best.d)) {
-            const wp = v.clone().lerp(v2, t);
-            // hidden behind a face?
-            if (hit && camPos) {
-              const dEdge = wp.distanceTo(camPos);
-              if (dEdge > hit.distance + Math.max(0.5, this.pixelSize() * 6)) continue;
-            }
-            best = { d, body: b.id, index: gi, point: wp.toArray() as Vec3 };
-          }
+          if (d <= tolPx && (!best || d < best.d)) best = { d, p: v.clone().lerp(v2, t) };
         }
+        if (best) cands.push({ d: best.d, body: b.id, index: gi, point: best.p });
       }
     }
-    return best ? { kind: "edge", body: best.body, index: best.index, point: best.point } : null;
+    // closest on screen first — but only edges you can actually see
+    cands.sort((p, q) => p.d - q.d);
+    for (const c of cands) if (this.isVisible(c.point)) return { kind: "edge", body: c.body, index: c.index, point: c.point.toArray() as Vec3 };
+    return null;
+  }
+  /** is a world point on a visible surface/edge (not hidden behind any body)? */
+  isVisible(p: THREE.Vector3): boolean {
+    const rc = new THREE.Raycaster();
+    const dir = new THREE.Vector3();
+    let origin: THREE.Vector3;
+    if (this.camera === this.ortho) {
+      dir.subVectors(this.target, this.persp.position).normalize();
+      origin = p.clone().addScaledVector(dir, -Math.max(10000, this.distance * 10));
+    } else {
+      origin = this.persp.position.clone();
+      dir.subVectors(p, origin).normalize();
+    }
+    rc.set(origin, dir);
+    const dist = origin.distanceTo(p);
+    const solids = [...this.bodies.values()].filter((b) => b.group.visible && !(b.solid.material as THREE.Material).transparent).map((b) => b.solid);
+    const hit = rc.intersectObjects(solids, false).find((hh) => !this.section || this.clip.distanceToPoint(hh.point) >= -1e-6);
+    if (!hit) return true;
+    // edges sit exactly on faces: allow a hair of slack, a few pixels' worth
+    return hit.distance >= dist - Math.max(1e-3 * dist, this.pixelSize() * 1.5, 0.02);
   }
 
   // ------------------------------------------------------------------ input

@@ -1342,7 +1342,8 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
       const shape = new THREE.Shape(r.outer.poly.map((p) => new THREE.Vector2(p[0], p[1])));
       for (const hh of r.holes) shape.holes.push(new THREE.Path(hh.poly.map((p) => new THREE.Vector2(p[0], p[1]))));
       const hl = opts.highlightSeeds?.some((s) => pointInRegion(s, r));
-      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: hl ? 0xf2b33d : 0x2e8c86, transparent: true, opacity: hl ? 0.4 : 0.18, depthTest: false, side: THREE.DoubleSide }));
+      // depth-tested (nudged forward so it wins over a face it lies on) — profiles never show through the part
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: hl ? 0xf2b33d : 0x2e8c86, transparent: true, opacity: hl ? 0.4 : 0.18, depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide }));
       m.renderOrder = 6;
       m.userData = { sketch: sk.id, region: r };
       g.add(m);

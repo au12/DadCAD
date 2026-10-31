@@ -722,7 +722,7 @@ export class App {
     const rc = new THREE.Raycaster(); rc.ray.copy(ray);
     const meshes: THREE.Object3D[] = [];
     for (const g of this.sketchDisplays) { g.updateMatrixWorld(true); g.traverse((o) => { if ((o as any).isMesh && o.userData.region) meshes.push(o); }); }
-    const hit = rc.intersectObjects(meshes, false)[0];
+    const hit = rc.intersectObjects(meshes, false).find((hh) => this.vp.isVisible(hh.point));
     if (!hit) return null;
     const sk = this.feature(hit.object.userData.sketch) as SketchFeature;
     const loc = toLocal(sk.plane, hit.point.toArray() as Vec3);
