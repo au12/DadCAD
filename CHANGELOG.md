@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- **Zebra stripes where bodies overlap** — faces that two bodies share are drawn in interleaved diagonal stripes of both bodies' colours, so you can see exactly where one part ends and the other begins. Stripes stay about the same width at any zoom, don't swim while you orbit, keep edge lines solid, and step aside for the print check's overhang shading.
+- **Zebra stripes where bodies overlap** — faces that bodies share are drawn in interleaved diagonal stripes of their colours, so you can see exactly where one part ends and the other begins. Three, four or more bodies sharing a face each get their own stripe in the cycle; separate groups of overlapping parts are striped independently. Stripes stay about the same width at any zoom, don't swim while you orbit, keep edge lines solid, and step aside for the print check's overhang shading.
 
 ## v0.2.1 — 2026-10-31
 

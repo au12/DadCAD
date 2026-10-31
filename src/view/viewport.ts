@@ -230,19 +230,26 @@ export class Viewport {
    * so the outline of each body is still visible. Bodies that don't touch share rank 0 — offsets stay tiny.
    */
   private rankDepth(order: string[]) {
-    const placed: { box: THREE.Box3; rank: number }[] = [];
+    const placed: { b: BodyObj; box: THREE.Box3; rank: number; group: number }[] = [];
+    // ranks: greedy colouring of the overlap graph — bodies that touch never share a rank
     for (const id of order) {
       const b = this.bodies.get(id); if (!b) continue;
       const box = (b.solid.geometry.boundingBox ?? new THREE.Box3()).clone();
       box.expandByScalar(Math.max(1e-3, box.getSize(new THREE.Vector3()).length() * 1e-4));
       const used = new Set(placed.filter((p) => p.box.intersectsBox(box)).map((p) => p.rank));
       let rank = 0; while (used.has(rank)) rank++;
-      placed.push({ box, rank });
+      placed.push({ b, box, rank, group: placed.length });
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       // factor separates sloped/grazing faces, units separates faces seen head-on
       mat.polygonOffsetFactor = 1 + rank * 1.5; mat.polygonOffsetUnits = 1 + rank * 4;
-      this.setZebra(b, rank > 0);
     }
+    // clusters of bodies that overlap each other (directly or through a chain): stripes cycle through as many
+    // colours as the cluster has ranks, so where three bodies share a face all three colours show
+    const root = (i: number): number => (placed[i].group === i ? i : (placed[i].group = root(placed[i].group)));
+    for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) if (placed[i].box.intersectsBox(placed[j].box)) placed[root(j)].group = root(i);
+    const colours = new Map<number, number>();
+    placed.forEach((p, i) => colours.set(root(i), Math.max(colours.get(root(i)) ?? 1, p.rank + 1)));
+    placed.forEach((p, i) => this.setZebra(p.b, p.rank, colours.get(root(i))!));
   }
   /**
    * Where a later body's face lies on an earlier body's face, that face would only show the earlier body's
@@ -250,12 +257,13 @@ export class Viewport {
    * other stripe cut away — interleaves both colours there, so you can see exactly where the bodies overlap.
    * Everywhere else it lands on the body's own identical surface (invisible) or hides behind real geometry.
    */
-  private setZebra(b: BodyObj, on: boolean) {
-    if (!on) {
+  private setZebra(b: BodyObj, rank: number, count: number) {
+    if (rank === 0) {
       if (b.zebra) { b.group.remove(b.zebra); (b.zebra.material as THREE.Material).dispose(); b.zebra = undefined; }
       return;
     }
-    if (b.zebra) return;
+    if (b.zebra) { const u = b.zebra.userData.zebra; u.slot.value = rank; u.count.value = count; return; }
+    const uniforms = { slot: { value: rank }, count: { value: count } };
     const base = b.solid.material as THREE.MeshStandardMaterial;
     const mat = new THREE.MeshStandardMaterial({
       color: base.color.clone(), roughness: base.roughness, metalness: base.metalness, side: THREE.FrontSide,
@@ -264,22 +272,27 @@ export class Viewport {
     });
     mat.onBeforeCompile = (sh) => {
       sh.uniforms.zebraPeriod = ZEBRA_PERIOD;
+      sh.uniforms.zebraSlot = uniforms.slot;
+      sh.uniforms.zebraCount = uniforms.count;
       sh.vertexShader = sh.vertexShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vZebraPos;\nvarying vec3 vZebraN;")
         .replace("#include <begin_vertex>", "#include <begin_vertex>\nvZebraPos = (modelMatrix * vec4(position, 1.0)).xyz;\nvZebraN = normalize(mat3(modelMatrix) * normal);");
       sh.fragmentShader = sh.fragmentShader
-        .replace("#include <common>", "#include <common>\nvarying vec3 vZebraPos;\nvarying vec3 vZebraN;\nuniform float zebraPeriod;")
+        .replace("#include <common>", "#include <common>\nvarying vec3 vZebraPos;\nvarying vec3 vZebraN;\nuniform float zebraPeriod;\nuniform float zebraSlot;\nuniform float zebraCount;")
         .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
           // diagonal stripes in the face's own plane, anchored to the model (they don't swim while orbiting)
           vec3 zn = normalize(vZebraN);
           vec3 zup = abs(zn.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
           vec3 zt = normalize(cross(zup, zn));
           vec3 zb = cross(zn, zt);
-          if (fract(dot(vZebraPos, zt + zb) / zebraPeriod) < 0.5) discard;`);
+          // stripe k belongs to the body whose rank is k mod (bodies in this overlap); rank 0 is the surface below
+          float zk = floor(dot(vZebraPos, zt + zb) / zebraPeriod);
+          if (abs(mod(zk, zebraCount) - zebraSlot) > 0.5) discard;`);
     };
     mat.customProgramCacheKey = () => "dadcad-zebra";
     const z = new THREE.Mesh(b.solid.geometry, mat);
     z.raycast = () => {};
+    z.userData.zebra = uniforms;
     z.renderOrder = 1;
     b.zebra = z;
     b.group.add(z);
@@ -895,7 +908,7 @@ export class Viewport {
     if (!this.needsRender) return;
     this.needsRender = false;
     this.updateLabels();
-    ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 20); // ~10 px stripes at the orbit target
+    ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
   }
