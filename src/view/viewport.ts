@@ -847,6 +847,62 @@ export class Viewport {
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
   }
+  /**
+   * A clean product shot for the parts grid and 3MF files: every visible body from the usual ¾ view,
+   * transparent background, no grid, sketches, highlights or section cut. null when there's nothing to show.
+   */
+  renderThumbnail(w = 320, h = 240, type: "image/webp" | "image/png" = "image/webp"): string | null {
+    const vis = [...this.bodies.values()].filter((b) => b.group.visible);
+    if (!vis.length) return null;
+    const box = new THREE.Box3();
+    for (const b of vis) box.expandByObject(b.solid);
+    if (box.isEmpty()) return null;
+    const sphere = box.getBoundingSphere(new THREE.Sphere());
+    const r = Math.max(1e-3, sphere.radius);
+    const fovDeg = 30, half = THREE.MathUtils.degToRad(fovDeg) / 2, aspect = w / h;
+    const dist = (r / Math.sin(Math.min(half, Math.atan(Math.tan(half) * aspect)))) * 1.04;
+    const cam = new THREE.PerspectiveCamera(fovDeg, aspect, dist / 50, dist * 50);
+    cam.up.set(0, 0, 1);
+    cam.position.copy(sphere.center).addScaledVector(new THREE.Vector3(1, -1.25, 0.9).normalize(), dist);
+    cam.lookAt(sphere.center);
+    const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(0.6, -0.4, 1);
+    cam.add(light); this.scene.add(cam);
+    const hide = [this.helpers, this.sketchGroup, this.overlayGroup, this.capGroup].filter((o) => o.visible);
+    for (const o of hide) o.visible = false;
+    const bg = this.scene.background; this.scene.background = null;
+    const clip = this.renderer.localClippingEnabled; this.renderer.localClippingEnabled = false;
+    const prevColor = this.renderer.getClearColor(new THREE.Color()), prevAlpha = this.renderer.getClearAlpha();
+    const S = 2, W = w * S, H = h * S;
+    const rt = new THREE.WebGLRenderTarget(W, H, { samples: 4 });
+    rt.texture.colorSpace = THREE.SRGBColorSpace;
+    const px = new Uint8Array(W * H * 4);
+    try {
+      this.renderer.setClearColor(0x000000, 0);
+      this.renderer.setRenderTarget(rt);
+      this.renderer.clear();
+      this.renderer.render(this.scene, cam);
+      this.renderer.readRenderTargetPixels(rt, 0, 0, W, H, px);
+    } finally {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setClearColor(prevColor, prevAlpha);
+      this.renderer.localClippingEnabled = clip;
+      this.scene.background = bg;
+      for (const o of hide) o.visible = true;
+      this.scene.remove(cam);
+      rt.dispose();
+      this.requestRender();
+    }
+    const big = document.createElement("canvas"); big.width = W; big.height = H;
+    const g = big.getContext("2d")!;
+    const img = g.createImageData(W, H);
+    for (let y = 0; y < H; y++) img.data.set(px.subarray((H - 1 - y) * W * 4, (H - y) * W * 4), y * W * 4); // GL rows are bottom-up
+    g.putImageData(img, 0, 0);
+    const out = document.createElement("canvas"); out.width = w; out.height = h;
+    const o2 = out.getContext("2d")!;
+    o2.imageSmoothingQuality = "high";
+    o2.drawImage(big, 0, 0, w, h);
+    return out.toDataURL(type, 0.85);
+  }
   snapshot(w = 320, h = 240): string {
     this.renderer.render(this.scene, this.camera);
     const c = document.createElement("canvas"); c.width = w; c.height = h;

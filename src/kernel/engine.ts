@@ -827,7 +827,7 @@ export class Engine {
   private async importFeature(f: Extract<Feature, { type: "import" }>, state: State): Promise<State> {
     const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
     const blob = new Blob([bin]);
-    const shape = (f.format === "step" ? await R.importSTEP(blob) : await R.importSTL(blob)) as Shape;
+    const shape = (f.format === "step" ? await R.importSTEP(blob) : importStlSolid(bin)) as Shape;
     if (isEmpty(shape)) throw new Error("File contained no solid geometry");
     state.set(f.id, { shape, source: f.id });
     return state;
@@ -986,6 +986,44 @@ export class Warning extends Error {
 }
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
+let stlSeq = 0;
+/**
+ * STL → solid. OpenCascade reads the triangles as a loose compound; we sew them into a shell, close it into a
+ * solid and merge coplanar facets back into proper faces (so booleans stay quick and edges look clean).
+ */
+function importStlSolid(bytes: Uint8Array): Shape {
+  const oc: any = R.getOC();
+  const name = `/import_${++stlSeq}.stl`;
+  oc.FS.writeFile(name, bytes);
+  const raw = new oc.TopoDS_Shape();
+  let ok = false;
+  try { ok = new oc.StlAPI_Reader().Read(raw, name); } finally { try { oc.FS.unlink(name); } catch { /* */ } }
+  if (!ok || raw.IsNull()) throw new Error("Couldn't read that STL");
+  const tris = (R.cast(raw) as any).faces.length as number;
+  if (!tris) throw new Error("That STL has no triangles");
+  if (tris > 400_000) throw new Error("That mesh is too dense to turn into a solid here (over 400k triangles)");
+  const sew = new oc.BRepBuilderAPI_Sewing(1e-4, true, true, true, false);
+  sew.Add(raw);
+  const pr = new oc.Message_ProgressRange();
+  sew.Perform(pr);
+  const sewed = R.cast(sew.SewedShape()) as any;
+  sew.delete(); pr.delete();
+  let solid: any;
+  const shells = sewed.constructor?.name === "Shell" ? [sewed] : (sewed.shells ?? []);
+  try { solid = R.makeSolid(shells.length ? shells : [sewed]); } catch { throw new Error("The mesh has holes — it can't become a solid (try repairing it first)"); }
+  try { if (R.measureVolume(solid) < 0) solid = R.cast(solid.wrapped.Reversed()); } catch { /* */ }
+  if (tris <= 60_000) {
+    try {
+      const up = new oc.ShapeUpgrade_UnifySameDomain(solid.wrapped, true, true, false);
+      up.Build();
+      const merged = R.cast(up.Shape()) as Shape;
+      up.delete();
+      if (!isEmpty(merged)) solid = merged;
+    } catch { /* keep the faceted solid */ }
+  }
+  return solid as Shape;
+}
+
 /** generators: turn about local Z, shift by the offset, then put on the chosen plane */
 function placeGen(s: Shape, f: { plane: PlaneDef; offset: [string, string, string]; rotate: string }, E: (x: string) => number, A: (x: string) => number): Shape {
   const rot = A(f.rotate || "0");

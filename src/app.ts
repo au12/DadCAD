@@ -12,7 +12,7 @@ import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { Store, type ProjectInfo } from "./storage/store";
-import { downloadBlob, safeName, to3MF, toSTL } from "./io/export";
+import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
 import { $, clear, h, icon } from "./ui/dom";
 import { Viewport, type Pick, type PickFilter } from "./view/viewport";
@@ -151,7 +151,13 @@ export class App {
   }
   async saveNow() {
     clearTimeout(this.saveTimer); this.saveTimer = 0;
-    try { if (this.mode === "model") this.doc.thumbnail = this.vp.snapshot(240, 180); } catch { /* */ }
+    try {
+      // only when the model on screen is the whole, finished model (not mid-feature or rolled back to a sketch)
+      if (this.mode === "model" || this.mode === "section" || this.mode === "measure") {
+        const t = this.vp.renderThumbnail(320, 240);
+        if (t) this.doc.thumbnail = t; else delete this.doc.thumbnail;
+      }
+    } catch { /* thumbnails are a nicety */ }
     await this.store.save(this.doc);
   }
 
@@ -205,6 +211,8 @@ export class App {
     this.updateSelectionHighlight();
     if (this.mode === "feature") this.renderSheetStatus();
     if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
+    // refresh the parts-grid thumbnail once the model on screen is the finished one
+    if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
   }
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
@@ -1076,7 +1084,11 @@ export class App {
           this.toast("Meshing for export…");
           const meshes = await this.kernel.exportMesh(list, quality);
           if (fmtName === "stl") downloadBlob(toSTL(meshes), `${base}.stl`, "model/stl");
-          else downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id))) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+          else {
+            let thumb: Uint8Array | undefined;
+            try { const t = this.vp.renderThumbnail(256, 256, "image/png"); if (t) thumb = dataUrlBytes(t); } catch { /* optional */ }
+            downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+          }
         }
         this.closeModal();
       } catch (e: any) { this.toast("Export failed: " + e.message, "error"); }
@@ -1096,8 +1108,9 @@ export class App {
     };
     render();
   }
-  importFile() {
-    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.dadcad,.json" }) as HTMLInputElement;
+  /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
+  importFile(asNewPart = false) {
+    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.dadcad,.json" }) as HTMLInputElement;
     inp.onchange = async () => {
       const file = inp.files?.[0]; if (!file) return;
       const ext = file.name.split(".").pop()!.toLowerCase();
@@ -1110,15 +1123,27 @@ export class App {
         } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
         return;
       }
+      if (!["stl", "step", "stp", "3mf"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF and .dadcad files", "warn"); return; }
       const buf = new Uint8Array(await file.arrayBuffer());
       if (buf.length > 25e6) { this.toast("That file is over 25 MB — too big to import here", "error"); return; }
-      let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-      const f: Feature = { id: uid("f"), name: `Import ${file.name}`, type: "import", format: ext === "stl" ? "stl" : "step", fileName: file.name, data: btoa(bin) };
-      this.doc.features.splice(this.doc.rollback ?? this.doc.features.length, 0, f);
-      if (this.doc.rollback != null) this.doc.rollback++;
+      const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
+      let parts: { name: string; format: "stl" | "step"; data: string }[];
+      try {
+        if (ext === "3mf") parts = read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, format: "stl" as const, data: b64(p.stl) }));
+        else parts = [{ name: file.name, format: ext === "stl" ? "stl" : "step", data: b64(buf) }];
+      } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+      if (asNewPart) {
+        await this.saveNow();
+        const doc = newDoc(file.name.replace(/\.[^.]+$/, ""), this.settings.units);
+        this.loadDoc(doc);
+      }
+      const at = this.doc.rollback ?? this.doc.features.length;
+      const feats: Feature[] = parts.map((p) => ({ id: uid("f"), name: `Import ${p.name}`, type: "import", format: p.format, fileName: p.name, data: p.data }));
+      this.doc.features.splice(at, 0, ...feats);
+      if (this.doc.rollback != null) this.doc.rollback += feats.length;
       this.commit("Import");
-      this.toast(ext === "stl" ? "Imported mesh — booleans work, fillets on mesh faces won't" : "Imported STEP");
-      setTimeout(() => this.vp.fit(), 600);
+      this.toast(ext === "step" || ext === "stp" ? "Imported STEP" : `Imported ${parts.length > 1 ? parts.length + " meshes" : "mesh"} — booleans work, fillets on mesh faces won't`);
+      setTimeout(() => this.vp.fit(), 700);
     };
     inp.click();
   }
@@ -1129,7 +1154,7 @@ export class App {
       ...list.map((p) => projectCard(p, () => this.openProject(p.id), () => this.confirmDelete(p))));
     this.modal("Your parts", h("div", null,
       h("div", { class: "row-actions" },
-        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(); } }, icon("import", 18), "Open file…"),
+        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / STEP…"),
         h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
       grid), true);
   }
