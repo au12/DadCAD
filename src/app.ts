@@ -76,6 +76,7 @@ export class App {
     this.vp.setOrtho(this.settings.ortho);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
+    this.watchBrowserOutside();
     window.addEventListener("resize", () => this.updateInsets());
     window.addEventListener("online", () => this.store.syncAll());
     window.addEventListener("beforeunload", () => { if (this.saveTimer) this.saveNow(); });
@@ -322,10 +323,9 @@ export class App {
     this.selection = [{ kind: "body", body: id, point: [0, 0, 0] }];
     this.updateSelectionHighlight(); this.renderContext();
     const hidden = this.doc.bodies[id]?.visible === false;
-    const run = (fn: () => void, needsView = false) => () => {
+    const run = (fn: () => void, _needsView = false) => () => {
       this.closePopMenu(false);
-      // on phones the panel covers the model — get it out of the way for tools that work in the view
-      if (needsView && matchMedia("(max-width: 819px)").matches && this.el.browser.classList.contains("open")) this.toggleBrowser();
+      this.closeBrowser(); // picking an action means you're done with the list
       fn();
     };
     if (this.readOnly) {
@@ -1587,6 +1587,18 @@ export class App {
       menuItem("trash", "Delete", () => { this.closeModal(); this.deleteFeature(f); }, true)));
   }
   toggleBrowser() { this.el.browser.classList.toggle("open"); this.renderBrowser(); }
+  closeBrowser() { if (this.el.browser.classList.contains("open")) { this.el.browser.classList.remove("open"); this.renderBrowser(); } }
+  /** tapping anywhere outside the open Bodies & Sketches panel puts it away (the tap still does its job) */
+  private watchBrowserOutside() {
+    document.addEventListener("pointerdown", (e) => {
+      const b = this.el.browser;
+      if (!b.classList.contains("open")) return;
+      const t = e.target as Element | null;
+      // inside the panel, its toggle button, or something it opened (body menu, rename dialog) doesn't count
+      if (!t || b.contains(t) || t.closest(".layers-btn, .pop-scrim, .modal, .toasts")) return;
+      this.closeBrowser();
+    }, true);
+  }
   private renderBrowser() {
     const b = this.el.browser;
     if (!b.classList.contains("open")) return;
@@ -1611,7 +1623,7 @@ export class App {
           h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
             oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id),
           compSel,
-          h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => this.renameBody(id) }, icon("edit", 16)));
+          h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => { this.closeBrowser(); this.renameBody(id); } }, icon("edit", 16)));
       }));
       b.append(h("section", { class: "comp" }, head, inComp.length ? list : h("p", { class: "note sm" }, "No bodies here")));
     }
@@ -1621,10 +1633,10 @@ export class App {
         const vis = s.visible ?? !consumed.has(s.id);
         return h("li", { class: "tree-row" },
           h("button", { class: "icon-btn sm", "aria-label": vis ? "Hide" : "Show", onclick: () => { s.visible = !vis; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.renderBrowser(); } }, icon(vis ? "eye" : "eyeOff", 18)),
-          h("button", { class: "tree-name", onclick: () => this.editFeature(s) }, s.name));
+          h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, s.name));
       })));
     }
-    b.append(h("h3", { class: "browser-sub" }, "Parameters"), h("button", { class: "chip", onclick: () => this.paramsDialog() }, icon("params", 18), `${this.doc.params.length} parameter${this.doc.params.length === 1 ? "" : "s"}`));
+    b.append(h("h3", { class: "browser-sub" }, "Parameters"), h("button", { class: "chip", onclick: () => { this.closeBrowser(); this.paramsDialog(); } }, icon("params", 18), `${this.doc.params.length} parameter${this.doc.params.length === 1 ? "" : "s"}`));
   }
 
   // ---------------------------------------------------------------- modal & toast

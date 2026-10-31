@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- **Bodies & Sketches puts itself away** — choosing anything from a body's menu, opening a sketch, renaming or opening Parameters closes the panel, and so does tapping anywhere outside it (the tap still does its job). The eye buttons, colours and components stay put so you can tweak several in a row.
 - **Zebra stripes where bodies overlap** — faces that bodies share are drawn in interleaved diagonal stripes of their colours, so you can see exactly where one part ends and the other begins. Three, four or more bodies sharing a face each get their own stripe in the cycle; separate groups of overlapping parts are striped independently. Stripes stay about the same width at any zoom, don't swim while you orbit, keep edge lines solid, and step aside for the print check's overhang shading.
 
 ## v0.2.1 — 2026-10-31
