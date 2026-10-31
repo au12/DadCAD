@@ -2,10 +2,8 @@
 
 <h1 align="center">DadCAD</h1>
 
-<p align="center"><b>Quick, touch-first parametric CAD for people who print things in the 20 minutes between bedtime and passing out.</b><br>
-Self-hosted · Works offline · Phone, tablet and desktop · Real printable threads</p>
-
-> **Is DadCAD only for dads?** No. Moms, aunts, grandpas, roommates, the neighbour who borrowed your drill in 2019 — anyone with a 3D printer and not enough free time is welcome. "Dad" is a state of mind: you need a bracket, you need it now, and you are holding a sleeping toddler in your other arm.
+<p align="center"><b>Dad's, Moms, anyone can easily take an idea from thought to a physical 3D print in record time. Toddler in your arms, no problem DadCAD works on your phone. Phones dead? Any laptop, desktop, tablet, or smart toaster with a web browser can run it anywhere you're at.</b><br>
+Self-hosted · Caches for full offline use · Phone, tablet and desktop · So easy, even your dad could use it</p>
 
 <p align="center">
   <img src="docs/screenshots/desktop-model.png" width="100%" alt="DadCAD on desktop: a filleted, shelled parts bin with engraved text, an M16 bolt and a tapped nut, with the feature timeline along the bottom">
