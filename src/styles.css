@@ -193,6 +193,16 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
   background: var(--teal); color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2);
 }
 .con-badge.sel { background: var(--marigold); color: var(--marigold-ink); }
+/* print check */
+.verdict { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-weight: 700; margin: 0; }
+.verdict.ok { background: color-mix(in srgb, var(--teal) 16%, transparent); color: var(--teal); }
+.verdict.warn { background: color-mix(in srgb, #e5484d 14%, transparent); color: #c4373c; }
+.legend { display: flex; gap: 14px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.suggestions { display: flex; flex-direction: column; gap: 6px; }
+.suggestion { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chip); }
+.suggestion > div { display: flex; flex-direction: column; min-width: 0; }
+.suggestion .sub { font-size: 13px; color: var(--muted); }
 .measure-tag { background: var(--ink); color: #fff; padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 13px; pointer-events: none; }
 
 /* ---------------------------------------------------------------- sheet (feature editor) */
@@ -410,8 +420,8 @@ body[data-mode="feature"] .context-bar { display: none; }
   .sheet-foot { padding-bottom: 12px; }
   .panel { left: auto; right: 12px; top: 12px; bottom: auto; width: 360px; border-radius: var(--r-lg); max-height: calc(100% - 24px); }
   .browser { right: auto; left: 0; border-radius: 0 var(--r-lg) var(--r-lg) 0; }
-  body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube { right: 384px; }
-  body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns { right: 400px; }
+  body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube, body[data-mode="print"] .viewcube { right: 384px; }
+  body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
   body[data-mode="sketch"] .rail-tools { opacity: 0.35; pointer-events: none; }

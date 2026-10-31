@@ -354,6 +354,18 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
     ],
   },
+  orient: {
+    type: "orient", label: "Print orientation", icon: "orient",
+    help: "Turns bodies for printing and sets them on the bed. Made by Print check (Inspect → Print check).",
+    create: (app) => { app.enterPrint(); return null; },
+    fields: () => [
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
+      { kind: "expr", key: "angle", label: "Turn by", unit: "angle", signed: true },
+      { kind: "note", text: (f) => `About the axis (${f.axis.map((v: number) => trimNum(v, 3)).join(", ")}) through the bodies' centre.` },
+      { kind: "toggle", key: "drop", label: "Sit on the bed (Z = 0)" },
+      { kind: "toggle", key: "center", label: "Centre on the origin" },
+    ],
+  },
   delete: {
     type: "delete", label: "Delete bodies", icon: "trash",
     help: "Remove bodies from the model (stays in the timeline, so you can bring them back).",

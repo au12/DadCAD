@@ -8,7 +8,8 @@ import {
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type FaceInfo } from "./kernel/client";
-import type { EvalResult, FeatureStatus } from "./kernel/engine";
+import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
+import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { Store, type ProjectInfo } from "./storage/store";
 import { downloadBlob, safeName, to3MF, toSTL } from "./io/export";
@@ -16,7 +17,7 @@ import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, typ
 import { $, clear, h, icon } from "./ui/dom";
 import { Viewport, type Pick, type PickFilter } from "./view/viewport";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -202,6 +203,7 @@ export class App {
     this.renderBrowser();
     this.updateSelectionHighlight();
     if (this.mode === "feature") this.renderSheetStatus();
+    if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
   }
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
@@ -263,6 +265,7 @@ export class App {
     if (this.mode === "feature" && this.draft) { this.onFeaturePick(p, e); return; }
     if (this.mode === "measure") { this.onMeasurePick(p); return; }
     if (this.mode === "section") return;
+    if (this.mode === "print") { this.onPrintPick(p); return; }
     // model mode selection
     const additive = e.pointerType !== "mouse" || e.shiftKey || e.ctrlKey || e.metaKey;
     if (!p) { this.selection = []; }
@@ -363,7 +366,8 @@ export class App {
         if (e.key === "Escape") { (document.activeElement as HTMLElement)?.blur?.(); this.cancelFeature(); } else this.okFeature();
         return;
       }
-      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
+      if (this.mode === "print" && this.printState.picking) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
+      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
     }
@@ -376,7 +380,7 @@ export class App {
     const k = e.key.toLowerCase();
     const map: Record<string, () => void> = {
       s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
-      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"),
+      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelectionBodies(), backspace: () => this.deleteSelectionBodies(),
       "0": () => this.vp.setView([1, -1.25, 0.9]), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
@@ -391,6 +395,7 @@ export class App {
     if (m === "feature") { this.draft = null; this.activePick = null; this.el.sheet.classList.remove("open"); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
+    if (m === "print") { this.vp.setOverhang(null); this.printState.picking = false; this.printState.suggestions = null; }
     if (m === "pickPlane") this.vp.showPlanes(false);
     this.mode = "model";
     this.vp.filter = "any";
@@ -402,7 +407,7 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print") this.rebuild();
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
@@ -936,6 +941,92 @@ export class App {
     el.textContent = this.doc.units === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, 2)} mm²`;
   }
 
+  // ---------------------------------------------------------------- print check
+  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null } = { maxAngle: 45, picking: false, suggestions: null };
+  enterPrint() {
+    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet", "info"); return; }
+    this.setMode("print");
+    this.vp.filter = "none";
+    this.el.panel.classList.add("open");
+    // frame the whole part in the space the panel leaves, from slightly below so overhangs show
+    requestAnimationFrame(() => { this.updateInsets(); this.vp.setView([1, -1.4, -0.35]); setTimeout(() => this.vp.fit(), 420); });
+    this.vp.setOverhang(this.printState.maxAngle);
+    this.renderPrint();
+  }
+  /** bodies the orientation tools act on: the selection, else everything that's shown */
+  private printTargets(): string[] {
+    const sel = this.selectedBodies().filter((id) => this.bodyIds().includes(id));
+    return sel.length ? sel : this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+  }
+  private printMeshes(ids: string[]) { return ids.map((id) => this.vp.getBodyMesh(id)).filter(Boolean) as BodyMesh[]; }
+  private renderPrint() {
+    if (this.mode !== "print") return;
+    const ps = this.printState, u = this.doc.units;
+    const panel = this.el.panel; clear(panel);
+    const visible = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const stats = analyzePrint(this.printMeshes(visible), [0, 0, -1], ps.maxAngle);
+    const area = (a: number) => (u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`);
+    const pct = stats.totalArea ? (stats.overhangArea / stats.totalArea) * 100 : 0;
+    const verdict = pct < 0.5 ? { cls: "ok", text: "Prints without supports in this orientation" } : { cls: "warn", text: `Needs supports under about ${area(stats.overhangArea)} (${trimNum(pct, 1)} % of the surface)` };
+    const fpArea = stats.footprint[0] * stats.footprint[1];
+    const angleLbl = h("span", { class: "unit" }, `${ps.maxAngle}°`);
+    const slider = h("input", { type: "range", class: "slider", min: "30", max: "75", step: "5", value: String(ps.maxAngle), "aria-label": "Steepest overhang your printer manages",
+      oninput: (e: Event) => { ps.maxAngle = +(e.target as HTMLInputElement).value; angleLbl.textContent = `${ps.maxAngle}°`; this.vp.setOverhang(ps.maxAngle); },
+      onchange: () => { ps.suggestions = null; this.renderPrint(); } });
+    const targets = this.printTargets();
+    const sugg = ps.suggestions;
+    panel.append(
+      h("header", { class: "panel-head" }, icon("printer", 20), h("h2", null, "Print check"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("p", { class: "verdict " + verdict.cls }, icon(verdict.cls === "ok" ? "check" : "overhang", 18), verdict.text),
+      h("div", { class: "legend" }, h("span", null, h("i", { class: "swatch", style: { background: "#e5484d" } }), "Needs support"), h("span", null, h("i", { class: "swatch", style: { background: "#2e8c86" } }), "On the bed")),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang your printer handles", angleLbl), slider),
+      h("dl", { class: "readout" },
+        h("dt", null, "Overhangs"), h("dd", null, area(stats.overhangArea)),
+        h("dt", null, "On the bed"), h("dd", null, area(stats.contactArea)),
+        h("dt", null, "Height"), h("dd", null, fmt(stats.height, u)),
+        h("dt", null, "Footprint"), h("dd", null, `${fmtBare(stats.footprint[0], u)} × ${fmtBare(stats.footprint[1], u)} ${u}`)),
+      stats.contactArea < fpArea * 0.08 && stats.height > 0 ? h("p", { class: "note" }, "Small first layer for its size — a brim will help it stay put.") : "",
+      h("h3", { class: "browser-sub" }, "Orientation"),
+      h("p", { class: "note sm" }, targets.length === visible.length ? "Applies to everything shown. Select a body first to turn just that one." : `Applies to ${targets.map((id) => this.bodyName(id)).join(", ")}.`),
+      h("div", { class: "row-actions" },
+        h("button", { class: "chip" + (ps.picking ? " on" : ""), onclick: () => this.togglePrintPick() }, icon("orient", 18), ps.picking ? "Tap a flat face…" : "Lay flat on a face"),
+        h("button", { class: "chip primary", onclick: () => { ps.suggestions = suggestOrientation(this.printMeshes(targets), ps.maxAngle, 3); this.renderPrint(); } }, icon("bolt", 18), "Find best orientation")),
+      sugg ? h("div", { class: "suggestions" }, ...sugg.map((sg, i) => {
+        const rot = rotationTo(sg.down);
+        const same = rot.angle < 0.01;
+        const st = sg.stats;
+        const over = st.totalArea && st.overhangArea / st.totalArea > 0.005 ? `${area(st.overhangArea)} overhang` : "no supports";
+        return h("div", { class: "suggestion" },
+          h("div", null, h("strong", null, `${i + 1}. ${same ? "Current orientation" : sg.label}`), h("span", { class: "sub" }, `${over} · ${fmt(st.height, u)} tall · ${area(st.contactArea)} on the bed`)),
+          same ? h("span", { class: "sub" }, "already") : h("button", { class: "chip", onclick: () => this.addOrient(targets, sg.down, `Print orientation: ${sg.label}`) }, "Use"));
+      })) : "",
+      h("p", { class: "note" }, "Orientation changes go into the timeline as a Print orientation step — undo or edit them any time."),
+    );
+  }
+  private togglePrintPick() {
+    const ps = this.printState;
+    ps.picking = !ps.picking;
+    this.vp.filter = ps.picking ? "planarFace" : "none";
+    this.renderHint(ps.picking ? "Tap the flat face that should sit on the bed" : null, ps.picking ? () => this.togglePrintPick() : undefined);
+    this.renderPrint();
+  }
+  private onPrintPick(p: Pick | null) {
+    if (!this.printState.picking || !p) return;
+    if (p.kind !== "face" || p.faceType !== "PLANE") { this.toast("Pick a flat face", "info"); return; }
+    this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null);
+    this.addOrient([p.body], p.normal, `Lay flat (${this.bodyName(p.body)})`);
+  }
+  private addOrient(bodies: string[], down: Vec3, name: string) {
+    const rot = rotationTo(down);
+    const f: Feature = { id: uid("f"), name, type: "orient", bodies, axis: rot.axis.map((v) => +v.toFixed(9)) as Vec3, angle: trimNum(rot.angle, 4), drop: true, center: false };
+    const at = this.doc.rollback ?? this.doc.features.length;
+    this.doc.features.splice(at, 0, f);
+    if (this.doc.rollback != null) this.doc.rollback++;
+    this.printState.suggestions = null;
+    this.commit(name);
+    this.toast(rot.angle > 0.01 ? `Turned ${trimNum(rot.angle, 1)}° and set on the bed — undo if you change your mind` : "Set on the bed");
+  }
+
   // ---------------------------------------------------------------- body actions
   deleteSelectionBodies() {
     const ids = this.selectedBodies(); if (!ids.length) return;
@@ -1245,6 +1336,7 @@ export class App {
         { label: "Section", icon: "section", run: () => this.enterSection() },
         { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
         { label: "Overlaps", icon: "interfere", run: () => this.checkInterference() },
+        { label: "Print check", icon: "printer", key: "P", run: () => this.enterPrint() },
       ] },
       { id: "file", label: "File", icon: "file", tools: [
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },

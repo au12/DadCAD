@@ -6,6 +6,7 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { BodyMesh } from "../kernel/engine";
 import type { PlaneDef, V2, Vec3 } from "../core/types";
 import { sliceMesh } from "./section";
+import { overhangColors } from "./print";
 
 export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "profile" | "cylFace";
 
@@ -211,6 +212,7 @@ export class Viewport {
       this.applyVisual(b, visual(m.id));
     }
     this.rankDepth(meshes.map((m) => m.id));
+    if (this.overhang != null) this.applyOverhang();
     this.clearHighlights();
     this.updateGridForScene();
     if (this.section) this.updateCaps();
@@ -238,12 +240,14 @@ export class Viewport {
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
+    if (this.overhang != null) this.applyOverhang();
     this.requestRender();
   }
   private applyVisual(b: BodyObj, v: BodyVisual) {
     b.group.visible = v.visible;
     const mat = b.solid.material as THREE.MeshStandardMaterial;
-    mat.color.set(v.color);
+    b.solid.userData.baseColor = v.color;
+    mat.color.set(this.overhang != null ? 0xffffff : v.color);
     mat.transparent = !!v.ghost; mat.opacity = v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
   }
   private buildBody(m: BodyMesh, order: number): BodyObj {
@@ -293,6 +297,30 @@ export class Viewport {
     const step = r > 400 ? 50 : r > 120 ? 10 : r > 30 ? 5 : 1;
     const size = Math.max(200, Math.ceil((r * 4) / (step * 5)) * step * 5);
     if (step !== this.gridStep || size !== this.gridSize) this.buildGrid(step, size);
+  }
+
+  // ------------------------------------------------------------------ print check
+  private overhang: number | null = null;
+  /** shade down-facing surfaces steeper than `maxAngle` (deg from vertical); null turns it off */
+  setOverhang(maxAngle: number | null) { this.overhang = maxAngle; this.applyOverhang(); }
+  private applyOverhang() {
+    const all = [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.mesh);
+    for (const b of this.bodies.values()) {
+      const mat = b.solid.material as THREE.MeshStandardMaterial;
+      const g = b.solid.geometry;
+      const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
+      if (this.overhang == null || !b.group.visible) {
+        if (g.getAttribute("color")) g.deleteAttribute("color");
+        if (mat.vertexColors) { mat.vertexColors = false; mat.needsUpdate = true; }
+        mat.color.set(base);
+        continue;
+      }
+      const c = new THREE.Color(base);
+      g.setAttribute("color", new THREE.BufferAttribute(overhangColors(b.mesh, all, [c.r, c.g, c.b], this.overhang), 3));
+      if (!mat.vertexColors) { mat.vertexColors = true; mat.needsUpdate = true; }
+      mat.color.set(0xffffff);
+    }
+    this.requestRender();
   }
 
   // ------------------------------------------------------------------ section

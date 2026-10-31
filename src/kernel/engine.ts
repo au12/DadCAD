@@ -85,6 +85,16 @@ function bboxOf(s: R.AnyShape): [Vec3, Vec3] {
   bbCache.set(s, out);
   return out;
 }
+/** exact (geometry, not triangulation) bounding box — for putting parts precisely on the bed */
+function exactBox(s: R.AnyShape): [Vec3, Vec3] {
+  const oc: any = R.getOC();
+  const box = new oc.Bnd_Box();
+  oc.BRepBndLib.AddOptimal(s.wrapped, box, false, false);
+  const mn = box.CornerMin(), mx = box.CornerMax();
+  const out: [Vec3, Vec3] = [[mn.X(), mn.Y(), mn.Z()], [mx.X(), mx.Y(), mx.Z()]];
+  mn.delete?.(); mx.delete?.(); box.delete();
+  return out;
+}
 function bboxOverlap(a: [Vec3, Vec3], b: [Vec3, Vec3], tol = 1e-4) {
   for (let i = 0; i < 3; i++) if (a[1][i] < b[0][i] - tol || b[1][i] < a[0][i] - tol) return false;
   return true;
@@ -726,6 +736,24 @@ export class Engine {
           solid = solid ? (solid.fuse(s) as Shape) : s;
         }
         return this.applyOp(state, f.id, solid!, f.op, f.targets);
+      }
+      case "orient": {
+        const ids = f.bodies.filter((b) => state.has(b));
+        if (!ids.length) throw new Error("Pick the bodies to orient");
+        const ang = A(f.angle || "0");
+        const ax = norm(f.axis);
+        const union = (shapes: Shape[]) => shapes.map(bboxOf).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]);
+        let shapes = ids.map((id) => state.get(id)!.shape.clone() as Shape);
+        const bb0 = union(shapes);
+        const c: Vec3 = [(bb0[0][0] + bb0[1][0]) / 2, (bb0[0][1] + bb0[1][1]) / 2, (bb0[0][2] + bb0[1][2]) / 2];
+        if (Math.abs(ang) > 1e-9 && Math.hypot(...ax) > 0.5) shapes = shapes.map((s) => s.rotate(ang, c, ax) as Shape);
+        if (f.drop || f.center) {
+          const bb = shapes.map(exactBox).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]);
+          const t: Vec3 = [f.center ? -(bb[0][0] + bb[1][0]) / 2 : 0, f.center ? -(bb[0][1] + bb[1][1]) / 2 : 0, f.drop ? -bb[0][2] : 0];
+          if (Math.hypot(...t) > 1e-9) shapes = shapes.map((s) => s.translate(t) as Shape);
+        }
+        ids.forEach((id, i) => state.set(id, { ...state.get(id)!, shape: shapes[i] }));
+        return state;
       }
       case "loft": {
         if (f.sections.length < 2) throw new Error("Pick at least two section sketches");

@@ -228,6 +228,16 @@ export interface SweepFeature extends FeatureBase {
   targets: string[];
 }
 
+/** turn bodies for printing: rotate about their combined centre, then (optionally) sit them on the bed */
+export interface OrientFeature extends FeatureBase {
+  type: "orient";
+  bodies: string[];
+  axis: Vec3;                // unit rotation axis (computed by the print helper)
+  angle: Expr;               // degrees
+  drop: boolean;             // lowest point to Z = 0
+  center: boolean;           // centre on the origin in X/Y
+}
+
 export interface LoftFeature extends FeatureBase {
   type: "loft";
   sections: string[];        // sketch ids, in timeline order; one closed shape each
@@ -240,7 +250,7 @@ export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature
-  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature;
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -297,7 +307,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: "Sketch", extrude: "Extrude", revolve: "Revolve", primitive: "Shape", fillet: "Fillet",
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split", text: "Text", import: "Import", delete: "Delete",
-  pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft",
+  pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
 };
 
 /** sketches a feature consumes (profiles, sweep paths, loft sections) */
