@@ -177,9 +177,16 @@ export class Viewport {
   }
   setGridVisible(v: boolean) { this.grid.visible = v; this.requestRender(); }
 
+  /**
+   * Origin planes as three quarter planes in the positive octant, meeting at the origin (fixed — they never
+   * move with the camera). The XY floor is bigger than the two walls so a generous L of it always sticks out
+   * past them: easy to tap from the usual ¾ views even though the walls stand in front of part of it.
+   */
+  static PLANE_WALL = 0.62; // wall size relative to the XY floor
   private buildPlanes() {
+    const S = 40, W = S * Viewport.PLANE_WALL;
     const mk = (name: "XY" | "XZ" | "YZ", color: string) => {
-      const s = 40;
+      const s = name === "XY" ? S : W;
       const geo = new THREE.PlaneGeometry(s, s);
       const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false });
       const m = new THREE.Mesh(geo, mat);
@@ -187,9 +194,9 @@ export class Viewport {
       m.add(edge);
       if (name === "XZ") m.rotation.x = Math.PI / 2;
       if (name === "YZ") m.rotation.y = Math.PI / 2;
-      m.position.set(name === "YZ" ? 0 : s / 2, name === "XZ" ? 0 : s / 2, name === "XY" ? 0 : s / 2);
-      if (name === "YZ") m.position.set(0, s / 2, s / 2);
+      if (name === "XY") m.position.set(s / 2, s / 2, 0);
       if (name === "XZ") m.position.set(s / 2, 0, s / 2);
+      if (name === "YZ") m.position.set(0, s / 2, s / 2);
       m.userData = { stdPlane: name, baseColor: color };
       this.planesGroup.add(m);
     };
