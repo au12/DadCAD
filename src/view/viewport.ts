@@ -210,10 +210,31 @@ export class Viewport {
       this.bodies.set(m.id, b);
       this.applyVisual(b, visual(m.id));
     }
+    this.rankDepth(meshes.map((m) => m.id));
     this.clearHighlights();
     this.updateGridForScene();
     if (this.section) this.updateCaps();
     this.requestRender();
+  }
+  /**
+   * Overlapping bodies often share faces (a moved copy, a box dropped on a box). Identical depths z-fight into
+   * a flickering hatch, so every body that overlaps an earlier one gets its own, slightly larger depth offset:
+   * the earlier body wins cleanly on shared faces, while both bodies' edges stay drawn (lines aren't offset),
+   * so the outline of each body is still visible. Bodies that don't touch share rank 0 — offsets stay tiny.
+   */
+  private rankDepth(order: string[]) {
+    const placed: { box: THREE.Box3; rank: number }[] = [];
+    for (const id of order) {
+      const b = this.bodies.get(id); if (!b) continue;
+      const box = (b.solid.geometry.boundingBox ?? new THREE.Box3()).clone();
+      box.expandByScalar(Math.max(1e-3, box.getSize(new THREE.Vector3()).length() * 1e-4));
+      const used = new Set(placed.filter((p) => p.box.intersectsBox(box)).map((p) => p.rank));
+      let rank = 0; while (used.has(rank)) rank++;
+      placed.push({ box, rank });
+      const mat = b.solid.material as THREE.MeshStandardMaterial;
+      // factor separates sloped/grazing faces, units separates faces seen head-on
+      mat.polygonOffsetFactor = 1 + rank * 1.5; mat.polygonOffsetUnits = 1 + rank * 4;
+    }
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
@@ -423,7 +444,7 @@ export class Viewport {
       if (right || bottom) c.setViewOffset(w, h, Math.round(right / 2), Math.round(bottom / 2), w, h); else c.clearViewOffset();
     }
     this.persp.aspect = w / h;
-    this.persp.near = Math.max(0.01, this.distance / 1000); this.persp.far = this.distance * 1000 + 10000;
+    this.persp.near = Math.max(0.01, this.distance / 250); // tighter near plane = finer depth precision this.persp.far = this.distance * 1000 + 10000;
     this.persp.updateProjectionMatrix();
     const halfH = this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2));
     this.ortho.left = -halfH * (w / h); this.ortho.right = halfH * (w / h); this.ortho.top = halfH; this.ortho.bottom = -halfH;
