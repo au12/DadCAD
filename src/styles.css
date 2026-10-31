@@ -78,7 +78,13 @@ svg { flex: none; }
 .icon-btn.hist:hover { filter: brightness(0.96); }
 .icon-btn.hist:active { transform: scale(0.94); }
 .icon-btn.hist:disabled { background: transparent; }
-.sync { display: inline-grid; place-items: center; width: 32px; color: var(--teal); }
+/* touch-sized chrome buttons — same footprint as undo/redo */
+.icon-btn.big { width: 52px; height: 46px; border-radius: 14px; }
+.icon-btn.big:active { transform: scale(0.94); }
+.topbar .icon-btn { flex-shrink: 0; }
+.topbar .icon-btn.big { margin-left: 4px; }
+@media (max-width: 480px) { .topbar .icon-btn.big, .topbar .icon-btn.hist { margin-left: 0; } }
+.sync { color: var(--teal); }
 .sync.off { color: var(--muted); }
 .sync.syncing svg { animation: pulse 1s ease-in-out infinite; }
 .busy { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--marigold); border-right-color: transparent; opacity: 0; transition: opacity 0.2s; }
@@ -111,7 +117,7 @@ svg { flex: none; }
 .vp-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .vp-labels > * { position: absolute; left: 0; top: 0; pointer-events: auto; will-change: transform; }
 .viewcube { position: absolute; top: 8px; right: 8px; width: 84px; height: 84px; cursor: pointer; z-index: 5; }
-.view-btns { position: absolute; top: 98px; right: 12px; display: flex; flex-direction: column; gap: 6px; z-index: 5; }
+.view-btns { position: absolute; top: 100px; right: 24px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
 .view-btns .icon-btn { background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 
@@ -392,7 +398,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   .panel { left: auto; right: 12px; top: 12px; bottom: auto; width: 360px; border-radius: var(--r-lg); max-height: calc(100% - 24px); }
   .browser { right: auto; left: 0; border-radius: 0 var(--r-lg) var(--r-lg) 0; }
   body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube { right: 384px; }
-  body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns { right: 388px; }
+  body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
   body[data-mode="sketch"] .rail-tools { opacity: 0.35; pointer-events: none; }

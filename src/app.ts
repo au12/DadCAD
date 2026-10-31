@@ -1078,7 +1078,7 @@ export class App {
     const E = this.el;
     E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo()), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
     E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
-    E.sync = h("span", { class: "sync", title: "Storage status" });
+    E.sync = h("button", { class: "icon-btn big sync", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() });
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
     E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
     E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
@@ -1086,14 +1086,14 @@ export class App {
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => this.projectsDialog() }, logo(26)),
       E.title, E.busy, h("span", { class: "grow" }), E.sync, E.undo, E.redo,
-      h("button", { class: "icon-btn layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers")),
+      h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
       E.finish);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
     E.viewBtns = h("div", { class: "view-btns" },
-      h("button", { class: "icon-btn", title: "Fit all (Shift+F)", "aria-label": "Fit all", onclick: () => this.vp.fit() }, icon("fit", 20)),
-      h("button", { class: "icon-btn home-btn", title: "Home view", "aria-label": "Home view", onclick: () => { this.vp.setView([1, -1.25, 0.9]); setTimeout(() => this.vp.fit(), 400); } }, icon("home", 20)));
+      h("button", { class: "icon-btn big", title: "Fit all (Shift+F)", "aria-label": "Fit all", onclick: () => this.vp.fit() }, icon("fit", 28)),
+      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => { this.vp.setView([1, -1.25, 0.9]); setTimeout(() => this.vp.fit(), 400); } }, icon("home", 28)));
     E.sheet = h("section", { class: "sheet", "aria-label": "Feature options" });
     E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
     E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
@@ -1122,9 +1122,15 @@ export class App {
   }
   private renderSyncStatus(s: { online: boolean; syncing: boolean; error?: string }) {
     const el = this.el.sync; clear(el);
-    el.append(icon(s.online ? "cloud" : "cloudOff", 18));
-    el.className = "sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
+    el.append(icon(s.online ? "cloud" : "cloudOff", 28));
+    el.className = "icon-btn big sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
     el.title = s.online ? (s.syncing ? "Syncing to server…" : "Saved to server") : "Offline — saved on this device";
+    el.setAttribute("aria-label", el.title);
+  }
+  /** tapping the storage badge saves right away and says where the part lives */
+  private async syncTap() {
+    await this.saveNow();
+    this.toast(this.store.serverOk ? "Saved to your DadCAD server" : "Saved on this device — the server isn't reachable right now");
   }
   private renderHint(text: string | null, onCancel?: () => void) {
     const el = this.el.hint; clear(el);
