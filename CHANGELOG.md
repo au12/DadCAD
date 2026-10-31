@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Sketch editing tools** — *Fillet* (tap a corner, type the radius), *Offset* (whole connected outline, flip side), *Mirror* (tied with symmetry constraints), *Pattern* (row or circle, tap to place the centre) and *Project* (model edges or a face's whole outline as fixed purple reference geometry). Live previews, typed values, Esc steps back, Enter applies. Selections in Select mode offer *Mirror…* and *Pattern…* directly.
+- **Push/Pull** — move flat faces in or out (also from the action bar when you tap a face).
+- **Draft** — tilt walls a few degrees about a base or top neutral plane.
+- **Sweep** — run a closed profile (holes included) along a path drawn in its own sketch, optionally twisting with it.
+- **Loft** — blend between one-shape sketches in timeline order, smooth or ruled.
+- **Print check** (Inspect → Print check, `P`) — overhang shading with an adjustable angle, bed-contact faces, overhang/contact area, height and footprint, brim hint, best-orientation suggestions and *Lay flat on a face*. Orientation is a *Print orientation* timeline step that sets parts exactly on Z = 0.
+- **Knurl** — diamond (exact pyramid lattice) or straight knurls on the outside of round faces.
+- **Gear** — involute spur, helical and herringbone gears with bore and print backlash; the panel shows pitch/outside diameter and the meshing rule.
+- **Hinge** — print-in-place hinge: two leaves on a captive pin with clearance all round and optional countersunk screw holes.
+- **Snap-fit** — cantilever hook with root fillets, permanent or removable catch, and a bend-strain check against the part's material.
+- **Share links** — File → Share link makes a view-only link (orbit, measure, section, print check, download, copy to your own parts) that always shows the latest saved version; Stop sharing turns it off.
+- **Part thumbnails** — clean ¾-view shots in the parts grid, refreshed as you work; exported 3MF files include the thumbnail.
+- **3MF import**, and *Open STL / 3MF / STEP…* in the parts grid opens files as new parts.
+
+### Fixed
+- **Overlapping bodies no longer flicker** — coincident faces of overlapping bodies used to z-fight into a hatched pattern; they now render cleanly, with both bodies' edges still drawn.
+- **STL import works** — it failed on this OpenCascade build; STLs are now sewn into solids with coplanar facets merged.
+- **Face normals** were flipped for some faces (affected measuring angles between faces).
+- **Server** — two saves of the same part at the same moment could fail with a temp-file clash.
+
 ## v0.1.2 — 2026-10-30
 
 ### Changed

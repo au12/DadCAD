@@ -18,6 +18,14 @@ Self-hosted · Works offline · Phone, tablet and desktop · Real printable thre
   <img src="docs/screenshots/mobile-model-dark.png" width="24%" alt="DadCAD on a phone in dark mode">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/desktop-print-check.png" width="49%" alt="Print check: a T-shaped bracket with the overhangs under its arms shaded red, and the best orientations listed">
+  <img src="docs/screenshots/desktop-generators.png" width="49%" alt="Generators: a print-in-place hinge, a diamond-knurled knob, a herringbone gear and a snap-fit hook">
+</p>
+<p align="center">
+  <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
+</p>
+
 ---
 
 ## Why DadCAD
@@ -29,7 +37,7 @@ DadCAD is the opposite:
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
 - **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named parameters (`wall = 2.4`, then type `wall*2` anywhere).
-- **Powerful where it counts for printing.** Fillets, chamfers, shells, real ISO / UNC / UNF threads with print clearance, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans.
+- **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.
 - **Works offline.** After the first visit everything — including the 22 MB OpenCascade geometry kernel — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
 
@@ -40,7 +48,13 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ## Features
 
 ### Sketching (built for thumbs first)
-- **Tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, polygon (any number of sides), slot, point, dimension, trim, construction geometry.
+- **Drawing tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, polygon (any number of sides), slot, point, dimension, trim, construction geometry.
+- **Editing tools:**
+  - **Fillet** — tap a corner where two lines meet, type the radius (preview shows as you type). Tangency and the radius dimension are added for you.
+  - **Offset** — tap any line, arc or circle and the whole connected outline is offset (outward for closed shapes, *Flip side* for the other way). Lines stay parallel, arcs concentric, smooth joints stay tangent.
+  - **Mirror** — tap shapes (taps pick whole outlines), then the line or axis to mirror across. Copies are tied with symmetry constraints, so they follow the originals.
+  - **Pattern** — repeat shapes in a row (count, spacing, angle) or around a centre you tap (count, total angle). Copies keep the originals' shape relations.
+  - **Project** — tap a model edge, or a face to bring in its whole outline, as fixed purple reference geometry you can snap to, dimension from and extrude.
 - **Precise placement:** press to drop the start point and keep your finger down to slide it around — a live X/Y readout shows exactly where it lands (with snapping) until you let go.
 - **Configurable snapping:** one switch turns it all on or off, and *Snap to…* picks exactly what to snap to: endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, and the grid (auto step that follows zoom, or a fixed 0.1 / 0.5 / 1 / 5 / 10 mm or 1/64–1/4" step). Remembered on each device.
 - **Auto-constraints while you draw:** shared points, horizontal/vertical, midpoint and on-curve constraints are added for you.
@@ -56,13 +70,16 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 |---|---|---|
 | Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet (any edges) | Measure (distance, diameters, lengths, areas, angles) |
 | Revolve (sketch axes or any sketch line) | Chamfer | Section view (live slider, cut area, coloured caps) |
-| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
-| Hole: simple / counterbore / countersink, depth or through, **tapped** | Move / rotate / copy | Overlap check between bodies (interference) |
-| **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Linear & grid pattern, circular pattern | |
-| Text emboss / engrave | Mirror (with join) | |
-| Import STEP / STL | Combine (join / cut / intersect bodies) | |
-| | Split body by a plane (print big parts in pieces) | |
-| | Delete body (non-destructive, it's in the timeline) | |
+| **Sweep** a closed profile (holes included) along a path sketch | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
+| **Loft** between shapes in two or more sketches (smooth or ruled) | **Draft** walls a few degrees (base or top keeps its size) | Overlap check between bodies (interference) |
+| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print check**: overhang shading, bed contact, best orientation, lay flat |
+| Hole: simple / counterbore / countersink, depth or through, **tapped** | **Knurl** knobs and thumb screws (diamond or straight) | |
+| **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Move / rotate / copy | |
+| **Gear**: involute spur, helical or herringbone, with bore and print backlash | Linear & grid pattern, circular pattern | |
+| **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
+| **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
+| Text emboss / engrave | Split body by a plane (print big parts in pieces) | |
+| Import STEP / STL / 3MF | Delete body (non-destructive, it's in the timeline) | |
 
 ### Threads that actually screw together
 - Pick a round face and DadCAD works out whether it's a **shaft (external thread) or a hole (internal thread)** and **suggests the size** from the diameter (a Ø10 shaft → M10×1.5; a Ø6.65 hole → internal M8×1.25). Holes are re-cut to the thread's major diameter so a real bolt screws in.
@@ -72,6 +89,14 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - Tapped holes in the **Hole** tool, left-hand threads, partial-length threads with a start offset.
 
 > Tip: for heat-set inserts or self-tapping screws, use a plain hole at the size shown in the Hole panel's note instead of a modeled thread.
+
+### Ready for the printer
+- **Print check** (Inspect → Print check, or `P`): surfaces that would need support are shaded amber→red, faces sitting on the bed teal. Set the steepest overhang your printer handles (30–75°) and read off overhang area, bed contact, height and footprint, plus a brim hint when the first layer is small.
+- **Find best orientation** ranks the ways up by least support, then most bed contact, then lowest height. **Lay flat on a face** turns a body so the face you tap sits on the bed. Either one becomes a *Print orientation* step in the timeline — undo it or edit the angle any time — and sets the part exactly on Z = 0.
+- **Gears** mesh when they share a module: the panel shows pitch and outside diameter and the centre distance rule. Herringbone and helical teeth print quieter and stronger.
+- **Hinges** print flat and already assembled: leaf A carries the pin, leaf B's knuckles ride on it with your clearance (0.3–0.4 mm frees up on most printers).
+- **Snap-fits** tell you how far the beam bends going in and whether that's OK for the part's material (PLA ≈ 2 %, PETG ≈ 4 %, ABS/ASA ≈ 5 %, nylon ≈ 8 %).
+- **Knurling** at 1.2–2 mm pitch and 0.4–0.6 mm depth prints crisply with a 0.4 mm nozzle. Diamond knurls are exact pyramids, so they export cleanly to STEP — they take a few seconds to compute.
 
 ### Parametric everything
 - **Timeline** along the bottom: tap any step to edit it, long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert new features earlier.
@@ -86,15 +111,21 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Files
 - **Export:** 3MF (best for slicers), STL (binary), STEP (exact geometry for Fusion/FreeCAD/Onshape/SolidWorks), and `.dadcad` (the full editable project). Mesh quality: draft / normal / fine.
-- **Import:** STEP/STP (exact B-rep), STL (as mesh solids — booleans work, fillets on mesh faces won't), and `.dadcad` projects.
-- **Storage:** every part autosaves to the device (IndexedDB) and syncs to the server in the background. The cloud icon in the top bar shows the status.
+- **Import:** STEP/STP (exact B-rep), STL and 3MF (as mesh solids — booleans work, fillets on mesh faces won't; each 3MF object becomes its own body), and `.dadcad` projects. **Your parts → Open STL / 3MF / STEP…** opens a file as a new part; *Create → Import* adds it to the part you're in.
+- **Thumbnails:** every part gets a clean ¾-view product shot in the parts grid, refreshed as you work, and exported 3MF files carry it too, so slicers and file browsers show what's inside.
+- **Storage:** every part autosaves to the device (IndexedDB) and syncs to the server in the background. The cloud icon in the top bar shows the status — tap it to save right now.
+
+### Share a part
+- **File → Share link** makes a link anyone can open — on a phone, without an account or your password. They get a view-only DadCAD: orbit, measure, section, print check, download STL/3MF/STEP, or **Copy to my parts** to edit their own copy. They can't change yours.
+- The link always shows your **latest saved version**. **Stop sharing** turns it off for good; deleting the part does too.
+- Needs your DadCAD server (links are stored in `/data/shares.json`).
 
 ### Made for real life
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press a body for its menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
 - **Large, legible controls** (Atkinson Hyperlegible, built for low-vision readability) and big tap targets.
 - **Light and dark themes** that follow your device.
 - **View cube**, fit-all, perspective/orthographic camera.
-- **Selection-aware action bar**: tap a flat face → *Sketch / Hole / Text / Add shape*; tap a round face → *Thread*; tap edges → *Fillet / Chamfer*.
+- **Selection-aware action bar**: tap a flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; tap a round face → *Thread / Knurl*; tap edges → *Fillet / Chamfer*; faces → *Shell / Draft*.
 - **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, Rename, Mass & Size, Delete*.
 
 ---
@@ -145,8 +176,8 @@ Defaults: port `3000`, projects in `/mnt/user/appdata/dadcad`.
 | Variable | Default | What it does |
 |---|---|---|
 | `PORT` | `3000` | HTTP port inside the container |
-| `DATA_DIR` | `/data` | Where projects are stored (`projects/*.dadcad`, deleted ones go to `trash/`) |
-| `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` | *(unset)* | Optional HTTP basic auth for the whole app |
+| `DATA_DIR` | `/data` | Where projects are stored (`projects/*.dadcad`, deleted ones go to `trash/`, share links in `shares.json`) |
+| `BASIC_AUTH_USER` / `BASIC_AUTH_PASS` | *(unset)* | Optional HTTP basic auth: the app and the project API ask for it; share links, `/api/shared` and the static app files (JS, CSS, icons) stay public so shared parts open for anyone you send a link to |
 | `MAX_UPLOAD_MB` | `64` | Largest project the server accepts (imported STEP/STL live inside the project) |
 
 ### HTTPS, reverse proxy and installing the app
@@ -183,9 +214,9 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 | Feature menu (timeline) | long-press a step | right-click a step |
 | Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit |
 
-**Model mode:** `S` sketch · `E` extrude · `R` revolve · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `Del` delete selected bodies · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
+**Model mode:** `S` sketch · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete selected bodies · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
-**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `S` select · `X` construction toggle · after the last click the size box is focused — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
+**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is focused — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 
 ### Units
 Each part is millimetres or inches (Settings → default units for new parts). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.
@@ -223,7 +254,9 @@ Each part is millimetres or inches (Settings → default units for new parts). U
 | `GET` | `/api/projects` | list: id, name, modified, thumbnail |
 | `GET` | `/api/projects/:id` | the project JSON |
 | `PUT` | `/api/projects/:id` | save (rejects older copies with `409`) |
-| `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` |
+| `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` (and turns off its share links) |
+| `GET` / `POST` / `DELETE` | `/api/projects/:id/share` | the part's share token / make one / turn sharing off |
+| `GET` | `/api/shared/:token` | the shared part, read-only — **no auth** |
 
 ---
 
@@ -243,12 +276,12 @@ Screenshots in this README are generated by `node scripts/screenshots.mjs` (need
 
 ```
 src/core/       document model, expressions & units, sketch solver bridge, profile detection, thread tables
-src/kernel/     OpenCascade engine (feature evaluation, threads, queries) + Web Worker + RPC client
-src/sketcher/   the touch-first sketcher
-src/view/       Three.js viewport, picking, view cube, section caps
+src/kernel/     OpenCascade engine (feature evaluation, threads, queries), part generators + Web Worker + RPC client
+src/sketcher/   the touch-first sketcher and its editing operations (fillet, offset, mirror, pattern, project)
+src/view/       Three.js viewport, picking, view cube, section caps, print analysis
 src/ui/         feature definitions & forms, icons, DOM helpers
 src/storage/    IndexedDB + server sync
-src/io/         STL / 3MF writers
+src/io/         STL / 3MF writers, 3MF reader
 server/         zero-dependency Node server + build-time pre-compression
 unraid/         Unraid container template
 .github/        CI: builds the image (amd64 + arm64) and publishes to GHCR
@@ -256,18 +289,20 @@ unraid/         Unraid container template
 
 ---
 
-## Honest limitations (v0.1)
+## Honest limitations
 
 - **Edge/face references are geometric, not topological.** Big upstream changes can make a fillet or shell lose its selection; DadCAD warns you and you re-pick.
 - **Threads are heavy geometry.** A thread takes 1–5 s to build on a laptop (longer on a phone) and fine STL export of long threads can be large. They're cached, so it only happens when something upstream changes.
-- **No sketch projection / offset / fillet-in-sketch yet**, and no draft angles or sweeps/lofts in the UI.
+- **Projected sketch geometry is a snapshot.** It doesn't follow the model if the edge you projected moves later — delete and re-project.
+- **Sketch offsets and patterns aren't linked to a single driving value.** Offsets stay parallel/concentric/tangent to the original and pattern copies keep their shape, but changing the original's size doesn't resize the copies' spacing.
+- **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
 - **Imported STL** behaves as faceted solids: you can cut, join and add to them, but not fillet their mesh faces.
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 
 ## Roadmap ideas
 
-Sketch fillet/offset/project-edges, mirror & pattern in sketches · press-pull on faces · draft angles · sweep & loft · print-orientation helper and overhang highlighting · knurling · gears and hinge generators · snap-fit helper · STL/3MF thumbnails in the project grid · shareable read-only links.
+Sweeps along model edges · variable fillets · sketch splines · linked (parametric) sketch offsets · jointed assemblies · slicer hand-off (send straight to OctoPrint / Moonraker / Bambu).
 
 ---
 
