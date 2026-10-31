@@ -187,19 +187,44 @@ export class Viewport {
       m.add(edge);
       if (name === "XZ") m.rotation.x = Math.PI / 2;
       if (name === "YZ") m.rotation.y = Math.PI / 2;
-      m.position.set(name === "YZ" ? 0 : s / 2, name === "XZ" ? 0 : s / 2, name === "XY" ? 0 : s / 2);
-      if (name === "YZ") m.position.set(0, s / 2, s / 2);
-      if (name === "XZ") m.position.set(s / 2, 0, s / 2);
-      m.userData = { stdPlane: name, baseColor: color };
+      m.userData = { stdPlane: name, baseColor: color, half: s / 2 };
       this.planesGroup.add(m);
     };
     mk("XY", "#4f7fb5"); mk("XZ", "#3f9a4c"); mk("YZ", "#c8473f");
   }
+  private planeSigns = "";
+  /**
+   * The three origin planes are drawn as quarter planes forming the inside corner of a box that opens towards
+   * the camera: the XY floor reaches towards you and the XZ / YZ walls stand behind it. From any angle all
+   * three stay fully visible and none hides another. Re-laid out whenever the camera swings to another octant.
+   */
+  private layoutPlanes() {
+    const d = new THREE.Vector3().subVectors(this.persp.position, this.target);
+    const sx = d.x >= 0 ? 1 : -1, sy = d.y >= 0 ? 1 : -1, sz = d.z >= 0 ? 1 : -1;
+    const key = `${sx}${sy}${sz}`;
+    if (key === this.planeSigns) return;
+    this.planeSigns = key;
+    for (const m of this.planesGroup.children) {
+      const h = m.userData.half as number; if (!h) continue;
+      const n = m.userData.stdPlane;
+      if (n === "XY") m.position.set(sx * h, sy * h, 0);
+      if (n === "XZ") m.position.set(sx * h, 0, sz * h);
+      if (n === "YZ") m.position.set(0, sy * h, sz * h);
+    }
+  }
   showPlanes(v: boolean) {
     this.planesGroup.visible = v;
+    if (v) { this.planeSigns = ""; this.layoutPlanes(); }
     // scale planes to the model
     const s = Math.max(20, Math.min(200, this.sceneRadius() * 0.8)) / 40;
     this.planesGroup.scale.setScalar(s);
+    // nothing modelled yet: frame the planes themselves so all three fit, phones included
+    if (v && ![...this.bodies.values()].some((b) => b.group.visible)) {
+      this.planesGroup.updateMatrixWorld(true);
+      const box = new THREE.Box3();
+      for (const m of this.planesGroup.children) box.expandByObject(m);
+      this.fit(true, box);
+    }
     this.requestRender();
   }
 
@@ -908,6 +933,7 @@ export class Viewport {
     if (!this.needsRender) return;
     this.needsRender = false;
     this.updateLabels();
+    if (this.planesGroup.visible) this.layoutPlanes();
     ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
