@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Text tool rebuilt** — engraving used to wipe out most of the body, many letters (B, P, R, e, g, 3, 6, 9, &, …) came out as broken geometry that could make emboss replace the whole part, and some characters (like Ø) crashed the geometry engine. Text is now built straight from the font outlines: Roboto's overlapping outlines are merged with the nonzero fill rule (Clipper), each letter becomes a clean face and prism, and all letters go into one boolean with the part. Every glyph in the font validates, engrave and emboss remove/add exactly the same volume, and typical labels build in well under a second.
+
+### Changed
+- **Text options** — *Letter height* is now the height of a capital letter and the text is centred on its position (older parts keep their original size and placement). Multi-line text (Shift+Enter on a keyboard, Return on a phone), extra letter spacing, engrave is the default on a face, printability tips, and a warning naming any characters the font doesn't have.
+
 ## v0.2.0 — 2026-10-31
 
 ### Added

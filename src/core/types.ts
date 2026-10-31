@@ -193,6 +193,8 @@ export interface TextFeature extends FeatureBase {
   depth: Expr;
   rotate: Expr;
   align: "left" | "center" | "right";
+  spacing?: Expr;      // extra space between letters
+  layout?: 2;          // 2 = size is the cap height and the text is centred on its position (older parts: em size, sitting on it)
   op: BoolOp;
   targets: string[];
 }

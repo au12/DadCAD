@@ -7,6 +7,7 @@ import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import * as R from "replicad";
 import { Engine, type BodyMesh } from "./engine";
 import { initSolver } from "../core/solver";
+import { setTextFont } from "./text";
 
 const engine = new Engine();
 let ready: Promise<void> | null = null;
@@ -17,7 +18,7 @@ function init() {
       const oc = await (opencascade as any)({ locateFile: () => ocWasm });
       R.setOC(oc);
       await initSolver(gcsWasm);
-      try { await R.loadFont(fontUrl, "default"); } catch (e) { console.warn("font load failed", e); }
+      try { setTextFont(await R.loadFont(fontUrl, "default")); } catch (e) { console.warn("font load failed", e); }
     })();
   }
   return ready;

@@ -13,6 +13,7 @@ import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, type ProjPrim } from "../sketcher/ops";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
+import { capRatio, textSolid } from "./text";
 
 type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
@@ -631,20 +632,46 @@ export class Engine {
         return state;
       }
       case "text": {
-        if (!f.text.trim()) throw new Error("Type some text");
-        const size = E(f.size), depth = E(f.depth);
-        let bp: any = R.drawText(f.text, { fontSize: size, fontFamily: "default" });
-        const bb = bp.boundingBox;
-        const w = bb.width;
-        const dx = f.align === "center" ? -w / 2 : f.align === "right" ? -w : 0;
-        const off = f.offset.map((x) => E(x || "0"));
-        bp = bp.translate(dx - bb.bounds[0][0] + off[0], -bb.bounds[0][1] + off[1]);
+        // parts made before v0.2.1 meant "em size, sitting on the position"; new ones mean "cap height, centred on it"
+        const legacy = f.layout !== 2;
+        const size = legacy ? E(f.size) * capRatio() : E(f.size), depth = Math.abs(E(f.depth));
+        if (!(size > 0)) throw new Error("Text height has to be more than zero");
+        if (!(depth > 0)) throw new Error("Depth has to be more than zero");
+        const cut = f.op === "cut", join = f.op === "join";
+        // engrave from a hair above the face down to the depth; emboss from a hair below so it fuses solidly
+        const lift = cut ? 0.02 : join ? 0.02 : 0;
+        const tr = textSolid({ text: f.text, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, depth + lift);
+        let s = tr.solid;
+        const z0 = cut ? -depth : join ? -lift : 0;
+        if (Math.abs(z0) > 0) s = s.translate(0, 0, z0) as Shape;
         const rot = A(f.rotate || "0");
-        if (Math.abs(rot) > 1e-9) bp = bp.rotate(rot, [off[0], off[1]]);
-        let pl = f.plane;
-        if (f.op === "cut") pl = { ...pl, origin: add(pl.origin, scale(norm(pl.normal), -Math.abs(depth))) };
-        const solid = bp.sketchOnPlane(rPlane(pl)).extrude(Math.abs(depth) + (f.op === "cut" ? 0.01 : 0)) as Shape;
-        return this.applyOp(state, f.id, solid, f.op, f.targets);
+        if (Math.abs(rot) > 1e-9) s = s.rotate(rot, [0, 0, 0], [0, 0, 1]) as Shape;
+        const off = f.offset.map((x) => E(x || "0"));
+        if (legacy) off[1] += tr.height / 2;
+        if (Math.abs(off[0]) + Math.abs(off[1]) > 0) s = s.translate(off[0], off[1], 0) as Shape;
+        s = placeOnPlane(s, f.plane);
+        if (f.op === "new" || f.op === "intersect") state = this.applyOp(state, f.id, s, f.op, f.targets);
+        else {
+          // letters are separate solids: one boolean with every letter as its own tool is far faster and more
+          // reliable than fusing them first (or handing the kernel a compound as a single tool)
+          const tools = s.solids?.length ? (s.solids as Shape[]) : [s];
+          const tg = this.autoTargets(state, s, f.op, f.targets);
+          if (!tg.length) {
+            if (cut) throw new Error("Nothing to engrave — the text isn't on a body. Tap a face of the part to place it.");
+            state.set(f.id, { shape: s, source: f.id });
+          } else if (cut) {
+            for (const t of tg) {
+              const b = state.get(t)!;
+              const res = multiBoolean("cut", b.shape, tools);
+              if (isEmpty(res)) state.delete(t); else state.set(t, { ...b, shape: res });
+            }
+          } else {
+            const b = state.get(tg[0])!;
+            state.set(tg[0], { ...b, shape: multiBoolean("fuse", b.shape, tools) });
+          }
+        }
+        if (tr.missing.length) throw new Warning(`Left out characters the font doesn't have: ${tr.missing.join(" ")}`, state);
+        return state;
       }
       case "import":
         return state;
@@ -986,6 +1013,22 @@ export class Warning extends Error {
 }
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
+/** one boolean between a body and many tool solids (OCC handles the tool list in a single pass) */
+function multiBoolean(kind: "cut" | "fuse", base: Shape, tools: Shape[]): Shape {
+  const oc: any = R.getOC();
+  const args = new oc.NCollection_List_TopoDS_Shape(); args.Append(base.wrapped);
+  const tl = new oc.NCollection_List_TopoDS_Shape(); for (const t of tools) tl.Append(t.wrapped);
+  const op = kind === "cut" ? new oc.BRepAlgoAPI_Cut() : new oc.BRepAlgoAPI_Fuse();
+  const pr = new oc.Message_ProgressRange();
+  try {
+    op.SetArguments(args); op.SetTools(tl);
+    op.Build(pr);
+    if (!op.IsDone() || op.HasErrors()) throw new Error("The text couldn't be combined with the body — try a different size or position");
+    const res = R.cast(op.Shape()) as Shape;
+    return res;
+  } finally { op.delete(); pr.delete(); args.delete(); tl.delete(); }
+}
+
 let stlSeq = 0;
 /**
  * STL → solid. OpenCascade reads the triangles as a loose compound; we sew them into a shell, close it into a

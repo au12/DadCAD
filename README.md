@@ -78,7 +78,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 | **Gear**: involute spur, helical or herringbone, with bore and print backlash | Linear & grid pattern, circular pattern | |
 | **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
 | **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
-| Text emboss / engrave | Split body by a plane (print big parts in pieces) | |
+| Text emboss / engrave: multi-line, any flat face, letter height = cap height | Split body by a plane (print big parts in pieces) | |
 | Import STEP / STL / 3MF | Delete body (non-destructive, it's in the timeline) | |
 
 ### Threads that actually screw together
@@ -314,7 +314,7 @@ DadCAD is released under the **MIT License** (see [LICENSE](LICENSE)). It stands
 - [replicad](https://github.com/sgenoud/replicad) — MIT
 - [planegcs](https://github.com/Salusoft89/planegcs) (from FreeCAD) — LGPL-2.0-or-later
 - [three.js](https://threejs.org/) — MIT
-- [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT
+- [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT · [Clipper](https://github.com/junmer/clipper-lib) (Angus Johnson, JS port by Timo) — Boost Software License 1.0
 - [Atkinson Hyperlegible](https://brailleinstitute.org/freefont) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
 
 The LGPL components are shipped unmodified as separate WebAssembly modules and can be swapped out.

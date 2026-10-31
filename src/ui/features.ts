@@ -18,7 +18,7 @@ export type Field =
   | { kind: "segment"; key: string; label?: string; options: { value: any; label: string; icon?: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "select"; key: string; label: string; options: (f: any, app: App) => { value: string; label: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "toggle"; key: string; label: string; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
-  | { kind: "text"; key: string; label: string; show?: (f: any) => boolean }
+  | { kind: "text"; key: string; label: string; multiline?: boolean; show?: (f: any) => boolean }
   | { kind: "vec"; key: string; label: string; n: 2 | 3; unit?: "len"; show?: (f: any) => boolean }
   | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean }
   | { kind: "thread"; key: string; show?: (f: any) => boolean }
@@ -281,20 +281,22 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   text: {
     type: "text", label: "Text", icon: "text",
-    help: "Emboss or engrave text — labels, names, version numbers.",
+    help: "Emboss or engrave text — labels, names, version numbers. Tap a flat face to put it there; tap again to move it.",
     create: (app) => {
       const sel = app.selectedPlane();
-      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: ["0", "0"], size: LEN(app.doc.units, 8), depth: LEN(app.doc.units, 1), rotate: "0", align: "center", op: sel && app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: ["0", "0"], size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
     },
     fields: () => [
-      { kind: "text", key: "text", label: "Text" },
+      { kind: "text", key: "text", label: "Text", multiline: true },
+      { kind: "segment", key: "op", options: [{ value: "cut", label: "Engrave" }, { value: "join", label: "Emboss" }, { value: "new", label: "New body" }] },
       { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
-      { kind: "expr", key: "size", label: "Height", unit: "len" },
-      { kind: "expr", key: "depth", label: "Depth", unit: "len" },
-      { kind: "segment", key: "op", options: [{ value: "join", label: "Emboss" }, { value: "cut", label: "Engrave" }, { value: "new", label: "New body" }] },
+      { kind: "expr", key: "size", label: "Letter height", unit: "len", step: 0.5 },
+      { kind: "expr", key: "depth", label: "Depth", unit: "len", step: 0.2 },
       { kind: "segment", key: "align", label: "Align", options: [{ value: "left", label: "Left" }, { value: "center", label: "Centre" }, { value: "right", label: "Right" }] },
       { kind: "vec", key: "offset", label: "Position X, Y", n: 2, unit: "len" },
       { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+      { kind: "expr", key: "spacing", label: "Extra letter spacing", unit: "len", signed: true, step: 0.1 },
+      { kind: "note", text: (f, app) => textNote(f, app) },
     ],
   },
   pressPull: {
@@ -484,6 +486,19 @@ function snapNote(f: any, app: App): string {
   } catch { return ""; }
 }
 
+function textNote(f: any, app: App): string {
+  const tips: string[] = ["Letter height is the height of a capital letter."];
+  try {
+    const ctx = { ...app.evalCtx(), units: app.doc.units };
+    const size = evaluate(f.size, ctx), depth = Math.abs(evaluate(f.depth, ctx));
+    if (size < 3) tips.push("Under about 3 mm, letters get hard to print — 4 mm and up stays crisp with a 0.4 mm nozzle.");
+    if (f.op === "cut" && depth > size * 0.4) tips.push("Deep engraving on small letters can leave thin walls inside them.");
+    if (f.op === "join" && depth < 0.4) tips.push("Embossing thinner than about 0.4 mm may only print as one or two layers.");
+  } catch { /* */ }
+  if (f.plane?.label !== "face") tips.push("Tap a flat face of the part to put the text on it.");
+  return tips.join(" ");
+}
+
 /** sketches before the feature being edited, newest first */
 function recentSketches(app: App): SketchFeature[] {
   return app.activeFeatures().filter((f) => f.type === "sketch" && !f.suppressed).reverse() as SketchFeature[];
@@ -572,9 +587,14 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         break;
       }
       case "text": {
-        const inp = h("input", { class: "input", value: getPath(f, fld.key) ?? "", enterkeyhint: "done", oninput: (e: Event) => { setPath(f, fld.key, (e.target as HTMLInputElement).value); app.draftChanged(false); },
-          onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") { e.preventDefault(); app.okFeature(); } } });
-        root.append(h("label", { class: "field" }, h("div", { class: "field-label" }, fld.label), inp));
+        // multi-line fields: with a keyboard, Enter finishes (like every other field) and Shift+Enter starts a
+        // new line; on touch screens the return key just starts a new line and the Add button finishes
+        const touch = matchMedia("(pointer: coarse)").matches;
+        const inp = h(fld.multiline ? "textarea" : "input", { class: "input" + (fld.multiline ? " textarea" : ""), rows: fld.multiline ? Math.min(4, Math.max(1, String(getPath(f, fld.key) ?? "").split("\n").length)) : null, value: getPath(f, fld.key) ?? "", enterkeyhint: fld.multiline && touch ? "enter" : "done", autocomplete: "off", spellcheck: "false",
+          oninput: (e: Event) => { const el = e.target as HTMLInputElement; setPath(f, fld.key, el.value); if (fld.multiline) (el as any).rows = Math.min(4, Math.max(1, el.value.split("\n").length)); app.draftChanged(false); },
+          onkeydown: (e: KeyboardEvent) => { e.stopPropagation(); if (e.key === "Enter" && !(fld.multiline && (e.shiftKey || touch))) { e.preventDefault(); app.okFeature(); } if (e.key === "Escape") { e.preventDefault(); app.cancelFeature(); } } }) as HTMLInputElement;
+        if (fld.multiline) inp.value = getPath(f, fld.key) ?? "";
+        root.append(h("label", { class: "field" }, h("div", { class: "field-label" }, fld.label, fld.multiline && !touch ? h("span", { class: "unit" }, "Shift+Enter for a new line") : null), inp));
         break;
       }
       case "vec": {

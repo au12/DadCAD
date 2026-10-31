@@ -785,7 +785,7 @@ export class App {
         // place where tapped
         const loc = toLocal(pl, this.snapPoint(p.point));
         const u = this.doc.units; const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, 2);
-        if (p.kind === "face") { f.offset[0] = cv(loc[0]); f.offset[1] = cv(loc[1]); if (f.op === "new" && this.bodyIds().length) f.op = "join"; }
+        if (p.kind === "face") { f.offset[0] = cv(loc[0]); f.offset[1] = cv(loc[1]); if (f.op === "new" && this.bodyIds().length) f.op = f.type === "text" ? "cut" : "join"; }
       }
     } else return;
     this.draftChanged(true);
