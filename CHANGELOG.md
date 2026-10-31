@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- **Grid step is honoured along the axes** — sliding a point along the X or Y axis (or along a horizontal, vertical or sloped sketch line) now steps by the grid instead of giving free values like 8.897; turn *Grid* off for free positions on a line.
 - **Nothing shows or picks through the part** — edges hidden behind the model are no longer highlighted or selectable (hover, tap, and feature picks), in both perspective and orthographic views. Selection highlights are depth-tested, so a selected edge that rotates behind the part disappears instead of drawing over it. The same goes for sketch profiles, origin planes and round faces behind other faces.
 
 ## v0.1.1 — 2026-10-30

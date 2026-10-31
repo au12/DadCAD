@@ -239,6 +239,7 @@ export class Sketcher {
       if (best) return best;
     }
     bd = tol * 0.7;
+    const gridAlong = (v: number) => (cfg.grid ? Math.round(v / this.snapStep()) * this.snapStep() : v);
     for (const e of this.sk.entities) {
       if (exclude.has(e.id)) continue;
       if (e.kind === "line") {
@@ -246,13 +247,26 @@ export class Sketcher {
           if (!cfg.axes) continue;
           const isX = e.id === AX_X;
           const d = Math.abs(isX ? raw[1] : raw[0]);
-          if (d < bd) { bd = d; best = { p: isX ? [raw[0], 0] : [0, raw[1]], kind: "on", entity: e.id }; }
+          // sliding along an axis still lands on grid steps
+          if (d < bd) { bd = d; best = { p: isX ? [gridAlong(raw[0]), 0] : [0, gridAlong(raw[1])], kind: "on", entity: e.id }; }
           continue;
         }
         if (!cfg.curves) continue;
         const a = this.pv(e.p1), b = this.pv(e.p2);
         const r = distToSeg(raw, a, b);
-        if (r.d < bd && r.t > 0.02 && r.t < 0.98) { bd = r.d; best = { p: [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t], kind: "on", entity: e.id }; }
+        if (r.d < bd && r.t > 0.02 && r.t < 0.98) {
+          bd = r.d;
+          let q: V2 = [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t];
+          if (cfg.grid) {
+            if (Math.abs(a[1] - b[1]) < 1e-9) q = [gridAlong(q[0]), q[1]];        // horizontal line: X on grid
+            else if (Math.abs(a[0] - b[0]) < 1e-9) q = [q[0], gridAlong(q[1])];   // vertical line: Y on grid
+            else {                                                                // sloped: grid steps along the line from its start
+              const L = d2(a, b), g = this.snapStep(), t = Math.round((r.t * L) / g) * g / L;
+              if (t > 0 && t < 1) q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            }
+          }
+          best = { p: q, kind: "on", entity: e.id };
+        }
       } else if ((e.kind === "circle" || e.kind === "arc") && cfg.curves) {
         const c = this.pv(e.c);
         const ang = Math.atan2(raw[1] - c[1], raw[0] - c[0]);
