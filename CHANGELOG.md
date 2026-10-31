@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.2 — 2026-10-30
 
 ### Changed
 - **Bigger chrome buttons** — the storage-status cloud, Bodies & Sketches, Fit all and Home view buttons now match the thumb-sized undo/redo buttons. Tapping the cloud saves right away and tells you whether the part went to your server or stayed on the device.
