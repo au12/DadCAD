@@ -355,7 +355,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
     for (const pid of pointIds) map.set(pid, addPt(sk, tf(ptOf(sk, pid))));
     for (const e of ents) {
       const ne: any = { ...e, id: undefined, construction: !!e.construction };
-      delete ne.id; delete ne.ref;
+      delete ne.id; delete ne.ref; delete ne.link;
       for (const key of ["p1", "p2", "c", "s", "e", "p"]) if (ne[key]) ne[key] = map.get(ne[key]);
       if (Array.isArray(ne.pts)) ne.pts = ne.pts.map((q: string) => map.get(q));
       const id = addEnt(sk, ne);
@@ -381,9 +381,16 @@ export type ProjPrim =
   | { kind: "arc"; c: V2; r: number; s: V2; e: V2 } // CCW s → e
   | { kind: "poly"; pts: V2[]; closed: boolean };
 
-/** add projected (fixed reference) geometry; endpoints that land on existing reference points are shared */
-export function addProjected(sk: Sk, prims: ProjPrim[], construction: boolean): string[] {
+/** a projection's shape, e.g. "line|arc|poly12c" — a linked projection only updates while this stays the same */
+export const primSig = (ps: ProjPrim[]) => ps.map((p) => (p.kind === "poly" ? `poly${p.pts.length}${p.closed ? "c" : ""}` : p.kind)).join("|");
+
+/**
+ * add projected (fixed reference) geometry; endpoints that land on existing reference points are shared.
+ * `slots` record, per primitive, the points (line a,b · circle c · arc c,s,e · polyline points) and entities made.
+ */
+export function addProjected(sk: Sk, prims: ProjPrim[], construction: boolean): { made: string[]; slots: { pts: string[]; ents: (string | null)[] }[] } {
   const made: string[] = [];
+  const slots: { pts: string[]; ents: (string | null)[] }[] = [];
   const refPts = () => sk.points.filter((p) => p.fixed && !isSystem(p.id));
   const pointAt = (p: V2): string => {
     const hit = refPts().find((q) => Math.hypot(q.x - p[0], q.y - p[1]) < 1e-5);
@@ -392,31 +399,48 @@ export function addProjected(sk: Sk, prims: ProjPrim[], construction: boolean): 
   const dupLine = (a: string, b: string) => sk.entities.some((e) => e.kind === "line" && ((e.p1 === a && e.p2 === b) || (e.p1 === b && e.p2 === a)));
   for (const pr of prims) {
     if (pr.kind === "line") {
-      if (d2(pr.a, pr.b) < 1e-6) continue;
       const a = pointAt(pr.a), b = pointAt(pr.b);
-      if (dupLine(a, b)) continue;
-      made.push(addEnt(sk, { kind: "line", p1: a, p2: b, construction, ref: true } as any));
+      const ok = d2(pr.a, pr.b) >= 1e-6 && !dupLine(a, b);
+      const id = ok ? addEnt(sk, { kind: "line", p1: a, p2: b, construction, ref: true } as any) : null;
+      if (id) made.push(id);
+      slots.push({ pts: [a, b], ents: [id] });
     } else if (pr.kind === "circle") {
-      if (pr.r < 1e-6) continue;
       const c = pointAt(pr.c);
-      if (sk.entities.some((e) => e.kind === "circle" && e.c === c && Math.abs(e.r - pr.r) < 1e-6)) continue;
-      made.push(addEnt(sk, { kind: "circle", c, r: pr.r, construction, ref: true } as any));
+      const ok = pr.r >= 1e-6 && !sk.entities.some((e) => e.kind === "circle" && e.c === c && Math.abs(e.r - pr.r) < 1e-6);
+      const id = ok ? addEnt(sk, { kind: "circle", c, r: pr.r, construction, ref: true } as any) : null;
+      if (id) made.push(id);
+      slots.push({ pts: [c], ents: [id] });
     } else if (pr.kind === "arc") {
       const c = pointAt(pr.c), s = pointAt(pr.s), e = pointAt(pr.e);
-      if (sk.entities.some((x) => x.kind === "arc" && x.c === c && x.s === s && x.e === e)) continue;
-      made.push(addEnt(sk, { kind: "arc", c, s, e, r: pr.r, construction, ref: true } as any));
+      const ok = !sk.entities.some((x) => x.kind === "arc" && x.c === c && x.s === s && x.e === e);
+      const id = ok ? addEnt(sk, { kind: "arc", c, s, e, r: pr.r, construction, ref: true } as any) : null;
+      if (id) made.push(id);
+      slots.push({ pts: [c, s, e], ents: [id] });
     } else {
       const ids = pr.pts.map(pointAt);
       const n = pr.closed ? ids.length : ids.length - 1;
+      const ents: (string | null)[] = [];
       for (let i = 0; i < n; i++) {
         const a = ids[i], b = ids[(i + 1) % ids.length];
-        if (a === b || dupLine(a, b)) continue;
-        made.push(addEnt(sk, { kind: "line", p1: a, p2: b, construction, ref: true } as any));
+        const id = a === b || dupLine(a, b) ? null : addEnt(sk, { kind: "line", p1: a, p2: b, construction, ref: true } as any);
+        if (id) made.push(id);
+        ents.push(id);
       }
+      slots.push({ pts: ids, ents });
     }
   }
   if (!made.length) throw new Error("That's already projected");
-  return made;
+  return { made, slots };
+}
+
+/** forget links whose geometry has all been deleted; deleted entities leave a gap in their link's slots */
+export function pruneLinks(sk: Sk) {
+  if (!sk.links?.length) return;
+  const have = new Set(sk.entities.map((e) => e.id));
+  for (const l of sk.links) for (const sl of l.slots) sl.ents = sl.ents.map((id) => (id && have.has(id) ? id : null));
+  sk.links = sk.links.filter((l) => l.slots.some((sl) => sl.ents.some(Boolean)));
+  for (const e of sk.entities) if ((e as any).link && !sk.links.some((l) => l.id === (e as any).link)) delete (e as any).link;
+  if (!sk.links.length) delete sk.links;
 }
 
 export { EPS };

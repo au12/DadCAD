@@ -255,7 +255,10 @@ export class App {
     this.status = new Map(res.status.map((s) => [s.id, s]));
     for (const [id, upd] of Object.entries(res.sketchUpdates)) {
       const sk = this.feature(id) as SketchFeature | undefined;
-      if (sk) for (const p of upd.points) { const q = sk.points.find((x) => x.id === p.id); if (q) { q.x = p.x; q.y = p.y; } }
+      if (!sk || sk === this.editingSketch) continue; // never move geometry under someone editing it
+      for (const p of upd.points) { const q = sk.points.find((x) => x.id === p.id); if (q) { q.x = p.x; q.y = p.y; } }
+      for (const r of upd.radii ?? []) { const e = sk.entities.find((x) => x.id === r.id); if (e && (e.kind === "circle" || e.kind === "arc")) e.r = r.r; }
+      if (upd.links) sk.links = upd.links;
     }
     // body metadata for new bodies
     let n = Object.keys(this.doc.bodies).length;
@@ -644,14 +647,14 @@ export class App {
     if (!p || (p.kind !== "edge" && p.kind !== "face")) { this.toast("Tap an edge or a face of the model", "info"); return null; }
     try {
       const pl = this.sketcher.sk.plane;
-      let prims = await this.kernel.project([{ body: p.body, kind: p.kind, index: p.index }], pl);
+      let res = await this.kernel.project([{ body: p.body, kind: p.kind, index: p.index, point: p.point }], pl);
       // an edge pointing straight at the sketch flattens to a dot: use the face under the finger instead
-      if (!prims.length && p.kind === "edge") {
+      if (!res.prims.length && p.kind === "edge") {
         const f = this.vp.pick(x, y, "face", touch);
-        if (f && f.kind === "face") prims = await this.kernel.project([{ body: f.body, kind: "face", index: f.index }], pl);
+        if (f && f.kind === "face") res = await this.kernel.project([{ body: f.body, kind: "face", index: f.index, point: f.point }], pl);
       }
-      return prims;
-    } catch (e) { this.toast("Couldn't project that: " + e, "error"); return null; }
+      return res;
+    } catch (e: any) { this.toast(String(e?.message ?? e).replace(/^Error: /, ""), "warn"); return null; }
   }
   private renderSketchUI() {
     const bar = this.el.sketchbar;
@@ -698,6 +701,7 @@ export class App {
         ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("mirror") }, icon("mirror", 18), "Mirror…"));
         ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("pattern") }, icon("pattern", 18), "Pattern…"));
       }
+      if (sk.selectedLinks().length) ctx.append(h("button", { class: "chip", title: "Stop this projection following the model", onclick: () => sk.unlinkSelection() }, icon("link", 18), "Unlink"));
       ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
       ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
     } else if (sk.isPending) {

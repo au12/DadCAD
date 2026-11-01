@@ -7,11 +7,11 @@ import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/re
 import { solveSketch, solverReady } from "../core/solver";
 import { findThread, minorDiameter, fundamentalH } from "../core/threads";
 import type {
-  BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, SketchFeature, ThreadSpec, Vec3,
+  BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
 import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
-import { chainFrom, type ProjPrim } from "../sketcher/ops";
+import { chainFrom, primSig, type ProjPrim } from "../sketcher/ops";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid } from "./text";
 import { featureHandles, type HandleGeom } from "./handles";
@@ -33,7 +33,8 @@ export interface BodyMesh {
 export interface EvalResult {
   bodies: BodyMesh[];
   status: FeatureStatus[];
-  sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[] }>;
+  /** what evaluating a sketch changed (solved positions, linked projections following the model) — written back into the document */
+  sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[]; radii?: { id: string; r: number }[]; links?: ProjLink[] }>;
   ms: number;
   /** drag arrows for the feature named by `doc.focus` (the one open in the panel) */
   handles?: HandleGeom[];
@@ -273,10 +274,25 @@ export class Engine {
       if (f.suppressed) { /* skip */ }
       else if (f.type === "sketch") {
         sketchCopy = JSON.parse(JSON.stringify(f)) as SketchFeature;
-        if (doc.params.length && solverReady() && sketchCopy.constraints.some((c) => c.expr && /[A-Za-z_]/.test(c.expr.replace(/\b(mm|cm|in|ft|deg|rad|m)\b/g, "")))) {
+        // linked projections follow the model as it is at this point in the timeline
+        let linkMoved = false;
+        if (sketchCopy.links?.length) {
+          try {
+            const lu = updateLinks(sketchCopy, state);
+            linkMoved = lu.changed;
+            if (lu.warnings.length) st.warning = `${lu.warnings.length === 1 ? "A projection" : `${lu.warnings.length} projections`} lost ${lu.warnings.length === 1 ? "its" : "their"} link to the model: ${lu.warnings[0]}`;
+          } catch (e) { st.warning = "Couldn't update projected edges: " + errMsg(e); }
+        }
+        const paramDriven = doc.params.length > 0 && sketchCopy.constraints.some((c) => c.expr && /[A-Za-z_]/.test(c.expr.replace(/\b(mm|cm|in|ft|deg|rad|m)\b/g, "")));
+        if ((paramDriven || linkMoved) && solverReady()) {
           const r = solveSketch(sketchCopy, ctx);
-          if (r.ok) sketchUpdates[f.id] = { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
-          else st.warning = "Sketch could not satisfy all dimensions";
+          if (!r.ok) st.warning = st.warning ?? (linkMoved ? "After the model changed, the sketch couldn't keep all its rules" : "Sketch could not satisfy all dimensions");
+          if (r.ok || linkMoved) sketchUpdates[f.id] = { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
+        }
+        if (linkMoved) {
+          sketchUpdates[f.id] ??= { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
+          sketchUpdates[f.id].radii = sketchCopy.entities.filter((e) => e.kind === "circle" || e.kind === "arc").map((e) => ({ id: e.id, r: (e as any).r }));
+          sketchUpdates[f.id].links = sketchCopy.links;
         }
         sketches.set(f.id, sketchCopy);
       } else {
@@ -933,44 +949,24 @@ export class Engine {
   }
 
   /** model edges (or a face's whole outline) flattened onto a sketch plane, as sketch-ready primitives */
-  project(items: { body: string; kind: "edge" | "face"; index: number }[], pl: PlaneDef): ProjPrim[] {
+  /**
+   * Project model edges / faces onto a sketch plane. Each item is located by its index and checked against the
+   * point that was tapped, so a stale index (the view showing a different model state) can't pick the wrong
+   * edge — and geometry that doesn't exist yet at this point in the timeline is refused.
+   */
+  project(items: { body: string; kind: "edge" | "face"; index: number; point?: Vec3 }[], pl: PlaneDef): { prims: ProjPrim[]; src: ProjLink["src"] | null } {
     const out: ProjPrim[] = [];
-    const loc = (p: Vec3) => toLocal(pl, p);
-    const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
+    let src: ProjLink["src"] | null = null;
     for (const it of items) {
-      const b = this.state.get(it.body); if (!b) continue;
-      const edges = it.kind === "face" ? (b.shape.faces[it.index]?.edges ?? []) : [b.shape.edges[it.index]].filter(Boolean);
-      for (const e of edges) {
-        const start = e.startPoint.toTuple() as Vec3, end = e.endPoint.toTuple() as Vec3;
-        const t = e.geomType;
-        if (t === "LINE") { const a = loc(start), b2 = loc(end); if (!near(a, b2)) out.push({ kind: "line", a, b: b2 }); continue; }
-        if (t === "CIRCLE") {
-          try {
-            const circ = (e as any)._geomAdaptor().Circle();
-            const ax = circ.Axis().Direction();
-            if (Math.abs(dot([ax.X(), ax.Y(), ax.Z()], pl.normal)) > 0.9999) {
-              const l = circ.Location(); const c = loc([l.X(), l.Y(), l.Z()]); const r = circ.Radius();
-              const s2 = loc(start), e2 = loc(end);
-              if (near(s2, e2) && e.length > r) { out.push({ kind: "circle", c, r }); continue; }
-              const m = loc(e.pointAt(0.5).toTuple() as Vec3);
-              const ang = (p: [number, number]) => Math.atan2(p[1] - c[1], p[0] - c[0]);
-              const ccw = angleInArc(ang(m), ang(s2), ang(e2));
-              out.push({ kind: "arc", c, r, s: ccw ? s2 : e2, e: ccw ? e2 : s2 });
-              continue;
-            }
-          } catch { /* fall through to sampling */ }
-        }
-        // anything else (tilted circles, splines, ellipses): a fine polyline
-        const n = Math.max(8, Math.min(96, Math.ceil(e.length / 0.75)));
-        const pts: [number, number][] = [];
-        for (let i = 0; i <= n; i++) { const p = loc(e.pointAt(i / n).toTuple() as Vec3); if (!pts.length || !near(pts[pts.length - 1], p)) pts.push(p); }
-        if (pts.length < 2) continue;
-        const closed = near(pts[0], pts[pts.length - 1]);
-        if (closed) pts.pop();
-        if (pts.length >= 2) out.push({ kind: "poly", pts, closed: closed && pts.length > 2 });
-      }
+      const b = this.state.get(it.body);
+      if (!b) throw new Error("That part is made after this sketch — only what exists before the sketch can be projected");
+      const loc = it.point ? locateSub(b.shape, it.kind, it.index, it.point) : (it.kind === "face" ? b.shape.faces[it.index] : b.shape.edges[it.index]);
+      if (!loc) throw new Error("That edge is made after this sketch — only what exists before the sketch can be projected (it would depend on the sketch itself)");
+      const edges = it.kind === "face" ? (loc as R.Face).edges : [loc as R.Edge];
+      out.push(...projectEdges(edges, pl));
+      if (!src) src = subSource(it.body, it.kind, loc);
     }
-    return out;
+    return { prims: out, src };
   }
 
   properties(ids: string[], density: number) {
@@ -1187,3 +1183,117 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
 }
 
 export { yDir };
+
+// ---------------------------------------------------------------- linked projections
+/** a sub-shape by index, if it really is the one under the tapped point; otherwise the nearest one that is */
+function locateSub(shape: Shape, kind: "edge" | "face", index: number, point: Vec3): R.Edge | R.Face | null {
+  const list: (R.Edge | R.Face)[] = kind === "face" ? shape.faces : shape.edges;
+  const v = R.makeVertex(point);
+  const tol = Math.max(0.05, diag(bboxOf(shape)) * 0.002);
+  const dist = (x: R.Edge | R.Face) => { try { return R.measureDistanceBetween(v, x); } catch { return Infinity; } };
+  const byIndex = list[index];
+  if (byIndex && dist(byIndex) <= tol) return byIndex;
+  let best: R.Edge | R.Face | null = null, bd = tol;
+  for (const x of list) { const d = dist(x); if (d <= bd) { bd = d; best = x; } }
+  return best;
+}
+function subSource(body: string, kind: "edge" | "face", x: R.Edge | R.Face): ProjLink["src"] {
+  if (kind === "edge") { const e = x as R.Edge; return { body, kind, p: e.pointAt(0.5).toTuple() as Vec3, geom: e.geomType }; }
+  const f = x as R.Face; const c = f.center.toTuple() as Vec3;
+  let n: Vec3 | undefined; try { n = faceNormal(f, c); } catch { /* */ }
+  return { body, kind, p: c, geom: f.geomType, n };
+}
+/** find a link's source again in the current model: same kind of geometry, nearest to where it was */
+function resolveSource(state: State, src: ProjLink["src"]): { x: R.Edge | R.Face } | { why: string } {
+  const b = state.get(src.body);
+  if (!b) return { why: "the part it came from is gone (deleted, suppressed or no longer made before this sketch)" };
+  const list: (R.Edge | R.Face)[] = src.kind === "face" ? b.shape.faces : b.shape.edges;
+  const v = R.makeVertex(src.p);
+  const dg = diag(bboxOf(b.shape));
+  const tol = Math.max(0.5, dg * 0.08);
+  let best: R.Edge | R.Face | null = null, bd = Infinity, other = Infinity;
+  for (const x of list) {
+    let d: number; try { d = R.measureDistanceBetween(v, x); } catch { continue; }
+    if (x.geomType !== src.geom) { other = Math.min(other, d); continue; }
+    if (src.kind === "face" && src.n) {
+      try { const n = faceNormal(x as R.Face, (x as R.Face).center.toTuple() as Vec3); if (dot(n, src.n) < 0.5) continue; } catch { /* */ }
+    }
+    if (d < bd) { bd = d; best = x; }
+  }
+  if (!best || bd > tol) return { why: other <= tol ? `the ${src.kind} it came from changed shape` : `the ${src.kind} it came from is gone` };
+  return { x: best };
+}
+/** points of a primitive in slot order */
+const primPts = (p: ProjPrim): [number, number][] => (p.kind === "line" ? [p.a, p.b] : p.kind === "circle" ? [p.c] : p.kind === "arc" ? [p.c, p.s, p.e] : p.pts);
+/**
+ * Bring a sketch's linked projections up to date with the model before it. Returns warnings; the sketch copy is
+ * updated in place (fixed reference points, radii, the links' remembered positions).
+ */
+function updateLinks(sk: SketchFeature, state: State): { changed: boolean; warnings: string[] } {
+  const warnings: string[] = [];
+  let changed = false;
+  const pts = new Map(sk.points.map((p) => [p.id, p]));
+  const ents = new Map(sk.entities.map((e) => [e.id, e]));
+  for (const link of sk.links ?? []) {
+    const r = resolveSource(state, link.src);
+    const fail = (why: string) => { if (link.broken !== why) { link.broken = why; changed = true; } warnings.push(why); };
+    if ("why" in r) { fail(r.why); continue; }
+    const edges = link.src.kind === "face" ? (r.x as R.Face).edges : [r.x as R.Edge];
+    let prims: ProjPrim[];
+    try { prims = projectEdges(edges, sk.plane); } catch { fail(`the ${link.src.kind} it came from can't be projected any more`); continue; }
+    if (!prims.length) { fail(`the ${link.src.kind} it came from now points straight at the sketch`); continue; }
+    if (primSig(prims) !== link.sig) { fail(`the ${link.src.kind} it came from changed shape — project it again`); continue; }
+    prims.forEach((p, i) => {
+      const slot = link.slots[i]; if (!slot) return;
+      primPts(p).forEach((q, k) => {
+        const pt = pts.get(slot.pts[k]); if (!pt) return;
+        if (Math.abs(pt.x - q[0]) > 1e-9 || Math.abs(pt.y - q[1]) > 1e-9) { pt.x = q[0]; pt.y = q[1]; changed = true; }
+      });
+      if (p.kind === "circle" || p.kind === "arc") for (const id of slot.ents) {
+        const e = id ? ents.get(id) : undefined;
+        if (e && (e.kind === "circle" || e.kind === "arc") && Math.abs(e.r - p.r) > 1e-9) { e.r = p.r; changed = true; }
+      }
+    });
+    const ns = subSource(link.src.body, link.src.kind, r.x);
+    if (Math.hypot(ns.p[0] - link.src.p[0], ns.p[1] - link.src.p[1], ns.p[2] - link.src.p[2]) > 1e-9) { link.src = { ...link.src, p: ns.p, n: ns.n ?? link.src.n }; changed = true; }
+    if (link.broken) { delete link.broken; changed = true; }
+  }
+  return { changed, warnings };
+}
+
+/** model edges → sketch primitives on a plane (circles square to the plane stay circles / arcs; the rest become polylines) */
+function projectEdges(edges: R.Edge[], pl: PlaneDef): ProjPrim[] {
+  const out: ProjPrim[] = [];
+  const loc = (p: Vec3) => toLocal(pl, p);
+  const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
+  for (const e of edges) {
+    const start = e.startPoint.toTuple() as Vec3, end = e.endPoint.toTuple() as Vec3;
+    const t = e.geomType;
+    if (t === "LINE") { const a = loc(start), b2 = loc(end); if (!near(a, b2)) out.push({ kind: "line", a, b: b2 }); continue; }
+    if (t === "CIRCLE") {
+      try {
+        const circ = (e as any)._geomAdaptor().Circle();
+        const ax = circ.Axis().Direction();
+        if (Math.abs(dot([ax.X(), ax.Y(), ax.Z()], pl.normal)) > 0.9999) {
+          const l = circ.Location(); const c = loc([l.X(), l.Y(), l.Z()]); const r = circ.Radius();
+          const s2 = loc(start), e2 = loc(end);
+          if (near(s2, e2) && e.length > r) { out.push({ kind: "circle", c, r }); continue; }
+          const m = loc(e.pointAt(0.5).toTuple() as Vec3);
+          const ang = (p: [number, number]) => Math.atan2(p[1] - c[1], p[0] - c[0]);
+          const ccw = angleInArc(ang(m), ang(s2), ang(e2));
+          out.push({ kind: "arc", c, r, s: ccw ? s2 : e2, e: ccw ? e2 : s2 });
+          continue;
+        }
+      } catch { /* fall through to sampling */ }
+    }
+    // anything else (tilted circles, splines, ellipses): a fine polyline
+    const n = Math.max(8, Math.min(96, Math.ceil(e.length / 0.75)));
+    const pts: [number, number][] = [];
+    for (let i = 0; i <= n; i++) { const p = loc(e.pointAt(i / n).toTuple() as Vec3); if (!pts.length || !near(pts[pts.length - 1], p)) pts.push(p); }
+    if (pts.length < 2) continue;
+    const closed = near(pts[0], pts[pts.length - 1]);
+    if (closed) pts.pop();
+    if (pts.length >= 2) out.push({ kind: "poly", pts, closed: closed && pts.length > 2 });
+  }
+  return out;
+}

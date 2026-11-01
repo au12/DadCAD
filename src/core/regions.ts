@@ -500,8 +500,25 @@ export function regionsForSeeds(regions: Region[], seeds: V2[] | "all"): Region[
   if (seeds === "all") return regions;
   const out: Region[] = [];
   for (const s of seeds) {
-    const hit = regions.filter((r) => pointInRegion(s, r)).sort((a, b) => a.area - b.area)[0];
+    let hit = regions.filter((r) => pointInRegion(s, r)).sort((a, b) => a.area - b.area)[0];
+    // the picked spot can end up just outside its shape when the sketch moves (a linked projection or a
+    // parameter shrinking it): take the nearest shape if it's close, rather than losing the profile
+    if (!hit) {
+      let best: Region | undefined, bd = Infinity;
+      for (const r of regions) { const d = distToPoly(s, r.outer.poly); if (d < bd) { bd = d; best = r; } }
+      if (best && (regions.length === 1 || bd <= Math.max(5, 0.5 * Math.sqrt(best.area)))) hit = best;
+    }
     if (hit && !out.includes(hit)) out.push(hit);
   }
   return out;
+}
+function distToPoly(p: V2, poly: V2[]): number {
+  let d = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const vx = b[0] - a[0], vy = b[1] - a[1], l2 = vx * vx + vy * vy || 1e-12;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2));
+    d = Math.min(d, Math.hypot(a[0] + vx * t - p[0], a[1] + vy * t - p[1]));
+  }
+  return d;
 }

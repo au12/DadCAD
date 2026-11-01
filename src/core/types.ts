@@ -18,12 +18,12 @@ export const STD_PLANES: Record<"XY" | "XZ" | "YZ", PlaneDef> = {
 
 // ---------- sketch ----------
 export interface SkPoint { id: string; x: number; y: number; fixed?: boolean }
-/** `ref` = projected from the model: fixed in place, drawn in the reference colour */
+/** `ref` = projected from the model: fixed in place, drawn in the reference colour; `link` = the projection group that keeps it following the model */
 export type SkEntity =
-  | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean; ref?: boolean }
-  | { id: string; kind: "circle"; c: string; r: number; construction?: boolean; ref?: boolean }
-  | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean; ref?: boolean } // CCW s→e
-  | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean }
+  | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean; ref?: boolean; link?: string }
+  | { id: string; kind: "circle"; c: string; r: number; construction?: boolean; ref?: boolean; link?: string }
+  | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean; ref?: boolean; link?: string } // CCW s→e
+  | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean; link?: string }
   /** smooth curve through its points (in order); closed loops back to the first */
   | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean };
 
@@ -68,8 +68,25 @@ export interface Underlay {
   calibrated?: "scale" | "perspective";
 }
 
+/**
+ * A projection that stays linked to the model: whenever the model before this sketch changes, the projected
+ * geometry is recomputed from its source and everything constrained to it follows.
+ */
+export interface ProjLink {
+  id: string;
+  /** where it came from: a point on the edge / face (updated as it moves), its geometry type, a face's normal */
+  src: { body: string; kind: "edge" | "face"; p: Vec3; geom: string; n?: Vec3 };
+  /** what the projection produced (kinds in order) — if that changes, the link is broken rather than guessed */
+  sig: string;
+  /** per projected primitive: its points in order (line a,b · circle c · arc c,s,e · polyline points) and entities */
+  slots: { pts: string[]; ents: (string | null)[] }[];
+  /** why it couldn't be updated last time (geometry left as it was) */
+  broken?: string;
+}
+
 export interface SketchFeature extends FeatureBase {
   type: "sketch";
+  links?: ProjLink[];
   plane: PlaneDef;
   points: SkPoint[];
   entities: SkEntity[];

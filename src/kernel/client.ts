@@ -1,5 +1,5 @@
 // Main-thread side of the kernel worker: promise RPC + "latest wins" evaluation queue.
-import type { CadDoc, PlaneDef, Vec3 } from "../core/types";
+import type { CadDoc, PlaneDef, ProjLink, Vec3 } from "../core/types";
 import type { ProjPrim } from "../sketcher/ops";
 import type { BodyMesh, EvalResult, MeasureRef } from "./engine";
 
@@ -62,7 +62,7 @@ export class Kernel {
 
   faceInfo(body: string, index: number) { return this.call<FaceInfo | null>("faceInfo", { body, index }); }
   edgeInfo(body: string, index: number) { return this.call<EdgeInfo | null>("edgeInfo", { body, index }); }
-  project(items: { body: string; kind: "edge" | "face"; index: number }[], plane: PlaneDef) { return this.call<ProjPrim[]>("project", { items, plane }); }
+  project(items: { body: string; kind: "edge" | "face"; index: number; point?: Vec3 }[], plane: PlaneDef) { return this.call<{ prims: ProjPrim[]; src: ProjLink["src"] | null }>("project", { items, plane }); }
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
   measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }

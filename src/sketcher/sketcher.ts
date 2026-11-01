@@ -7,14 +7,14 @@ import type { EvalCtx, Units } from "../core/expr";
 import { evaluate, fmtBare, trimNum } from "../core/expr";
 import { findRegions, pointInRegion, type Region } from "../core/regions";
 import { ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN } from "../core/solver";
-import type { SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
+import type { ProjLink, SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
 import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import { splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
 import { h, icon } from "../ui/dom";
 import { UnderlayEditor } from "./underlay";
-import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, type ProjPrim } from "./ops";
+import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, type ProjPrim } from "./ops";
 
 export type SketchTool = "photo" | "select" | "line" | "spline" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
   | "fillet" | "offset" | "mirror" | "pattern" | "project";
@@ -32,7 +32,7 @@ export interface SketchHost {
   finish: () => void;
   exit: () => void;
   /** project the model edge / face under a screen point; resolves to sketch primitives or null */
-  project: (clientX: number, clientY: number, touch: boolean) => Promise<ProjPrim[] | null>;
+  project: (clientX: number, clientY: number, touch: boolean) => Promise<{ prims: ProjPrim[]; src: ProjLink["src"] | null } | null>;
   hoverModel: (clientX: number, clientY: number) => void;
   /** photo underlay pictures live in the document's asset table */
   asset: (id: string) => string | undefined;
@@ -144,6 +144,8 @@ export class Sketcher {
     this.solve();
     this.render();
     this.photo.sync(true);
+    const nb = (sk.links ?? []).filter((l) => l.broken).length;
+    if (nb) this.host.toast(`${nb === 1 ? "A projection has" : `${nb} projections have`} lost ${nb === 1 ? "its" : "their"} source in the model — shown dashed red. Select to unlink, or delete and project again.`, "warn");
     window.addEventListener("keydown", this.onKey);
   }
   end() {
@@ -1061,10 +1063,19 @@ export class Sketcher {
     if (this.projecting) return;
     this.projecting = true;
     try {
-      const prims = await this.host.project(x, y, touch);
-      if (!prims) return;
+      const res = await this.host.project(x, y, touch);
+      if (!res) return;
+      const { prims, src } = res;
       if (!prims.length) { this.host.toast("Nothing to project there — that edge points straight at the sketch", "info"); return; }
-      this.mutate("Project", () => { addProjected(this.sk, prims, this.construction); });
+      this.mutate("Project", () => {
+        const r = addProjected(this.sk, prims, this.construction);
+        // stay linked to the model: when it changes, this geometry (and whatever is tied to it) follows
+        if (src) {
+          const id = uid("lk");
+          (this.sk.links ??= []).push({ id, src, sig: primSig(prims), slots: r.slots });
+          for (const eid of r.made) { const e = this.ent(eid); if (e) (e as any).link = id; }
+        }
+      });
     } finally { this.projecting = false; }
   }
   /** what the sketch bar shows for the editing tools */
@@ -1113,6 +1124,7 @@ export class Sketcher {
     const hit = this.hitTest(raw, touch);
     const e = hit ? this.ent(hit) : undefined;
     if (!e || isSystem(e.id)) return;
+    if ((e as any).link) { this.host.toast("Projected edges follow the model, so they can't be trimmed — unlink it first", "info"); return; }
     // simple trim: delete the segment between the nearest intersections by splitting lines
     if (e.kind !== "line") {
       if (e.kind === "spline") this.host.toast("Splines can't be cut yet — trimming removed the whole curve (undo brings it back)", "info");
@@ -1153,7 +1165,29 @@ export class Sketcher {
     this.selection.clear();
     this.host.changed();
   }
+  /** linked projections the selection belongs to */
+  selectedLinks(): ProjLink[] {
+    const ids = new Set([...this.selection].map((id) => (this.ent(id) as any)?.link).filter(Boolean));
+    return (this.sk.links ?? []).filter((l) => ids.has(l.id));
+  }
+  /** stop selected projections following the model (they stay where they are, still fixed) */
+  unlinkSelection() {
+    const ls = this.selectedLinks(); if (!ls.length) return;
+    this.mutate(ls.length === 1 ? "Unlink projection" : "Unlink projections", () => {
+      const gone = new Set(ls.map((l) => l.id));
+      this.sk.links = (this.sk.links ?? []).filter((l) => !gone.has(l.id));
+      for (const e of this.sk.entities) if (gone.has((e as any).link)) delete (e as any).link;
+      if (!this.sk.links.length) delete this.sk.links;
+    });
+    this.host.toast("Unlinked — that geometry stays put now, whatever happens to the model");
+  }
+  private brokenEnts(): Set<string> {
+    const out = new Set<string>();
+    for (const l of this.sk.links ?? []) if (l.broken) for (const sl of l.slots) for (const id of sl.ents) if (id) out.add(id);
+    return out;
+  }
   private cleanupPoints() {
+    pruneLinks(this.sk);
     const used = new Set<string>();
     for (const e of this.sk.entities) for (const p of this.entityPoints(e)) used.add(p);
     for (const c of this.sk.constraints) for (const r of c.refs) used.add(r);
@@ -1393,12 +1427,14 @@ export class Sketcher {
       const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: COL.fill, transparent: true, opacity: 0.13, depthTest: false, side: THREE.DoubleSide }));
       m.renderOrder = 10; this.drawGroup.add(m);
     }
-    const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [], ref: number[] = [], refC: number[] = [];
+    const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [], ref: number[] = [], refC: number[] = [], broken: number[] = [];
+    const brokenIds = this.brokenEnts();
     for (const e of this.sk.entities) {
       if (isSystem(e.id) || e.kind === "point") continue;
       const s = this.entitySegs(e);
       if (this.selection.has(e.id)) sel.push(...s);
       else if (this.hoverId === e.id || this.opHighlight.has(e.id)) hov.push(...s);
+      else if (brokenIds.has(e.id)) broken.push(...s);
       else if (e.ref) (e.construction ? refC : ref).push(...s);
       else if (e.construction) constr.push(...s);
       else normal.push(...s);
@@ -1408,6 +1444,7 @@ export class Sketcher {
     if (ref.length) this.drawGroup.add(this.segObj(ref, refCol, 2.2));
     if (refC.length) this.drawGroup.add(this.segObj(refC, refCol, 1.5, true));
     if (constr.length) this.drawGroup.add(this.segObj(constr, COL.constr, 1.5, true));
+    if (broken.length) this.drawGroup.add(this.segObj(broken, 0xd9534f, 2.2, true)); // projections that lost their source
     if (hov.length) this.drawGroup.add(this.segObj(hov, COL.hover, 3));
     if (sel.length) this.drawGroup.add(this.segObj(sel, COL.sel, 3.5));
     // axes (infinite-ish)
