@@ -39,6 +39,8 @@ function constraintPrims(c: SkConstraint, ent: Map<string, SkEntity>, val: numbe
   const id = c.id;
   const [a, b, d] = c.refs;
   const ea = ent.get(a), eb = ent.get(b);
+  // splines follow their points; the solver has no equations for the curve itself
+  if (c.refs.some((r) => ent.get(r)?.kind === "spline")) return [];
   const isPt = (x: string) => pts.has(x);
   const ends = (e?: SkEntity): [string, string] | null => (e && e.kind === "line" ? [e.p1, e.p2] : null);
   const center = (e?: SkEntity) => (e && (e.kind === "circle" || e.kind === "arc") ? e.c : null);

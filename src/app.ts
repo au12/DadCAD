@@ -660,7 +660,7 @@ export class App {
     const sk = this.sketcher;
     const tools: { t: SketchTool; label: string; icon: string; key: string }[] = [
       { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
-      { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" },
+      { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" }, { t: "spline", label: "Spline", icon: "spline", key: "N" },
       { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
       { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
       { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },

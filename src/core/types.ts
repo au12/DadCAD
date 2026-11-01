@@ -23,7 +23,9 @@ export type SkEntity =
   | { id: string; kind: "line"; p1: string; p2: string; construction?: boolean; ref?: boolean }
   | { id: string; kind: "circle"; c: string; r: number; construction?: boolean; ref?: boolean }
   | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean; ref?: boolean } // CCW s→e
-  | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean };
+  | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean }
+  /** smooth curve through its points (in order); closed loops back to the first */
+  | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean };
 
 export type SkConstraintType =
   | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"

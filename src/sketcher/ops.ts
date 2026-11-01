@@ -321,6 +321,7 @@ export function applyMirror(sk: Sk, ids: string[], lineId: string): string[] {
     else if (e.kind === "point") made.push(addEnt(sk, { kind: "point", p: mp(e.p), construction: cons } as any));
     else if (e.kind === "circle") { const id = addEnt(sk, { kind: "circle", c: mp(e.c), r: e.r, construction: cons } as any); addCon(sk, "equal", [e.id, id]); made.push(id); }
     else if (e.kind === "arc") made.push(addEnt(sk, { kind: "arc", c: mp(e.c), s: mp(e.e), e: mp(e.s), r: e.r, construction: cons } as any)); // reflection flips the turning direction
+    else if (e.kind === "spline") made.push(addEnt(sk, { kind: "spline", pts: e.pts.map(mp), closed: !!e.closed, construction: cons } as any));
   }
   return made;
 }
@@ -356,6 +357,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
       const ne: any = { ...e, id: undefined, construction: !!e.construction };
       delete ne.id; delete ne.ref;
       for (const key of ["p1", "p2", "c", "s", "e", "p"]) if (ne[key]) ne[key] = map.get(ne[key]);
+      if (Array.isArray(ne.pts)) ne.pts = ne.pts.map((q: string) => map.get(q));
       const id = addEnt(sk, ne);
       map.set(e.id, id); made.push(id);
       if ((e.kind === "circle" || e.kind === "arc") && !internal.some((c) => c.type === "equal" && c.refs.includes(e.id))) addCon(sk, "equal", [e.id, id]);
@@ -365,6 +367,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
   return made;
 }
 export function entPoints(e: SkEntity): string[] {
+  if (e.kind === "spline") return [...e.pts];
   if (e.kind === "line") return [e.p1, e.p2];
   if (e.kind === "circle") return [e.c];
   if (e.kind === "arc") return [e.c, e.s, e.e];

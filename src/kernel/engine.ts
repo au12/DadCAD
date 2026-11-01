@@ -62,6 +62,10 @@ function loopDrawing(l: Loop): R.Drawing {
     const last = i === l.segs.length - 1;
     if (s.kind === "line") { if (!last) pen = pen.lineTo(s.b) as any; }
     else if (s.kind === "arc") pen = pen.threePointsArcTo(s.b, s.m) as any;
+    else if (s.kind === "bez") {
+      // spline pieces: real cubic Béziers, so extrusions come out smooth (not faceted)
+      s.ctrl.forEach((b, k) => { pen = pen.cubicBezierCurveTo(k === s.ctrl.length - 1 ? s.b : b[3], b[1], b[2]) as any; });
+    }
   }
   return pen.close();
 }
@@ -1102,7 +1106,7 @@ function pathWire(sk: SketchFeature): R.Wire {
   const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
   const W = (p: [number, number]) => toWorld(sk.plane, p[0], p[1]);
   const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle") && !e.construction && !["axX", "axY"].includes(e.id));
-  if (!curves.length) throw new Error("The path sketch has no lines or arcs");
+  if (!curves.length) throw new Error(sk.entities.some((e) => e.kind === "spline") ? "Sweep paths can be lines, arcs and circles — splines aren't supported as paths yet" : "The path sketch has no lines or arcs");
   const seen = new Set<string>();
   const chains: { id: string; fwd: boolean }[][] = [];
   for (const e of curves) {

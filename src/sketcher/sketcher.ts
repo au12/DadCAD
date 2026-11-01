@@ -10,12 +10,13 @@ import { ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN } from 
 import type { SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
 import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
+import { splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
 import { h, icon } from "../ui/dom";
 import { UnderlayEditor } from "./underlay";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, type ProjPrim } from "./ops";
 
-export type SketchTool = "photo" | "select" | "line" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
+export type SketchTool = "photo" | "select" | "line" | "spline" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
   | "fillet" | "offset" | "mirror" | "pattern" | "project";
 /** tools that work on existing geometry (tap to pick) rather than drawing new points */
 const PICK_TOOLS: SketchTool[] = ["dimension", "trim", "fillet", "offset", "mirror", "pattern", "project"];
@@ -384,7 +385,7 @@ export class Sketcher {
     if (/^[0-9.]$/.test(e.key) && this.pill && this.pillInputs.length) {
       const inp = this.pillInputs[0].input; inp.focus(); inp.value = ""; return; // the keypress lands in the field
     }
-    const map: Record<string, SketchTool> = { l: "line", r: "rect", c: "circle", a: "arc", p: "polygon", s: "select", d: "dimension", t: "trim", o: "slot", f: "fillet", m: "mirror" };
+    const map: Record<string, SketchTool> = { n: "spline", l: "line", r: "rect", c: "circle", a: "arc", p: "polygon", s: "select", d: "dimension", t: "trim", o: "slot", f: "fillet", m: "mirror" };
     if (!e.ctrlKey && !e.metaKey && map[e.key.toLowerCase()]) { this.setTool(map[e.key.toLowerCase()]); e.preventDefault(); }
     if (e.key.toLowerCase() === "x" && !e.ctrlKey) { this.toggleConstruction(); }
   };
@@ -513,6 +514,16 @@ export class Sketcher {
   /** a 2nd/3rd click: either more points are needed, or the shape waits for its size */
   private placeNext(s: Snap, touch: boolean) {
     const t = this.tool;
+    if (t === "spline") {
+      const first = this.pts[0], last = this.pts[this.pts.length - 1];
+      const tolC = this.tol(12, touch);
+      // tap the first point to close the loop (3+ points), tap the last one again (or double-tap) to finish
+      if (this.pts.length >= 3 && (d2(s.p, first) < tolC || (s.kind === "point" && !!s.ref && s.ref === this.ptSnaps[0]?.ref))) { this.commitSpline(true); return; }
+      if (d2(s.p, last) < tolC) { if (this.pts.length >= 2) this.commitSpline(false); return; }
+      this.pts.push(s.p); this.ptSnaps.push(s);
+      this.renderPreview(touch); this.host.changed();
+      return;
+    }
     if (t === "line") {
       const anchor = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
       const inf = this.infer(anchor, s, touch);
@@ -636,7 +647,24 @@ export class Sketcher {
     if (closed) { this.chainStart = null; this.lastPointId = null; this.closePill(); this.previewGroup.clear(); }
     else { this.openPill(false); this.renderPreview(false); }
   }
+  /** build the spline from the tapped points */
+  private commitSpline(closed: boolean) {
+    const pts = this.pts, snaps = this.ptSnaps;
+    this.pts = []; this.ptSnaps = [];
+    if (pts.length < 2) { this.previewGroup.clear(); return; }
+    this.mutate(closed ? "Closed spline" : "Spline", () => {
+      const ids: string[] = [];
+      pts.forEach((p, i) => { const id = this.addPoint(p, snaps[i]); if (ids[ids.length - 1] !== id) ids.push(id); });
+      if (closed && ids.length > 1 && ids[0] === ids[ids.length - 1]) ids.pop();
+      if (ids.length < 2 || (closed && ids.length < 3)) throw new Error("degenerate");
+      this.addEnt({ kind: "spline", pts: ids, closed } as any);
+    });
+    this.previewGroup.clear();
+  }
+  /** spline tool: take back the last point */
+  undoSplinePoint() { if (this.tool !== "spline" || !this.pts.length) return; this.pts.pop(); this.ptSnaps.pop(); if (!this.pts.length) this.previewGroup.clear(); else this.renderPreview(false); this.host.changed(); }
   private finishChain() {
+    if (this.tool === "spline" && this.pts.length >= 2) this.commitSpline(false);
     if (this.pending) this.acceptPending();
     this.hideCoord(); this.firstDrag = false;
     this.chainStart = null; this.lastPointId = null; this.pts = []; this.ptSnaps = [];
@@ -901,6 +929,8 @@ export class Sketcher {
       if (!this.opVals.r) this.opVals.r = fmtBare(this.defaultFilletR(corner), this.host.units());
       this.openOpPill(true);
     } else if (t === "offset") {
+      const sh = this.hitTest(raw, touch, false, true);
+      if (sh && this.ent(sh)?.kind === "spline") { this.host.toast("Offset works on lines, arcs and circles — not splines yet", "info"); return; }
       const hit = this.hitTest(raw, touch, false, true);
       const e = hit ? this.ent(hit) : null;
       if (!e || e.kind === "point" || isSystem(e.id)) { if (this.opTarget) this.opBack(); else this.host.toast("Tap a line, arc or circle", "info"); return; }
@@ -1061,6 +1091,19 @@ export class Sketcher {
       if (this.opPhase === "line") return { hint: "Now tap the line or axis to mirror across", actions: [{ label: "Back", icon: "back", run: () => this.opBack() }] };
       return { hint: (this.patKind === "circular" ? "Tap to move the centre · " : "") + "set the count, then Enter or ✓" + err, actions: [apply, { label: "Back", icon: "back", run: () => this.opBack() }] };
     }
+    if (t === "spline") {
+      const n = this.pts.length;
+      if (!n) return { hint: "Tap points along the curve — it bends smoothly through each one", actions: [] };
+      return {
+        hint: n < 2 ? "Keep tapping points along the curve" : "Tap the first point to close it · tap the last point again (or ✓) to finish",
+        actions: [
+          ...(n >= 2 ? [{ label: "Finish", icon: "check", primary: true, run: () => { this.finishChain(); this.render(); this.host.changed(); } }] : []),
+          ...(n >= 3 ? [{ label: "Close loop", icon: "spline", run: () => this.commitSpline(true) }] : []),
+          { label: "Undo point", icon: "undo", run: () => this.undoSplinePoint() },
+          { label: "Cancel", icon: "close", run: () => { this.resetTool(); this.render(); this.host.changed(); } },
+        ],
+      };
+    }
     if (t === "project") return { hint: this.construction ? "Tap model edges or faces — they come in as construction lines" : "Tap model edges, or a face to project its whole outline", actions: [] };
     return null;
   }
@@ -1071,7 +1114,10 @@ export class Sketcher {
     const e = hit ? this.ent(hit) : undefined;
     if (!e || isSystem(e.id)) return;
     // simple trim: delete the segment between the nearest intersections by splitting lines
-    if (e.kind !== "line") { this.selection = new Set([e.id]); this.deleteSelection(); return; }
+    if (e.kind !== "line") {
+      if (e.kind === "spline") this.host.toast("Splines can't be cut yet — trimming removed the whole curve (undo brings it back)", "info");
+      this.selection = new Set([e.id]); this.deleteSelection(); return;
+    }
     const a = this.pv(e.p1), b = this.pv(e.p2);
     const ts: number[] = [];
     for (const o of this.sk.entities) {
@@ -1115,6 +1161,7 @@ export class Sketcher {
     this.sk.constraints = this.sk.constraints.filter((c) => c.refs.every((r) => this.sk.points.some((p) => p.id === r) || this.sk.entities.some((e) => e.id === r)));
   }
   entityPoints(e: SkEntity): string[] {
+    if (e.kind === "spline") return [...e.pts];
     if (e.kind === "line") return [e.p1, e.p2];
     if (e.kind === "circle") return [e.c];
     if (e.kind === "arc") return [e.c, e.s, e.e];
@@ -1190,6 +1237,9 @@ export class Sketcher {
         const c = this.pv(e.c); const ang = Math.atan2(raw[1] - c[1], raw[0] - c[0]);
         const a0 = Math.atan2(this.pt(e.s).y - c[1], this.pt(e.s).x - c[0]), a1 = Math.atan2(this.pt(e.e).y - c[1], this.pt(e.e).x - c[0]);
         if (angleInArc(ang, a0, a1)) d = Math.abs(d2(raw, c) - e.r);
+      } else if (e.kind === "spline") {
+        const sg = segsOf(this.sk, e);
+        for (let i = 0; i < sg.length; i += 6) d = Math.min(d, distToSeg(raw, [sg[i], sg[i + 1]], [sg[i + 3], sg[i + 4]]).d);
       }
       if (d < bd) { bd = d; best = e.id; }
     }
@@ -1514,6 +1564,12 @@ export class Sketcher {
           if (ccw) circ(cc, r, a0, normAngle(a1 - a0)); else circ(cc, r, a1, normAngle(a0 - a1));
         }
       }
+    } else if (t === "spline" && pts.length) {
+      const all = [...pts, p].filter((q, i, a) => i === 0 || d2(q, a[i - 1]) > 1e-9);
+      const poly = splinePoly(splineBeziers(all, false), 20);
+      for (let i = 0; i + 1 < poly.length; i++) push(poly[i], poly[i + 1]);
+      const k = 4 * this.host.vp.pixelSize();
+      for (const q of pts) { push([q[0] - k, q[1] - k], [q[0] + k, q[1] + k]); push([q[0] - k, q[1] + k], [q[0] + k, q[1] - k]); }
     } else if (t === "slot") {
       if (pts.length === 1) push(pts[0], p);
       if (pts.length === 2) {
@@ -1585,6 +1641,7 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
     const arr = e.construction ? cons : segs;
     const push = (a: V2, b: V2) => arr.push(a[0], a[1], 0, b[0], b[1], 0);
     if (e.kind === "line") push(P.get(e.p1)!, P.get(e.p2)!);
+    else if (e.kind === "spline") arr.push(...segsOf(sk, e));
     else {
       const c = P.get(e.c)!;
       let a0 = 0, sw = Math.PI * 2;
@@ -1625,7 +1682,10 @@ export function segsOf(sk: SketchFeature, e: SkEntity): number[] {
   const P = (id: string): V2 => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
   const push = (a: V2, b: V2) => out.push(a[0], a[1], 0, b[0], b[1], 0);
   if (e.kind === "line") push(P(e.p1), P(e.p2));
-  else if (e.kind === "circle" || e.kind === "arc") {
+  else if (e.kind === "spline") {
+    const poly = splinePoly(splineBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3), 24);
+    for (let i = 0; i + 1 < poly.length; i++) push(poly[i], poly[i + 1]);
+  } else if (e.kind === "circle" || e.kind === "arc") {
     const c = P(e.c);
     let a0 = 0, sw = Math.PI * 2;
     if (e.kind === "arc") { const s = P(e.s), en = P(e.e); a0 = Math.atan2(s[1] - c[1], s[0] - c[0]); sw = normAngle(Math.atan2(en[1] - c[1], en[0] - c[0]) - a0) || Math.PI * 2; }
