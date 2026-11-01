@@ -5,6 +5,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { BodyMesh } from "../kernel/engine";
 import type { PlaneDef, V2, Vec3 } from "../core/types";
+import type { HandleLayer } from "./handles";
 import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
 
@@ -76,6 +77,8 @@ export class Viewport {
   private gesture: "none" | "orbit" | "pan" | "pinch" | "handler" | "tapCandidate" = "none";
   private pinch0: { d: number; mid: [number, number]; dist: number; target: THREE.Vector3 } | null = null;
   handler: InputHandler | null = null;
+  /** drag arrows for the feature being edited (set up by the app) */
+  handles: HandleLayer | null = null;
   filter: PickFilter = "any";
   rotateEnabled = true;
   onTap: (p: Pick | null, e: PointerEvent) => void = () => {};
@@ -933,6 +936,7 @@ export class Viewport {
     if (!this.needsRender) return;
     this.needsRender = false;
     this.updateLabels();
+    this.handles?.update();
     ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();

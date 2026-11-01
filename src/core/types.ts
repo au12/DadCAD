@@ -306,6 +306,8 @@ export interface CadDoc {
   params: Param[];
   material: { name: string; density: number }; // g/cm³ for print weight
   thumbnail?: string;
+  /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
+  focus?: string;
 }
 
 export const MATERIALS = [

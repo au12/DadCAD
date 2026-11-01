@@ -601,7 +601,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         const arr = getPath(f, fld.key) as string[];
         const row = h("div", { class: "vec" });
         arr.forEach((v, i) => {
-          const inp = h("input", { class: "input num", value: v, inputmode: "text", "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.draftChanged(true); } });
+          const inp = h("input", { class: "input num", value: v, inputmode: "text", "data-key": `${fld.key}.${i}`, "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.draftChanged(true); } });
           row.append(h("label", { class: "vec-cell" }, h("span", null, "XYZ"[i]), inp));
         });
         root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label, fld.unit === "len" ? h("span", { class: "unit" }, u) : null), row));
@@ -632,7 +632,7 @@ function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: U
   const cur = String(getPath(f, fld.key) ?? "");
   const unit = fld.unit === "angle" ? "°" : fld.unit === "count" ? "" : u;
   const ctx = { ...app.evalCtx(), units: u, angle: fld.unit === "angle" || fld.unit === "count" };
-  const inp = h("input", { class: "input num", value: cur, inputmode: fld.signed ? "text" : "decimal", autocomplete: "off", spellcheck: "false", enterkeyhint: "done" }) as HTMLInputElement;
+  const inp = h("input", { class: "input num", value: cur, inputmode: fld.signed ? "text" : "decimal", autocomplete: "off", spellcheck: "false", enterkeyhint: "done", "data-key": fld.key }) as HTMLInputElement;
   const err = h("div", { class: "field-err" });
   const commit = (live: boolean) => {
     const v = inp.value.trim();

@@ -14,6 +14,7 @@ import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir }
 import { chainFrom, type ProjPrim } from "../sketcher/ops";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid } from "./text";
+import { featureHandles, type HandleGeom } from "./handles";
 
 type Shape = R.Shape3D;
 export interface BodyState { shape: Shape; threaded?: boolean; source: string }
@@ -34,6 +35,8 @@ export interface EvalResult {
   status: FeatureStatus[];
   sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[] }>;
   ms: number;
+  /** drag arrows for the feature named by `doc.focus` (the one open in the panel) */
+  handles?: HandleGeom[];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -77,7 +80,7 @@ function profileDrawing(sk: SketchFeature, seeds: [number, number][] | "all"): R
 
 const bbCache = new WeakMap<object, [Vec3, Vec3]>();
 /** Fast bounding box (uses triangulation when available; replicad's optimal box is very slow on threads). */
-function bboxOf(s: R.AnyShape): [Vec3, Vec3] {
+export function bboxOf(s: R.AnyShape): [Vec3, Vec3] {
   const hit = bbCache.get(s); if (hit) return hit;
   const oc: any = R.getOC();
   const box = new oc.Bnd_Box();
@@ -134,7 +137,7 @@ function placeOnPlane<T extends R.AnyShape>(s: T, pl: PlaneDef): T {
 let relaxedHits = 0;
 /** Edge references are stored as a point on the edge; after upstream edits we take the nearest edge,
  *  first strictly, then (with a warning) within a looser radius. */
-function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
+export function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
   let best: R.Edge | null = null, bd = Infinity;
   const v = R.makeVertex(p);
   for (const e of s.edges) {
@@ -147,7 +150,7 @@ function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
   if (bd <= Math.max(2, dg * 0.12)) { relaxedHits++; return best; }
   return null;
 }
-function nearestFace(s: Shape, p: Vec3): R.Face | null {
+export function nearestFace(s: Shape, p: Vec3): R.Face | null {
   let best: R.Face | null = null, bd = Infinity;
   const v = R.makeVertex(p);
   for (const f of s.faces) {
@@ -168,7 +171,7 @@ export function cylinderIsInternal(face: R.Face): boolean {
 }
 
 /** outward normal — replicad's normalAt already accounts for the face orientation */
-function faceNormal(f: R.Face, at?: Vec3): Vec3 {
+export function faceNormal(f: R.Face, at?: Vec3): Vec3 {
   return norm((at ? f.normalAt(at) : f.normalAt()).toTuple() as Vec3);
 }
 
@@ -232,6 +235,8 @@ export class Engine {
   state: State = new Map();
   doc: CadDoc | null = null;
   ctx: EvalCtx = {};
+  /** local (pre-placement) bounding boxes of generated shapes, by feature id — for drag handles */
+  localBox = new Map<string, [Vec3, Vec3]>();
 
   async evaluate(doc: CadDoc): Promise<EvalResult> {
     const t0 = performance.now();
@@ -285,6 +290,13 @@ export class Engine {
     }
     this.chain = newChain;
     this.state = state;
+    let handles: HandleGeom[] | undefined;
+    const fi = doc.focus ? feats.findIndex((x) => x.id === doc.focus) : -1;
+    if (fi >= 0 && !feats[fi].suppressed) { // even when the feature fails, so the arrow stays to drag back from a bad value
+      try {
+        handles = featureHandles({ f: feats[fi], before: fi > 0 ? newChain[fi - 1].state : new Map(), after: newChain[fi].state, sketches, ctx, localBox: this.localBox });
+      } catch (e) { console.warn("handles", e); }
+    }
     const bodies: BodyMesh[] = [];
     for (const [id, b] of state) {
       try {
@@ -293,7 +305,7 @@ export class Engine {
         bodies.push({ ...m, id });
       } catch (e) { /* skip broken mesh */ }
     }
-    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0) };
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles };
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -417,6 +429,7 @@ export class Engine {
           default: throw new Error("Unknown shape");
         }
         if (f.centered) s = s.translate(0, 0, -h / 2) as Shape;
+        this.localBox.set(f.id, bboxOf(s));
         const rot = A(f.rotate || "0");
         if (Math.abs(rot) > 1e-9) s = s.rotate(rot, [0, 0, 0], [0, 0, 1]) as Shape;
         const off = f.offset.map((x) => E(x || "0")) as Vec3;
@@ -823,17 +836,21 @@ export class Engine {
       }
       case "gear": {
         const MM = (x: string) => evaluate(x, { ...ctx, units: "mm" }); // module and clearances are always millimetres
-        const s = gearSolid({ module: MM(f.module), teeth: N(f.teeth), pressure: A(f.pressure || "20"), thickness: E(f.thickness), bore: E(f.bore || "0"), backlash: MM(f.backlash || "0"), helix: A(f.helix || "0"), herringbone: f.herringbone });
-        return this.applyOp(state, f.id, placeGen(s, f, E, A), f.op, f.targets);
+        const s0 = gearSolid({ module: MM(f.module), teeth: N(f.teeth), pressure: A(f.pressure || "20"), thickness: E(f.thickness), bore: E(f.bore || "0"), backlash: MM(f.backlash || "0"), helix: A(f.helix || "0"), herringbone: f.herringbone });
+        this.localBox.set(f.id, bboxOf(s0));
+        return this.applyOp(state, f.id, placeGen(s0, f, E, A), f.op, f.targets);
       }
       case "hinge": {
         const [a, b] = hingeLeaves({ length: E(f.length), width: E(f.width), thickness: E(f.thickness), diameter: E(f.diameter), knuckles: N(f.knuckles), clearance: evaluate(f.clearance, { ...ctx, units: "mm" }), holes: f.holes, holeD: E(f.holeD || "0") });
+        const ba = bboxOf(a), bb = bboxOf(b);
+        this.localBox.set(f.id, [[0, 1, 2].map((i) => Math.min(ba[0][i], bb[0][i])) as Vec3, [0, 1, 2].map((i) => Math.max(ba[1][i], bb[1][i])) as Vec3]);
         state.set(f.id, { shape: placeGen(a, f, E, A), source: f.id });
         state.set(f.id + ":b", { shape: placeGen(b, f, E, A), source: f.id });
         return state;
       }
       case "snapfit": {
         const s = snapHook({ length: E(f.length), thickness: E(f.thickness), width: E(f.width), overhang: E(f.overhang), insertion: A(f.insertion || "30"), retention: A(f.retention || "90"), rootR: E(f.rootR || "0") });
+        this.localBox.set(f.id, bboxOf(s));
         return this.applyOp(state, f.id, placeGen(s, f, E, A), f.op, f.targets);
       }
       case "loft": {
@@ -1124,7 +1141,7 @@ function namedPlane(name: "XY" | "XZ" | "YZ", offset: number): R.Plane {
   return new R.Plane(scale(n, offset), x, n);
 }
 
-function anyPerp(d: Vec3): Vec3 {
+export function anyPerp(d: Vec3): Vec3 {
   const a: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
   return norm(cross(cross(d, a), d)).map((x) => -x) as Vec3;
 }

@@ -16,6 +16,8 @@ import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./i
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
 import { $, clear, h, icon } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
+import { HandleLayer } from "./view/handles";
+import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print";
 
@@ -58,6 +60,18 @@ export class App {
   async start(root: HTMLElement) {
     this.buildShell(root);
     this.vp = new Viewport(this.el.viewport);
+    this.vp.handles = new HandleLayer(this.vp, {
+      change: (hd, v) => this.handleChange(hd, v),
+      end: (hd, v, moved) => this.handleEnd(hd, v, moved),
+      format: (hd, v) => (hd.unit === "angle" ? `${trimNum(v, 1)}°` : `${trimNum(this.doc.units === "in" ? v / 25.4 : v, this.doc.units === "in" ? 3 : 2)} ${this.doc.units}`),
+      step: (_hd, mmPerPx, fine) => {
+        const inch = this.doc.units === "in";
+        const raw = (mmPerPx * 8) / (inch ? 25.4 : 1);
+        const steps = inch ? [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.125, 0.25, 0.5, 1, 2, 5, 10] : [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+        const st = (steps.find((x) => x >= raw) ?? steps[steps.length - 1]) / (fine ? 10 : 1);
+        return st * (inch ? 25.4 : 1);
+      },
+    });
     this.vp.onTap = (p, e) => this.onTap(p, e);
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
@@ -196,7 +210,7 @@ export class App {
   }
   private docForEval(): CadDoc {
     if (!this.draft) return this.doc;
-    const d: CadDoc = { ...this.doc, features: [...this.doc.features] };
+    const d: CadDoc = { ...this.doc, features: [...this.doc.features], focus: this.draft.id };
     if (this.draftIsNew) {
       const at = d.rollback ?? d.features.length;
       d.features.splice(at, 0, this.draft);
@@ -234,6 +248,7 @@ export class App {
     this.renderBrowser();
     this.updateSelectionHighlight();
     if (this.mode === "feature") { this.renderSheetStatus(); this.keepDraftInView(res); }
+    this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : []);
     if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
@@ -246,6 +261,7 @@ export class App {
    * but not when only its detail changes (a fillet radius), so the camera stays put while you fine-tune.
    */
   private keepDraftInView(res: EvalResult) {
+    if (this.vp.handles?.dragging) return; // never move the camera under a finger; reframe once it lets go
     const st = this.draft && res.status.find((s) => s.id === this.draft!.id);
     if (!st || st.error || !st.bodies?.length) return;
     const box = new THREE.Box3();
@@ -259,6 +275,46 @@ export class App {
     this.draftFitBox = box;
     this.updateInsets();
     this.vp.fit(true, box);
+  }
+  // ---------------------------------------------------------------- drag arrows
+  /** arrows that also move the part need its offset to be plain numbers (not formulas) to nudge */
+  private usableHandles(hs: HandleGeom[]): HandleGeom[] {
+    const plain = (key: string) => { const v = this.draft && getPath(this.draft, key); return Array.isArray(v) && v.every((x) => /^\s*-?\d*\.?\d+(e-?\d+)?\s*$/i.test(String(x))); };
+    return hs.filter((hd) => !hd.shift || plain(hd.shift.key));
+  }
+  private dragStart: { key: string; vec: number[] } | null = null;
+  /** write a dragged value into the panel and preview it */
+  private handleChange(hd: HandleGeom, v: number) {
+    const f = this.draft; if (!f) return;
+    const inch = this.doc.units === "in";
+    const toField = (mm: number) => trimNum(inch ? mm / 25.4 : mm, inch ? 4 : 3);
+    const str = hd.unit === "angle" ? trimNum(v, 2) : toField(v);
+    setPath(f, hd.key, str);
+    this.setFieldText(hd.key, str);
+    if (hd.shift) {
+      const arr = getPath(f, hd.shift.key) as string[];
+      if (!this.dragStart || this.dragStart.key !== hd.shift.key) this.dragStart = { key: hd.shift.key, vec: arr.map((x) => evaluate(x, { ...this.evalCtx(), units: this.doc.units })) };
+      const dv = v - hd.value;
+      arr.forEach((_, i) => { arr[i] = toField(this.dragStart!.vec[i] + hd.shift!.vec[i] * dv); this.setFieldText(`${hd.shift!.key}.${i}`, arr[i]); });
+    }
+    this.draftChanged(false, 40);
+  }
+  private handleEnd(hd: HandleGeom, v: number, moved: boolean) {
+    this.dragStart = null;
+    if (moved) { this.handleChange(hd, v); this.draftChanged(true); }
+    // put the cursor in the box for that value, ready for an exact number
+    requestAnimationFrame(() => {
+      const inp = this.el.sheet.querySelector<HTMLInputElement>(`[data-key="${hd.key}"]`);
+      if (!inp) return;
+      if (this.el.sheet.classList.contains("peek")) { this.el.sheet.classList.remove("peek"); setTimeout(() => this.updateInsets(), 260); }
+      inp.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      inp.focus({ preventScroll: true });
+      inp.select();
+    });
+  }
+  private setFieldText(key: string, text: string) {
+    const inp = this.el.sheet.querySelector<HTMLInputElement>(`[data-key="${key}"]`);
+    if (inp && document.activeElement !== inp) inp.value = text;
   }
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
@@ -454,7 +510,7 @@ export class App {
   exitMode(rebuild = true) {
     const m = this.mode;
     if (m === "sketch") this.finishSketch(false);
-    if (m === "feature") { this.draft = null; this.activePick = null; this.el.sheet.classList.remove("open"); }
+    if (m === "feature") { this.draft = null; this.activePick = null; this.el.sheet.classList.remove("open"); this.vp.handles?.clear(); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
     if (m === "print") {
@@ -671,12 +727,12 @@ export class App {
     if (render) this.renderSheet();
   }
   /** called whenever a field changes */
-  draftChanged(rerender: boolean) {
+  draftChanged(rerender: boolean, delay = 220) {
     if (!this.draft) return;
     if (rerender) this.renderSheet();
     this.vp.setSelection(this.draftPicks());
     clearTimeout(this.previewTimer);
-    this.previewTimer = window.setTimeout(() => this.rebuild(), 220);
+    this.previewTimer = window.setTimeout(() => this.rebuild(), delay);
   }
   refreshSheet() { if (this.mode === "feature") this.renderSheet(); this.draftChanged(false); }
   okFeature() {
@@ -692,6 +748,7 @@ export class App {
       if (i >= 0) this.doc.features[i] = f;
     }
     this.draft = null; this.activePick = null;
+    this.vp.handles?.clear();
     this.el.sheet.classList.remove("open");
     this.updateInsets();
     this.selection = [];
@@ -703,6 +760,7 @@ export class App {
   }
   cancelFeature() {
     this.draft = null; this.activePick = null;
+    this.vp.handles?.clear();
     this.el.sheet.classList.remove("open");
     this.exitMode(true);
   }

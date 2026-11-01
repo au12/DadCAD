@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- **Drag arrows on the model** — while a create or modify panel is open, blue arrows sit on the part where its sizes are: pull one to change that size live (the arrow rides along with the surface, and a bubble shows the value), and when you let go the matching box in the panel is selected so you can type an exact number. Tapping an arrow without dragging just jumps to its box. They snap to tidy steps that get finer as you zoom in (hold Shift for ten times finer), never orbit the camera, and work with a finger or a mouse.
+  - **Extrude** at the end cap, pointing the way it extrudes (into the hole for a cut); both ends for symmetric and two-sided extrudes. **Revolve** swings round its axis.
+  - **Shapes** get one arrow per size on the faces turned towards you — width, depth and height on a box; diameter and height on cylinders, prisms and cones (plus top Ø), tubes (plus inner Ø), spheres and tori. Pulling a face whose opposite side would otherwise move shifts the shape's offset so the far face stays put.
+  - **Fillet** and **chamfer** point in from where the corner was, along the corner's bisector, sitting on the new rounded or bevelled surface. **Push/Pull** on the moved face, **shell** on the rim of the opening, **hole** diameter, depth and counterbore/countersink sizes, **thread** and **knurl** length, start and depth.
+  - **Move** gets X/Y/Z arrows and a turning handle, **pattern** spacing arrows on the last copy, **mirror** and **split** the plane's offset, **text** letter height and depth, and the **gear**, **hinge** and **snap-fit** generators their main sizes.
+  - Drawn on top of everything, sized the same on screen at any zoom, and still there when a value is too big for the kernel so you can drag back.
+
 ### Changed
 - **The camera keeps what you're editing in view** — while a create or modify panel is open, the view frames the body the feature makes or reshapes as soon as its preview appears, and reframes it whenever it changes size or moves (a longer extrude, a taller box, a wider pattern). Changes that leave its size alone, like a fillet radius, don't move the camera, and your viewing angle is always kept. The framing accounts for the panel, so nothing hides behind it on desktop or mobile.
 - **Isometric Home view** — new parts, the Home button and the 0 key now show a true isometric view (equal angles to X, Y and Z), framing the origin planes in an empty part. The three origin planes are equal squares fixed in the positive corner; from Home the XY floor is half clear (about a fifth before), the front XZ wall fully tappable and the YZ wall half. Where translucent planes overlap on screen, the one facing you more squarely wins as before, but when they face you about equally the nearest one does — so no plane is ever left untappable from Home. Project thumbnails use the same view.

@@ -1,0 +1,277 @@
+// Drag arrows over the 3D view for the feature being edited: grab one and pull to change a size, then type
+// the exact value. Drawn as an SVG layer on top of the canvas so they stay crisp, sit above the model, and get
+// their own pointer events (a drag on an arrow never orbits the camera).
+import * as THREE from "three";
+import type { HandleGeom } from "../kernel/handles";
+import type { Vec3 } from "../core/types";
+import type { Viewport } from "./viewport";
+
+const SVGNS = "http://www.w3.org/2000/svg";
+const ARROW = "M0,-5.5 L23,-5.5 L23,-13 L45,0 L23,13 L23,5.5 L0,5.5 Z"; // tail at 0, tip at +45 px
+const LEN = 45;
+
+export interface HandleEvents {
+  /** a new value while dragging (already snapped and clamped) */
+  change: (h: HandleGeom, value: number) => void;
+  /** the drag finished */
+  end: (h: HandleGeom, value: number, moved: boolean) => void;
+  /** format a value for the bubble next to the finger */
+  format: (h: HandleGeom, value: number) => string;
+  /** snapping step for a length, in mm, given roughly how many mm one screen pixel covers along the drag */
+  step: (h: HandleGeom, mmPerPx: number, fine: boolean) => number;
+}
+
+interface Drag {
+  h: HandleGeom;
+  id: number;
+  v0: number;
+  value: number;
+  t0: number;       // linear: line parameter under the pointer at the start
+  ang: number;      // turning: accumulated angle (degrees)
+  last: number;     // turning: last raw angle
+  sx: number; sy: number;
+  moved: boolean;
+  el: SVGGElement;
+}
+
+const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
+const sameHandle = (a: HandleGeom, b: HandleGeom) => a.key === b.key && (a.group ?? "") === (b.group ?? "") && Math.abs(a.axis[0] - b.axis[0]) + Math.abs(a.axis[1] - b.axis[1]) + Math.abs(a.axis[2] - b.axis[2]) < 0.2;
+
+export class HandleLayer {
+  private svg: SVGSVGElement;
+  private bubble: HTMLElement;
+  private all: HandleGeom[] = [];
+  private shown: { h: HandleGeom; el: SVGGElement }[] = [];
+  private drag: Drag | null = null;
+  enabled = true;
+
+  constructor(private vp: Viewport, private ev: HandleEvents) {
+    this.svg = document.createElementNS(SVGNS, "svg");
+    this.svg.setAttribute("class", "vp-handles");
+    this.bubble = document.createElement("div");
+    this.bubble.className = "vp-handle-val";
+    vp.el.append(this.svg, this.bubble);
+  }
+
+  get dragging() { return !!this.drag; }
+
+  set(hs: HandleGeom[]) {
+    this.all = hs;
+    this.rebuild();
+  }
+  clear() { this.drag = null; this.bubble.classList.remove("on"); this.set([]); }
+
+  /** pick one handle per group: the alternative that faces the camera most */
+  private choose(): HandleGeom[] {
+    const cam = this.vp.camera.position;
+    const look = this.vp.camera.getWorldDirection(new THREE.Vector3());
+    const ortho = this.vp.isOrtho;
+    const score = (h: HandleGeom) => {
+      const f = v3(h.facing ?? h.axis);
+      const toCam = ortho ? look.clone().negate() : cam.clone().sub(v3(h.at)).normalize();
+      return f.dot(toCam);
+    };
+    const groups = new Map<string, HandleGeom>();
+    const out: HandleGeom[] = [];
+    for (const h of this.all) {
+      if (!h.group) { out.push(h); continue; }
+      const cur = groups.get(h.group);
+      if (!cur || score(h) > score(cur) + 1e-6) groups.set(h.group, h);
+    }
+    return [...out, ...groups.values()];
+  }
+
+  private rebuild() {
+    const want = this.drag ? [this.drag.h, ...this.choose().filter((h) => !(h.key === this.drag!.h.key && h.group === this.drag!.h.group))] : this.choose();
+    // reuse elements where the same handle is still shown (keeps hover state and an in-progress drag alive)
+    const next: { h: HandleGeom; el: SVGGElement }[] = [];
+    const pool = [...this.shown];
+    for (const h of want) {
+      const i = pool.findIndex((s) => (this.drag && s.el === this.drag.el && h === this.drag.h) || sameHandle(s.h, h));
+      if (i >= 0) { const s = pool.splice(i, 1)[0]; s.h = h; next.push(s); }
+      else next.push({ h, el: this.makeEl(h) });
+    }
+    for (const s of pool) s.el.remove();
+    this.shown = next;
+    this.vp.requestRender();
+  }
+
+  private makeEl(h: HandleGeom): SVGGElement {
+    const g = document.createElementNS(SVGNS, "g") as SVGGElement;
+    g.setAttribute("class", "vp-handle");
+    const hit = document.createElementNS(SVGNS, "circle");
+    hit.setAttribute("class", "hit"); hit.setAttribute("cx", "22"); hit.setAttribute("cy", "0"); hit.setAttribute("r", matchMedia("(pointer: coarse)").matches ? "30" : "22");
+    const dot = document.createElementNS(SVGNS, "circle");
+    dot.setAttribute("class", "end-on"); dot.setAttribute("cx", "0"); dot.setAttribute("cy", "0"); dot.setAttribute("r", "11");
+    const path = document.createElementNS(SVGNS, "path");
+    path.setAttribute("d", ARROW);
+    path.setAttribute("class", "arrow");
+    if (h.color) path.style.fill = h.color;
+    g.append(hit, dot, path);
+    g.addEventListener("pointerdown", (e) => this.down(e, g));
+    g.addEventListener("pointermove", (e) => this.move(e));
+    g.addEventListener("pointerup", (e) => this.up(e));
+    g.addEventListener("pointercancel", (e) => this.up(e, true));
+    g.addEventListener("wheel", (e) => { e.preventDefault(); this.vp.canvas.dispatchEvent(new WheelEvent("wheel", e)); }, { passive: false });
+    g.addEventListener("contextmenu", (e) => e.preventDefault());
+    this.svg.append(g);
+    return g;
+  }
+
+  /** where a handle currently is (while dragging: where the drag has moved it) */
+  private posOf(h: HandleGeom): { at: THREE.Vector3; axis: THREE.Vector3 } {
+    const d = this.drag && this.drag.h === h ? this.drag : null;
+    let at = v3(h.at), axis = v3(h.axis);
+    if (d) {
+      const dv = d.value - d.v0;
+      if (h.turn) {
+        const c = v3(h.turn.center), a = v3(h.turn.axis).normalize();
+        const q = new THREE.Quaternion().setFromAxisAngle(a, (dv * h.rate * Math.PI) / 180);
+        at = at.sub(c).applyQuaternion(q).add(c);
+        axis = axis.applyQuaternion(q);
+        if (Math.sign(d.value) !== Math.sign(d.v0) && d.v0 !== 0) axis.negate();
+      } else {
+        at.addScaledVector(axis, h.rate * dv);
+        if (h.rate * dv !== 0 && Math.sign(d.v0) !== Math.sign(d.value) && d.v0 !== 0 && h.nonZero) axis.negate();
+      }
+    }
+    return { at, axis };
+  }
+
+  /** mm of world per screen pixel at a point */
+  private mmPerPx(p: THREE.Vector3): number {
+    const right = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0);
+    const a = this.vp.worldToScreen(p.toArray() as Vec3), b = this.vp.worldToScreen(p.clone().add(right).toArray() as Vec3);
+    return 1 / Math.max(1e-6, Math.hypot(b[0] - a[0], b[1] - a[1]));
+  }
+
+  /** called every frame the 3D view renders */
+  update() {
+    if (!this.all.length && !this.shown.length) return;
+    if (!this.drag) {
+      // orbiting can bring a different face of the part round to the front
+      const want = this.choose();
+      if (want.length !== this.shown.length || want.some((h) => !this.shown.some((s) => s.h === h))) this.rebuild();
+    }
+    const W = this.vp.el.clientWidth, H = this.vp.el.clientHeight;
+    for (const s of this.shown) {
+      const { at, axis } = this.posOf(s.h);
+      const ndc = at.clone().project(this.vp.camera);
+      if (!this.enabled || ndc.z > 1 || ndc.z < -1) { s.el.style.display = "none"; continue; }
+      s.el.style.display = "";
+      const x = ((ndc.x + 1) / 2) * W, y = ((1 - ndc.y) / 2) * H;
+      const mpp = this.mmPerPx(at);
+      const tip = this.vp.worldToScreen(at.clone().addScaledVector(axis, mpp * LEN).toArray() as Vec3);
+      const dx = tip[0] - x, dy = tip[1] - y, pl = Math.hypot(dx, dy);
+      const endOn = pl < LEN * 0.22; // pointing (almost) straight at or away from the camera
+      s.el.classList.toggle("end-on", endOn);
+      const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+      const sx = endOn ? 1 : Math.max(0.7, Math.min(1, pl / LEN));
+      const gap = endOn ? 0 : s.h.gap ?? 0;
+      s.el.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${endOn ? 0 : ang.toFixed(1)}) translate(${gap} 0) scale(${sx.toFixed(3)} 1)`);
+      s.el.classList.toggle("active", this.drag?.el === s.el);
+    }
+    if (this.drag) this.placeBubble();
+  }
+
+  // ------------------------------------------------------------------ dragging
+  private ray(e: PointerEvent): THREE.Ray {
+    const r = this.vp.el.getBoundingClientRect();
+    const rc = new THREE.Raycaster();
+    rc.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.vp.camera);
+    return rc.ray;
+  }
+  /** line parameter along `axis` through `at` closest to the ray (null when the line runs along the view) */
+  private lineParam(at: THREE.Vector3, axis: THREE.Vector3, ray: THREE.Ray): number | null {
+    const w0 = at.clone().sub(ray.origin);
+    const b = axis.dot(ray.direction), d = axis.dot(w0), e = ray.direction.dot(w0);
+    const den = 1 - b * b;
+    if (den < 0.06) return null;
+    return (b * e - d) / den;
+  }
+  private planeAngle(h: HandleGeom, ray: THREE.Ray): number | null {
+    const c = v3(h.turn!.center), a = v3(h.turn!.axis).normalize();
+    const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(a, c);
+    if (Math.abs(ray.direction.dot(a)) < 0.12) return null;
+    const p = ray.intersectPlane(pl, new THREE.Vector3()); if (!p) return null;
+    const r0 = v3(h.at).sub(c); r0.addScaledVector(a, -r0.dot(a));
+    const r1 = p.sub(c);
+    if (r1.length() < 1e-6 || r0.length() < 1e-6) return null;
+    const ang = Math.atan2(a.dot(new THREE.Vector3().crossVectors(r0, r1)), r0.dot(r1));
+    return (ang * 180) / Math.PI;
+  }
+
+  private down(e: PointerEvent, el: SVGGElement) {
+    if (!e.isPrimary || this.drag) return;
+    const s = this.shown.find((x) => x.el === el); if (!s) return;
+    e.preventDefault(); e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    const h = s.h;
+    const ray = this.ray(e);
+    const t0 = h.turn ? 0 : this.lineParam(v3(h.at), v3(h.axis), ray) ?? 0;
+    const a0 = h.turn ? this.planeAngle(h, ray) ?? 0 : 0;
+    this.drag = { h, id: e.pointerId, v0: h.value, value: h.value, t0, ang: 0, last: a0, sx: e.clientX, sy: e.clientY, moved: false, el };
+    this.bubble.textContent = this.ev.format(h, h.value);
+    this.bubble.classList.add("on");
+    this.bubble.dataset.touch = String(e.pointerType !== "mouse");
+    this.vp.requestRender();
+  }
+
+  private move(e: PointerEvent) {
+    const d = this.drag; if (!d || e.pointerId !== d.id) return;
+    e.preventDefault();
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < (e.pointerType === "mouse" ? 2 : 5)) return;
+    d.moved = true;
+    const h = d.h, ray = this.ray(e);
+    let raw: number;
+    if (h.turn) {
+      const a = this.planeAngle(h, ray);
+      if (a == null) {
+        raw = d.v0 + (d.sy - e.clientY) * 0.5 / h.rate; // looking edge-on at the turn: drag up/down instead
+      } else {
+        let da = a - d.last; if (da > 180) da -= 360; if (da < -180) da += 360;
+        d.ang += da; d.last = a;
+        raw = d.v0 + d.ang / h.rate;
+      }
+    } else {
+      const at = v3(h.at), axis = v3(h.axis);
+      const t = this.lineParam(at, axis, ray);
+      if (t == null) {
+        // the arrow points along the view: drag up/down instead (up = the way it points... towards you)
+        raw = d.v0 + ((d.sy - e.clientY) * this.mmPerPx(at)) / h.rate;
+      } else raw = d.v0 + (t - d.t0) / h.rate;
+    }
+    d.value = this.snap(h, raw, e.shiftKey);
+    this.bubble.textContent = this.ev.format(h, d.value);
+    this.ev.change(h, d.value);
+    this.vp.requestRender();
+  }
+
+  private snap(h: HandleGeom, raw: number, fine: boolean): number {
+    let st: number;
+    if (h.unit === "angle") st = fine ? 1 : 5;
+    else st = this.ev.step(h, this.mmPerPx(v3(h.at)) / Math.max(0.05, Math.abs(h.rate)), fine);
+    let v = Math.round(raw / st) * st;
+    if (h.min != null) v = Math.max(h.min, v);
+    if (h.max != null) v = Math.min(h.max, v);
+    if (h.nonZero && Math.abs(v) < st / 2) v = raw >= 0 ? st : -st;
+    return +v.toFixed(6);
+  }
+
+  private up(e: PointerEvent, cancel = false) {
+    const d = this.drag; if (!d || e.pointerId !== d.id) return;
+    try { d.el.releasePointerCapture(e.pointerId); } catch { /* */ }
+    this.drag = null;
+    this.bubble.classList.remove("on");
+    this.rebuild();
+    this.ev.end(d.h, cancel ? d.v0 : d.value, d.moved && !cancel);
+  }
+
+  private placeBubble() {
+    const d = this.drag!; const { at, axis } = this.posOf(d.h);
+    const tip = at.clone().addScaledVector(axis, this.mmPerPx(at) * LEN);
+    const p = this.vp.worldToScreen(tip.toArray() as Vec3);
+    const touch = this.bubble.dataset.touch === "true";
+    this.bubble.style.transform = `translate(${p[0].toFixed(0)}px, ${(p[1] - (touch ? 52 : 26)).toFixed(0)}px) translate(-50%, -50%)`;
+  }
+}

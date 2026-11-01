@@ -118,6 +118,18 @@ svg { flex: none; }
 .vp-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
 .vp-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .vp-labels > * { position: absolute; left: 0; top: 0; pointer-events: auto; will-change: transform; }
+.vp-handles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; }
+.vp-handle { pointer-events: auto; cursor: grab; touch-action: none; }
+.vp-handle.active { cursor: grabbing; }
+.vp-handle .hit { fill: transparent; pointer-events: all; }
+.vp-handle .arrow { fill: #2d8ee0; stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: fill .12s; }
+.vp-handle .end-on { display: none; fill: #2d8ee0; stroke: #fff; stroke-width: 3; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
+.vp-handle.end-on .arrow { display: none; }
+.vp-handle.end-on .end-on { display: inline; }
+.vp-handle:hover .arrow, .vp-handle.active .arrow { fill: #4aa8f5; }
+.vp-handle.active .arrow { stroke-width: 3; }
+.vp-handle-val { position: absolute; left: 0; top: 0; z-index: 4; display: none; pointer-events: none; padding: 4px 10px; border-radius: 999px; background: #1f2a33; color: #fff; font: 600 14px/1.3 var(--font, system-ui); font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.vp-handle-val.on { display: block; }
 .viewcube { position: absolute; top: 8px; right: 8px; width: 84px; height: 84px; cursor: pointer; z-index: 5; }
 .view-btns { position: absolute; top: 100px; right: 24px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
 .view-btns .icon-btn { background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
