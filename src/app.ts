@@ -1463,7 +1463,7 @@ export class App {
     const E = this.el;
     E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo()), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
     E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
-    E.sync = h("button", { class: "icon-btn big sync", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() });
+    E.sync = h("button", { class: "icon-btn sync", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() });
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
     E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
     E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
@@ -1472,14 +1472,15 @@ export class App {
     E.copyMine = h("button", { class: "btn primary copy-mine", "aria-label": "Copy to my parts", onclick: () => this.copySharedToMine() }, icon("copy", 18), h("span", { class: "long" }, "Copy to my parts"), h("span", { class: "short" }, "Copy"));
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
-      E.title, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine, E.sync, E.undo, E.redo,
-      h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
+      // the part name with its storage badge tucked in at the end
+      h("div", { class: "doc-name" }, E.title, E.sync), E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
       // phones hide the bottom bar while sketching: keep Settings (snapping) reachable up here
       h("button", { class: "icon-btn big settings-top", "aria-label": "Settings", title: "Settings", onclick: () => this.settingsDialog() }, icon("settings", 28)),
-      E.finish);
+      E.finish, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
+    E.layersBtn = h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28));
     E.viewBtns = h("div", { class: "view-btns" },
       h("button", { class: "icon-btn big", title: "Fit all (Shift+F)", "aria-label": "Fit all", onclick: () => this.vp.fit() }, icon("fit", 28)),
       h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 28)));
@@ -1497,7 +1498,7 @@ export class App {
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Start a sketch"),
         h("button", { class: "btn ghost", onclick: () => this.startFeature("primitive", "box") }, icon("box", 18), "Drop in a box"),
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
     this.renderDock();
   }
@@ -1512,8 +1513,8 @@ export class App {
   }
   private renderSyncStatus(s: { online: boolean; syncing: boolean; error?: string }) {
     const el = this.el.sync; clear(el);
-    el.append(icon(s.online ? "cloud" : "cloudOff", 28));
-    el.className = "icon-btn big sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
+    el.append(icon(s.online ? "cloud" : "cloudOff", 22));
+    el.className = "icon-btn sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
     el.title = s.online ? (s.syncing ? "Syncing to server…" : "Saved to server") : "Offline — saved on this device";
     el.setAttribute("aria-label", el.title);
   }
@@ -1684,14 +1685,93 @@ export class App {
     setTimeout(() => { inp.focus(); inp.select(); }, 50);
   }
 
+  /** while the end-of-timeline marker is being dragged, the timeline isn't rebuilt under the finger */
+  private markerDrag = false;
+  private markerTimer = 0;
+  /**
+   * The end-of-timeline marker: drag it left to step back through the history (later steps grey out and
+   * drop out of the model) and right to bring them back. Tap it to jump to the end.
+   */
+  private rollbackMarker(): HTMLElement {
+    const tl = this.el.timeline;
+    const atEnd = this.doc.rollback == null;
+    const m = h("button", { class: "tl-marker", role: "slider", "aria-label": "End of timeline — drag to step back or forward", "aria-valuemin": "0", "aria-valuemax": String(this.doc.features.length), "aria-valuenow": String(this.doc.rollback ?? this.doc.features.length),
+      title: atEnd ? "Drag left to step back through your history" : "Drag to step back or forward · tap to jump to the end" });
+    let start: number | null = null, sx = 0, moved = false, cur = 0, scrollRaf = 0, lastX = 0;
+    const items = () => [...tl.querySelectorAll<HTMLElement>(".tl-item")];
+    // the marker element never moves in the DOM while dragging (that would drop the pointer capture):
+    // it slides with a transform to the gap it's over, and the steps after that gap grey out
+    let shift = 0;
+    const gaps = () => {
+      const its = items();
+      return its.length ? [...its.map((el) => el.getBoundingClientRect().left - 3), its[its.length - 1].getBoundingClientRect().right + 3] : [0];
+    };
+    const gapAt = (x: number) => { const g = gaps(); let best = 0; g.forEach((gx, i) => { if (Math.abs(x - gx) < Math.abs(x - g[best])) best = i; }); return best; };
+    const place = (k: number) => {
+      const r = m.getBoundingClientRect(), natural = r.left + r.width / 2 - shift;
+      shift = gaps()[k] - natural;
+      m.style.transform = `translateX(${shift.toFixed(1)}px)`;
+      if (k === cur) return;
+      cur = k;
+      const its = items();
+      its.forEach((el, i) => el.classList.toggle("rolled", i >= k));
+      m.setAttribute("aria-valuenow", String(k));
+      // live preview of the model at that point (only the last position gets built)
+      this.doc.rollback = k >= its.length ? null : k;
+      clearTimeout(this.markerTimer);
+      this.markerTimer = window.setTimeout(() => this.rebuild(), 60);
+    };
+    const edgeScroll = () => {
+      scrollRaf = 0; if (start == null) return;
+      const r = tl.getBoundingClientRect();
+      const v = lastX < r.left + 36 ? -10 : lastX > r.right - 36 ? 10 : 0;
+      if (v) { tl.scrollLeft += v; place(gapAt(lastX)); scrollRaf = requestAnimationFrame(edgeScroll); }
+    };
+    m.addEventListener("pointerdown", (e) => {
+      if (this.mode !== "model" || this.readOnly || !e.isPrimary) return;
+      e.preventDefault();
+      m.setPointerCapture(e.pointerId);
+      start = this.doc.rollback ?? this.doc.features.length; cur = start; sx = e.clientX; moved = false; shift = 0;
+      this.markerDrag = true; m.classList.add("dragging");
+    });
+    m.addEventListener("pointermove", (e) => {
+      if (start == null) return;
+      if (!moved && Math.abs(e.clientX - sx) < 4) return;
+      moved = true; lastX = e.clientX;
+      place(gapAt(e.clientX));
+      if (!scrollRaf) scrollRaf = requestAnimationFrame(edgeScroll);
+    });
+    const end = (e: PointerEvent) => {
+      if (start == null) return;
+      try { m.releasePointerCapture(e.pointerId); } catch { /* */ }
+      const from = start; start = null; this.markerDrag = false; m.classList.remove("dragging");
+      clearTimeout(this.markerTimer);
+      if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
+      if (!moved) { if (this.doc.rollback != null) this.rollbackTo(null); return; }
+      if ((this.doc.rollback ?? this.doc.features.length) !== from) this.commit("Rollback");
+      else this.renderTimeline();
+    };
+    m.addEventListener("pointerup", end);
+    m.addEventListener("pointercancel", end);
+    m.addEventListener("keydown", (e) => {
+      // keyboard: arrows step one feature at a time
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); e.stopPropagation();
+      const n = this.doc.features.length, k = this.doc.rollback ?? n;
+      const next = Math.max(0, Math.min(n, k + (e.key === "ArrowLeft" ? -1 : 1)));
+      if (next !== k) { this.rollbackTo(next); requestAnimationFrame(() => (this.el.timeline.querySelector(".tl-marker") as HTMLElement | null)?.focus()); }
+    });
+    return m;
+  }
   private renderTimeline() {
+    if (this.markerDrag) return;
     const tl = this.el.timeline; clear(tl);
     const fs = this.doc.features;
     this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
     const rb = this.doc.rollback ?? fs.length;
     if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Your timeline is empty. Start with a sketch, or drop in a shape from Create.")); return; }
     fs.forEach((f, i) => {
-      if (i === rb) tl.append(rollbackMarker(() => this.rollbackTo(null)));
+      if (i === rb) tl.append(this.rollbackMarker());
       const st = this.status.get(f.id);
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : def?.icon ?? "dot";
@@ -1708,7 +1788,7 @@ export class App {
       chip.addEventListener("pointerleave", () => { if (lt > 0) clearTimeout(lt); });
       tl.append(chip);
     });
-    if (rb >= fs.length) tl.append(rollbackMarker(null));
+    if (rb >= fs.length) tl.append(this.rollbackMarker());
     // keep the end visible
     requestAnimationFrame(() => { tl.scrollLeft = tl.scrollWidth; });
   }
@@ -1813,9 +1893,6 @@ function segDist(p: Vec3, a: Vec3, b: Vec3) {
   const ab = sub3(b, a), ap = sub3(p, a);
   const t = Math.max(0, Math.min(1, dot3(ap, ab) / (dot3(ab, ab) || 1e-12)));
   return Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
-}
-function rollbackMarker(onClick: (() => void) | null) {
-  return h("button", { class: "tl-marker", title: onClick ? "Roll forward to the end" : "End of timeline", "aria-label": "Rollback marker", onclick: () => onClick?.() });
 }
 function menuItem(ic: string, label: string, run: () => void, danger = false) {
   return h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: run }, icon(ic, 20), h("span", null, label));
