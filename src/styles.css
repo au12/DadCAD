@@ -477,3 +477,10 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .share-url { font-size: 14px; }
 .danger-text { color: var(--red); }
 .row-actions .grow { flex: 1; }
+
+/* short desktop windows: tighter tool menus so they fit between the top bar and the history bar */
+@media (min-width: 820px) and (max-height: 720px) {
+  .tray-btn { padding: 5px 10px; }
+  .tray-heading { padding: 4px 8px 0; }
+  .tray-title { padding: 2px 8px 0; }
+}

@@ -1584,13 +1584,13 @@ export class App {
           if (finish) { this.closeTray(); this.finishSketch(true); return; }
           // phones keep Sketch one tap away (sketches are edited from the timeline there)
           if (g.id === "sketch" && !window.matchMedia("(min-width: 820px)").matches) { this.closeTray(); this.startSketch(); return; }
-          this.openTray === g.id ? this.closeTray() : this.showTray(g.id, e.currentTarget as HTMLElement);
+          this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
         },
       }, icon(finish ? "check" : g.icon, 26), h("span", null, finish ? "Finish" : g.label)));
     }
   }
   /** a group's tools: a pop-out beside the rail on desktop, a sheet above the bar on phones */
-  private showTray(id: string, anchor?: HTMLElement) {
+  private showTray(id: string) {
     const g = this.dockGroups().find((x) => x.id === id)!;
     this.openTray = id;
     const tray = this.el.tray; clear(tray);
@@ -1606,14 +1606,19 @@ export class App {
     tray.classList.add("open");
     this.renderDock();
     if (desktop) {
-      // next to the button that opened it, kept on screen
-      const a = (anchor ?? this.el.dock.querySelector(`.${id}-btn`))?.getBoundingClientRect();
+      // top level with the button that opened it; if it's too tall for that, as low as it can sit without
+      // covering the history bar (and never above the top of the 3D view — it scrolls inside instead)
+      // (renderDock just rebuilt the buttons, so look the button up again rather than using the clicked one)
+      const a = this.el.dock.querySelector(`.${id}-btn`)?.getBoundingClientRect();
       const d = this.el.dock.getBoundingClientRect();
+      const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
+      const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
       tray.style.left = `${d.right + 8}px`;
-      tray.style.top = "0px";
-      const hgt = tray.offsetHeight, maxTop = window.innerHeight - hgt - 12;
-      tray.style.top = `${Math.max(8, Math.min(a ? a.top : d.top + 8, maxTop))}px`;
-    } else { tray.style.left = ""; tray.style.top = ""; }
+      tray.style.top = `${ceil}px`;
+      tray.style.maxHeight = `${floor - ceil}px`;
+      const hgt = tray.offsetHeight;
+      tray.style.top = `${Math.max(ceil, Math.min(a ? a.top : ceil, floor - hgt))}px`;
+    } else { tray.style.left = ""; tray.style.top = ""; tray.style.maxHeight = ""; }
   }
   private closeTray() { if (!this.openTray && !this.el.tray.classList.contains("open")) return; this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock(); }
   /** tapping anywhere outside an open tool menu puts it away (the tap still does its job) */
