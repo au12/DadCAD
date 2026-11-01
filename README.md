@@ -36,7 +36,7 @@ Free time shrinks fast once kids show up. The part you need is usually simple �
 DadCAD is the opposite:
 
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
-- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part.
+- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or tap **Make a…** for a ready-made box with lid, enclosure, spacer, bracket, wall hook, knob or cable clip and just change its sizes.
 - **Grab it and pull.** Every size has a blue arrow on the model while you edit — drag it to resize live, let go and the box for that value is ready for an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named parameters (`wall = 2.4`, then type `wall*2` anywhere).
 - **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
@@ -50,7 +50,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ## Features
 
 ### Sketching (built for thumbs first)
-- **Drawing tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, polygon (any number of sides), slot, point, dimension, trim, construction geometry.
+- **Drawing tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, spline (a smooth curve through the points you tap — open or closed), polygon (any number of sides), slot, point, dimension, trim, construction geometry.
+- **Trace a photo:** take a picture of the part (on a phone, right from the sketch) and it lies under the sketch. Set its real size with two points on a ruler, or lay the part on a sheet of paper and tap the four corners — DadCAD straightens the camera angle and sets the scale in one go. A magnifier follows your finger so every point lands exactly. Then trace over it with lines, arcs and splines.
 - **Editing tools:**
   - **Fillet** — tap a corner where two lines meet, type the radius (preview shows as you type). Tangency and the radius dimension are added for you.
   - **Offset** — tap any line, arc or circle and the whole connected outline is offset (outward for closed shapes, *Flip side* for the other way). Lines stay parallel, arcs concentric, smooth joints stay tangent.
@@ -58,7 +59,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
   - **Pattern** — repeat shapes in a row (count, spacing, angle) or around a centre you tap (count, total angle). Copies keep the originals' shape relations.
   - **Project** — tap a model edge, or a face to bring in its whole outline, as fixed purple reference geometry you can snap to, dimension from and extrude.
 - **Precise placement:** press to drop the start point and keep your finger down to slide it around — a live X/Y readout shows exactly where it lands (with snapping) until you let go.
-- **Configurable snapping:** one switch turns it all on or off, and *Snap to…* picks exactly what to snap to: endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, and the grid (auto step that follows zoom, or a fixed 0.1 / 0.5 / 1 / 5 / 10 mm or 1/64–1/4" step). Remembered on each device.
+- **Configurable snapping (Settings → Snapping):** one switch turns it all on or off, and you pick exactly what to snap to: endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, and the grid (auto step that follows zoom, or a fixed 0.1 / 0.5 / 1 / 5 / 10 mm or 1/64–1/4" step). The same grid steps the drag arrows and places holes, text and shapes on faces. Remembered on each device.
 - **Auto-constraints while you draw:** shared points, horizontal/vertical, midpoint and on-curve constraints are added for you.
 - **Size it as you go:** after the last tap the shape waits for you — the size box at the top is already selected (the phone keyboard pops up) so you can type the exact numbers. The preview updates as you type; **Enter** or **✓** finishes the shape with those dimensions locked in, **Esc**/Cancel throws it away. Don't care about exact sizes? Just tap where the next shape starts — the pending one is kept as drawn.
 - **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock. Select geometry and the applicable constraints appear as buttons.
@@ -66,6 +67,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Real constraint solver:** FreeCAD's *planegcs* compiled to WebAssembly. Drag points and everything that's constrained follows.
 - **Profiles detected automatically:** overlapping shapes, crossing lines and nested holes become separate tappable regions. A circle inside a rectangle is a hole by default.
 - **Sketch on any flat face** or on the origin planes.
+- **Projected edges stay linked:** project a model edge or face into a sketch and it follows when the model changes — and so does everything you've tied to it. If its source disappears, the edges turn dashed red and keep their last position until you unlink or re-project.
 
 ### Modeling
 | Create | Modify | Inspect |
@@ -295,16 +297,16 @@ unraid/         Unraid container template
 
 - **Edge/face references are geometric, not topological.** Big upstream changes can make a fillet or shell lose its selection; DadCAD warns you and you re-pick.
 - **Threads are heavy geometry.** A thread takes 1–5 s to build on a laptop (longer on a phone) and fine STL export of long threads can be large. They're cached, so it only happens when something upstream changes.
-- **Projected sketch geometry is a snapshot.** It doesn't follow the model if the edge you projected moves later — delete and re-project.
+- **Linked projections match by position and type.** If an upstream change turns the edge you projected into a different kind of curve (or removes it), the link is marked broken rather than guessed — re-project it.
 - **Sketch offsets and patterns aren't linked to a single driving value.** Offsets stay parallel/concentric/tangent to the original and pattern copies keep their shape, but changing the original's size doesn't resize the copies' spacing.
 - **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
 - **Imported STL** behaves as faceted solids: you can cut, join and add to them, but not fillet their mesh faces.
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 
-## Roadmap ideas
+## Roadmap
 
-Sweeps along model edges · variable fillets · sketch splines · linked (parametric) sketch offsets · jointed assemblies · slicer hand-off (send straight to OctoPrint / Moonraker / Bambu).
+What's next, what's been deliberately put off (and why), and what has shipped: see **[ROADMAP.md](ROADMAP.md)**.
 
 ---
 

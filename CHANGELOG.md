@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Trace a photo in a sketch** — the new **Photo** tool in the sketch toolbar brings in a picture (on a phone you can take one right there) and lays it under the sketch, so you can trace a broken part, a drawing or a template. Then give it its real size one of two ways:
+  - **Scale with 2 points** — tap both ends of something you know the length of (a ruler is ideal), type the real length, done. *Straighten too* also turns the photo so that line runs level (or plumb).
+  - **Straighten (paper)** — lay the part on a sheet of Letter or A4 paper (or next to a credit card), tap the four corners in any order and confirm the size. DadCAD removes the camera's perspective and sets the scale in one step, so a photo taken at an angle traces true. (In testing, a 50 mm disc photographed at a steep angle measured 49.7 × 50.0 mm after straightening.)
+  - A **magnifier** follows your finger (or mouse) while you place or drag a point, and every point can be dragged to fine-tune before you confirm.
+  - Move the photo by dragging it, turn it with the round handle (it clicks square), resize from the corner, set its **opacity**, turn it 90°, flip it, hide it, replace it or remove it. **Done** goes back to drawing.
+  - Photos are saved with the part (shrunk to at most 2400 px), stay out of the undo history so undo stays fast, never slow down model rebuilds, and are tidied away when nothing uses them any more.
+- **Splines** — the **Spline** tool (N) draws a smooth curve through the points you tap. Tap the first point to close it into a loop, tap the last point again (or **Finish**) to end it, **Undo point** to step back. Drag its points to reshape it; its points snap and take constraints like any others. Splines make real smooth surfaces when extruded or revolved, cut and split other shapes into separate profiles, and can be mirrored and patterned.
+- **Projected edges stay linked to the model** — project a model edge or face into a sketch and it now follows when the model changes (a box gets wider, a hole moves), and everything you've constrained to it follows too, all the way through to the features built on that sketch.
+  - If its source goes away or changes into a different kind of shape (deleted, suppressed, a box turned into a cylinder), DadCAD doesn't guess: the projection keeps its last position, turns dashed red, the sketch is flagged in the timeline, and it reconnects by itself if the source comes back.
+  - Select a projection and tap **Unlink** to freeze it where it is.
+  - Only geometry that exists before the sketch can be projected (anything later would depend on the sketch itself), and DadCAD now double-checks the edge you tapped so it can never link the wrong one.
+  - Linked edges can't be trimmed (unlink first); mirrored and patterned copies aren't linked.
+  - If a shape you picked for an extrude moves so the spot you tapped ends up just outside it, the nearest shape is used instead of losing the profile.
+- **"Make a…" starter parts** — pick a ready-made part and change a few sizes; everything else follows. Box with lid, project enclosure (screw posts and a screw-down lid), spacer / standoff, L-bracket (with gusset and screw holes), wall hook (countersunk screws), fluted knob for a D-shaft, and cable clip. A panel opens with the part's sizes for live changes; they're ordinary parameters, so they're also in Modify → Parameters later. Every part is built to rebuild for any sensible sizes, in millimetres or inches. Find it on the empty part screen and at the top of the Create menu.
+- **Roadmap document** — [ROADMAP.md](ROADMAP.md) tracks what's next, ideas, what's been deferred (and why), and what has shipped.
+
+### Changed
+- **New empty-part screen** — *Start a sketch*, *Open a part* and the new *Make a…*. (*Drop in a box* is still in Create.)
+- **Boxes can have rounded corners** — a *Corner radius* size on the Box shape.
+- **Sketch toolbar** — a little narrower per tool on desktop so more fits, scrolls sideways with the mouse wheel, and no longer jumps back to the start when you pick a tool near the end.
+
 ## v0.2.3 — 2026-11-01
 
 ### Added
