@@ -48,7 +48,8 @@ export const ICONS: Record<string, string> = {
   cone: `<path d="M12 3L5 18c0 1.7 3.1 3 7 3s7-1.3 7-3z"/>`,
   torus: `<ellipse cx="12" cy="12" rx="9" ry="5"/><ellipse cx="12" cy="11.5" rx="3.5" ry="1.6"/>`,
   tube: `<ellipse cx="12" cy="6" rx="7" ry="3"/><ellipse cx="12" cy="6" rx="3" ry="1.2"/><path d="M5 6v12c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>`,
-  prism: `<path d="M12 3l7 4v10l-7 4-7-4V7z"/><path d="M5 7l7 4 7-4M12 11v10"/>`,
+  // a hexagonal prism standing upright: hexagon top, the four front edges and the front half of the base
+  prism: `<path d="M19.4 6.2 L15.7 8.8 L8.3 8.8 L4.6 6.2 L8.3 3.6 L15.7 3.6Z"/><path d="M19.4 6.2v11.6M15.7 8.8v11.6M8.3 8.8v11.6M4.6 6.2v11.6M19.4 17.8 L15.7 20.4 L8.3 20.4 L4.6 17.8"/>`,
   wedge: `<path d="M4 18h16L4 6z"/><path d="M4 18l3 2h16l-3-2"/>`,
   fillet: `<path d="M4 20V10a6 6 0 0 1 6-6h10"/><path d="M4 4h3M4 4v3" opacity=".5"/>`,
   chamfer: `<path d="M4 20V10l6-6h10"/><path d="M4 4h3M4 4v3" opacity=".5"/>`,
