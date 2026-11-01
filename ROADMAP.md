@@ -27,6 +27,7 @@ Last updated: v0.3.1 (November 2026).
 
 | Idea | Why it matters | Notes |
 |---|---|---|
+| Interactive tutorials for people new to CAD | Takes someone who's never used CAD to a finished, printable part — the biggest hurdle for new users | A **Tutorial** button on the "What are we making?" page offers three levels, each a guided walk-through of making one real part: **Basics** (sketch, dimensions, extrude, export), **Basics + intermediate** (adds constraints, fillets, holes, cuts, the timeline) and **Everything** (a fuller tour: patterns, mirror, shell, revolve, photo tracing, print check and so on). Steps highlight the next button or field, wait for the user to do it, check the result and nudge if it's off; skippable, resumable, and works on a phone as well as desktop |
 | Sweeps along model edges | Lips, gaskets and rails that follow an existing edge | Pick edges on the model as the path instead of a path sketch |
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
 | Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
