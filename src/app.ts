@@ -64,12 +64,20 @@ export class App {
       change: (hd, v) => this.handleChange(hd, v),
       end: (hd, v, moved) => this.handleEnd(hd, v, moved),
       format: (hd, v) => (hd.unit === "angle" ? `${trimNum(v, 1)}°` : `${trimNum(this.doc.units === "in" ? v / 25.4 : v, this.doc.units === "in" ? 3 : 2)} ${this.doc.units}`),
-      step: (_hd, mmPerPx, fine) => {
-        const inch = this.doc.units === "in";
-        const raw = (mmPerPx * 8) / (inch ? 25.4 : 1);
-        const steps = inch ? [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.125, 0.25, 0.5, 1, 2, 5, 10] : [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
-        const st = (steps.find((x) => x >= raw) ?? steps[steps.length - 1]) / (fine ? 10 : 1);
-        return st * (inch ? 25.4 : 1);
+      step: (hd, mmPerPx, fine) => {
+        // follows the global snapping settings; 0 = no snapping
+        const c = this.settings.snap;
+        if (!c.enabled) return 0;
+        if (hd.unit === "angle") return fine ? 1 : c.angleStep;
+        if (!c.grid) return 0;
+        let st = c.gridStep;
+        if (!(st > 0)) {
+          const inch = this.doc.units === "in";
+          const raw = (mmPerPx * 8) / (inch ? 25.4 : 1);
+          const steps = inch ? [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.125, 0.25, 0.5, 1, 2, 5, 10] : [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100];
+          st = (steps.find((x) => x >= raw) ?? steps[steps.length - 1]) * (inch ? 25.4 : 1);
+        }
+        return fine ? st / 10 : st;
       },
     });
     this.vp.onTap = (p, e) => this.onTap(p, e);
@@ -647,8 +655,6 @@ export class App {
       ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
-      h("button", { class: "tool" + (this.settings.snap.enabled ? " on" : ""), title: "Snapping on/off", "aria-pressed": String(this.settings.snap.enabled), onclick: () => { this.settings.snap.enabled = !this.settings.snap.enabled; this.saveSettings(); this.renderSketchUI(); this.toast(this.settings.snap.enabled ? "Snapping on" : "Snapping off — points go exactly where you tap"); } }, icon("snap", 22), h("span", null, "Snap")),
-      h("button", { class: "tool", title: "Snap settings", onclick: () => this.snapDialog() }, icon("sliders", 22), h("span", null, "Snap to…")),
       h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
     // context: constraints for selection
     const cons = sk.applicableConstraints();
@@ -828,7 +834,7 @@ export class App {
         f.plane = pl; f.points = [];
       }
       const l = toLocal(f.plane, this.snapPoint(p.point));
-      f.points.push([cv(l[0]), cv(l[1])]);
+      f.points.push([cv(this.snapOnFace(l[0])), cv(this.snapOnFace(l[1]))]);
       this.draftChanged(true);
       return;
     }
@@ -867,11 +873,11 @@ export class App {
       const pl = this.planeFromPick(p);
       if (!pl) { this.toast("Pick a flat face or an origin plane", "warn"); return; }
       setPath(f, fld.key, pl);
-      if (f.type === "primitive" || f.type === "text") {
-        // place where tapped
+      if (f.type === "primitive" || f.type === "text" || f.type === "gear" || f.type === "hinge" || f.type === "snapfit") {
+        // place where tapped (on the grid when grid snapping is on)
         const loc = toLocal(pl, this.snapPoint(p.point));
         const u = this.doc.units; const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, 2);
-        if (p.kind === "face") { f.offset[0] = cv(loc[0]); f.offset[1] = cv(loc[1]); if (f.op === "new" && this.bodyIds().length) f.op = f.type === "text" ? "cut" : "join"; }
+        if (p.kind === "face") { f.offset[0] = cv(this.snapOnFace(loc[0])); f.offset[1] = cv(this.snapOnFace(loc[1])); if (f.op === "new" && this.bodyIds().length) f.op = f.type === "text" ? "cut" : "join"; }
       }
     } else return;
     this.draftChanged(true);
@@ -1376,49 +1382,61 @@ export class App {
     render();
   }
   settingsDialog() {
-    const s = this.settings;
+    const s = this.settings, c = s.snap;
+    const body = h("div", { class: "settings" });
+    // re-render in place so toggling something halfway down doesn't jump the dialog back to the top
     const render = () => {
-      const seg = (opts: [string, string][], cur: string, on: (v: string) => void) => h("div", { class: "segmented" }, ...opts.map(([v, l]) => h("button", { class: "seg" + (cur === v ? " on" : ""), onclick: () => { on(v); render(); } }, l)));
-      this.modal("Settings", h("div", null,
-        this.doc.features.length
-          ? h("p", { class: "note" }, `This part is in ${this.doc.units === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
-          : h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's units"), seg([["mm", "Millimetres"], ["in", "Inches"]], this.doc.units, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
-        h("p", { class: "note" }, `Storage: ${this.store.serverOk ? "this device + your DadCAD server" : "this device only (server not reachable — changes sync when it is)"}.`),
-        h("p", { class: "note" }, "DadCAD v" + __APP_VERSION__ + " · OpenCascade geometry kernel · FreeCAD planegcs solver.")), true);
-    };
-    render();
-  }
-  private saveSettings() { this.store.setSetting("settings", this.settings); }
-  snapDialog() {
-    const c = this.settings.snap;
-    const u = this.doc.units;
-    const render = () => {
+      const u = this.doc.units;
+      const seg = (opts: [string, string][], cur: string, on: (v: string) => void, disabled = false) => h("div", { class: "segmented" }, ...opts.map(([v, l]) => h("button", { class: "seg" + (cur === v ? " on" : ""), disabled, onclick: () => { on(v); render(); } }, l)));
       const row = (key: keyof SnapConfig, label: string, desc: string) => {
         const on = !!c[key];
         return h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), disabled: key !== "enabled" && !c.enabled,
-          onclick: () => { (c as any)[key] = !on; this.saveSettings(); render(); this.renderSketchUI(); } },
+          onclick: () => { (c as any)[key] = !on; this.snapChanged(); render(); } },
           h("span", { class: "toggle-text" }, h("span", null, label), desc ? h("small", null, desc) : null), h("span", { class: "switch" }, h("span", { class: "knob" })));
       };
-      const steps = u === "in" ? [["Auto", 0], ["1/64\"", 25.4 / 64], ["1/32\"", 25.4 / 32], ["1/16\"", 25.4 / 16], ["1/8\"", 3.175], ["1/4\"", 6.35]] : [["Auto", 0], ["0.1", 0.1], ["0.5", 0.5], ["1", 1], ["5", 5], ["10", 10]];
-      this.modal("Snapping", h("div", null,
-        row("enabled", "Snapping", "Master switch — off places points exactly where you tap"),
+      const steps: [string, number][] = u === "in" ? [["Auto", 0], ["1/64\"", 25.4 / 64], ["1/32\"", 25.4 / 32], ["1/16\"", 25.4 / 16], ["1/8\"", 3.175], ["1/4\"", 6.35]] : [["Auto", 0], ["0.1", 0.1], ["0.5", 0.5], ["1", 1], ["5", 5], ["10", 10]];
+      const stepKey = (v: number) => String(+v.toFixed(6));
+      clear(body);
+      body.append(
+        h("h3", { class: "settings-head" }, "Part & display"),
+        this.doc.features.length
+          ? h("p", { class: "note" }, `This part is in ${u === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
+          : h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's units"), seg([["mm", "Millimetres"], ["in", "Inches"]], u, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
+        h("h3", { class: "settings-head" }, "Snapping"),
+        h("p", { class: "note" }, "Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes."),
+        row("enabled", "Snapping", "Master switch — off puts everything exactly where you tap or drag"),
         h("div", { class: "group" + (c.enabled ? "" : " disabled") },
+          row("grid", "Grid", "Round positions and dragged sizes to the grid step"),
+          c.grid ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Grid step", h("span", { class: "unit" }, u === "in" ? "inches" : "mm")),
+            seg(steps.map(([l, v]) => [stepKey(v), l] as [string, string]), stepKey(c.gridStep), (v) => { c.gridStep = +v; this.snapChanged(); }, !c.enabled)) : null,
+          h("div", { class: "field" }, h("div", { class: "field-label" }, "Angle step", h("span", { class: "unit" }, "°")),
+            seg([["1", "1°"], ["5", "5°"], ["15", "15°"], ["45", "45°"]], String(c.angleStep), (v) => { c.angleStep = +v; this.snapChanged(); }, !c.enabled)),
+          h("div", { class: "settings-sub" }, "In sketches, also snap to"),
           row("endpoints", "Endpoints & points", "Ends of lines and arcs, loose points"),
           row("centers", "Centres", "Circle and arc centres"),
           row("midpoints", "Midpoints", "Middle of lines (adds a midpoint constraint)"),
           row("curves", "On lines & curves", "Anywhere along existing geometry"),
           row("origin", "Origin", "The sketch's 0,0 point"),
           row("axes", "Axes", "The sketch's X and Y axes"),
-          row("hv", "Horizontal / vertical", "Lines lock level or plumb when close"),
-          row("grid", "Grid", "Round positions to the grid"),
-          c.grid ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Grid step", h("span", { class: "unit" }, u === "in" ? "inches" : "mm")),
-            h("div", { class: "segmented" }, ...steps.map(([l, v]) => h("button", { class: "seg" + (Math.abs(c.gridStep - (v as number)) < 1e-9 ? " on" : ""), disabled: !c.enabled, onclick: () => { c.gridStep = v as number; this.saveSettings(); render(); } }, l as string)))) : null),
-        h("p", { class: "note" }, "Auto grid follows your zoom level: zoom in for finer steps. Settings apply everywhere and are remembered on this device.")));
+          row("hv", "Horizontal / vertical", "Lines lock level or plumb when close")),
+        h("p", { class: "note" }, "Auto grid follows your zoom level: zoom in for finer steps. Hold Shift while dragging an arrow for ten times finer steps."),
+        h("p", { class: "note" }, `Storage: ${this.store.serverOk ? "this device + your DadCAD server" : "this device only (server not reachable — changes sync when it is)"}. Settings are remembered on this device.`),
+        h("p", { class: "note" }, "DadCAD v" + __APP_VERSION__ + " · OpenCascade geometry kernel · FreeCAD planegcs solver."));
     };
     render();
+    this.modal("Settings", body, true);
+  }
+  private snapChanged() { this.saveSettings(); if (this.mode === "sketch") { this.sketcher.render(); this.renderSketchUI(); } }
+  private saveSettings() { this.store.setSetting("settings", this.settings); }
+  /** grid snapping for points tapped on a face (holes, text, shapes): mm in, mm out */
+  private snapOnFace(v: number): number {
+    const c = this.settings.snap;
+    if (!c.enabled || !c.grid) return v;
+    const st = this.sketcher.snapStep();
+    return st > 0 ? Math.round(v / st) * st : v;
   }
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
@@ -1449,13 +1467,15 @@ export class App {
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
     E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
     E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
-    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish sketch");
+    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish", h("span", { class: "wide-only" }, "\u00a0sketch"));
     E.viewOnly = h("span", { class: "view-only", title: "Shared with you — view only" }, icon("eye", 16), h("span", null, "View only"));
     E.copyMine = h("button", { class: "btn primary copy-mine", "aria-label": "Copy to my parts", onclick: () => this.copySharedToMine() }, icon("copy", 18), h("span", { class: "long" }, "Copy to my parts"), h("span", { class: "short" }, "Copy"));
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
       E.title, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine, E.sync, E.undo, E.redo,
       h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28)),
+      // phones hide the bottom bar while sketching: keep Settings (snapping) reachable up here
+      h("button", { class: "icon-btn big settings-top", "aria-label": "Settings", title: "Settings", onclick: () => this.settingsDialog() }, icon("settings", 28)),
       E.finish);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
@@ -1515,15 +1535,15 @@ export class App {
       ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
       { label: "Print check", icon: "printer", key: "P", run: () => this.enterPrint() },
     ] });
+    const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
     if (this.readOnly) return [
       { id: "file", label: "File", icon: "file", tools: [
         { label: "Download", icon: "download", run: () => this.exportDialog() },
         { label: "Copy to my parts", icon: "copy", run: () => this.copySharedToMine() },
       ] },
       inspect(false),
+      settings,
     ];
-    // newest sketches first, so the one you just made is right under "New sketch"
-    const sketches = this.doc.features.filter((f) => f.type === "sketch").reverse().slice(0, 8) as SketchFeature[];
     return [
       { id: "file", label: "File", icon: "file", tools: [
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
@@ -1531,12 +1551,8 @@ export class App {
         { label: "Export", icon: "export", run: () => this.exportDialog() },
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
-        { label: "Settings", icon: "settings", run: () => this.settingsDialog() },
       ] },
-      { id: "sketch", label: "Sketch", icon: "sketch", tools: [
-        { label: "New sketch", icon: "sketch", key: "S", run: () => this.startSketch() },
-        ...sketches.map((sk, i) => ({ label: sk.name, icon: "edit", heading: i === 0 ? "Edit a sketch" : undefined, run: () => this.editFeature(sk) })),
-      ] },
+      { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       { id: "create", label: "Create", icon: "create", tools: [
         { label: "Extrude", icon: "extrude", key: "E", run: () => this.startFeature("extrude") },
         { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
@@ -1567,6 +1583,7 @@ export class App {
         { label: "Parameters", icon: "params", heading: "Part", run: () => this.paramsDialog() },
       ] },
       inspect(true),
+      settings,
     ];
   }
   private renderDock() {
@@ -1577,13 +1594,14 @@ export class App {
       const finish = g.id === "sketch" && sketching;
       dock.append(h("button", {
         class: `dock-btn ${g.id}-btn` + (this.openTray === g.id || finish ? " on" : ""),
-        "aria-expanded": finish ? null : String(this.openTray === g.id),
-        "aria-haspopup": finish ? null : "menu",
+        "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,
+        "aria-haspopup": g.tools.length ? "menu" : null,
         title: finish ? "Finish sketch" : g.label,
         onclick: (e: MouseEvent) => {
           if (finish) { this.closeTray(); this.finishSketch(true); return; }
-          // phones keep Sketch one tap away (sketches are edited from the timeline there)
-          if (g.id === "sketch" && !window.matchMedia("(min-width: 820px)").matches) { this.closeTray(); this.startSketch(); return; }
+          // Sketch starts a new sketch straight away; Settings opens the settings — neither has a menu
+          if (g.id === "sketch") { this.closeTray(); this.startSketch(); return; }
+          if (g.id === "settings") { this.closeTray(); this.settingsDialog(); return; }
           this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
         },
       }, icon(finish ? "check" : g.icon, 26), h("span", null, finish ? "Finish" : g.label)));

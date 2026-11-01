@@ -47,8 +47,9 @@ export interface SnapConfig {
   grid: boolean;
   gridStep: number;   // mm; 0 = follow the zoom level
   hv: boolean;        // horizontal / vertical inference while drawing lines
+  angleStep: number;  // degrees, for turning handles in the 3D view
 }
-export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true };
+export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true, angleStep: 5 };
 
 const COL = {
   ref: 0x8e5bd6, refDark: 0xb894f0,

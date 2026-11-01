@@ -347,6 +347,9 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .tray-btn kbd { display: none; }
 .tray-heading { grid-column: 1 / -1; font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 6px 0; }
 .tray-title { display: none; }
+.settings { display: flex; flex-direction: column; gap: 12px; }
+.settings-head { margin: 6px 0 -4px; font-size: 13px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.settings-sub { font-size: 12px; font-weight: 700; color: var(--muted); padding: 8px 2px 0; }
 
 /* ---------------------------------------------------------------- modal, toasts, splash */
 .modal { position: fixed; inset: 0; z-index: 100; background: rgba(15, 22, 28, 0.45); display: grid; place-items: end center; animation: fade 0.15s; }
@@ -419,13 +422,18 @@ body[data-mode="feature"] .context-bar { display: none; }
   .stage { grid-column: 2; grid-row: 2; }
   .bottom { display: contents; }
   .timeline { grid-column: 2; grid-row: 3; height: var(--tl); border-top: 1px solid var(--line); border-bottom: 0; }
-  /* the rail: five big buttons sharing the height (no scrolling); each opens its menu beside it */
+  /* the rail: six equal buttons filling the whole height (no scrolling); menus open beside them */
   .dock { grid-column: 1; grid-row: 2 / 4; flex-direction: column; justify-content: flex-start; height: auto; border-right: 1px solid var(--line); padding: 8px; overflow: hidden; gap: 8px; }
-  .dock > .dock-btn { flex: 1 1 0; min-height: 0; max-height: 132px; max-width: none; width: 100%; gap: 6px; border-radius: var(--r-md); font-size: 13px; color: var(--fg); transition: background .12s; }
+  .dock > .dock-btn { flex: 1 1 0; min-height: 0; max-width: none; width: 100%; gap: 6px; border-radius: var(--r-md); font-size: 13px; color: var(--fg); transition: background .12s; }
   .dock > .dock-btn svg { width: clamp(22px, 4vh, 30px); height: clamp(22px, 4vh, 30px); }
   .dock > .dock-btn:hover { background: var(--chip); }
   .dock > .dock-btn.on { background: var(--marigold); color: var(--marigold-ink); }
   .dock > .dock-btn.on svg { color: var(--marigold-ink); background: none; padding: 0; }
+  /* Sketch is the main way in: always marigold, and darker while it reads "Finish" */
+  .dock > .dock-btn.sketch-btn { background: var(--marigold); color: var(--marigold-ink); }
+  .dock > .dock-btn.sketch-btn svg { color: var(--marigold-ink); }
+  .dock > .dock-btn.sketch-btn:hover { background: color-mix(in srgb, var(--marigold) 88%, #000); }
+  .dock > .dock-btn.sketch-btn.on { background: color-mix(in srgb, var(--marigold) 82%, #000); }
   .tray { position: fixed; right: auto; bottom: auto; z-index: 40; width: 240px; grid-template-columns: 1fr; gap: 2px; padding: 8px; max-height: calc(100vh - 24px); animation: none; }
   .tray.open { animation: pop .14s ease-out; }
   .tray.two { width: 420px; grid-template-columns: 1fr 1fr; }
@@ -446,7 +454,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
-  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn) { opacity: 0.35; pointer-events: none; }
+  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn):not(.settings-btn) { opacity: 0.35; pointer-events: none; }
   body[data-mode="sketch"] .timeline { display: flex; }
   .modal { place-items: center; }
   .modal-card { width: min(520px, 94vw); border-radius: var(--r-lg); padding-bottom: 18px; }
@@ -466,6 +474,8 @@ body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 
 /* ---------------------------------------------------------------- shared, view-only links */
 .view-only, .copy-mine { display: none; }
+.settings-top { display: none; }
+@media (max-width: 819px) { body[data-mode="sketch"] .topbar .settings-top { display: inline-flex; } .wide-only { display: none; } }
 body[data-readonly] .view-only { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 700; }
 body[data-readonly] .copy-mine { display: inline-flex; flex-shrink: 0; }
 body[data-readonly] .topbar .sync, body[data-readonly] .topbar .hist, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }

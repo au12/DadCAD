@@ -17,7 +17,7 @@ export interface HandleEvents {
   end: (h: HandleGeom, value: number, moved: boolean) => void;
   /** format a value for the bubble next to the finger */
   format: (h: HandleGeom, value: number) => string;
-  /** snapping step for a length, in mm, given roughly how many mm one screen pixel covers along the drag */
+  /** snapping step (mm for lengths, degrees for angles; 0 = don't snap), given roughly how many mm one screen pixel covers along the drag */
   step: (h: HandleGeom, mmPerPx: number, fine: boolean) => number;
 }
 
@@ -252,13 +252,13 @@ export class HandleLayer {
   }
 
   private snap(h: HandleGeom, raw: number, fine: boolean): number {
-    let st: number;
-    if (h.unit === "angle") st = fine ? 1 : 5;
-    else st = this.ev.step(h, this.mmPerPx(v3(h.at)) / Math.max(0.05, Math.abs(h.rate)), fine);
-    let v = Math.round(raw / st) * st;
+    const st = this.ev.step(h, this.mmPerPx(v3(h.at)) / Math.max(0.05, Math.abs(h.rate)), fine);
+    const res = h.unit === "angle" ? 0.1 : 0.001; // with snapping off: just tidy the number
+    let v = st > 0 ? Math.round(raw / st) * st : Math.round(raw / res) * res;
     if (h.min != null) v = Math.max(h.min, v);
     if (h.max != null) v = Math.min(h.max, v);
-    if (h.nonZero && Math.abs(v) < st / 2) v = raw >= 0 ? st : -st;
+    const gap = st > 0 ? st : res * 10;
+    if (h.nonZero && Math.abs(v) < gap / 2) v = raw >= 0 ? gap : -gap;
     return +v.toFixed(6);
   }
 
