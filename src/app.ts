@@ -49,6 +49,9 @@ export class App {
   private previewTimer = 0;
   private editingSketch: SketchFeature | null = null;
   private sketchBefore = "";
+  /** the model and history from just before the sketch was opened (or made) — what Cancel goes back to */
+  private sketchEntry: { doc: string; undoLen: number; top: string | null } | null = null;
+  private entryPoint() { return { doc: this.snap(), undoLen: this.undoStack.length, top: this.undoStack[this.undoStack.length - 1] ?? null }; }
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
@@ -594,17 +597,20 @@ export class App {
   private createSketch(pl: PlaneDef) {
     const n = this.doc.features.filter((f) => f.type === "sketch").length + 1;
     const sk: SketchFeature = { id: uid("s"), name: `Sketch ${n}`, type: "sketch", plane: pl, points: [], entities: [], constraints: [] };
+    const entry = this.entryPoint(); // before the sketch exists, so Cancel removes it again
     const at = this.doc.rollback ?? this.doc.features.length;
     this.doc.features.splice(at, 0, sk);
     if (this.doc.rollback != null) this.doc.rollback++;
     this.commit("New sketch", false);
     this.editSketch(sk);
+    this.sketchEntry = entry;
   }
   editSketch(sk: SketchFeature) {
     this.setMode("sketch");
     this.selection = []; this.vp.clearHighlights();
     this.editingSketch = sk;
     this.sketchBefore = JSON.stringify(sk);
+    this.sketchEntry = this.entryPoint();
     // show the model as it was before this sketch
     const idx = this.doc.features.indexOf(sk);
     this.kernel.evaluate({ ...this.doc, rollback: idx }).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
@@ -643,6 +649,40 @@ export class App {
   }
   /** Esc with nothing in progress: leave the sketch. A brand-new sketch with nothing drawn is removed again. */
   escapeSketch() { this.finishSketch(true); }
+  /** Cancel: throw away everything done in this sketch (a new sketch goes completely) and leave sketch mode */
+  cancelSketch(confirmed = false) {
+    const sk = this.editingSketch, entry = this.sketchEntry; if (!sk || !entry) return;
+    const isNew = !JSON.parse(entry.doc).features.some((f: Feature) => f.id === sk.id);
+    const changed = JSON.stringify(sk) !== this.sketchBefore || this.sketcher.busy;
+    if (changed && !confirmed) {
+      this.modal(isNew ? "Discard this sketch?" : "Discard your changes?", h("div", null,
+        h("p", { class: "muted" }, isNew ? "Everything drawn in this sketch will be thrown away and the sketch removed." : "The sketch goes back to how it was when you opened it."),
+        h("div", { class: "row-actions end" },
+          h("button", { class: "btn", onclick: () => this.closeModal() }, "Keep sketching"),
+          h("button", { class: "btn danger", onclick: () => { this.closeModal(); this.cancelSketch(true); } }, isNew ? "Discard sketch" : "Discard changes"))));
+      return;
+    }
+    this.sketcher.end();
+    this.editingSketch = null; this.sketchEntry = null;
+    this.el.sketchbar.classList.remove("open");
+    this.vp.setOrtho(this.settings.ortho);
+    this.vp.filter = "any";
+    // history goes back to the moment the sketch was opened: its steps can't be redone into a sketch that's gone
+    const at = entry.top == null ? 0 : this.undoStack.lastIndexOf(entry.top) + 1;
+    this.undoStack.length = Math.min(this.undoStack.length, at > 0 ? at : entry.undoLen);
+    this.redoStack = [];
+    const doc = JSON.parse(entry.doc) as CadDoc;
+    if (this.doc.assets) doc.assets = this.doc.assets; // photos added here are tidied away on the next save
+    this.doc = doc; this.lastSnapshot = entry.doc;
+    this.selection = [];
+    this.mode = "model"; document.body.dataset.mode = "model";
+    this.renderDock(); this.renderTop();
+    this.scheduleSave();
+    this.rebuild();
+    this.vp.setView(HOME_VIEW, [0, 0, 1], true);
+    this.renderContext();
+    if (changed || isNew) this.toast(isNew ? "Sketch discarded" : "Sketch changes discarded", "info");
+  }
   /** a brand-new sketch left with nothing drawn in it is removed again rather than cluttering the timeline */
   private dropIfEmpty(sk: SketchFeature) {
     const empty = !sk.entities.some((e) => !["axX", "axY"].includes(e.id));
@@ -1643,7 +1683,7 @@ export class App {
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
       // phones hide the bottom bar while sketching: keep Settings (snapping) reachable up here
-      h("button", { class: "icon-btn big settings-top", "aria-label": "Settings", title: "Settings", onclick: () => this.settingsDialog() }, icon("settings", 28)),
+      h("button", { class: "icon-btn big cancel-top", "aria-label": "Cancel sketch", title: "Cancel sketch — discard what you did in it", onclick: () => this.cancelSketch() }, icon("close", 28)),
       E.finish, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
@@ -1760,8 +1800,13 @@ export class App {
     const dock = this.el.dock; clear(dock);
     const sketching = this.mode === "sketch";
     for (const g of this.dockGroups()) {
-      // while sketching, the Sketch button finishes the sketch (the others wait until you're done)
+      // while sketching, the Sketch button finishes the sketch and Settings makes way for Cancel
+      // (the others wait until you're done)
       const finish = g.id === "sketch" && sketching;
+      if (g.id === "settings" && sketching) {
+        dock.append(h("button", { class: "dock-btn cancel-btn", title: "Cancel sketch — discard what you did in it", onclick: () => { this.closeTray(); this.cancelSketch(); } }, icon("close", 26), h("span", null, "Cancel")));
+        continue;
+      }
       dock.append(h("button", {
         class: `dock-btn ${g.id}-btn` + (this.openTray === g.id || finish ? " on" : ""),
         "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,

@@ -476,7 +476,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
-  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn):not(.settings-btn) { opacity: 0.35; pointer-events: none; }
+  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn):not(.cancel-btn) { opacity: 0.35; pointer-events: none; }
   body[data-mode="sketch"] .timeline { display: flex; }
   .modal { place-items: center; }
   .modal-card { width: min(520px, 94vw); border-radius: var(--r-lg); padding-bottom: 18px; }
@@ -497,8 +497,8 @@ body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 
 /* ---------------------------------------------------------------- shared, view-only links */
 .view-only, .copy-mine { display: none; }
-.settings-top { display: none; }
-@media (max-width: 819px) { body[data-mode="sketch"] .topbar .settings-top { display: inline-flex; } .wide-only { display: none; } }
+.cancel-top { display: none; }
+@media (max-width: 819px) { body[data-mode="sketch"] .topbar .cancel-top { display: inline-flex; } .wide-only { display: none; } }
 body[data-readonly] .view-only { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 700; }
 body[data-readonly] .copy-mine { display: inline-flex; flex-shrink: 0; }
 body[data-readonly] .topbar .sync, body[data-readonly] .topbar .hist, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }

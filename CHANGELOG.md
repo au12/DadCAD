@@ -4,6 +4,7 @@
 
 ### Added
 - **Pick sketch shapes right in the model** — finished sketches now show a light fill on every closed area. Hover one and it lights up; click (or tap) it to select it. Shapes inside or overlapping each other split into separate pieces you can pick on their own — a circle inside a square gives you the ring and the circle; two overlapping shapes give you each part and the overlap. Shift-click (or just keep tapping on a touch screen) to pick several. The bar at the bottom then offers **Extrude**, **Revolve** and **Edit sketch**, and Extrude/Revolve start with exactly the shapes you picked (also when started from the Create menu).
+- **Cancel a sketch** — while sketching, the Settings button on the rail becomes **Cancel** (on phones, the ✕ next to Finish in the top bar). It throws away everything done since the sketch was opened and leaves sketch mode: a new sketch is removed completely, an existing one goes back to how it was, and those steps drop out of undo/redo. It asks first if anything was drawn or changed. Settings is no longer reachable mid-sketch (snapping lives there and applies once you're back).
 
 ### Fixed
 - **Finishing a sketch could lose the last shape.** A rectangle (or circle, slot, polygon…) still waiting for its typed size was thrown away when you pressed **Finish**, so the sketch looked empty afterwards. Finish now keeps it at the size shown, along with a spline or line chain you were in the middle of. If a typed size can't be read, the sketch stays open so you can fix it.
