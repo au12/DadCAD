@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.2 — 2026-10-31
 
 ### Added
 - **Drag arrows on the model** — while a create or modify panel is open, blue arrows sit on the part where its sizes are: pull one to change that size live (the arrow rides along with the surface, and a bubble shows the value), and when you let go the matching box in the panel is selected so you can type an exact number. Tapping an arrow without dragging just jumps to its box. They snap to tidy steps that get finer as you zoom in (hold Shift for ten times finer), never orbit the camera, and work with a finger or a mouse.

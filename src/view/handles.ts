@@ -30,6 +30,7 @@ interface Drag {
   ang: number;      // turning: accumulated angle (degrees)
   last: number;     // turning: last raw angle
   sx: number; sy: number;
+  px: number; py: number; // latest pointer position (viewport coordinates)
   moved: boolean;
   el: SVGGElement;
 }
@@ -210,7 +211,8 @@ export class HandleLayer {
     const ray = this.ray(e);
     const t0 = h.turn ? 0 : this.lineParam(v3(h.at), v3(h.axis), ray) ?? 0;
     const a0 = h.turn ? this.planeAngle(h, ray) ?? 0 : 0;
-    this.drag = { h, id: e.pointerId, v0: h.value, value: h.value, t0, ang: 0, last: a0, sx: e.clientX, sy: e.clientY, moved: false, el };
+    const r = this.vp.el.getBoundingClientRect();
+    this.drag = { h, id: e.pointerId, v0: h.value, value: h.value, t0, ang: 0, last: a0, sx: e.clientX, sy: e.clientY, px: e.clientX - r.left, py: e.clientY - r.top, moved: false, el };
     this.bubble.textContent = this.ev.format(h, h.value);
     this.bubble.classList.add("on");
     this.bubble.dataset.touch = String(e.pointerType !== "mouse");
@@ -222,6 +224,8 @@ export class HandleLayer {
     e.preventDefault();
     if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < (e.pointerType === "mouse" ? 2 : 5)) return;
     d.moved = true;
+    const rr = this.vp.el.getBoundingClientRect();
+    d.px = e.clientX - rr.left; d.py = e.clientY - rr.top;
     const h = d.h, ray = this.ray(e);
     let raw: number;
     if (h.turn) {
@@ -267,11 +271,11 @@ export class HandleLayer {
     this.ev.end(d.h, cancel ? d.v0 : d.value, d.moved && !cancel);
   }
 
+  /** the value bubble: beside the mouse pointer, or well above a finger so it isn't covered */
   private placeBubble() {
-    const d = this.drag!; const { at, axis } = this.posOf(d.h);
-    const tip = at.clone().addScaledVector(axis, this.mmPerPx(at) * LEN);
-    const p = this.vp.worldToScreen(tip.toArray() as Vec3);
+    const d = this.drag!;
     const touch = this.bubble.dataset.touch === "true";
-    this.bubble.style.transform = `translate(${p[0].toFixed(0)}px, ${(p[1] - (touch ? 52 : 26)).toFixed(0)}px) translate(-50%, -50%)`;
+    const x = touch ? d.px : d.px + 22, y = touch ? d.py - 70 : d.py - 26;
+    this.bubble.style.transform = `translate(${x.toFixed(0)}px, ${y.toFixed(0)}px) translate(${touch ? "-50%" : "0"}, -50%)`;
   }
 }

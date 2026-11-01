@@ -129,7 +129,7 @@ for (const dark of [false, true]) {
   await page.evaluate(([x, y]) => { const s = window.dadcad.sketcher; const raw = s.local({ clientX: x, clientY: y }); s.cursor = s.snap(raw, true); s.renderPreview(true); s.openPill(); }, p1);
   await page.waitForTimeout(400); await clean(page);
   await page.screenshot({ path: "docs/screenshots/mobile-sketch.png" });
-  await page.touchscreen.tap(p1[0], p1[1]); await page.waitForTimeout(200);
+  await page.evaluate(() => { const s = window.dadcad.sketcher; s.commitShape({ w: "40", h: "25" }); }); await page.waitForTimeout(200);
   await page.evaluate(() => window.dadcad.finishSketch(true)); await idle(page);
   await page.evaluate(() => window.dadcad.startFeature("extrude")); await idle(page); await clean(page);
   await page.screenshot({ path: "docs/screenshots/mobile-extrude.png" });

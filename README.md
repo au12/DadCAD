@@ -14,7 +14,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
 <p align="center">
   <img src="docs/screenshots/mobile-model.png" width="24%" alt="DadCAD on a phone: model view with the selection action bar">
   <img src="docs/screenshots/mobile-sketch.png" width="24%" alt="DadCAD on a phone: sketching a rectangle while the dimension pill shows width and height">
-  <img src="docs/screenshots/mobile-extrude.png" width="24%" alt="DadCAD on a phone: extrude options in a bottom sheet with live preview above">
+  <img src="docs/screenshots/mobile-extrude.png" width="24%" alt="DadCAD on a phone: extrude options in a bottom sheet with a drag arrow on the live preview above">
   <img src="docs/screenshots/mobile-model-dark.png" width="24%" alt="DadCAD on a phone in dark mode">
 </p>
 
@@ -23,6 +23,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/desktop-generators.png" width="49%" alt="Generators: a print-in-place hinge, a diamond-knurled knob, a herringbone gear and a snap-fit hook">
 </p>
 <p align="center">
+  <img src="docs/screenshots/desktop-drag-arrows.png" width="74%" alt="Drag arrows: pulling the arrow at the bottom of an extrude cut deepens the pocket, with the depth shown next to the pointer">
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
 </p>
 
@@ -36,6 +37,7 @@ DadCAD is the opposite:
 
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
 - **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part.
+- **Grab it and pull.** Every size has a blue arrow on the model while you edit — drag it to resize live, let go and the box for that value is ready for an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named parameters (`wall = 2.4`, then type `wall*2` anywhere).
 - **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.

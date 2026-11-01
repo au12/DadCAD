@@ -38,6 +38,28 @@ const desk = { width: 1280, height: 800 }, phone = { width: 390, height: 844, is
   await page.evaluate(() => window.dadcad.exitMode()); await page.waitForTimeout(500);
   await page.context().close();
 }
+// --- desktop: drag arrows (mid-drag on an extrude cut)
+{
+  const page = await open(desk);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  await page.evaluate(() => { const a = window.dadcad; a.doc.name = "Knob plate"; a.startFeature("primitive", "box"); Object.assign(a.draft.params, { width: "50", depth: "50", height: "14" }); a.okFeature(); }); await idle(page);
+  await page.evaluate(() => {
+    const a = window.dadcad;
+    a.createSketch({ origin: [0, 0, 14], xDir: [1, 0, 0], normal: [0, 0, 1], label: "face" });
+    const s = a.sketcher; s.setTool("circle"); s.pts = [[0, 0]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }]; s.cursor = { p: [9, 0], kind: "free" }; s.commitShape({ d: "18" });
+    a.finishSketch(true);
+  });
+  await idle(page);
+  await page.evaluate(() => { const a = window.dadcad; a.startFeature("extrude"); a.draft.op = "cut"; a.draft.flip = true; a.draft.distance = "4"; a.draftChanged(true); }); await idle(page);
+  await page.evaluate(() => { const a = window.dadcad; a.vp.setView([1, -1, 1.1], [0, 0, 1], false); a.vp.fit(false); }); await page.waitForTimeout(800);
+  const [x, y] = await page.evaluate(() => { const r = document.querySelector(".vp-handle .arrow").getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+  await page.mouse.move(x, y); await page.mouse.down();
+  for (let i = 1; i <= 10; i++) { await page.mouse.move(x, y + i * 5); await page.waitForTimeout(40); }
+  await idle(page); await page.waitForTimeout(400);
+  await clean(page); await page.screenshot({ path: "docs/screenshots/desktop-drag-arrows.png" });
+  await page.mouse.up(); await page.waitForTimeout(300);
+  await page.context().close();
+}
 // --- phone: sketch editing tools (fillet preview)
 {
   const page = await open(phone);
