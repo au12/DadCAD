@@ -253,7 +253,8 @@ export class Engine {
     let reuse = true;
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
-      key = hashStr(JSON.stringify(f), parseInt(key, 36));
+      // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
+      key = hashStr(JSON.stringify(f, (k, v) => (k === "underlay" ? undefined : v)), parseInt(key, 36));
       const cached = this.chain[i];
       if (reuse && cached && cached.key === key) {
         state = cached.state; status.push(cached.status);

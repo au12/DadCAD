@@ -12,13 +12,14 @@ import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import type { Viewport } from "../view/viewport";
 import { h, icon } from "../ui/dom";
+import { UnderlayEditor } from "./underlay";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, type ProjPrim } from "./ops";
 
-export type SketchTool = "select" | "line" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
+export type SketchTool = "photo" | "select" | "line" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
   | "fillet" | "offset" | "mirror" | "pattern" | "project";
 /** tools that work on existing geometry (tap to pick) rather than drawing new points */
 const PICK_TOOLS: SketchTool[] = ["dimension", "trim", "fillet", "offset", "mirror", "pattern", "project"];
-export interface OpAction { label: string; icon: string; run: () => void; primary?: boolean; on?: boolean; disabled?: boolean }
+export interface OpAction { label: string; icon: string; run: () => void; primary?: boolean; on?: boolean; disabled?: boolean; range?: { value: number; min: number; max: number; step: number; label: string; on: (v: number) => void } }
 
 export interface SketchHost {
   vp: Viewport;
@@ -32,6 +33,9 @@ export interface SketchHost {
   /** project the model edge / face under a screen point; resolves to sketch primitives or null */
   project: (clientX: number, clientY: number, touch: boolean) => Promise<ProjPrim[] | null>;
   hoverModel: (clientX: number, clientY: number) => void;
+  /** photo underlay pictures live in the document's asset table */
+  asset: (id: string) => string | undefined;
+  addAsset: (dataUrl: string) => string;
 }
 
 interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis"; ref?: string; entity?: string }
@@ -100,8 +104,15 @@ export class Sketcher {
   private offFlip = false;
   private projecting = false;
 
+  /** the photo to trace over (and its Photo tool) */
+  readonly photo: UnderlayEditor;
   constructor(private host: SketchHost) {
-    this.group.add(this.gridGroup, this.drawGroup, this.previewGroup);
+    this.photo = new UnderlayEditor({
+      vp: host.vp, sk: () => this.sk, local: (e) => this.local(e), units: host.units, ctx: host.ctx,
+      asset: host.asset, addAsset: host.addAsset, toast: host.toast,
+      commit: (l) => this.host.commit(l), changed: () => this.host.changed(),
+    });
+    this.group.add(this.photo.group, this.gridGroup, this.drawGroup, this.previewGroup);
     this.gridGroup.userData.noFit = true; this.previewGroup.userData.noFit = true;
     this.group.matrixAutoUpdate = false;
   }
@@ -131,10 +142,12 @@ export class Sketcher {
     this.dark = document.documentElement.dataset.theme === "dark";
     this.solve();
     this.render();
+    this.photo.sync(true);
     window.addEventListener("keydown", this.onKey);
   }
   end() {
     this.active = false;
+    this.photo.close();
     this.closePill();
     this.clearLabels();
     const vp = this.host.vp;
@@ -148,7 +161,9 @@ export class Sketcher {
   setTool(t: SketchTool) {
     if (this.pending) this.acceptPending();
     this.finishChain();
+    if (this.tool === "photo" && t !== "photo") this.photo.close();
     this.tool = t;
+    if (t === "photo") this.photo.open();
     this.resetTool();
     if (t === "mirror" || t === "pattern") {
       // keep what was selected: entities only (whole shapes)
@@ -170,7 +185,7 @@ export class Sketcher {
     if (!on) vp.lookAtPlane(this.sk.plane);
     vp.setOrtho(!on);
   }
-  private onCamera() { this.renderLabelsOnly(); this.updateGrid(); }
+  private onCamera() { this.renderLabelsOnly(); this.updateGrid(); this.photo.sync(); }
 
   // -------------------------------------------------------------- geometry helpers
   pt(id: string) { return this.sk.points.find((p) => p.id === id)!; }
@@ -344,6 +359,7 @@ export class Sketcher {
     if (e.key === "Escape") {
       e.preventDefault();
       (document.activeElement as HTMLElement)?.blur?.();
+      if (this.tool === "photo" && this.photo.escape()) return;
       if (this.opBusy) this.opBack();
       else if (this.pending) this.cancelPending();
       else if (this.dimPending) { this.dimPending = null; this.closePill(); this.render(); }
@@ -375,6 +391,7 @@ export class Sketcher {
 
   private onHover(e: PointerEvent) {
     const raw = this.local(e); if (!raw) return;
+    if (this.tool === "photo") return;
     if (this.tool === "project") { this.host.hoverModel(e.clientX, e.clientY); return; }
     if (this.tool === "select" || PICK_TOOLS.includes(this.tool)) {
       const hit = this.opHoverHit(raw);
@@ -392,6 +409,7 @@ export class Sketcher {
     const raw = this.local(e); if (!raw) return false;
     const touch = e.pointerType !== "mouse";
     if (e.pointerType === "mouse" && e.button !== 0) return false;
+    if (this.tool === "photo") { const ok = this.photo.down(e, raw); if (ok) this.photoDrag = true; return ok; }
     if (this.tool === "select") {
       const hit = this.hitTest(raw, touch);
       if (!hit) return false; // empty space: let the viewport pan
@@ -421,7 +439,9 @@ export class Sketcher {
     this.renderPreview(touch);
     return true;
   }
+  private photoDrag = false;
   private onMove(e: PointerEvent) {
+    if (this.photoDrag) { const r = this.local(e); if (r) this.photo.move(e, r); return; }
     const raw = this.local(e); if (!raw || !this.drag) return;
     const touch = e.pointerType !== "mouse";
     if (d2(raw, this.drag.start) > this.tol(touch ? 8 : 3, false)) this.drag.moved = true;
@@ -444,6 +464,7 @@ export class Sketcher {
     this.renderPreview(touch);
   }
   private onUp(e: PointerEvent) {
+    if (this.photoDrag) { this.photoDrag = false; this.photo.up(e); this.host.changed(); return; }
     const raw = this.local(e); const d = this.drag; this.drag = null;
     if (!raw || !d) return;
     const touch = e.pointerType !== "mouse";
@@ -482,6 +503,7 @@ export class Sketcher {
     this.placeNext(this.cursor, touch);
   }
   private onCancelGesture() {
+    if (this.photoDrag) { this.photoDrag = false; this.photo.cancelGesture(); }
     // a second finger came down (pinch/pan): abandon the point being placed
     if (this.firstDrag) { this.firstDrag = false; this.hideCoord(); this.previewGroup.clear(); this.host.vp.requestRender(); }
     this.drag = null;
@@ -1018,6 +1040,11 @@ export class Sketcher {
   /** what the sketch bar shows for the editing tools */
   opContext(): { hint: string; actions: OpAction[] } | null {
     const t = this.tool;
+    if (t === "photo") {
+      const c = this.photo.context();
+      if (this.sk.underlay && this.photo.mode === "adjust" && !this.photo.busy && !this.photo.broken) c.actions.push({ label: "Done", icon: "check", primary: !!this.sk.underlay.calibrated, run: () => this.setTool("line") });
+      return c;
+    }
     const err = this.opError ? ` — ${this.opError}` : "";
     const apply: OpAction = { label: "Apply", icon: "check", primary: true, run: () => this.opEnter(), disabled: !!this.opError };
     const back: OpAction = { label: "Cancel", icon: "close", run: () => this.opBack() };
@@ -1305,6 +1332,7 @@ export class Sketcher {
   private entitySegs(e: SkEntity): number[] { return segsOf(this.sk, e); }
   render() {
     if (!this.active) return;
+    this.photo.sync();
     this.drawGroup.clear();
     const dark = document.documentElement.dataset.theme === "dark";
     const base = dark ? COL.lineDark : COL.line;

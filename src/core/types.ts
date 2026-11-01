@@ -53,6 +53,19 @@ export interface ProfileRef { sketch: string; seeds: V2[] | "all" }
 
 interface FeatureBase { id: string; name: string; suppressed?: boolean; error?: string }
 
+/** a photo lying under a sketch for tracing (sketch coordinates, mm); the picture itself is in CadDoc.assets */
+export interface Underlay {
+  asset: string;
+  cx: number; cy: number;   // centre
+  w: number;                // width
+  aspect: number;           // height / width
+  rot: number;              // degrees, anticlockwise
+  opacity: number;          // 0.1 – 1
+  flip?: boolean;
+  hidden?: boolean;
+  calibrated?: "scale" | "perspective";
+}
+
 export interface SketchFeature extends FeatureBase {
   type: "sketch";
   plane: PlaneDef;
@@ -60,6 +73,7 @@ export interface SketchFeature extends FeatureBase {
   entities: SkEntity[];
   constraints: SkConstraint[];
   visible?: boolean;
+  underlay?: Underlay;
 }
 
 export interface ExtrudeFeature extends FeatureBase {
@@ -306,6 +320,8 @@ export interface CadDoc {
   params: Param[];
   material: { name: string; density: number }; // g/cm³ for print weight
   thumbnail?: string;
+  /** pictures used by sketches (photo underlays), as data URLs — kept out of undo snapshots and kernel payloads */
+  assets?: Record<string, string>;
   /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
   focus?: string;
 }

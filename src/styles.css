@@ -177,6 +177,11 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .sk-context { align-self: center; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; max-width: 100%; }
 .sk-context .hint-text { background: color-mix(in srgb, var(--bg) 92%, transparent); padding: 6px 12px; border-radius: 999px; font-size: 13px; color: var(--muted); box-shadow: 0 1px 3px rgba(0,0,0,.1); }
 .sk-context .chip { box-shadow: 0 1px 3px rgba(0,0,0,.15); background: var(--surface); }
+.range-chip { gap: 8px; }
+.range-chip input[type="range"] { width: 110px; accent-color: var(--marigold); touch-action: pan-x; }
+/* photo underlay: magnifier that follows the finger while placing calibration points */
+.photo-loupe { position: absolute; left: 0; top: 0; width: 140px; height: 140px; border-radius: 50%; pointer-events: none; z-index: 14; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
+.photo-pill .dim-toggles { flex-wrap: wrap; }
 .sk-tools {
   display: flex; gap: 2px; background: var(--surface); border-radius: var(--r-lg); padding: 4px; box-shadow: var(--shadow);
   overflow-x: auto; scrollbar-width: none; align-self: center; max-width: 100%;
@@ -469,6 +474,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   .modal-card { width: min(520px, 94vw); border-radius: var(--r-lg); padding-bottom: 18px; }
   .modal-card.wide { width: min(760px, 94vw); }
   .sketchbar { padding-bottom: 14px; }
+  .tool { min-width: 54px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

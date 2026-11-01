@@ -89,6 +89,8 @@ export class App {
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
       project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
       hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face") ? p : null); },
+      asset: (id) => this.doc.assets?.[id],
+      addAsset: (url) => { const id = uid("img"); (this.doc.assets ??= {})[id] = url; return id; },
     });
     this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
     this.store.onStatus = (s) => this.renderSyncStatus(s);
@@ -136,7 +138,7 @@ export class App {
   loadDoc(doc: CadDoc) {
     if (this.mode !== "model") this.exitMode(false);
     this.doc = doc;
-    this.lastSnapshot = JSON.stringify(doc);
+    this.lastSnapshot = this.snap(doc);
     this.undoStack = []; this.redoStack = [];
     this.selection = [];
     this.renderTop();
@@ -152,29 +154,32 @@ export class App {
   /** Snapshot for undo, then save. */
   commit(_label: string, rebuild = true) {
     if (this.readOnly) { if (rebuild) this.rebuild(); return; } // view tweaks (hide/show) only, nothing recorded
-    this.undoStack.push(this.lastSnapshot ?? JSON.stringify(this.doc));
+    this.undoStack.push(this.lastSnapshot ?? this.snap());
     if (this.undoStack.length > 120) this.undoStack.shift();
     this.redoStack = [];
     this.doc.modified = Date.now();
-    this.lastSnapshot = JSON.stringify(this.doc);
+    this.lastSnapshot = this.snap();
     this.scheduleSave();
     this.renderTop();
     if (rebuild) this.rebuild();
   }
   private lastSnapshot: string | null = null;
+  /** undo snapshots leave out the photo data: pictures never change once added, so they stay in doc.assets */
+  private snap(d: CadDoc = this.doc) { return JSON.stringify(d, (k, v) => (k === "assets" ? undefined : v)); }
   undo() {
     if (this.mode === "feature") { this.cancelFeature(); return; }
     const prev = this.undoStack.pop(); if (!prev) return;
-    this.redoStack.push(JSON.stringify(this.doc));
+    this.redoStack.push(this.snap());
     this.restore(prev);
   }
   redo() {
     const next = this.redoStack.pop(); if (!next) return;
-    this.undoStack.push(JSON.stringify(this.doc));
+    this.undoStack.push(this.snap());
     this.restore(next);
   }
   private restore(json: string) {
     const doc = JSON.parse(json) as CadDoc;
+    if (this.doc.assets) doc.assets = this.doc.assets;
     this.doc = doc; this.lastSnapshot = json;
     if (this.mode === "sketch" && this.editingSketch) {
       const sk = doc.features.find((f) => f.id === this.editingSketch!.id) as SketchFeature | undefined;
@@ -205,7 +210,18 @@ export class App {
         if (t) this.doc.thumbnail = t; else delete this.doc.thumbnail;
       }
     } catch { /* thumbnails are a nicety */ }
+    this.pruneAssets();
     await this.store.save(this.doc);
+  }
+  /** drop photos nothing points at any more — unless undo / redo could still bring them back */
+  private pruneAssets() {
+    const a = this.doc.assets; if (!a) return;
+    const live = this.snap();
+    for (const id of Object.keys(a)) {
+      if (live.includes(`"${id}"`) || this.undoStack.some((s) => s.includes(`"${id}"`)) || this.redoStack.some((s) => s.includes(`"${id}"`))) continue;
+      delete a[id];
+    }
+    if (!Object.keys(a).length) delete this.doc.assets;
   }
 
   // ================================================================ evaluation
@@ -219,8 +235,9 @@ export class App {
     else if (fit) setTimeout(() => this.vp.fit(false), 30);
   }
   private docForEval(): CadDoc {
-    if (!this.draft) return this.doc;
-    const d: CadDoc = { ...this.doc, features: [...this.doc.features], focus: this.draft.id };
+    // the kernel never needs the photos
+    if (!this.draft) return { ...this.doc, assets: undefined };
+    const d: CadDoc = { ...this.doc, assets: undefined, features: [...this.doc.features], focus: this.draft.id };
     if (this.draftIsNew) {
       const at = d.rollback ?? d.features.length;
       d.features.splice(at, 0, this.draft);
@@ -649,9 +666,11 @@ export class App {
       { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },
       { t: "mirror", label: "Mirror", icon: "mirror", key: "M" }, { t: "pattern", label: "Pattern", icon: "pattern", key: "" },
       { t: "project", label: "Project", icon: "project", key: "" },
+      { t: "photo", label: "Photo", icon: "photo", key: "" },
     ];
+    const keepScroll = (bar.querySelector(".sk-tools") as HTMLElement | null)?.scrollLeft ?? 0;
     clear(bar);
-    const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools" },
+    const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools", onwheel: (e: WheelEvent) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { (e.currentTarget as HTMLElement).scrollLeft += e.deltaY; e.preventDefault(); } } },
       ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
@@ -662,7 +681,17 @@ export class App {
     const op = sk.opContext();
     if (op) {
       ctx.append(h("span", { class: "hint-text" }, op.hint));
-      for (const a of op.actions) ctx.append(h("button", { class: "chip" + (a.primary ? " primary" : "") + (a.on ? " on" : ""), disabled: a.disabled, onclick: () => a.run() }, icon(a.icon, 18), a.label));
+      for (const a of op.actions) {
+        if (a.range) {
+          const r = a.range;
+          const inp = h("input", { type: "range", min: String(r.min), max: String(r.max), step: String(r.step), value: String(r.value), "aria-label": r.label }) as HTMLInputElement;
+          inp.addEventListener("input", () => r.on(+inp.value));
+          inp.addEventListener("change", () => this.sketcher.photo.commitOpacity());
+          ctx.append(h("label", { class: "chip range-chip", title: r.label }, icon(a.icon, 18), inp));
+          continue;
+        }
+        ctx.append(h("button", { class: "chip" + (a.primary ? " primary" : "") + (a.on ? " on" : ""), disabled: a.disabled, onclick: () => a.run() }, icon(a.icon, 18), a.label));
+      }
     } else if (sk.selection.size) {
       for (const c of cons) ctx.append(h("button", { class: "chip", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
       if ([...sk.selection].some((id) => sk.ent(id) && !["axX", "axY"].includes(id))) {
@@ -688,6 +717,7 @@ export class App {
       ctx.append(h("span", { class: "hint-text" }, hint[sk.tool] ?? ""));
     }
     bar.append(ctx, toolsRow);
+    toolsRow.scrollLeft = keepScroll; // re-rendering shouldn't jump the tool row back to the start
     this.renderTop();
   }
 
