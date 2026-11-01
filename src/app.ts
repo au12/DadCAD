@@ -1682,8 +1682,8 @@ export class App {
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
-      // phones hide the bottom bar while sketching: keep Settings (snapping) reachable up here
-      h("button", { class: "icon-btn big cancel-top", "aria-label": "Cancel sketch", title: "Cancel sketch — discard what you did in it", onclick: () => this.cancelSketch() }, icon("close", 28)),
+      // phones hide the bottom bar while sketching, so Cancel sits up here beside Finish
+      h("button", { class: "btn ghost cancel-top", title: "Cancel sketch — discard what you did in it", onclick: () => this.cancelSketch() }, "Cancel"),
       E.finish, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });

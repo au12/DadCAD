@@ -489,10 +489,26 @@ body[data-mode="feature"] .context-bar { display: none; }
 }
 body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 
-/* phones: make room for the big undo/redo + Finish in sketch mode */
+/* phones in sketch mode: the bar is [logo] … [Cancel][Finish]  [undo][redo] — two matching pills grouped
+   together, a clear gap, then the history buttons; everything at the same 44px touch height */
 @media (max-width: 819px) {
+  body[data-mode="sketch"] .topbar { gap: 0; padding: 0 10px 0 6px; padding-top: env(safe-area-inset-top, 0px); }
   body[data-mode="sketch"] .topbar .sync { display: none; }
-  body[data-mode="sketch"] .doc-name { flex-basis: 0; }
+  body[data-mode="sketch"] .doc-name { flex: 0 1 260px; margin-left: 4px; }
+  body[data-mode="sketch"] .topbar .cancel-top, body[data-mode="sketch"] .topbar .finish {
+    height: 44px; min-width: 92px; padding: 0 16px; justify-content: center; font-size: 15px; flex-shrink: 0;
+  }
+  body[data-mode="sketch"] .topbar .cancel-top { margin-left: 8px; }
+  body[data-mode="sketch"] .topbar .finish { margin: 0 12px 0 8px; }
+  body[data-mode="sketch"] .topbar .icon-btn.hist { height: 44px; margin-left: 0; }
+  body[data-mode="sketch"] .topbar .icon-btn.hist + .icon-btn.hist { margin-left: 6px; }
+}
+/* no room for the part name next to them on a phone held upright */
+@media (max-width: 559px) { body[data-mode="sketch"] .doc-name { display: none; } }
+@media (max-width: 379px) {
+  body[data-mode="sketch"] .topbar .cancel-top, body[data-mode="sketch"] .topbar .finish { min-width: 0; padding: 0 13px; }
+  body[data-mode="sketch"] .topbar .finish { margin: 0 8px 0 6px; }
+  body[data-mode="sketch"] .topbar .icon-btn.hist { width: 46px; }
 }
 
 /* ---------------------------------------------------------------- shared, view-only links */
