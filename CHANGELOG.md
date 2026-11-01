@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Pick sketch shapes right in the model** — finished sketches now show a light fill on every closed area. Hover one and it lights up; click (or tap) it to select it. Shapes inside or overlapping each other split into separate pieces you can pick on their own — a circle inside a square gives you the ring and the circle; two overlapping shapes give you each part and the overlap. Shift-click (or just keep tapping on a touch screen) to pick several. The bar at the bottom then offers **Extrude**, **Revolve** and **Edit sketch**, and Extrude/Revolve start with exactly the shapes you picked (also when started from the Create menu).
+
+### Fixed
+- **Finishing a sketch could lose the last shape.** A rectangle (or circle, slot, polygon…) still waiting for its typed size was thrown away when you pressed **Finish**, so the sketch looked empty afterwards. Finish now keeps it at the size shown, along with a spline or line chain you were in the middle of. If a typed size can't be read, the sketch stays open so you can fix it.
+- A brand-new sketch finished with nothing in it is now removed again (as Esc already did) instead of leaving an empty step in the timeline.
+
 ## v0.3.0 — 2026-11-01
 
 ### Added

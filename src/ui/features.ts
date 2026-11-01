@@ -48,6 +48,14 @@ function lastSketch(app: App): SketchFeature | undefined {
   const fs = app.activeFeatures();
   for (let i = fs.length - 1; i >= 0; i--) if (fs[i].type === "sketch" && !fs[i].suppressed) return fs[i] as SketchFeature;
 }
+/** The shapes picked in the model (all from one sketch), else every top-level shape of the latest sketch. */
+function profileToUse(app: App): { sk: SketchFeature; seeds: V2[] } | undefined {
+  const picked = app.selection.filter((p) => p.kind === "profile") as Extract<Pick, { kind: "profile" }>[];
+  const sk = picked.length ? app.feature(picked[0].sketch) as SketchFeature | undefined : undefined;
+  if (sk) return { sk, seeds: picked.filter((p) => p.sketch === sk.id).map((p) => [p.seed[0], p.seed[1]] as V2) };
+  const last = lastSketch(app);
+  return last && { sk: last, seeds: defaultSeeds(last) };
+}
 /** Top-level regions (not islands sitting in another region's hole) — the usual intent. */
 export function defaultSeeds(sk: SketchFeature): V2[] {
   const regions = findRegions(sk);
@@ -72,10 +80,11 @@ export const FEATURES: Record<string, FeatureDef> = {
     type: "extrude", label: "Extrude", icon: "extrude",
     help: "Pull a closed sketch shape into 3D. Tap shapes in the sketch to include or exclude them.",
     create: (app) => {
-      const sk = lastSketch(app);
-      if (!sk) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
+      const use = profileToUse(app);
+      if (!use) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
+      const { sk, seeds } = use;
       const onFace = sk.plane.label === "face";
-      return { id: uid("f"), name: "", type: "extrude", profile: { sketch: sk.id, seeds: defaultSeeds(sk) }, mode: "one", distance: LEN(app.doc.units, 10), distance2: LEN(app.doc.units, 5), taper: "0", flip: false, op: onFace && app.bodyIds().length ? "join" : app.bodyIds().length ? "new" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "extrude", profile: { sketch: sk.id, seeds }, mode: "one", distance: LEN(app.doc.units, 10), distance2: LEN(app.doc.units, 5), taper: "0", flip: false, op: onFace && app.bodyIds().length ? "join" : app.bodyIds().length ? "new" : "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
@@ -91,9 +100,10 @@ export const FEATURES: Record<string, FeatureDef> = {
     type: "revolve", label: "Revolve", icon: "revolve",
     help: "Spin a sketch shape around an axis — great for knobs, spools and bottles.",
     create: (app) => {
-      const sk = lastSketch(app);
-      if (!sk) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
-      return { id: uid("f"), name: "", type: "revolve", profile: { sketch: sk.id, seeds: defaultSeeds(sk) }, axis: "Y", angle: "360", op: app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
+      const use = profileToUse(app);
+      if (!use) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
+      const { sk, seeds } = use;
+      return { id: uid("f"), name: "", type: "revolve", profile: { sketch: sk.id, seeds }, axis: "Y", angle: "360", op: app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },

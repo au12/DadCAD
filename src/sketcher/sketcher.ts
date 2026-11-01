@@ -1392,6 +1392,16 @@ export class Sketcher {
     (this as any)._pillLbl?.remove(); (this as any)._pillLbl = null;
     this.pill = null; this.pillInputs = [];
   }
+  /**
+   * Before the sketch closes: keep whatever is still waiting — a shape waiting for its typed size, a spline
+   * being tapped out, a line chain, a dimension. False when a typed value can't be read (the shape stays open).
+   */
+  settle(): boolean {
+    if (this.pending) { this.acceptPending(); if (this.pending) return false; }
+    if (this.dimPending) this.commitPendingDim();
+    this.finishChain();
+    return true;
+  }
   /** Finish button on touch: end current chain */
   done() { this.finishChain(); this.render(); }
   get busy() { return this.pts.length > 0 || !!this.chainStart || !!this.dimPending || this.pending; }

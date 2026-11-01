@@ -87,6 +87,8 @@ export class Viewport {
   onCameraChange: () => void = () => {};
   /** extra pick candidates (profiles) supplied by the app */
   profilePicker: ((ray: THREE.Ray) => Pick | null) | null = null;
+  /** sketch regions the plain "any" pick can land on (model mode): they sit in front of the faces they're drawn on */
+  regionPicker: ((ray: THREE.Ray) => Pick | null) | null = null;
   section: { normal: Vec3; offset: number } | null = null;
   private clip = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
   private dark = false;
@@ -704,6 +706,17 @@ export class Viewport {
         return { kind: "stdPlane", name: h.object.userData.stdPlane, point: h.point.toArray() as Vec3 };
       }
       return faceHit?.pick ?? null;
+    }
+    const region = filter === "any" ? this.regionPicker?.(ray) ?? null : null;
+    if (region) {
+      // a sketch region wins over the face it lies on (or anything behind it); an edge only when it isn't behind
+      const rd = ray.origin.distanceTo(new THREE.Vector3(...region.point));
+      const tol = this.pixelSize() * 2;
+      const e = this.pickEdge(x, y, touch ? 14 : 8);
+      if (e && ray.origin.distanceTo(new THREE.Vector3(...e.point)) <= rd + tol) return e;
+      const fh = this.pickFace(rc, "any");
+      if (!fh || fh.dist >= rd - tol) return region;
+      return fh.pick;
     }
     if (filter === "edge" || filter === "any") {
       const e = this.pickEdge(x, y, touch ? (filter === "edge" ? 24 : 14) : 8);

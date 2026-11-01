@@ -84,6 +84,8 @@ export class App {
     this.vp.onTap = (p, e) => this.onTap(p, e);
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
+    this.vp.regionPicker = (ray) => (this.mode === "model" ? this.pickProfile(ray) : null);
+    this.vp.onHover = (p) => this.hoverRegion(p?.kind === "profile" ? p : null);
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
@@ -412,6 +414,8 @@ export class App {
     const additive = e.pointerType !== "mouse" || e.shiftKey || e.ctrlKey || e.metaKey;
     if (!p) { this.selection = []; }
     else {
+      // shapes are picked from one sketch at a time (that's what Extrude and Revolve take)
+      if (p.kind === "profile") this.selection = this.selection.filter((s) => s.kind !== "profile" || s.sketch === p.sketch);
       const i = this.selection.findIndex((s) => samePick(s, p));
       if (i >= 0) this.selection.splice(i, 1);
       else if (additive) this.selection.push(p);
@@ -485,7 +489,10 @@ export class App {
     // drop picks for bodies that no longer exist
     const ids = new Set(this.bodyIds());
     this.selection = this.selection.filter((p) => !("body" in p) || ids.has((p as any).body));
-    this.vp.setSelection(this.selection);
+    // …and for sketch shapes that are no longer on screen (hidden, used up, or redrawn without that region)
+    if (this.mode === "model") this.selection = this.selection.filter((p) => p.kind !== "profile" || !!this.regionMesh(p));
+    this.vp.setSelection(this.selection.filter((p) => p.kind !== "profile"));
+    this.paintRegions();
   }
 
   private onKey(e: KeyboardEvent) {
@@ -613,6 +620,8 @@ export class App {
   finishSketch(exit = true) {
     if (!this.editingSketch) return;
     const sk = this.editingSketch;
+    // a shape still waiting for its size (or a spline mid-way) is part of what you drew: keep it
+    if (!this.sketcher.settle()) return;
     this.sketcher.end();
     this.editingSketch = null;
     this.el.sketchbar.classList.remove("open");
@@ -622,6 +631,7 @@ export class App {
     if (exit) {
       this.mode = "model"; document.body.dataset.mode = "model";
       this.renderDock(); this.renderTop();
+      if (this.dropIfEmpty(sk)) { this.renderContext(); return; }
       this.rebuild();
       const idx = this.doc.features.indexOf(sk);
       const used = this.doc.features.slice(idx + 1).some((f) => sketchesUsedBy(f).includes(sk.id));
@@ -632,16 +642,16 @@ export class App {
     }
   }
   /** Esc with nothing in progress: leave the sketch. A brand-new sketch with nothing drawn is removed again. */
-  escapeSketch() {
-    const sk = this.editingSketch; if (!sk) return;
+  escapeSketch() { this.finishSketch(true); }
+  /** a brand-new sketch left with nothing drawn in it is removed again rather than cluttering the timeline */
+  private dropIfEmpty(sk: SketchFeature) {
     const empty = !sk.entities.some((e) => !["axX", "axY"].includes(e.id));
     const fresh = this.sketchBefore && !(JSON.parse(this.sketchBefore) as SketchFeature).entities.some((e) => !["axX", "axY"].includes(e.id));
-    this.finishSketch(true);
-    if (empty && fresh) {
-      const i = this.doc.features.indexOf(sk);
-      if (i >= 0) { this.doc.features.splice(i, 1); if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--; this.commit("Cancel sketch"); }
-      this.renderContext();
-    }
+    if (!empty || !fresh) return false;
+    const i = this.doc.features.indexOf(sk);
+    if (i >= 0) { this.doc.features.splice(i, 1); if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--; this.commit("Cancel sketch"); }
+    this.toast("Nothing was drawn, so the empty sketch was removed", "info");
+    return true;
   }
   private async projectIntoSketch(x: number, y: number, touch: boolean) {
     const p = this.vp.pick(x, y, "any", touch);
@@ -968,8 +978,48 @@ export class App {
       const isDraft = f.id === draftSketch || (this.mode === "feature" && !!this.draft && sketchesUsedBy(this.draft).includes(f.id));
       if (!vis && !(this.mode === "feature" && isDraft)) continue;
       if (this.mode === "feature" && ["extrude", "revolve", "sweep", "loft"].includes(this.draft?.type ?? "") && !isDraft && !profilePicking) continue;
-      const g = buildSketchDisplay(f, { showFills: profilePicking || isDraft, highlightSeeds: isDraft && Array.isArray(seeds) ? seeds : undefined, resolution: [this.vp.el.clientWidth, this.vp.el.clientHeight], dark: document.documentElement.dataset.theme === "dark" });
+      const g = buildSketchDisplay(f, { showFills: profilePicking || isDraft || this.mode === "model", highlightSeeds: isDraft && Array.isArray(seeds) ? seeds : undefined, resolution: [this.vp.el.clientWidth, this.vp.el.clientHeight], dark: document.documentElement.dataset.theme === "dark" });
       this.vp.sketchGroup.add(g); this.sketchDisplays.push(g);
+    }
+    this.paintRegions();
+    this.vp.requestRender();
+  }
+  /** the region a profile pick lands in, among what's on screen */
+  private regionMesh(p: { sketch: string; seed: V2 }): THREE.Mesh | null {
+    let best: THREE.Mesh | null = null, area = Infinity;
+    for (const g of this.sketchDisplays) {
+      if (g.userData.sketch !== p.sketch) continue;
+      for (const o of g.children) {
+        const r = o.userData.region;
+        if (r && r.area < area && pointInRegion(p.seed, r)) { best = o as THREE.Mesh; area = r.area; }
+      }
+    }
+    return best;
+  }
+  private hoveredRegion: THREE.Mesh | null = null;
+  private hoverRegion(p: Extract<Pick, { kind: "profile" }> | null) {
+    const m = p ? this.regionMesh(p) : null;
+    if (m === this.hoveredRegion) return;
+    this.hoveredRegion = m;
+    this.vp.el.style.cursor = m ? "pointer" : "";
+    this.paintRegions();
+  }
+  /**
+   * Sketch regions in the model: a light fill at rest, a light highlight under the pointer and a stronger
+   * one when selected. (While a feature is picking profiles, buildSketchDisplay's own colours stand.)
+   */
+  private paintRegions() {
+    if (this.mode !== "model") { if (this.hoveredRegion) { this.hoveredRegion = null; this.vp.el.style.cursor = ""; } return; }
+    const sel = new Set(this.selection.filter((p) => p.kind === "profile").map((p) => this.regionMesh(p as any)).filter(Boolean));
+    if (this.hoveredRegion && !this.sketchDisplays.some((g) => g.children.includes(this.hoveredRegion!))) this.hoveredRegion = null;
+    const dark = document.documentElement.dataset.theme === "dark";
+    for (const g of this.sketchDisplays) for (const o of g.children) {
+      if (!o.userData.region) continue;
+      const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
+      const s = sel.has(o as THREE.Mesh), hv = o === this.hoveredRegion;
+      m.color.set(s || hv ? 0xf2b33d : dark ? 0x7fb8d8 : 0x3d7fa6);
+      m.opacity = s ? (hv ? 0.62 : 0.5) : hv ? 0.26 : dark ? 0.1 : 0.12;
+      m.needsUpdate = true;
     }
     this.vp.requestRender();
   }
@@ -981,7 +1031,9 @@ export class App {
     if (!hit) return null;
     const sk = this.feature(hit.object.userData.sketch) as SketchFeature;
     const loc = toLocal(sk.plane, hit.point.toArray() as Vec3);
-    return { kind: "profile", sketch: sk.id, seed: [+loc[0].toFixed(4), +loc[1].toFixed(4)], point: hit.point.toArray() as Vec3 };
+    // in the model, a pick names its region (by the region's own inside point), so picks of one region match
+    const seed: V2 = this.mode === "model" ? hit.object.userData.region.seed : [loc[0], loc[1]];
+    return { kind: "profile", sketch: sk.id, seed: [+seed[0].toFixed(4), +seed[1].toFixed(4)], point: hit.point.toArray() as Vec3 };
   }
 
   // ---------------------------------------------------------------- measure / inspect
@@ -1778,6 +1830,12 @@ export class App {
       const faces = sel.filter((p) => p.kind === "face") as Extract<Pick, { kind: "face" }>[];
       const edges = sel.filter((p) => p.kind === "edge");
       const bodies = sel.filter((p) => p.kind === "body");
+      const shapes = sel.filter((p) => p.kind === "profile") as Extract<Pick, { kind: "profile" }>[];
+      if (shapes.length) {
+        const sk = this.feature(shapes[0].sketch) as SketchFeature | undefined;
+        acts.push({ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") });
+        if (sk) acts.push({ label: "Edit sketch", icon: "sketch", run: () => { this.selection = []; this.editFeature(sk); } });
+      }
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") });
@@ -1786,7 +1844,7 @@ export class App {
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");
       if (this.readOnly) acts.length = 0;
-      if (sel.length === 2) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
+      if (sel.length === 2 && !shapes.length) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
       if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
       title = sel.length ? describeSelection(sel) : undefined;
     }
@@ -1994,6 +2052,7 @@ export class App {
 // ================================================================ small helpers
 function samePick(a: Pick, b: Pick) {
   if (a.kind !== b.kind) return false;
+  if (a.kind === "profile") return a.sketch === (b as any).sketch && Math.hypot(a.seed[0] - (b as any).seed[0], a.seed[1] - (b as any).seed[1]) < 1e-6;
   if (a.kind === "face" || a.kind === "edge") return a.body === (b as any).body && a.index === (b as any).index;
   if (a.kind === "body") return a.body === (b as any).body;
   if (a.kind === "stdPlane") return a.name === (b as any).name;
@@ -2002,7 +2061,8 @@ function samePick(a: Pick, b: Pick) {
 function describeSelection(sel: Pick[]) {
   const c = { face: 0, edge: 0, body: 0 } as Record<string, number>;
   for (const p of sel) c[p.kind] = (c[p.kind] ?? 0) + 1;
-  return Object.entries(c).filter(([, n]) => n).map(([k, n]) => `${n} ${k}${n > 1 ? "s" : ""}`).join(", ");
+  const word: Record<string, string> = { profile: "shape" };
+  return Object.entries(c).filter(([, n]) => n).map(([k, n]) => `${n} ${word[k] ?? k}${n > 1 ? "s" : ""}`).join(", ");
 }
 const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
