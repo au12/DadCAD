@@ -127,7 +127,7 @@ export class Viewport {
     this.buildPlanes();
     this.planesGroup.visible = false;
 
-    this.setView(HOME_VIEW, [0, 0, 1], false, [20, 20, 20], 220);
+    { const S = Viewport.PLANE_SIZE / 2; this.setView(HOME_VIEW, [0, 0, 1], false, [S, S, S], 140); } // until the first real fit
     this.resize();
     new ResizeObserver(() => this.resize()).observe(el);
     this.bindInput();
@@ -164,18 +164,25 @@ export class Viewport {
   buildGrid(step: number, size: number) {
     this.gridStep = step; this.gridSize = size;
     this.grid.clear();
+    // whole 5×5 blocks either side of the origin, plus one more column of blocks along the far (+Y) edge —
+    // the edge that runs across the top right of the screen in the Home view — so the floor sits balanced there
+    const block = step * 5;
+    const half = Math.max(block, Math.ceil(size / 2 / block) * block);
+    const x0 = -half, x1 = half, y0 = -half, y1 = half + block;
     const mk = (s: number, col: string, op: number) => {
-      const div = Math.max(2, Math.round(size / s));
-      const g = new THREE.GridHelper(div * s, div, col, col);
-      g.rotation.x = Math.PI / 2;
-      const m = g.material as THREE.LineBasicMaterial; m.transparent = true; m.opacity = op; m.depthWrite = false;
-      return g;
+      const pts: number[] = [];
+      const n = (a: number, b: number) => Math.round((b - a) / s);
+      for (let i = 0; i <= n(x0, x1); i++) { const x = x0 + i * s; pts.push(x, y0, 0, x, y1, 0); }
+      for (let i = 0; i <= n(y0, y1); i++) { const y = y0 + i * s; pts.push(x0, y, 0, x1, y, 0); }
+      const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+      return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: op, depthWrite: false }));
     };
     const minor = this.dark ? "#3b4650" : "#9fb0bb";
     const major = this.dark ? "#56636e" : "#7f939f";
     this.grid.add(mk(step, minor, 0.22), mk(step * 5, major, 0.45));
     const axis = (a: Vec3, col: string) => {
-      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a).multiplyScalar(-size / 2), new THREE.Vector3(...a).multiplyScalar(size / 2)]);
+      const [lo, hi] = a[0] ? [x0, x1] : [y0, y1];
+      const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a).multiplyScalar(lo), new THREE.Vector3(...a).multiplyScalar(hi)]);
       const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.7 }));
       l.renderOrder = -1; return l;
     };
@@ -190,7 +197,7 @@ export class Viewport {
    * move with the camera). From the isometric Home view the walls cover exactly half of the XY floor, leaving
    * its far triangle clear to tap.
    */
-  static PLANE_SIZE = 40;
+  static PLANE_SIZE = 25; // one 5×5 block of the floor grid (5 mm squares)
   private buildPlanes() {
     const S = Viewport.PLANE_SIZE;
     const mk = (name: "XY" | "XZ" | "YZ", color: string) => {
