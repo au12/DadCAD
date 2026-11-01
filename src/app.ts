@@ -206,7 +206,8 @@ export class App {
     const res = await this.kernel.evaluate(this.docForEval());
     if (!res || seq !== this.rebuildSeq) return;
     this.applyResult(res);
-    if (fit) setTimeout(() => this.vp.fit(false), 30);
+    if (this.fitOnNextResult) { this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.fit(true), 30); }
+    else if (fit) setTimeout(() => this.vp.fit(false), 30);
   }
   private docForEval(): CadDoc {
     if (!this.draft) return this.doc;
@@ -758,7 +759,11 @@ export class App {
     this.commit(f.name);
     if (st?.error) this.toast(`${f.name}: ${st.error}`, "error");
   }
+  /** fit everything once the next model result lands (after a cancel put the old sizes back) */
+  private fitOnNextResult = false;
   cancelFeature() {
+    // the preview may have resized the part and the camera followed it: frame the restored model
+    this.fitOnNextResult = true;
     this.draft = null; this.activePick = null;
     this.vp.handles?.clear();
     this.el.sheet.classList.remove("open");

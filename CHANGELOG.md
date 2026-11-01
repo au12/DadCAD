@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Cancel puts the view back too** — cancelling a create or modify panel (Cancel, Esc or Back) now fits everything into view once the part is back to its old size, so a preview that grew the part (and zoomed out to follow it) no longer leaves it small and off-centre.
+
 ## v0.2.2 — 2026-10-31
 
 ### Added
