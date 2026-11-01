@@ -1675,14 +1675,14 @@ export class App {
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
     E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
     E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
-    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish", h("span", { class: "wide-only" }, "\u00a0sketch"));
+    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish");
     E.viewOnly = h("span", { class: "view-only", title: "Shared with you — view only" }, icon("eye", 16), h("span", null, "View only"));
     E.copyMine = h("button", { class: "btn primary copy-mine", "aria-label": "Copy to my parts", onclick: () => this.copySharedToMine() }, icon("copy", 18), h("span", { class: "long" }, "Copy to my parts"), h("span", { class: "short" }, "Copy"));
     E.top = h("header", { class: "topbar" },
       h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
-      // phones hide the bottom bar while sketching, so Cancel sits up here beside Finish
+      // Cancel and Finish sit together in the top bar while sketching
       h("button", { class: "btn ghost cancel-top", title: "Cancel sketch — discard what you did in it", onclick: () => this.cancelSketch() }, "Cancel"),
       E.finish, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
@@ -1800,13 +1800,9 @@ export class App {
     const dock = this.el.dock; clear(dock);
     const sketching = this.mode === "sketch";
     for (const g of this.dockGroups()) {
-      // while sketching, the Sketch button finishes the sketch and Settings makes way for Cancel
-      // (the others wait until you're done)
+      // while sketching, the Sketch button finishes the sketch; Settings stays usable (snapping lives there);
+      // the others wait until you're done. Cancel sits beside Finish in the top bar.
       const finish = g.id === "sketch" && sketching;
-      if (g.id === "settings" && sketching) {
-        dock.append(h("button", { class: "dock-btn cancel-btn", title: "Cancel sketch — discard what you did in it", onclick: () => { this.closeTray(); this.cancelSketch(); } }, icon("close", 26), h("span", null, "Cancel")));
-        continue;
-      }
       dock.append(h("button", {
         class: `dock-btn ${g.id}-btn` + (this.openTray === g.id || finish ? " on" : ""),
         "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,

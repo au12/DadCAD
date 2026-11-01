@@ -476,7 +476,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
-  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn):not(.cancel-btn) { opacity: 0.35; pointer-events: none; }
+  body[data-mode="sketch"] .dock > .dock-btn:not(.sketch-btn):not(.settings-btn) { opacity: 0.35; pointer-events: none; }
   body[data-mode="sketch"] .timeline { display: flex; }
   .modal { place-items: center; }
   .modal-card { width: min(520px, 94vw); border-radius: var(--r-lg); padding-bottom: 18px; }
@@ -489,19 +489,20 @@ body[data-mode="feature"] .context-bar { display: none; }
 }
 body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 
-/* phones in sketch mode: the bar is [logo] … [Cancel][Finish]  [undo][redo] — two matching pills grouped
+/* sketch mode: the bar is [logo][part name] … [Cancel][Finish]  [undo][redo] — two matching pills grouped
    together, a clear gap, then the history buttons; everything at the same 44px touch height */
+body[data-mode="sketch"] .topbar { gap: 0; padding: 0 10px 0 6px; padding-top: env(safe-area-inset-top, 0px); }
+body[data-mode="sketch"] .doc-name { margin-left: 4px; }
+body[data-mode="sketch"] .topbar .cancel-top, body[data-mode="sketch"] .topbar .finish {
+  height: 44px; min-width: 92px; padding: 0 16px; justify-content: center; font-size: 15px; flex-shrink: 0;
+}
+body[data-mode="sketch"] .topbar .cancel-top { margin-left: 8px; }
+body[data-mode="sketch"] .topbar .finish { margin: 0 12px 0 8px; }
+body[data-mode="sketch"] .topbar .icon-btn.hist { height: 44px; margin-left: 0; }
+body[data-mode="sketch"] .topbar .icon-btn.hist + .icon-btn.hist { margin-left: 6px; }
 @media (max-width: 819px) {
-  body[data-mode="sketch"] .topbar { gap: 0; padding: 0 10px 0 6px; padding-top: env(safe-area-inset-top, 0px); }
   body[data-mode="sketch"] .topbar .sync { display: none; }
-  body[data-mode="sketch"] .doc-name { flex: 0 1 260px; margin-left: 4px; }
-  body[data-mode="sketch"] .topbar .cancel-top, body[data-mode="sketch"] .topbar .finish {
-    height: 44px; min-width: 92px; padding: 0 16px; justify-content: center; font-size: 15px; flex-shrink: 0;
-  }
-  body[data-mode="sketch"] .topbar .cancel-top { margin-left: 8px; }
-  body[data-mode="sketch"] .topbar .finish { margin: 0 12px 0 8px; }
-  body[data-mode="sketch"] .topbar .icon-btn.hist { height: 44px; margin-left: 0; }
-  body[data-mode="sketch"] .topbar .icon-btn.hist + .icon-btn.hist { margin-left: 6px; }
+  body[data-mode="sketch"] .doc-name { flex: 0 1 260px; }
 }
 /* no room for the part name next to them on a phone held upright */
 @media (max-width: 559px) { body[data-mode="sketch"] .doc-name { display: none; } }
@@ -514,7 +515,8 @@ body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 /* ---------------------------------------------------------------- shared, view-only links */
 .view-only, .copy-mine { display: none; }
 .cancel-top { display: none; }
-@media (max-width: 819px) { body[data-mode="sketch"] .topbar .cancel-top { display: inline-flex; } .wide-only { display: none; } }
+body[data-mode="sketch"] .topbar .cancel-top { display: inline-flex; }
+@media (max-width: 819px) { .wide-only { display: none; } }
 body[data-readonly] .view-only { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 700; }
 body[data-readonly] .copy-mine { display: inline-flex; flex-shrink: 0; }
 body[data-readonly] .topbar .sync, body[data-readonly] .topbar .hist, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }
