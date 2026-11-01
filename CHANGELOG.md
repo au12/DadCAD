@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.3 — 2026-11-01
 
 ### Added
 - **Drag the end of the timeline to step back and forward** — grab the marigold marker at the end of the timeline and slide it left: each step you pass greys out and drops out of the model in the 3D view, live. Slide it right to bring them straight back — nothing is lost until you change something. Tap the marker to jump back to the end; with a keyboard, focus it and use ← →. Works with a finger or a mouse, scrolls the timeline when you reach its edge, and each drag is one undo step.
