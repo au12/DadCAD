@@ -5,6 +5,7 @@
 ### Changed
 - **Origin planes are 25 mm square** — each one now covers exactly one 5 × 5 block of the floor grid (5 mm squares, a heavier line every 25 mm). The Home view centres on and frames the smaller planes, so the planes sit balanced in the middle of the screen with the grid filling the view around them.
 - The floor grid has one more column of 25 mm blocks along its far edge (the one across the top right of the screen in the Home view), so its corner no longer shows in the middle of the view.
+- The **Gear** icon (Create menu) is now a proper symmetric 10-tooth spur gear instead of a lopsided outline.
 
 ## v0.3.1 — 2026-11-01
 

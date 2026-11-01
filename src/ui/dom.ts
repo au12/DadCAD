@@ -140,7 +140,8 @@ export const ICONS: Record<string, string> = {
   overhang: `<path d="M3 20h18"/><path d="M6 20V9h12l-4 6"/><path d="M14 15l-1.5-1M16 12l-1.6-1" opacity=".6"/>`,
   orient: `<path d="M3 20h18"/><path d="M8 20l-2-8 9-4 3 8z"/><path d="M17 4a6 6 0 0 1 3 5M20 9l-1.8-.5M20 9l.4-1.9"/>`,
   knurl: `<ellipse cx="12" cy="5" rx="6" ry="2"/><path d="M6 5v14c0 1.1 2.7 2 6 2s6-.9 6-2V5"/><path d="M7 8l4 4-4 4M11 8l4 4-4 4M15 8l2 2M17 14l-2 2" opacity=".75"/>`,
-  gear: `<path d="M12 2l1.5 3h3l.5 3 2.5 2-1.5 2.5 1.5 2.5-2.5 2-.5 3h-3L12 22l-1.5-3h-3l-.5-3L4.5 14 6 11.5 4.5 9 7 7l.5-3h3z"/><circle cx="12" cy="12" r="3"/>`,
+  // a 10-tooth spur gear: every tooth the same tapered shape, evenly spaced (one straight up)
+  gear: `<path d="M10.53 4.54 L11.06 2.04 L12.94 2.04 L13.47 4.54 L15.19 5.1 L17.09 3.39 L18.61 4.5 L17.57 6.83 L18.64 8.3 L21.18 8.03 L21.76 9.82 L19.55 11.09 L19.55 12.91 L21.76 14.18 L21.18 15.97 L18.64 15.7 L17.57 17.17 L18.61 19.5 L17.09 20.61 L15.19 18.9 L13.47 19.46 L12.94 21.96 L11.06 21.96 L10.53 19.46 L8.81 18.9 L6.91 20.61 L5.39 19.5 L6.43 17.17 L5.36 15.7 L2.82 15.97 L2.24 14.18 L4.45 12.91 L4.45 11.09 L2.24 9.82 L2.82 8.03 L5.36 8.3 L6.43 6.83 L5.39 4.5 L6.91 3.39 L8.81 5.1Z"/><circle cx="12" cy="12" r="3"/>`,
   hinge: `<rect x="3" y="5" width="7" height="14" rx="1"/><rect x="14" y="5" width="7" height="14" rx="1"/><path d="M10 8h4M10 12h4M10 16h4"/>`,
   snapfit: `<path d="M5 21V5h3v11l4-3v-3h3v5l-5 6z"/><path d="M15 9h4v12" opacity=".5"/>`,
   share: `<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/>`,
