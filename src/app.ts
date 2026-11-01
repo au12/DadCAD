@@ -14,12 +14,13 @@ import { buildSketchDisplay, DEFAULT_SNAP, Sketcher, type SketchTool, type SnapC
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
+import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -1395,6 +1396,87 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, "Keep it"),
         h("button", { class: "btn danger", onclick: async () => { await this.store.remove(p.id); if (p.id === this.doc.id) await this.newProject(); this.projectsDialog(); } }, "Delete"))));
   }
+  // ---------------------------------------------------------------- "Make a…" starter parts
+  makeDialog() {
+    if (this.viewOnly()) return;
+    this.closeTray();
+    this.modal("Make a…", h("div", null,
+      h("p", { class: "note" }, "A ready-made part to start from. Pick one, then change a few sizes — everything else follows."),
+      h("div", { class: "make-grid" }, ...TEMPLATES.map((t) => h("button", { class: "make-card", onclick: () => { this.closeModal(); void this.makeTemplate(t); } },
+        h("span", { class: "make-icon" }, icon(t.icon, 28)), h("strong", null, t.name), h("span", null, t.blurb))))), true);
+  }
+  private async makeTemplate(t: Template) {
+    if (this.mode !== "model") this.exitMode(false);
+    const P = paramNames(t, new Set(this.doc.params.map((p) => p.name)));
+    // beside anything that's already in the part
+    const bodies = this.lastResult?.bodies ?? [];
+    const firstSize = t.params[0]?.mm ?? 20;
+    const x0 = bodies.length ? Math.max(...bodies.map((b) => b.bbox[1][0])) + 20 + firstSize / 2 : 0;
+    if (!this.doc.features.length && /^(Untitled part|My first part)$/.test(this.doc.name)) this.doc.name = t.name;
+    for (const p of t.params) this.doc.params.push({ name: P(p.key), expr: paramValue(p, this.doc.units) });
+    const feats = t.build(P, x0);
+    const at = this.doc.rollback ?? this.doc.features.length;
+    this.doc.features.splice(at, 0, ...feats);
+    if (this.doc.rollback != null) this.doc.rollback += feats.length;
+    // name the new bodies after what they are
+    let n = Object.keys(this.doc.bodies).length;
+    for (const f of feats) if ((f as any).op === "new" && !["pattern", "combine"].includes(f.type)) this.doc.bodies[f.id] ??= { name: feats.length > 1 ? `${t.name} · ${f.name}` : t.name, color: BODY_COLORS[n++ % BODY_COLORS.length], visible: true, component: "root" };
+    this.commit(`Make a ${t.name.toLowerCase()}`, false);
+    await this.rebuild();
+    // a single finished body is simply called what it is
+    const made = this.bodyIds().filter((id) => feats.some((f) => f.id === id));
+    if (made.length === 1 && this.doc.bodies[made[0]]) { this.doc.bodies[made[0]].name = t.name; this.renderBrowser(); }
+    this.templatePanel(t, P);
+    setTimeout(() => this.vp.fit(true), 60);
+  }
+  /** the starter part's sizes, editable live */
+  private templatePanel(t: Template, P: (k: string) => string) {
+    this.setMode("template");
+    const panel = this.el.panel;
+    const u = this.doc.units;
+    const render = () => {
+      clear(panel);
+      const status = h("div", { class: "sheet-status" });
+      const problems = [...this.status.values()].filter((st) => st.error && this.doc.features.some((f) => f.id === st.id));
+      if (problems.length) { status.className = "sheet-status err"; status.append(icon("warning", 16), `Those sizes don't fit together: ${problems[0].error}`); }
+      const rows = t.params.map((tp) => {
+        const prm = this.doc.params.find((p) => p.name === P(tp.key));
+        if (!prm) return null;
+        const inp = h("input", { class: "input num", value: prm.expr, inputmode: "decimal", autocomplete: "off", "aria-label": tp.label }) as HTMLInputElement;
+        const apply = async (v: string) => {
+          try { const mm = evaluate(v, { ...this.evalCtx(), units: u }); if (!(mm >= tp.min - 1e-9)) throw new Error(`at least ${fmtBare(tp.min, u)} ${u}`); }
+          catch (e: any) { this.toast(`${tp.label}: ${e.message}`, "warn"); inp.value = prm.expr; return; }
+          if (v === prm.expr) return;
+          prm.expr = v;
+          this.commit(`Change ${tp.label.toLowerCase()}`, false);
+          await this.rebuild();
+          this.vp.fit(true);
+          if (this.mode === "template") render();
+        };
+        const step = (dir: number) => {
+          let cur = 0; try { cur = evaluate(prm.expr, { ...this.evalCtx(), units: u }); } catch { /* */ }
+          const s0 = tp.step ?? (cur >= 100 ? 10 : cur >= 20 ? 5 : 1);
+          const st = u === "in" ? Math.max(1 / 64, s0 / 25.4) : s0;
+          const disp = u === "in" ? cur / 25.4 : cur;
+          const nv = Math.max(u === "in" ? tp.min / 25.4 : tp.min, Math.round((disp + dir * st) / st) * st);
+          void apply(trimNum(nv, u === "in" ? 4 : 2));
+        };
+        inp.addEventListener("change", () => void apply(inp.value.trim()));
+        inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); inp.blur(); } if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1); } });
+        return h("div", { class: "field" }, h("div", { class: "field-label" }, tp.label, h("span", { class: "unit" }, u)),
+          h("div", { class: "num-row" }, h("button", { class: "step", "aria-label": "Decrease", onclick: () => step(-1) }, "−"), inp, h("button", { class: "step", "aria-label": "Increase", onclick: () => step(1) }, "+")));
+      });
+      panel.append(
+        h("header", { class: "panel-head" }, h("span", { class: "sheet-icon" }, icon(t.icon, 22)), h("h2", null, t.name), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode(false) }, icon("close", 20))),
+        status,
+        h("p", { class: "note" }, "Change any size and the whole part follows. These live in Modify → Parameters too, so you can come back to them any time."),
+        ...rows.filter(Boolean) as HTMLElement[],
+        h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.exitMode(false) }, icon("check", 18), "Done")));
+    };
+    render();
+    panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+  }
   paramsDialog() {
     const u = this.doc.units;
     const render = () => {
@@ -1530,8 +1612,8 @@ export class App {
       h("p", { class: "empty-title" }, "What are we making?"),
       h("div", { class: "empty-actions" },
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Start a sketch"),
-        h("button", { class: "btn ghost", onclick: () => this.startFeature("primitive", "box") }, icon("box", 18), "Drop in a box"),
-        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part")));
+        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part"),
+        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Make a…")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
     this.renderDock();
@@ -1589,7 +1671,8 @@ export class App {
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       { id: "create", label: "Create", icon: "create", tools: [
-        { label: "Extrude", icon: "extrude", key: "E", run: () => this.startFeature("extrude") },
+        { label: "Make a…", icon: "create", run: () => this.makeDialog() },
+        { label: "Extrude", icon: "extrude", key: "E", heading: "From a sketch", run: () => this.startFeature("extrude") },
         { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
         { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
         { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },

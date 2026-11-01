@@ -415,7 +415,16 @@ export class Engine {
         let s: Shape;
         let h = 0;
         switch (f.shape) {
-          case "box": { const w = p("width"), d = p("depth"); h = p("height"); s = R.makeBaseBox(w, d, h) as Shape; break; }
+          case "box": {
+            const w = p("width"), d = p("depth"); h = p("height");
+            if (!(w > 0 && d > 0 && h > 0)) throw new Error("Width, depth and height must be more than zero");
+            const r = f.params.radius ? p("radius") : 0;
+            if (r > 1e-6) {
+              if (r >= Math.min(w, d) / 2 - 1e-6) throw new Error("The corner radius has to be less than half the width and depth");
+              s = R.drawRoundedRectangle(w, d, r).sketchOnPlane("XY").extrude(h) as Shape;
+            } else s = R.makeBaseBox(w, d, h) as Shape;
+            break;
+          }
           case "cylinder": { h = p("height"); s = R.makeCylinder(p("diameter") / 2, h) as Shape; break; }
           case "tube": {
             h = p("height"); const od = p("diameter"), id = p("inner");

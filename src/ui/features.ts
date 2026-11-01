@@ -112,7 +112,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     create: (app, shape: PrimitiveShape = "box") => {
       const u = app.doc.units;
       const p: Record<PrimitiveShape, Record<string, string>> = {
-        box: { width: LEN(u, 20), depth: LEN(u, 20), height: LEN(u, 20) },
+        box: { width: LEN(u, 20), depth: LEN(u, 20), height: LEN(u, 20), radius: "0" },
         cylinder: { diameter: LEN(u, 20), height: LEN(u, 20) },
         tube: { diameter: LEN(u, 20), inner: LEN(u, 14), height: LEN(u, 20) },
         sphere: { diameter: LEN(u, 20) },
@@ -125,7 +125,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       return { id: uid("f"), name: "", type: "primitive", shape, params: p[shape], plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", centered: false, op: app.bodyIds().length && sel ? "join" : "new", targets: [] } as Feature;
     },
     fields: (f) => {
-      const names: Record<string, string> = { width: "Width", depth: "Depth", height: "Height", diameter: "Diameter", inner: "Inner Ø", top: "Top Ø", tube: "Tube Ø", sides: "Sides" };
+      const names: Record<string, string> = { width: "Width", depth: "Depth", height: "Height", diameter: "Diameter", inner: "Inner Ø", top: "Top Ø", tube: "Tube Ø", sides: "Sides", radius: "Corner radius" };
       return [
         { kind: "segment", key: "shape", options: (["box", "cylinder", "tube", "sphere", "cone", "torus", "prism", "wedge"] as const).map((s) => ({ value: s, label: "", icon: s === "box" ? "box" : s })), onChange: (ff, app) => { const d = FEATURES.primitive.create(app, ff.shape) as any; ff.params = d.params; } },
         ...Object.keys(f.params).map((k) => ({ kind: "expr", key: `params.${k}`, label: names[k] ?? k, unit: k === "sides" ? "count" : "len" }) as Field),
