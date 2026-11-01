@@ -43,7 +43,7 @@ DadCAD is the opposite:
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.
 - **Works offline.** After the first visit everything — including the 22 MB OpenCascade geometry kernel — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
 
-What it deliberately leaves out: rendering, simulation/stress analysis, CAM, sheet metal, drawings, cloud collaboration. If you need those, you need Fusion. If you need a quick 3D model in less time it takes Fusion to boot to a blank document, you need DadCAD.
+What it deliberately leaves out: rendering, simulation/stress analysis, CAM, sheet metal, drawings, cloud collaboration. If you need those, you need Fusion. If you need a quick 3D model in less time than it takes Fusion to boot to a blank document, you need DadCAD.
 
 ---
 
