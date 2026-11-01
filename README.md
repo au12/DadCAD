@@ -26,6 +26,10 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/desktop-drag-arrows.png" width="74%" alt="Drag arrows: pulling the arrow at the bottom of an extrude cut deepens the pocket, with the depth shown next to the pointer">
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
 </p>
+<p align="center">
+  <img src="docs/screenshots/desktop-make-a.png" width="74%" alt="Make a…: a project enclosure with screw posts and a screw-down lid, with its sizes ready to change in the side panel">
+  <img src="docs/screenshots/mobile-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
+</p>
 
 ---
 

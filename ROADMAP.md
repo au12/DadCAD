@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.3.0 in progress (November 2026).
+Last updated: v0.3.0 (November 2026).
 
 ---
 
@@ -47,9 +47,9 @@ Last updated: v0.3.0 in progress (November 2026).
 
 | Idea | Version |
 |---|---|
-| Photo underlay for tracing: two-point scale, four-corner perspective straightening, magnifier | v0.3.0 (unreleased) |
-| Sketch splines | v0.3.0 (unreleased) |
-| Linked (parametric) projected edges | v0.3.0 (unreleased) |
-| "Make a…" starter parts | v0.3.0 (unreleased) |
+| Photo underlay for tracing: two-point scale, four-corner perspective straightening, magnifier | v0.3.0 |
+| Sketch splines | v0.3.0 |
+| Linked (parametric) projected edges | v0.3.0 |
+| "Make a…" starter parts | v0.3.0 |
 | Drag arrows on the model, navigable timeline, global snapping | v0.2.2 – v0.2.3 |
 | Sketch fillet / offset / project / mirror / pattern, push/pull, draft, sweep, loft, print check, knurl, gears, hinges, snap-fits, thumbnails, share links | v0.2.0 |

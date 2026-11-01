@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 — 2026-11-01
 
 ### Added
 - **Trace a photo in a sketch** — the new **Photo** tool in the sketch toolbar brings in a picture (on a phone you can take one right there) and lays it under the sketch, so you can trace a broken part, a drawing or a template. Then give it its real size one of two ways:

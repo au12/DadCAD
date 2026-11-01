@@ -60,6 +60,58 @@ const desk = { width: 1280, height: 800 }, phone = { width: 390, height: 844, is
   await page.mouse.up(); await page.waitForTimeout(300);
   await page.context().close();
 }
+// --- desktop: a "Make a…" starter part with its size panel
+{
+  const page = await open(desk);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  await page.evaluate(() => window.dadcad.makeDialog()); await page.waitForTimeout(300);
+  await page.evaluate(() => [...document.querySelectorAll(".make-card")].find((c) => c.textContent.includes("enclosure")).click());
+  await page.waitForTimeout(1500); await idle(page); await page.waitForTimeout(800);
+  await clean(page); await page.screenshot({ path: "docs/screenshots/desktop-make-a.png" });
+  await page.context().close();
+}
+// --- phone: tracing a photo — placing the paper's corners with the magnifier
+{
+  const page = await open(phone);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  // a stand-in phone photo: a bottle-opener shape lying on a sheet of Letter paper, shot at an angle
+  const png = await page.evaluate(async () => {
+    const W = 215.9, H = 279.4, iw = 1200, ih = 1600;
+    const quad = [[150, 1430], [1090, 1380], [930, 330], [300, 360]];
+    const hom = (src, dst) => { const A = [], b = []; for (let i = 0; i < 4; i++) { const [x, y] = src[i], [u, v] = dst[i]; A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u); A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v); }
+      for (let c = 0; c < 8; c++) { let p = c; for (let r = c + 1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r; [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]]; for (let r = 0; r < 8; r++) { if (r === c) continue; const f = A[r][c] / A[c][c]; for (let k = c; k < 8; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; } }
+      return [...b.map((v, i) => v / A[i][i]), 1]; };
+    const Hm = hom([[0, 0], [W, 0], [W, H], [0, H]], quad);
+    const map = (x, y) => { const w = Hm[6] * x + Hm[7] * y + 1; return [(Hm[0] * x + Hm[1] * y + Hm[2]) / w, (Hm[3] * x + Hm[4] * y + Hm[5]) / w]; };
+    const c = document.createElement("canvas"); c.width = iw; c.height = ih; const g = c.getContext("2d");
+    const grd = g.createLinearGradient(0, 0, iw, ih); grd.addColorStop(0, "#8a6f55"); grd.addColorStop(1, "#6e5641"); g.fillStyle = grd; g.fillRect(0, 0, iw, ih);
+    g.fillStyle = "#f7f6f1"; g.beginPath(); quad.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill();
+    const path = (pts) => { g.beginPath(); pts.forEach(([x, y], i) => { const [u, v] = map(x, y); i ? g.lineTo(u, v) : g.moveTo(u, v); }); g.closePath(); };
+    const shape = []; for (let i = 0; i <= 60; i++) { const a = Math.PI * (0.15 + 1.7 * i / 60); shape.push([108 + 34 * Math.cos(a), 190 + 34 * Math.sin(a)]); } shape.push([122, 70], [94, 70]);
+    g.fillStyle = "#3b4a57"; path(shape); g.fill();
+    g.fillStyle = "#f7f6f1"; const hole = []; for (let i = 0; i <= 40; i++) { const a = 2 * Math.PI * i / 40; hole.push([108 + 15 * Math.cos(a), 196 + 15 * Math.sin(a)]); } path(hole); g.fill();
+    return c.toDataURL("image/jpeg", 0.9);
+  });
+  await page.evaluate(() => window.dadcad.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" })); await page.waitForTimeout(600);
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.evaluate(() => window.dadcad.sketcher.setTool("photo"))]);
+  await chooser.setFiles({ name: "opener.jpg", mimeType: "image/jpeg", buffer: Buffer.from(png.split(",")[1], "base64") });
+  await page.waitForFunction(() => !!window.dadcad.sketcher.sk.underlay); await page.waitForTimeout(1200);
+  await page.evaluate(() => { document.querySelectorAll(".toast, .toasts > *").forEach((t) => t.remove()); window.dadcad.sketcher.photo.startMode("corners"); window.dadcad["renderSketchUI"](); });
+  const scr = (ix, iy) => page.evaluate(([ix, iy]) => {
+    const a = window.dadcad, u = a.sketcher.sk.underlay, im = a.sketcher.photo["img"]();
+    const s = u.w / im.naturalWidth, X = (ix - im.naturalWidth / 2) * s, Y = -(iy - im.naturalHeight / 2) * s;
+    const q = a.vp.worldToScreen([u.cx + X, u.cy + Y, 0]), R = a.vp.el.getBoundingClientRect(); return [q[0] + R.left, q[1] + R.top];
+  }, [ix, iy]);
+  const cdp = await page.context().newCDPSession(page);
+  const tp = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+  for (const q of [[150, 1430], [1090, 1380], [930, 330]]) { const [x, y] = await scr(...q); await tp("touchStart", x, y); await tp("touchEnd", 0, 0); await page.waitForTimeout(200); }
+  const [x, y] = await scr(300, 360);
+  await tp("touchStart", x - 14, y + 10); for (let i = 1; i <= 5; i++) { await tp("touchMove", x - 14 + 14 * i / 5, y + 10 - 10 * i / 5); await page.waitForTimeout(40); }
+  await page.waitForTimeout(300); await clean(page);
+  await page.screenshot({ path: "docs/screenshots/mobile-photo-trace.png" });
+  await tp("touchEnd", 0, 0);
+  await page.context().close();
+}
 // --- phone: sketch editing tools (fillet preview)
 {
   const page = await open(phone);
