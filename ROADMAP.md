@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.3.0 (November 2026).
+Last updated: v0.3.1 (November 2026).
 
 ---
 
@@ -49,6 +49,7 @@ Last updated: after v0.3.0 (November 2026).
 
 | Idea | Version |
 |---|---|
+| Sketch shapes selectable in the model (fills, hover, nested/overlapping regions); Cancel sketch | v0.3.1 |
 | Photo underlay for tracing: two-point scale, four-corner perspective straightening, magnifier | v0.3.0 |
 | Sketch splines | v0.3.0 |
 | Linked (parametric) projected edges | v0.3.0 |
