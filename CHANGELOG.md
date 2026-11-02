@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Changed
+- **Drag arrows sit in the scene better:**
+  - a little air between each arrow and the surface it used to touch;
+  - a soft shadow on the face under the arrow — the arrow's true outline as a light from the upper left of your view would cast it on that face, so it changes shape as you orbit. It shows only when that face is in plain view and lit from that side, and fades out where it would run off the face or behind something;
+  - an arrow fades gradually as the model hides more of it, but never vanishes entirely (arrows swapped for the one on the other side as you orbit still swap as before).
 - **Create menu, rebuilt for touch** — five big categories instead of one long list: **Import** (From a file, Templates), **From Sketch** (Extrude, Revolve, Sweep, Loft), **Shapes**, **Features** (Hole, Thread, Text) and **Generators** (Gear, Hinge, Snap-fit). On desktop, hovering a category (or clicking it) opens its list beside the menu, like a desktop OS menu: the list lines up with the top of the menu (moving up only as far as it must to clear the timeline), you can cut diagonally across other categories to reach it, and moving the mouse away closes the list but leaves the menu open. On a phone the five sit in one row of large tiles; tap one to open its list, and the back arrow returns to the categories.
 - **"Make a…" is now "Templates"** — on the "What are we making?" page, in the Create menu and in its window title.
 - The "What are we making?" page now reads **Make Sketch**, **Open File** and **Templates**.

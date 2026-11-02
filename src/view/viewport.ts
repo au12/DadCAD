@@ -788,6 +788,31 @@ export class Viewport {
     return null;
   }
   /** is a world point on a visible surface/edge (not hidden behind any body)? */
+  /**
+   * What's on the line of sight to `p`: the first solid surface the view ray meets (where, how far, which way it
+   * faces — towards the camera), how far `p` itself is, and the slack to allow for a point that lies on a face.
+   */
+  sightLine(p: THREE.Vector3): { dist: number; tol: number; hit: { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null } {
+    const rc = new THREE.Raycaster();
+    const dir = new THREE.Vector3();
+    let origin: THREE.Vector3;
+    if (this.camera === this.ortho) {
+      dir.subVectors(this.target, this.persp.position).normalize();
+      origin = p.clone().addScaledVector(dir, -Math.max(10000, this.distance * 10));
+    } else {
+      origin = this.persp.position.clone();
+      dir.subVectors(p, origin).normalize();
+    }
+    rc.set(origin, dir);
+    const dist = origin.distanceTo(p);
+    const tol = Math.max(1e-3 * dist, this.pixelSize() * 1.5, 0.02);
+    const solids = [...this.bodies.values()].filter((b) => b.group.visible && !(b.solid.material as THREE.Material).transparent).map((b) => b.solid);
+    const h = rc.intersectObjects(solids, false).find((hh) => !this.section || this.clip.distanceToPoint(hh.point) >= -1e-6);
+    if (!h) return { dist, tol, hit: null };
+    const n = (h.face?.normal ?? new THREE.Vector3(0, 0, 1)).clone().transformDirection(h.object.matrixWorld);
+    if (n.dot(dir) > 0) n.negate();
+    return { dist, tol, hit: { distance: h.distance, point: h.point, normal: n } };
+  }
   isVisible(p: THREE.Vector3): boolean {
     const rc = new THREE.Raycaster();
     const dir = new THREE.Vector3();
