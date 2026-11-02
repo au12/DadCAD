@@ -4,6 +4,7 @@
 
 ### Changed
 - **Drag arrows stand straight out of their face, in true perspective** — each arrow is a flat shape standing perpendicular to the face it sizes, turned about its own axis to face you. It shortens naturally as you come round to look down it, until, seen from its tip, it's just a thin line (its width, edge-on), which you can still grab and drag. The round dot now appears only when an arrow points straight away from you (seen from behind).
+- **Negative values show as red arrows pointing in** — when a drag arrow's value goes below zero (a reversed extrude, a negative offset), the arrow turns red and turns round: it stays in the same place standing off its face, but points in at it.
 - **Drag-arrow shadows come from the camera** — cast by a light just above your point of view (like a flash on top of a camera), so each shadow falls just below its arrow from wherever you look, instead of always down and to the right.
 - **Shadows are lighter and fade gently** — strongest at an easy three-quarter view of a face, fading slowly to nothing both as the face turns edge-on and as you come round to looking straight down at it (and as an arrow tilts into its face). Changes ease in over a moment instead of snapping.
 - **Fixed: shadows spinning or flipping when looking almost straight down at a face.** The shadow's outline is now worked out from a steady direction there, so it holds still as you orbit.

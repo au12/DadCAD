@@ -218,7 +218,11 @@ export class HandleLayer {
       // its tip, it's just a thin line (its width, edge-on). Seen from behind (pointing straight away) it's a dot.
       const cam = this.vp.camera;
       const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(at).normalize();
-      const facing = axis.dot(toCam); // +1: points at you · −1: points away
+      // a negative value: the arrow keeps its place standing off the face, but turns round to point in at it, in red
+      const negv = (this.drag?.el === s.el ? this.drag.value : s.h.value) < 0;
+      s.el.classList.toggle("neg", negv);
+      s.path.style.fill = negv ? "" : s.h.color ?? "";
+      const facing = axis.dot(toCam) * (negv ? -1 : 1); // +1: points at you · −1: points away
       const flat = this.squareOn(axis, toCam);
       const gapMm = mpp * ((s.h.gap ?? 0) + PAD); // a little air between the surface and the arrow's tail
       const tail3 = at.clone().addScaledVector(axis, gapMm), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN);
@@ -237,7 +241,7 @@ export class HandleLayer {
         ux = ((pl / MINLEN) * ux) + (1 - pl / MINLEN) * sg * px * (MINLEN / LEN);
         uy = ((pl / MINLEN) * uy) + (1 - pl / MINLEN) * sg * py * (MINLEN / LEN);
       }
-      const P = (u: number, v: number) => `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`;
+      const P = (u: number, v: number) => { if (negv) u = LEN - u; return `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`; };
       s.path.setAttribute("d", "M" + ARROW_PTS.map(([u, v]) => P(u, v)).join("L") + "Z");
       s.hit.setAttribute("cx", (A[0] + ux * LEN / 2).toFixed(1)); s.hit.setAttribute("cy", (A[1] + uy * LEN / 2).toFixed(1));
       if (endOn) { s.hit.setAttribute("cx", x.toFixed(1)); s.hit.setAttribute("cy", y.toFixed(1)); }
@@ -248,7 +252,7 @@ export class HandleLayer {
       s.el.style.opacity = op.toFixed(2);
       // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
       // shadow is its outline as the light sees it — the profile turned square-on to the light
-      const along = (u: number) => gapMm + u * mpp;
+      const along = (u: number) => gapMm + (negv ? LEN - u : u) * mpp;
       const light = this.lightAt(at);
       const side = this.squareOn(axis, light.clone().negate());
       const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
