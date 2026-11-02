@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Drag-arrow shadows come from the camera** — cast by a light just above your point of view (like a flash on top of a camera), so each shadow falls just below its arrow from wherever you look, instead of always down and to the right.
+- **Shadows fade out gradually** as a face turns edge-on, as the light starts to glance across it, or as an arrow tilts into its face — no more popping off at an oblique angle.
+- **Shadows stay on the part** — each one is cut to the outline of the face it falls on, so it never spills past the part's edge onto the grid.
+
 ## v0.3.2 — 2026-11-01
 
 ### Changed

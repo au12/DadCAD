@@ -792,7 +792,7 @@ export class Viewport {
    * What's on the line of sight to `p`: the first solid surface the view ray meets (where, how far, which way it
    * faces — towards the camera), how far `p` itself is, and the slack to allow for a point that lies on a face.
    */
-  sightLine(p: THREE.Vector3): { dist: number; tol: number; hit: { distance: number; point: THREE.Vector3; normal: THREE.Vector3 } | null } {
+  sightLine(p: THREE.Vector3): { dist: number; tol: number; hit: { distance: number; point: THREE.Vector3; normal: THREE.Vector3; body: string; face: number } | null } {
     const rc = new THREE.Raycaster();
     const dir = new THREE.Vector3();
     let origin: THREE.Vector3;
@@ -811,7 +811,22 @@ export class Viewport {
     if (!h) return { dist, tol, hit: null };
     const n = (h.face?.normal ?? new THREE.Vector3(0, 0, 1)).clone().transformDirection(h.object.matrixWorld);
     if (n.dot(dir) > 0) n.negate();
-    return { dist, tol, hit: { distance: h.distance, point: h.point, normal: n } };
+    const body = h.object.userData.body as string, b = this.bodies.get(body);
+    const face = b ? findGroup(b.mesh.faceGroups, h.faceIndex ?? 0) : -1;
+    return { dist, tol, hit: { distance: h.distance, point: h.point, normal: n, body, face } };
+  }
+  /** one face of a body as it appears on screen: its triangles as an SVG path (viewport pixels), or "" */
+  faceOnScreen(body: string, face: number): string {
+    const b = this.bodies.get(body); if (!b || face < 0) return "";
+    const fg = b.mesh.faceGroups, start = fg[face * 2], count = fg[face * 2 + 1];
+    if (count == null) return "";
+    const pos = (b.solid.geometry as THREE.BufferGeometry).getAttribute("position") as THREE.BufferAttribute;
+    const tri = b.mesh.triangles, W = this.el.clientWidth, H = this.el.clientHeight;
+    const v = new THREE.Vector3(), m = b.solid.matrixWorld;
+    const scr = (i: number) => { v.fromBufferAttribute(pos, i).applyMatrix4(m).project(this.camera); return `${(((v.x + 1) / 2) * W).toFixed(1)},${(((1 - v.y) / 2) * H).toFixed(1)}`; };
+    let d = "";
+    for (let t = start; t < start + count; t++) d += `M${scr(tri[t * 3])}L${scr(tri[t * 3 + 1])}L${scr(tri[t * 3 + 2])}Z`;
+    return d;
   }
   isVisible(p: THREE.Vector3): boolean {
     const rc = new THREE.Raycaster();

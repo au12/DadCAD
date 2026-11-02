@@ -16,11 +16,15 @@ const MIN_OPACITY = 0.3;
 /** the arrow's outline in its own pixels (tail at x = 0, pointing along +x), a touch wider for its white edge */
 const OUTLINE: [number, number][] = [[-1, -6.75], [23, -6.75], [23, -14.25], [46.5, 0], [23, 14.25], [23, 6.75], [-1, 6.75]];
 /**
- * The light the arrows' shadows are cast by, in camera space (x right, y up, z towards you): from above and to
- * the left of you, so shadows fall down and to the right of each arrow — the same way as the UI's own shadows.
- * (The model's key light sits almost on the line of sight, which would hide every shadow right behind its arrow.)
+ * The arrows' shadows are cast by a light at the camera, raised a little above it — like a flash mounted on top of
+ * a camera — so each shadow falls just below its arrow wherever you look from. (A light exactly at your eye would
+ * hide every shadow right behind its own arrow.) This is how far it's raised: the tangent of its angle above the
+ * line of sight.
  */
-const LIGHT_FROM = new THREE.Vector3(-0.32, 0.48, 0.82).normalize();
+const FLASH_RISE = 0.27;
+/** 0 below a, 1 above b, smooth in between */
+const ease = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+let clipIds = 0;
 
 export interface HandleEvents {
   /** a new value while dragging (already snapped and clamped) */
@@ -52,11 +56,11 @@ const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
 interface Shown {
   h: HandleGeom; el: SVGGElement; sh: SVGPathElement; opacity: number;
   /** the face under the arrow's base when it's in plain view: a point on it and its normal (towards the camera) */
-  surface: { p: THREE.Vector3; n: THREE.Vector3 } | null;
-  /** how much of the shadow lands on that face, in plain view (0–1) */
+  surface: { p: THREE.Vector3; n: THREE.Vector3; body: string; face: number } | null;
+  /** how much of the shadow is in plain view — not behind some other part of the model (0–1) */
   cover: number;
-  /** how squarely the light falls on that face (0–1): glancing light casts long, faint shadows */
-  lit: number;
+  /** the shadow is cut to the outline of its face (so it never spills past the part's edge onto the grid) */
+  clip: SVGPathElement;
 }
 const sameHandle = (a: HandleGeom, b: HandleGeom) => a.key === b.key && (a.group ?? "") === (b.group ?? "") && Math.abs(a.axis[0] - b.axis[0]) + Math.abs(a.axis[1] - b.axis[1]) + Math.abs(a.axis[2] - b.axis[2]) < 0.2;
 
@@ -120,7 +124,7 @@ export class HandleLayer {
       if (i >= 0) { const s = pool.splice(i, 1)[0]; s.h = h; next.push(s); }
       else next.push(this.makeShown(h));
     }
-    for (const s of pool) { s.el.remove(); s.sh.remove(); }
+    for (const s of pool) { s.el.remove(); s.sh.remove(); s.clip.parentElement?.remove(); }
     this.seenAt = 0; // look again straight away
     this.shown = next;
     this.vp.requestRender();
@@ -129,8 +133,12 @@ export class HandleLayer {
   private makeShown(h: HandleGeom): Shown {
     const sh = document.createElementNS(SVGNS, "path") as SVGPathElement;
     sh.setAttribute("class", "vp-handle-shadow");
-    this.shadows.append(sh);
-    return { h, el: this.makeEl(h), sh, opacity: 1, surface: null, cover: 0, lit: 1 };
+    const cp = document.createElementNS(SVGNS, "clipPath"), clip = document.createElementNS(SVGNS, "path") as SVGPathElement;
+    cp.id = `dc-shadow-clip-${++clipIds}`;
+    cp.append(clip);
+    sh.setAttribute("clip-path", `url(#${cp.id})`);
+    this.shadows.append(cp, sh);
+    return { h, el: this.makeEl(h), sh, opacity: 1, surface: null, cover: 0, clip };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
@@ -221,13 +229,13 @@ export class HandleLayer {
       // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
       // shadow is its outline as the light sees it — the profile turned square-on to the light
       const along = (u: number) => mpp * (gap + u * sx) * k;
-      const light = this.lightDir();
+      const light = this.lightAt(at);
       let side = new THREE.Vector3().crossVectors(axis, light);
       if (side.lengthSq() < 1e-8) side = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0); // lit end-on: a disc
       side.normalize();
       const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
       const shadow = this.castShadow(s, outline3, axis, endOn);
-      if (look) s.cover = shadow ? this.coverage(s, shadow) : 0;
+      if (look) s.cover = shadow ? this.coverage(shadow.pts) : 0;
       this.drawShadow(s, shadow, op);
     }
     if (this.drag) this.placeBubble();
@@ -241,7 +249,7 @@ export class HandleLayer {
   private lookAt(s: Shown, at: THREE.Vector3, axis: THREE.Vector3, samples: THREE.Vector3[]) {
     const base = this.vp.sightLine(at);
     const onFace = base.hit && Math.abs(base.hit.distance - base.dist) <= Math.max(base.tol * 3, this.mmPerPx(at) * 3) ? base.hit : null;
-    s.surface = onFace ? { p: onFace.point.clone(), n: onFace.normal.clone() } : null;
+    s.surface = onFace ? { p: onFace.point.clone(), n: onFace.normal.clone(), body: onFace.body, face: onFace.face } : null;
     const inward = !!onFace && axis.dot(onFace.normal) < -0.2;
     const pts = inward ? [samples[0]] : samples;
     let hidden = 0;
@@ -254,45 +262,51 @@ export class HandleLayer {
 
   /**
    * The arrow's shadow on the face its base stands on: every corner of the arrow's outline (as it stands in the
-   * model) followed along the light until it meets that face's plane. Null when there's no face in plain view under
-   * the base, the face isn't lit from that side, or the arrow points into the face (cuts, fillets, hole depths).
+   * model) followed along the light until it meets that face's plane, and how strongly to show it. Rather than
+   * popping off, it fades out as the face turns edge-on to you, as the light starts to glance across it, and as the
+   * arrow tilts down into it. None when there's no face in plain view under the base, or the arrow points into the
+   * face (cuts, fillets, hole depths).
    */
-  private castShadow(s: Shown, outline: THREE.Vector3[], axis: THREE.Vector3, endOn: boolean): THREE.Vector3[] | null {
+  private castShadow(s: Shown, outline: THREE.Vector3[], axis: THREE.Vector3, endOn: boolean): { pts: THREE.Vector3[]; strength: number } | null {
     const f = s.surface;
     if (!this.enabled || !f) return null;
     const toCam = this.vp.isOrtho ? this.vp.camera.getWorldDirection(new THREE.Vector3()).negate() : this.vp.camera.position.clone().sub(f.p).normalize();
-    if (f.n.dot(toCam) < 0.12) return null; // the face is seen nearly edge-on
-    if (!endOn && axis.dot(f.n) < 0.25) return null;
-    const light = this.lightDir();
-    const ln = light.dot(f.n);
-    if (ln > -0.25) return null; // the face isn't lit from this side, or only at a grazing angle
-    s.lit = Math.min(1, (-ln - 0.25) / 0.35); // long, glancing shadows are fainter
-    return outline.map((p) => {
-      const h = p.clone().sub(f.p).dot(f.n);
-      return p.clone().addScaledVector(light, Math.max(0, h) / -ln);
+    const strength = ease(0.1, 0.35, f.n.dot(toCam)) * ease(0.12, 0.4, -this.lightAt(f.p).dot(f.n)) * (endOn ? 1 : ease(0.12, 0.45, axis.dot(f.n)));
+    if (strength < 0.01) return null;
+    const pts = outline.map((p) => {
+      const light = this.lightAt(p), ln = Math.min(-0.05, light.dot(f.n));
+      return p.clone().addScaledVector(light, Math.max(0, p.clone().sub(f.p).dot(f.n)) / -ln);
     });
+    return { pts, strength };
   }
-  /** the way the arrows' light travels, in the model */
-  private lightDir() { return LIGHT_FROM.clone().applyQuaternion(this.vp.camera.quaternion).negate(); }
-  /** how much of a shadow lands on its face where you can see it (corners and middle sampled by line of sight) */
-  private coverage(s: Shown, shadow: THREE.Vector3[]): number {
-    const f = s.surface!;
+  /** the way the arrows' light travels when it reaches a point in the model */
+  private lightAt(p: THREE.Vector3): THREE.Vector3 {
+    const cam = this.vp.camera;
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).normalize();
+    if (this.vp.isOrtho) return cam.getWorldDirection(new THREE.Vector3()).addScaledVector(up, -FLASH_RISE).normalize();
+    const from = cam.position.clone().addScaledVector(up, cam.position.distanceTo(p) * FLASH_RISE);
+    return p.clone().sub(from).normalize();
+  }
+  /** how much of a shadow you can see — not hidden behind another part of the model (corners and middle sampled) */
+  private coverage(shadow: THREE.Vector3[]): number {
     const mid = shadow.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / shadow.length);
     const pts = [...shadow, mid];
     let ok = 0;
     for (const p of pts) {
       const sl = this.vp.sightLine(p);
-      if (sl.hit && Math.abs(sl.hit.distance - sl.dist) <= Math.max(sl.tol * 3, this.mmPerPx(p) * 2) && sl.hit.normal.dot(f.n) > 0.97) ok++;
+      if (!sl.hit || sl.hit.distance >= sl.dist - Math.max(sl.tol * 3, this.mmPerPx(p) * 2)) ok++;
     }
     return ok / pts.length;
   }
-  private drawShadow(s: Shown, shadow: THREE.Vector3[] | null, op: number) {
-    if (!shadow || s.cover <= 0.05) { s.sh.style.display = "none"; return; }
-    const pts = shadow.map((p) => this.vp.worldToScreen(p.toArray() as Vec3));
+  private drawShadow(s: Shown, shadow: { pts: THREE.Vector3[]; strength: number } | null, op: number) {
+    const f = s.surface;
+    const clip = shadow && f ? this.vp.faceOnScreen(f.body, f.face) : "";
+    if (!shadow || !clip || s.cover <= 0.05) { s.sh.style.display = "none"; return; }
+    s.clip.setAttribute("d", clip);
+    const pts = shadow.pts.map((p) => this.vp.worldToScreen(p.toArray() as Vec3));
     s.sh.setAttribute("d", "M" + pts.map((q) => `${q[0].toFixed(1)},${q[1].toFixed(1)}`).join("L") + "Z");
-    // a shadow only partly on its face (running off an edge, or behind something) fades rather than float in the air
-    const cover = s.cover >= 0.999 ? 1 : s.cover * s.cover;
-    s.sh.style.opacity = (cover * op * s.lit).toFixed(2);
+    // partly behind another part of the model: fade rather than paint over it
+    s.sh.style.opacity = (ease(0.05, 1, s.cover) * op * shadow.strength).toFixed(2);
     s.sh.style.display = "";
   }
 
