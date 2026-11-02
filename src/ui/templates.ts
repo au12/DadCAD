@@ -1,4 +1,4 @@
-// "Make a…" starter parts: everyday printable things built from ordinary features, driven by named
+// Templates (starter parts): everyday printable things built from ordinary features, driven by named
 // parameters so you pick one, change a few numbers, and the whole part follows. They're built only from
 // shapes placed by expressions (no edge or face picks), so they never break when a number changes.
 import type { Feature, PlaneDef, PrimitiveShape } from "../core/types";

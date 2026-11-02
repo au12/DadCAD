@@ -1491,7 +1491,7 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, "Keep it"),
         h("button", { class: "btn danger", onclick: async () => { await this.store.remove(p.id); if (p.id === this.doc.id) await this.newProject(); this.projectsDialog(); } }, "Delete"))));
   }
-  // ---------------------------------------------------------------- "Make a…" starter parts
+  // ---------------------------------------------------------------- Templates (starter parts)
   makeDialog() {
     if (this.viewOnly()) return;
     this.closeTray();
@@ -1708,7 +1708,7 @@ export class App {
       h("div", { class: "empty-actions" },
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Start a sketch"),
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part"),
-        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Make a…")));
+        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
     this.renderDock();

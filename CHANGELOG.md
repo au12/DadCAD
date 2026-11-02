@@ -4,7 +4,7 @@
 
 ### Changed
 - **Create menu, rebuilt for touch** — five big categories instead of one long list: **Import** (From a file, Templates), **From Sketch** (Extrude, Revolve, Sweep, Loft), **Shapes**, **Features** (Hole, Thread, Text) and **Generators** (Gear, Hinge, Snap-fit). Tap one to open its list; the back arrow returns to the categories. On a phone the five sit in one row of large tiles.
-- **"Make a…" is now "Templates"** in the Create menu and its window title (the button on the "What are we making?" page still reads "Make a…").
+- **"Make a…" is now "Templates"** — on the "What are we making?" page, in the Create menu and in its window title.
 - **Leaving a sketch from the rail** — while sketching, File, Create, Modify and Inspect are no longer greyed out: tapping one cancels the sketch and opens that menu. If anything was drawn or changed, it asks first (Keep sketching / Discard). Settings still opens over the sketch without leaving it. While you're still choosing a plane to sketch on, tapping another rail button simply stops choosing.
 - **Print Check** is now spelled with a capital C in the Inspect menu and its panel.
 - The **Thread** icon is now a short piece of threaded rod (round end, notched sides, helical crests) instead of a ladder.

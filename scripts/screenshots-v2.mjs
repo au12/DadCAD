@@ -60,7 +60,7 @@ const desk = { width: 1280, height: 800 }, phone = { width: 390, height: 844, is
   await page.mouse.up(); await page.waitForTimeout(300);
   await page.context().close();
 }
-// --- desktop: a "Make a…" starter part with its size panel
+// --- desktop: a Templates starter part with its size panel
 {
   const page = await open(desk);
   await page.evaluate(() => window.dadcad.newProject()); await idle(page);

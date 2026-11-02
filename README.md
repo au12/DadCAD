@@ -27,7 +27,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
 </p>
 <p align="center">
-  <img src="docs/screenshots/desktop-make-a.png" width="74%" alt="Make a…: a project enclosure with screw posts and a screw-down lid, with its sizes ready to change in the side panel">
+  <img src="docs/screenshots/desktop-make-a.png" width="74%" alt="Templates: a project enclosure with screw posts and a screw-down lid, with its sizes ready to change in the side panel">
   <img src="docs/screenshots/mobile-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
 </p>
 
@@ -40,7 +40,7 @@ Free time shrinks fast once kids show up. The part you need is usually simple �
 DadCAD is the opposite:
 
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
-- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or tap **Make a…** for a ready-made box with lid, enclosure, spacer, bracket, wall hook, knob or cable clip and just change its sizes.
+- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or tap **Templates** for a ready-made box with lid, enclosure, spacer, bracket, wall hook, knob or cable clip and just change its sizes.
 - **Grab it and pull.** Every size has a blue arrow on the model while you edit — drag it to resize live, let go and the box for that value is ready for an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named parameters (`wall = 2.4`, then type `wall*2` anywhere).
 - **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
