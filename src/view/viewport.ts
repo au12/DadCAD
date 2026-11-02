@@ -815,6 +815,34 @@ export class Viewport {
     const face = b ? findGroup(b.mesh.faceGroups, h.faceIndex ?? 0) : -1;
     return { dist, tol, hit: { distance: h.distance, point: h.point, normal: n, body, face } };
   }
+  private solidMeshes() { return [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.solid); }
+  /** every surface crossing along a ray from `p`, nearest first, and whether the ray leaves a solid there */
+  private crossings(p: THREE.Vector3, dir: THREE.Vector3): { distance: number; exits: boolean }[] {
+    const rc = new THREE.Raycaster(p, dir.clone().normalize());
+    return rc.intersectObjects(this.solidMeshes(), false).map((h) => {
+      const n = (h.face?.normal ?? new THREE.Vector3()).clone().transformDirection(h.object.matrixWorld);
+      return { distance: h.distance, exits: n.dot(dir) > 0 };
+    });
+  }
+  /** is a point inside the material of any visible body? (rays three ways: the first surface each meets faces away) */
+  insideSolid(p: THREE.Vector3): boolean {
+    let votes = 0;
+    for (const d of [new THREE.Vector3(0.577, 0.577, 0.577), new THREE.Vector3(-0.71, 0.12, -0.69), new THREE.Vector3(0.05, -0.83, 0.55)]) {
+      const c = this.crossings(p, d)[0];
+      if (c?.exits) votes++;
+    }
+    return votes >= 2;
+  }
+  /** from a point inside the material, how far along `dir` until it comes out into the open (null: it doesn't) */
+  exitDistance(p: THREE.Vector3, dir: THREE.Vector3): number | null {
+    const c = this.crossings(p, dir).find((x) => x.exits);
+    return c ? c.distance : null;
+  }
+  /** from a point in the open, how far along `dir` until it runs into material (Infinity: it never does) */
+  freeDistance(p: THREE.Vector3, dir: THREE.Vector3, skip = 0): number {
+    const c = this.crossings(p.clone().addScaledVector(dir.clone().normalize(), skip), dir).find((x) => !x.exits);
+    return c ? c.distance + skip : Infinity;
+  }
   /** one face of a body as it appears on screen: its triangles as an SVG path (viewport pixels), or "" */
   faceOnScreen(body: string, face: number): string {
     const b = this.bodies.get(body); if (!b || face < 0) return "";

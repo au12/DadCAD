@@ -58,6 +58,12 @@ interface Shown {
   h: HandleGeom; el: SVGGElement; sh: SVGPathElement; opacity: number;
   /** the arrow's outline, its (invisible) grab area and its seen-from-behind dot */
   path: SVGPathElement; hit: SVGCircleElement; dot: SVGCircleElement;
+  /**
+   * Which side of its base the arrow stands on — always the open side, never inside the material: `sign` +1 along
+   * the handle's axis, −1 against it (the axis runs into the material, as for fillets, cuts and hole depths); and
+   * `lift`, how far along the axis its base slides to come out of the part when it starts buried (move, pattern).
+   */
+  side: { sign: 1 | -1; lift: number; free: number } | null;
   /** the face under the arrow's base when it's in plain view: a point on it and its normal (towards the camera) */
   surface: { p: THREE.Vector3; n: THREE.Vector3; body: string; face: number } | null;
   /** how much of the shadow is in plain view — not behind some other part of the model (0–1) */
@@ -142,7 +148,7 @@ export class HandleLayer {
     sh.setAttribute("clip-path", `url(#${cp.id})`);
     this.shadows.append(cp, sh);
     const el = this.makeEl(h);
-    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")! };
+    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
@@ -207,7 +213,12 @@ export class HandleLayer {
     if (look) this.seenAt = now;
     else if (!this.seenTimer) this.seenTimer = window.setTimeout(() => { this.seenTimer = 0; this.vp.requestRender(); }, every);
     for (const s of this.shown) {
-      const { at, axis } = this.posOf(s.h);
+      const pos = this.posOf(s.h);
+      // which side the arrow stands on: worked out from the model as shown, a few times a second — but not while
+      // this arrow is being dragged (the preview lags the pointer, and the answer mustn't flicker meanwhile)
+      if (!s.side || (look && this.drag?.el !== s.el)) s.side = this.openSide(pos.at, pos.axis, this.mmPerPx(pos.at) * ((s.h.gap ?? 0) + PAD + LEN));
+      const axis = pos.axis.clone().multiplyScalar(s.side.sign);       // the way out of the part, into the open
+      const at = pos.at.clone().addScaledVector(pos.axis, s.side.lift); // on the surface
       const ndc = at.clone().project(this.vp.camera);
       if (!this.enabled || ndc.z > 1 || ndc.z < -1) { s.el.style.display = "none"; s.sh.style.display = "none"; continue; }
       s.el.style.display = "";
@@ -218,14 +229,18 @@ export class HandleLayer {
       // its tip, it's just a thin line (its width, edge-on). Seen from behind (pointing straight away) it's a dot.
       const cam = this.vp.camera;
       const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(at).normalize();
-      // a negative value: the arrow keeps its place standing off the face, but turns round to point in at it, in red
+      // it points in at its surface (still standing off it, in the open) when its handle's direction runs into the
+      // material — fillets, chamfers, cuts, hole depths — and for any negative value, which is also drawn in red
       const negv = (this.drag?.el === s.el ? this.drag.value : s.h.value) < 0;
       s.el.classList.toggle("neg", negv);
       s.path.style.fill = negv ? "" : s.h.color ?? "";
-      const facing = axis.dot(toCam) * (negv ? -1 : 1); // +1: points at you · −1: points away
+      const inward = s.side.sign < 0 || negv;
+      const facing = axis.dot(toCam) * (inward ? -1 : 1); // +1: points at you · −1: points away
       const flat = this.squareOn(axis, toCam);
       const gapMm = mpp * ((s.h.gap ?? 0) + PAD); // a little air between the surface and the arrow's tail
-      const tail3 = at.clone().addScaledVector(axis, gapMm), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN);
+      // in a narrow space (a bore, a slot) the arrow shrinks to fit the room there is, rather than run into the far wall
+      const fit = Math.max(0.3, Math.min(1, (s.side.free * 0.92 - gapMm) / (mpp * LEN)));
+      const tail3 = at.clone().addScaledVector(axis, gapMm), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN * fit);
       const A = this.vp.worldToScreen(tail3.toArray() as Vec3);
       const T = this.vp.worldToScreen(tip3.toArray() as Vec3), Sd = this.vp.worldToScreen(tail3.clone().addScaledVector(flat, mpp).toArray() as Vec3);
       let ux = (T[0] - A[0]) / LEN, uy = (T[1] - A[1]) / LEN; // screen pixels per arrow pixel, along it and across it
@@ -241,7 +256,7 @@ export class HandleLayer {
         ux = ((pl / MINLEN) * ux) + (1 - pl / MINLEN) * sg * px * (MINLEN / LEN);
         uy = ((pl / MINLEN) * uy) + (1 - pl / MINLEN) * sg * py * (MINLEN / LEN);
       }
-      const P = (u: number, v: number) => { if (negv) u = LEN - u; return `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`; };
+      const P = (u: number, v: number) => { if (inward) u = LEN - u; return `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`; };
       s.path.setAttribute("d", "M" + ARROW_PTS.map(([u, v]) => P(u, v)).join("L") + "Z");
       s.hit.setAttribute("cx", (A[0] + ux * LEN / 2).toFixed(1)); s.hit.setAttribute("cy", (A[1] + uy * LEN / 2).toFixed(1));
       if (endOn) { s.hit.setAttribute("cx", x.toFixed(1)); s.hit.setAttribute("cy", y.toFixed(1)); }
@@ -252,7 +267,7 @@ export class HandleLayer {
       s.el.style.opacity = op.toFixed(2);
       // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
       // shadow is its outline as the light sees it — the profile turned square-on to the light
-      const along = (u: number) => gapMm + (negv ? LEN - u : u) * mpp;
+      const along = (u: number) => gapMm + (inward ? LEN - u : u) * mpp * fit;
       const light = this.lightAt(at);
       const side = this.squareOn(axis, light.clone().negate());
       const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
@@ -320,6 +335,26 @@ export class HandleLayer {
     side.normalize().multiplyScalar(1 - w).addScaledVector(steady.normalize(), w);
     if (side.lengthSq() < 1e-8) side.copy(steady);
     return side.normalize();
+  }
+  /** the open side of a handle's base (see Shown.side) */
+  private openSide(at: THREE.Vector3, axis: THREE.Vector3, want: number): { sign: 1 | -1; lift: number; free: number } {
+    const d = Math.max(this.mmPerPx(at) * 2, 1e-3);
+    const back = axis.clone().negate();
+    const openF = !this.vp.insideSolid(at.clone().addScaledVector(axis, d)), openB = !this.vp.insideSolid(at.clone().addScaledVector(axis, -d));
+    // (how much room there is on a side: up to where it runs into material again — a bore's far wall, say)
+    const room = (dir: THREE.Vector3) => this.vp.freeDistance(at, dir, d);
+    if (openF && openB) {
+      // open both ways (a point hanging in a hole's drill-point cone, say): the handle's own side if the arrow fits
+      // there, else whichever side has more room
+      const f = room(axis), b = room(back);
+      return f >= want || f >= b ? { sign: 1, lift: 0, free: f } : { sign: -1, lift: 0, free: b };
+    }
+    if (openF) return { sign: 1, lift: 0, free: room(axis) };
+    if (openB) return { sign: -1, lift: 0, free: room(back) };
+    // buried: slide out along the axis to where it leaves the part
+    const exit = this.vp.exitDistance(at, axis);
+    if (exit == null) return { sign: 1, lift: 0, free: Infinity };
+    return { sign: 1, lift: exit, free: this.vp.freeDistance(at.clone().addScaledVector(axis, exit), axis, d) };
   }
   /** the way the arrows' light travels when it reaches a point in the model */
   private lightAt(p: THREE.Vector3): THREE.Vector3 {

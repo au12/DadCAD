@@ -346,8 +346,8 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const C0 = mid(bx0);
       const c = add(piv, scale(ax, dot(sub(C0, piv), ax)));
       const C = add(add(c, rotateAbout(sub(C0, c), ax, ang)), t);
-      const cols = ["#d9534f", "#3f9a4c", "#3b7dd8"];
-      [X, Y, Z].forEach((e, i) => lin(`translate.${i}`, t[i], C, e, 1, { color: cols[i], gap: 10 }));
+      // (plain blue like every other arrow — red is kept to mean a negative value)
+      [X, Y, Z].forEach((e, i) => lin(`translate.${i}`, t[i], C, e, 1, { gap: 10 }));
       const ext = len3(sub(bx0[1], bx0[0])) / 2;
       let r0 = sub(C0, c);
       if (len3(r0) < ext * 0.4) r0 = scale(anyPerp(ax), Math.max(ext * 0.8, 5));
