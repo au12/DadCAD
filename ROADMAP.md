@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.3.2 (November 2026).
+Last updated: v0.3.3 (November 2026).
 
 ---
 
@@ -50,6 +50,7 @@ Last updated: v0.3.2 (November 2026).
 
 | Idea | Version |
 |---|---|
+| Drag arrows in true perspective, always outside the part, red for negative; camera-lit shadows; smooth seamless round faces; click-to-jump timeline with fit all | v0.3.3 |
 | Create menu categories (desktop fly-outs), Templates, cancel sketch from the rail, arrow shadows and fading, 25 mm origin planes | v0.3.2 |
 | Sketch shapes selectable in the model (fills, hover, nested/overlapping regions); Cancel sketch | v0.3.1 |
 | Photo underlay for tracing: two-point scale, four-corner perspective straightening, magnifier | v0.3.0 |

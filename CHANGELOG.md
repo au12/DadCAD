@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.3 — 2026-11-01
 
 ### Added
 - **Click between timeline steps to jump there** — clicking (or tapping) the timeline in a gap between two steps moves the end-of-timeline slider straight to that gap, the same as dragging it there; clicking past the last step brings everything back. Steps sit a little further apart so the gaps are easy to hit, and it can be undone like any other step back.
