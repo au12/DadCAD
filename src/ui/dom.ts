@@ -55,7 +55,8 @@ export const ICONS: Record<string, string> = {
   chamfer: `<path d="M4 20V10l6-6h10"/><path d="M4 4h3M4 4v3" opacity=".5"/>`,
   shell: `<path d="M3 8l9-4 9 4v9l-9 4-9-4z"/><path d="M7 9.5l5-2.2 5 2.2v5.5l-5 2.2-5-2.2z"/>`,
   hole: `<ellipse cx="12" cy="7" rx="8" ry="3"/><ellipse cx="12" cy="7" rx="3" ry="1.2"/><path d="M9 7v9c0 .7 1.3 1.2 3 1.2s3-.5 3-1.2V7"/>`,
-  thread: `<path d="M8 3v18M16 3v18"/><path d="M8 5l8 2M8 9l8 2M8 13l8 2M8 17l8 2"/>`,
+  // a short piece of threaded rod: round end on top, notched (threaded) sides, helical crests across the front
+  thread: `<ellipse cx="12" cy="4" rx="4.6" ry="1.5"/><path d="M7.4 20a4.6 1.5 0 0 0 9.2 0"/><path d="M7.4 4 L7.4 6.4 L6.5 8 L7.4 9.6 L6.5 11.2 L7.4 12.8 L6.5 14.4 L7.4 16 L6.5 17.6 L7.4 19.2 L7.4 20M16.6 4 L16.6 4.8 L17.5 6.4 L16.6 8 L17.5 9.6 L16.6 11.2 L17.5 12.8 L16.6 14.4 L17.5 16 L16.6 17.6 L16.6 20"/><path d="M6.5 8Q12 8.7 17.5 6.4M6.5 11.2Q12 11.9 17.5 9.6M6.5 14.4Q12 15.1 17.5 12.8M6.5 17.6Q12 18.3 17.5 16"/>`,
   move: `<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>`,
   pattern: `<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1" opacity=".6"/><rect x="3" y="15" width="6" height="6" rx="1" opacity=".6"/><rect x="15" y="15" width="6" height="6" rx="1" opacity=".4"/>`,
   mirror: `<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 7L4 17h5zM15 7l5 10h-5z"/>`,

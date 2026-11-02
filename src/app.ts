@@ -617,6 +617,8 @@ export class App {
     this.renderSketchDisplays();
     this.sketcher.snapCfg = this.settings.snap;
     this.sketcher.begin(sk);
+    // "before" is the sketch as it opens (with its built-in axis lines), so opening alone never counts as a change
+    this.sketchBefore = JSON.stringify(sk);
     this.renderTimeline();
     if (sk.entities.some((e) => !["axX", "axY"].includes(e.id))) setTimeout(() => this.vp.fit(true), 420);
     this.sketcher.setTool(sk.entities.filter((e) => !["axX", "axY"].includes(e.id)).length ? "select" : "rect");
@@ -650,7 +652,7 @@ export class App {
   /** Esc with nothing in progress: leave the sketch. A brand-new sketch with nothing drawn is removed again. */
   escapeSketch() { this.finishSketch(true); }
   /** Cancel: throw away everything done in this sketch (a new sketch goes completely) and leave sketch mode */
-  cancelSketch(confirmed = false) {
+  cancelSketch(confirmed = false, then?: () => void) {
     const sk = this.editingSketch, entry = this.sketchEntry; if (!sk || !entry) return;
     const isNew = !JSON.parse(entry.doc).features.some((f: Feature) => f.id === sk.id);
     const changed = JSON.stringify(sk) !== this.sketchBefore || this.sketcher.busy;
@@ -659,7 +661,7 @@ export class App {
         h("p", { class: "muted" }, isNew ? "Everything drawn in this sketch will be thrown away and the sketch removed." : "The sketch goes back to how it was when you opened it."),
         h("div", { class: "row-actions end" },
           h("button", { class: "btn", onclick: () => this.closeModal() }, "Keep sketching"),
-          h("button", { class: "btn danger", onclick: () => { this.closeModal(); this.cancelSketch(true); } }, isNew ? "Discard sketch" : "Discard changes"))));
+          h("button", { class: "btn danger", onclick: () => { this.closeModal(); this.cancelSketch(true, then); } }, isNew ? "Discard sketch" : "Discard changes"))));
       return;
     }
     this.sketcher.end();
@@ -682,6 +684,7 @@ export class App {
     this.vp.setView(HOME_VIEW, [0, 0, 1], true);
     this.renderContext();
     if (changed || isNew) this.toast(isNew ? "Sketch discarded" : "Sketch changes discarded", "info");
+    then?.();
   }
   /** a brand-new sketch left with nothing drawn in it is removed again rather than cluttering the timeline */
   private dropIfEmpty(sk: SketchFeature) {
@@ -1293,7 +1296,7 @@ export class App {
     const targets = this.printTargets();
     const sugg = ps.suggestions;
     panel.append(
-      h("header", { class: "panel-head" }, icon("printer", 20), h("h2", null, "Print check"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("header", { class: "panel-head" }, icon("printer", 20), h("h2", null, "Print Check"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
       h("p", { class: "verdict " + verdict.cls }, icon(verdict.cls === "ok" ? "check" : "overhang", 18), verdict.text),
       h("div", { class: "legend" }, h("span", null, h("i", { class: "swatch", style: { background: "#e5484d" } }), "Needs support"), h("span", null, h("i", { class: "swatch", style: { background: "#2e8c86" } }), "On the bed")),
       h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang your printer handles", angleLbl), slider),
@@ -1492,7 +1495,7 @@ export class App {
   makeDialog() {
     if (this.viewOnly()) return;
     this.closeTray();
-    this.modal("Make a…", h("div", null,
+    this.modal("Templates", h("div", null,
       h("p", { class: "note" }, "A ready-made part to start from. Pick one, then change a few sizes — everything else follows."),
       h("div", { class: "make-grid" }, ...TEMPLATES.map((t) => h("button", { class: "make-card", onclick: () => { this.closeModal(); void this.makeTemplate(t); } },
         h("span", { class: "make-icon" }, icon(t.icon, 28)), h("strong", null, t.name), h("span", null, t.blurb))))), true);
@@ -1736,13 +1739,13 @@ export class App {
     el.classList.toggle("on", !!text);
     if (text) { el.append(h("span", null, text)); if (onCancel) el.append(h("button", { class: "chip", onclick: onCancel }, "Cancel")); }
   }
-  private dockGroups(): { id: string; label: string; icon: string; tools: { label: string; icon: string; run: () => void; key?: string; heading?: string }[] }[] {
+  private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[] }[] {
     const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", tools: [
       { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
       { label: "Section", icon: "section", run: () => this.enterSection() },
       { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
       ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
-      { label: "Print check", icon: "printer", key: "P", run: () => this.enterPrint() },
+      { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
     ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
     if (this.readOnly) return [
@@ -1762,20 +1765,29 @@ export class App {
         { label: "Import", icon: "import", run: () => this.importFile() },
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
+      // five big categories, each opening its own short list — easy to hit with a thumb
       { id: "create", label: "Create", icon: "create", tools: [
-        { label: "Make a…", icon: "create", run: () => this.makeDialog() },
-        { label: "Extrude", icon: "extrude", key: "E", heading: "From a sketch", run: () => this.startFeature("extrude") },
-        { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
-        { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
-        { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },
-        ...PRIMITIVES.map((p, i) => ({ label: p.label, icon: p.icon, heading: i === 0 ? "Shapes" : undefined, run: () => this.startFeature("primitive", p.shape) })),
-        { label: "Hole", icon: "hole", key: "H", heading: "Features", run: () => this.startFeature("hole") },
-        { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
-        { label: "Text", icon: "text", run: () => this.startFeature("text") },
-        { label: "Gear", icon: "gear", heading: "Generators", run: () => this.startFeature("gear") },
-        { label: "Hinge", icon: "hinge", run: () => this.startFeature("hinge") },
-        { label: "Snap-fit", icon: "snapfit", run: () => this.startFeature("snapfit") },
-        { label: "Import", icon: "import", heading: "From a file", run: () => this.importFile() },
+        { label: "Import", icon: "import", sub: [
+          { label: "From a file", icon: "import", run: () => this.importFile() },
+          { label: "Templates", icon: "create", run: () => this.makeDialog() },
+        ] },
+        { label: "From Sketch", icon: "extrude", sub: [
+          { label: "Extrude", icon: "extrude", key: "E", run: () => this.startFeature("extrude") },
+          { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
+          { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
+          { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },
+        ] },
+        { label: "Shapes", icon: "box", sub: PRIMITIVES.map((p) => ({ label: p.label, icon: p.icon, run: () => this.startFeature("primitive", p.shape) })) },
+        { label: "Features", icon: "hole", sub: [
+          { label: "Hole", icon: "hole", key: "H", run: () => this.startFeature("hole") },
+          { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
+          { label: "Text", icon: "text", run: () => this.startFeature("text") },
+        ] },
+        { label: "Generators", icon: "gear", sub: [
+          { label: "Gear", icon: "gear", run: () => this.startFeature("gear") },
+          { label: "Hinge", icon: "hinge", run: () => this.startFeature("hinge") },
+          { label: "Snap-fit", icon: "snapfit", run: () => this.startFeature("snapfit") },
+        ] },
       ] },
       { id: "modify", label: "Modify", icon: "modify", tools: [
         { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
@@ -1808,30 +1820,50 @@ export class App {
         "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,
         "aria-haspopup": g.tools.length ? "menu" : null,
         title: finish ? "Finish sketch" : g.label,
-        onclick: (e: MouseEvent) => {
+        onclick: () => {
           if (finish) { this.closeTray(); this.finishSketch(true); return; }
-          // Sketch starts a new sketch straight away; Settings opens the settings — neither has a menu
-          if (g.id === "sketch") { this.closeTray(); this.startSketch(); return; }
+          // Settings opens over whatever you're doing (sketch included) — it has no menu
           if (g.id === "settings") { this.closeTray(); this.settingsDialog(); return; }
-          this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
+          // Sketch starts a new sketch straight away; the others open their menu
+          const go = () => {
+            if (g.id === "sketch") { this.closeTray(); this.startSketch(); return; }
+            this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
+          };
+          // anything else on the rail while sketching cancels the sketch first (asking if anything was drawn);
+          // while still choosing a plane it just stops choosing
+          if (sketching) { this.closeTray(); this.cancelSketch(false, go); return; }
+          if (this.mode === "pickPlane" && g.id !== "sketch") { this.exitMode(); }
+          go();
         },
       }, icon(finish ? "check" : g.icon, 26), h("span", null, finish ? "Finish" : g.label)));
     }
   }
   /** a group's tools: a pop-out beside the rail on desktop, a sheet above the bar on phones */
-  private showTray(id: string) {
+  private showTray(id: string, subIdx?: number) {
     const g = this.dockGroups().find((x) => x.id === id)!;
     this.openTray = id;
     const tray = this.el.tray; clear(tray);
     const desktop = window.matchMedia("(min-width: 820px)").matches;
     tray.setAttribute("role", "menu");
-    tray.classList.toggle("two", desktop && g.tools.length > 9);
-    if (desktop) tray.append(h("div", { class: "tray-title" }, g.label));
-    for (const t of g.tools) {
+    const cat = subIdx != null ? g.tools[subIdx] : null;
+    const tools = cat?.sub ?? g.tools;
+    const cats = !cat && tools.some((t) => t.sub);
+    tray.classList.toggle("two", desktop && tools.length > 9);
+    tray.classList.toggle("cats", cats);
+    tray.classList.toggle("sub", !!cat);
+    if (cat) {
+      // a category's list: a back button to the categories, and where you are
+      tray.append(h("div", { class: "tray-sub-head" },
+        h("button", { class: "icon-btn tray-back", "aria-label": `Back to ${g.label}`, title: `Back to ${g.label}`, onclick: () => this.showTray(id) }, icon("back", 22)),
+        h("span", null, h("span", { class: "tray-crumb" }, g.label + " › "), cat.label)));
+    } else if (desktop) tray.append(h("div", { class: "tray-title" }, g.label));
+    tools.forEach((t, i) => {
       if (t.heading) tray.append(h("div", { class: "tray-heading" }, t.heading));
-      tray.append(h("button", { class: "tray-btn", role: "menuitem", title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => { this.closeTray(); t.run(); } },
-        icon(t.icon, desktop ? 20 : 26), h("span", null, t.label), t.key && desktop ? h("kbd", null, t.key) : null));
-    }
+      const open = t.sub ? () => this.showTray(id, i) : () => { this.closeTray(); t.run!(); };
+      tray.append(h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
+        icon(t.icon, cats ? (desktop ? 24 : 30) : desktop ? 20 : 26), h("span", null, t.label), t.key && desktop ? h("kbd", null, t.key) : null,
+        t.sub && desktop ? icon("chevron", 18) : null));
+    });
     tray.classList.add("open");
     this.renderDock();
     if (desktop) {
@@ -2091,6 +2123,8 @@ export class App {
 }
 
 // ================================================================ small helpers
+/** a rail menu entry: an action, or a category that opens its own list */
+type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[] };
 function samePick(a: Pick, b: Pick) {
   if (a.kind !== b.kind) return false;
   if (a.kind === "profile") return a.sketch === (b as any).sketch && Math.hypot(a.seed[0] - (b as any).seed[0], a.seed[1] - (b as any).seed[1]) < 1e-6;
