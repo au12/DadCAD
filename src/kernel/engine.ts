@@ -12,12 +12,18 @@ import type {
 import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, primSig, type ProjPrim } from "../sketcher/ops";
+import { splineBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid } from "./text";
 import { featureHandles, type HandleGeom } from "./handles";
 
 type Shape = R.Shape3D;
-export interface BodyState { shape: Shape; threaded?: boolean; source: string }
+/**
+ * `imprints`: lines a Split Face cut into this body's faces (as edges, where they lie in the model). Merging faces
+ * (ours, and the kernel's own after booleans) would quietly undo those splits, so they're cut in again each time
+ * the body changes.
+ */
+export interface BodyState { shape: Shape; threaded?: boolean; source: string; imprints?: Shape[] }
 type State = Map<string, BodyState>;
 
 /** `bodies`: the bodies this feature added or reshaped (what the camera keeps in view while it's being edited) */
@@ -307,7 +313,13 @@ export class Engine {
           st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
           // one smooth face where the kernel left several on the same surface (an extruded circle is built as two
           // half-cylinders): no seam line down the middle, and picking or highlighting takes the whole surface
-          for (const id of st.bodies) { const b = state.get(id)!; if (!b.threaded && f.type !== "import") state.set(id, { ...b, shape: smoothFaces(b.shape) }); }
+          for (const id of st.bodies) {
+            const b = state.get(id)!;
+            if (b.threaded || f.type === "import") continue;
+            let shape = smoothFaces(b.shape);
+            if (b.imprints?.length) shape = reimprint(shape, b.imprints); // put Split Face lines back
+            state.set(id, { ...b, shape });
+          }
         }
       }
       st.ms = Math.round(performance.now() - ts);
@@ -612,8 +624,9 @@ export class Engine {
           let s = b.shape.clone() as Shape;
           if (Math.abs(ang) > 1e-9) s = s.rotate(ang, piv, axis) as Shape;
           s = s.translate(t) as Shape;
-          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id });
-          else state.set(bid, { ...b, shape: s });
+          const im = b.imprints?.map((x) => { let c = x.clone() as Shape; if (Math.abs(ang) > 1e-9) c = c.rotate(ang, piv, axis) as Shape; return c.translate(t) as Shape; });
+          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id, imprints: im });
+          else state.set(bid, { ...b, shape: s, imprints: im });
         });
         return state;
       }
@@ -643,7 +656,7 @@ export class Engine {
             let s = b.shape;
             for (const cp of copies) s = s.fuse(cp) as Shape;
             state.set(bid, { ...b, shape: s });
-          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id }));
+          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: undefined }));
         });
         return state;
       }
@@ -654,8 +667,38 @@ export class Engine {
           const b = this.body(state, bid);
           const m = b.shape.clone().mirror(normal as any, scale(normal, off)) as Shape;
           if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape });
-          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id });
+          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: undefined });
         });
+        return state;
+      }
+      case "splitFace": {
+        const sk = sketches.get(f.sketch);
+        if (!sk) throw new Error("Pick the sketch whose lines will split the faces");
+        const curves = sketchCurveEdges(sk);
+        if (!curves.length) throw new Error("That sketch has no lines to split along");
+        const byBody = groupRefs(f.faces);
+        if (!byBody.size) throw new Error("Tap the faces to split");
+        const n = norm(sk.plane.normal);
+        for (const [bid, refs] of byBody) {
+          const b = this.body(state, bid);
+          // each sketch line pushed straight through the part along the sketch's facing direction…
+          const bb = bboxOf(b.shape);
+          const L = diag(bb) + Math.abs(dot(sub(mid3(bb), sk.plane.origin), n)) + 10;
+          const tools = R.makeCompound(curves.map((e) => prismAlong(e, n, L)) as any);
+          // …and where those walls cross the chosen faces are the lines to cut along
+          const cuts: Shape[] = [];
+          for (const r of refs) {
+            const face = nearestFace(b.shape, r.p);
+            if (!face) throw new Error("A selected face was not found (geometry changed?)");
+            const sec = sectionOf(face, tools);
+            if (sec) cuts.push(sec);
+          }
+          if (!cuts.length) throw new Error("The sketch's lines don't cross the faces you picked");
+          const lines = R.makeCompound(cuts as any) as unknown as Shape;
+          const shape = imprintEdges(b.shape, lines);
+          if (!shape) throw new Error("Couldn't split those faces");
+          state.set(bid, { ...b, shape, imprints: [...(b.imprints ?? []), lines] });
+        }
         return state;
       }
       case "combine": {
@@ -1173,6 +1216,74 @@ function errMsg(e: any): string {
   return String(e?.message ?? e ?? "Error");
 }
 
+const mid3 = (b: [Vec3, Vec3]): Vec3 => [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2];
+/** every visible curve of a sketch as a 3D edge (lines, arcs, circles and splines) */
+function sketchCurveEdges(sk: SketchFeature): R.Edge[] {
+  const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
+  const W = (p: [number, number]) => toWorld(sk.plane, p[0], p[1]);
+  const out: R.Edge[] = [];
+  for (const e of sk.entities) {
+    if ((e as any).construction || ["axX", "axY"].includes(e.id)) continue;
+    try {
+      if (e.kind === "line") out.push(R.makeLine(W(P(e.p1)), W(P(e.p2))));
+      else if (e.kind === "circle") out.push(R.makeCircle(e.r, W(P(e.c)), sk.plane.normal));
+      else if (e.kind === "arc") {
+        const c = P(e.c), s0 = P(e.s), en = P(e.e);
+        const a0 = Math.atan2(s0[1] - c[1], s0[0] - c[0]);
+        let a1 = Math.atan2(en[1] - c[1], en[0] - c[0]); while (a1 <= a0) a1 += 2 * Math.PI;
+        const am = (a0 + a1) / 2;
+        out.push(R.makeThreePointArc(W(s0), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
+      } else if (e.kind === "spline") {
+        for (const bz of splineBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3)) out.push(R.makeBezierCurve(bz.map((q: [number, number]) => W(q)) as any));
+      }
+    } catch { /* a degenerate curve: skip it */ }
+  }
+  return out;
+}
+/** an edge swept both ways along `n` by `L`: a thin wall to cut faces with */
+function prismAlong(e: R.Edge, n: Vec3, L: number): Shape {
+  const oc: any = R.getOC();
+  const moved = e.clone().translate(scale(n, -L)) as R.Edge;
+  const v = new oc.gp_Vec(n[0] * 2 * L, n[1] * 2 * L, n[2] * 2 * L);
+  const mk = new oc.BRepPrimAPI_MakePrism(moved.wrapped, v, false, true);
+  const out = R.cast(mk.Shape()) as Shape;
+  mk.delete(); v.delete();
+  return out;
+}
+/** where a face meets some walls, as edges lying on the face (null if they don't meet) */
+function sectionOf(face: R.Face, tools: R.AnyShape): Shape | null {
+  const oc: any = R.getOC();
+  const sec = new oc.BRepAlgoAPI_Section(face.wrapped, tools.wrapped, true);
+  const out = sec.IsDone() ? (R.cast(sec.Shape()) as any) : null;
+  sec.delete();
+  return out && (out.edges?.length ?? 0) > 0 ? out : null;
+}
+/** cut a body's faces along edges lying on them (the body stays one solid); null if that didn't work */
+function imprintEdges(shape: Shape, edges: Shape): Shape | null {
+  const oc: any = R.getOC();
+  try {
+    const args = new oc.NCollection_List_TopoDS_Shape(); args.Append(shape.wrapped);
+    const tl = new oc.NCollection_List_TopoDS_Shape(); tl.Append(edges.wrapped);
+    const sp = new oc.BRepAlgoAPI_Splitter(); sp.SetArguments(args); sp.SetTools(tl); sp.Build();
+    const bad = sp.HasErrors();
+    const out = bad ? null : (R.cast(sp.Shape()) as any);
+    sp.delete(); args.delete(); tl.delete();
+    if (!out) return null;
+    const solids = out.constructor?.name === "Solid" ? [out] : [...(out.solids ?? [])];
+    return solids.length === 1 ? (solids[0] as Shape) : null;
+  } catch { return null; }
+}
+const reimprinted = new WeakMap<object, { im: Shape[]; out: Shape }>();
+/** cut a body's Split Face lines back in (each set of lines that still lies on its faces) */
+function reimprint(shape: Shape, imprints: Shape[]): Shape {
+  const hit = reimprinted.get(shape);
+  if (hit && hit.im === imprints) return hit.out;
+  let out = shape;
+  for (const lines of imprints) out = imprintEdges(out, lines) ?? out;
+  reimprinted.set(shape, { im: imprints, out });
+  return out;
+}
+
 const smoothed = new WeakMap<object, Shape>();
 /** merge faces that lie on one surface into a single face (OCCT's UnifySameDomain); the shape as is if that fails */
 export function smoothFaces(shape: Shape): Shape {
@@ -1192,6 +1303,24 @@ export function smoothFaces(shape: Shape): Shape {
   } catch { /* keep it as it was */ }
   smoothed.set(shape, out); smoothed.set(out, out);
   return out;
+}
+/** do two faces lie on the same plane, cylinder, cone or sphere? */
+function sameSurface(a: R.Face, b: R.Face): boolean {
+  if (a.geomType !== b.geomType) return false;
+  const near = (x: number, y: number, t = 1e-5) => Math.abs(x - y) <= t * Math.max(1, Math.abs(x), Math.abs(y));
+  const ax = (s: any) => { const l = s.Axis ? s.Axis() : s.Position().Axis(); const p = l.Location(), d = l.Direction(); return { p: [p.X(), p.Y(), p.Z()] as Vec3, d: [d.X(), d.Y(), d.Z()] as Vec3 }; };
+  const sameLine = (u: { p: Vec3; d: Vec3 }, v: { p: Vec3; d: Vec3 }) => { const c = cross(sub(v.p, u.p), u.d); return Math.abs(Math.abs(dot(u.d, v.d)) - 1) < 1e-6 && Math.hypot(c[0], c[1], c[2]) < 1e-5; };
+  try {
+    const A: any = (a as any)._geomAdaptor(), B: any = (b as any)._geomAdaptor();
+    if (a.geomType === "PLANE") {
+      const pa = A.Plane(), pb = B.Plane(), u = ax(pa), v = ax(pb);
+      return Math.abs(Math.abs(dot(u.d, v.d)) - 1) < 1e-6 && Math.abs(dot(sub(v.p, u.p), u.d)) < 1e-5;
+    }
+    if (a.geomType === "CYLINDRE") { const ca = A.Cylinder(), cb = B.Cylinder(); return near(ca.Radius(), cb.Radius()) && sameLine(ax(ca), ax(cb)); }
+    if (a.geomType === "CONE") { const ca = A.Cone(), cb = B.Cone(); return near(ca.SemiAngle(), cb.SemiAngle()) && near(ca.RefRadius(), cb.RefRadius()) && sameLine(ax(ca), ax(cb)); }
+    if (a.geomType === "SPHERE") { const sa = A.Sphere(), sb = B.Sphere(); const pa = sa.Location(), pb = sb.Location(); return near(sa.Radius(), sb.Radius()) && Math.hypot(pa.X() - pb.X(), pa.Y() - pb.Y(), pa.Z() - pb.Z()) < 1e-5; }
+  } catch { /* unknown: treat as different */ }
+  return false;
 }
 /** does a coarse mesh give every face some triangles? */
 function meshesWhole(shape: Shape): boolean {
@@ -1229,6 +1358,8 @@ function quietEdges(shape: Shape): boolean[] {
       if (r.faces.some((f) => oc.BRep_Tool.IsClosed(e.wrapped, f.wrapped))) return true;
       if (r.faces.length !== 2) return false;
       const [f1, f2] = r.faces;
+      // two faces left on one and the same surface after merging were split on purpose (Split Face): keep the line
+      if (sameSurface(f1, f2)) return false;
       const c = oc.BRep_Tool.Continuity(e.wrapped, f1.wrapped, f2.wrapped);
       if (smooth.includes(c)) return true;
       return c === S.GeomAbs_G1 && f1.geomType === f2.geomType && f1.geomType !== "PLANE";

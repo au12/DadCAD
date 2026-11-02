@@ -280,13 +280,27 @@ export const FEATURES: Record<string, FeatureDef> = {
     ],
   },
   split: {
-    type: "split", label: "Split", icon: "split",
-    help: "Cut a body in two along a plane — handy for printing big parts in pieces.",
+    type: "split", label: "Split Body", icon: "split",
+    help: "Cut a body into two separate bodies along a plane — handy for printing big parts in pieces.",
     create: (app) => ({ id: uid("f"), name: "", type: "split", body: app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: "XY", offset: LEN(app.doc.units, 5) } as Feature),
     fields: () => [
       { kind: "pick", key: "body", label: "Body", filter: "body", multi: false, what: "a body" },
       { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
       { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true },
+    ],
+  },
+  splitFace: {
+    type: "splitFace", label: "Split Face", icon: "splitFace",
+    help: "Draw lines in a sketch, then divide faces along them. The part stays one piece, but each face becomes separate areas you can push, pull or pick on their own.",
+    create: (app) => {
+      const sk = recentSketches(app)[0];
+      if (!sk) { app.toast("Draw the dividing lines in a sketch first — Sketch, on or facing the faces you'll split", "warn"); return null; }
+      return { id: uid("f"), name: "", type: "splitFace", faces: app.selectedFaces(), sketch: sk.id } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "faces", label: "Faces", filter: "face", multi: true, what: "faces to split" },
+      { kind: "select", key: "sketch", label: "Split along", options: (_f, app) => recentSketches(app).map((s) => ({ value: s.id, label: s.name })) },
+      { kind: "note", text: () => "The sketch's lines are pushed straight through along the way the sketch faces, and the faces are divided where they cross." },
     ],
   },
   text: {

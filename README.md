@@ -42,7 +42,7 @@ DadCAD is the opposite:
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
 - **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or tap **Templates** for a ready-made box with lid, enclosure, spacer, bracket, wall hook, knob or cable clip and just change its sizes.
 - **Grab it and pull.** Every size has a blue arrow on the model while you edit — drag it to resize live, let go and the box for that value is ready for an exact number.
-- **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named parameters (`wall = 2.4`, then type `wall*2` anywhere).
+- **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named variables (`wall = 2.4`, then type `wall*2` into any size).
 - **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.
 - **Works offline.** After the first visit everything — including the 22 MB OpenCascade geometry kernel — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
@@ -67,7 +67,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Auto-constraints while you draw:** shared points, horizontal/vertical, midpoint and on-curve constraints are added for you.
 - **Size it as you go:** after the last tap the shape waits for you — the size box at the top is already selected (the phone keyboard pops up) so you can type the exact numbers. The preview updates as you type; **Enter** or **✓** finishes the shape with those dimensions locked in, **Esc**/Cancel throws it away. Don't care about exact sizes? Just tap where the next shape starts — the pending one is kept as drawn.
 - **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock. Select geometry and the applicable constraints appear as buttons.
-- **Dimensions:** length, horizontal / vertical / aligned distance, point-to-line, radius, diameter, angle. Tap a dimension to edit it. Values can be expressions and parameters (`len/4`, `3/8in`, `bolt_d + 0.4`).
+- **Dimensions:** length, horizontal / vertical / aligned distance, point-to-line, radius, diameter, angle. Tap a dimension to edit it. Values can be expressions and variables (`len/4`, `3/8in`, `bolt_d + 0.4`).
 - **Real constraint solver:** FreeCAD's *planegcs* compiled to WebAssembly. Drag points and everything that's constrained follows.
 - **Profiles detected automatically:** overlapping shapes, crossing lines and nested holes become separate tappable regions. A circle inside a rectangle is a hole by default.
 - **Sketch on any flat face** or on the origin planes.
@@ -80,14 +80,15 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 | Revolve (sketch axes or any sketch line) | Chamfer | Section view (live slider, cut area, coloured caps) |
 | **Sweep** a closed profile (holes included) along a path sketch | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
 | **Loft** between shapes in two or more sketches (smooth or ruled) | **Draft** walls a few degrees (base or top keeps its size) | Overlap check between bodies (interference) |
-| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print check**: overhang shading, bed contact, best orientation, lay flat |
+| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print Check**: overhang shading, bed contact, best orientation, lay flat |
 | Hole: simple / counterbore / countersink, depth or through, **tapped** | **Knurl** knobs and thumb screws (diamond or straight) | |
 | **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Move / rotate / copy | |
 | **Gear**: involute spur, helical or herringbone, with bore and print backlash | Linear & grid pattern, circular pattern | |
 | **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
 | **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
-| Text emboss / engrave: multi-line, any flat face, letter height = cap height | Split body by a plane (print big parts in pieces) | |
+| Text emboss / engrave: multi-line, any flat face, letter height = cap height | **Split Body** by a plane (print big parts in pieces) | |
 | Import STEP / STL / 3MF | Delete body (non-destructive, it's in the timeline) | |
+| | **Split Face** along a sketch's lines (then push/pull just that area) | |
 
 ### Threads that actually screw together
 - Pick a round face and DadCAD works out whether it's a **shaft (external thread) or a hole (internal thread)** and **suggests the size** from the diameter (a Ø10 shaft → M10×1.5; a Ø6.65 hole → internal M8×1.25). Holes are re-cut to the thread's major diameter so a real bolt screws in.
@@ -108,7 +109,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Parametric everything
 - **Timeline** along the bottom: tap any step to edit it, long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert new features earlier.
-- **Parameters** (Modify → Parameters): name values once (`wall`, `bolt_d`, `len`) and use them in any field or sketch dimension. Change one, the whole part updates.
+- **Variables** (Settings → Variables): give a size a name once (`wall`, `bolt_d`, `len`), then type that name into any size box or sketch dimension instead of a number. Change the variable and every size that uses it follows.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`. Bare numbers are in the part's units.
 - **Undo / redo** for everything (Ctrl/Cmd+Z, Ctrl/Cmd+Y).
 

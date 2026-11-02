@@ -61,7 +61,10 @@ export const ICONS: Record<string, string> = {
   pattern: `<rect x="3" y="3" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1" opacity=".6"/><rect x="3" y="15" width="6" height="6" rx="1" opacity=".6"/><rect x="15" y="15" width="6" height="6" rx="1" opacity=".4"/>`,
   mirror: `<path d="M12 3v18" stroke-dasharray="2 2"/><path d="M9 7L4 17h5zM15 7l5 10h-5z"/>`,
   combine: `<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>`,
-  split: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M2 12h20" stroke-dasharray="3 2"/>`,
+  // Split Body: a body in two halves either side of a dashed cut
+  split: `<path d="M9.5 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3.5M14.5 4H18a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3.5"/><path d="M12 2.5v19" stroke-dasharray="2.2 2.2"/>`,
+  // Split Face: one face divided by a line
+  splitFace: `<rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 14.5c3.5 0 5-4.5 8.5-4.5S17 12 20 12"/>`,
   text: `<path d="M5 6V4h14v2M12 4v16M9 20h6"/>`,
   import: `<path d="M12 3v12M8 11l4 4 4-4"/><path d="M4 17v3h16v-3"/>`,
   export: `<path d="M12 15V3M8 7l4-4 4 4"/><path d="M4 17v3h16v-3"/>`,

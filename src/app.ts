@@ -1566,7 +1566,7 @@ export class App {
       panel.append(
         h("header", { class: "panel-head" }, h("span", { class: "sheet-icon" }, icon(t.icon, 22)), h("h2", null, t.name), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode(false) }, icon("close", 20))),
         status,
-        h("p", { class: "note" }, "Change any size and the whole part follows. These live in Modify → Parameters too, so you can come back to them any time."),
+        h("p", { class: "note" }, "Change any size and the whole part follows. They're kept as this part's variables (Settings → Variables), so you can come back and change them any time."),
         ...rows.filter(Boolean) as HTMLElement[],
         h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.exitMode(false) }, icon("check", 18), "Done")));
     };
@@ -1574,23 +1574,25 @@ export class App {
     panel.classList.add("open");
     requestAnimationFrame(() => this.updateInsets());
   }
-  paramsDialog() {
+  /** a part's variables (stored as doc.params) */
+  variablesDialog() {
     const u = this.doc.units;
     const render = () => {
       const ctx = this.evalCtx();
       const rows = this.doc.params.map((p, i) => {
         let val = ""; try { val = fmt(evaluate(p.expr, { params: ctx.params, units: u }), u); } catch (e: any) { val = "⚠ " + e.message; }
         return h("div", { class: "param-row" },
-          h("input", { class: "input", value: p.name, "aria-label": "Name", onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value.trim(); if (/^[A-Za-z_]\w*$/.test(v)) { p.name = v; this.commit("Parameter"); } else this.toast("Names: letters, numbers, underscore", "warn"); render(); } }),
+          h("input", { class: "input", value: p.name, "aria-label": "Name", onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value.trim(); if (/^[A-Za-z_]\w*$/.test(v)) { p.name = v; this.commit("Variable"); } else this.toast("Names can use letters, numbers and _ (and can't start with a number)", "warn"); render(); } }),
           h("span", { class: "eq" }, "="),
-          h("input", { class: "input num", value: p.expr, "aria-label": "Value", onchange: (e: Event) => { p.expr = (e.target as HTMLInputElement).value.trim(); this.commit("Parameter"); render(); } }),
+          h("input", { class: "input num", value: p.expr, "aria-label": "Value", onchange: (e: Event) => { p.expr = (e.target as HTMLInputElement).value.trim(); this.commit("Variable"); render(); } }),
           h("span", { class: "param-val" }, val),
-          h("button", { class: "icon-btn", "aria-label": "Delete", onclick: () => { this.doc.params.splice(i, 1); this.commit("Parameter"); render(); } }, icon("trash", 18)));
+          h("button", { class: "icon-btn", "aria-label": "Delete", onclick: () => { this.doc.params.splice(i, 1); this.commit("Variable"); render(); } }, icon("trash", 18)));
       });
-      this.modal("Parameters", h("div", null,
-        h("p", { class: "note" }, "Name a value once, use it anywhere: type wall*2 or bolt_d + 0.4 into any dimension. Change it here and the whole part updates."),
+      this.modal("Variables", h("div", null,
+        h("p", { class: "note" }, VARIABLES_ABOUT),
+        h("p", { class: "note" }, "Example: make ", h("b", null, "wall = 2"), ", then type ", h("b", null, "wall"), " for a shell's thickness and ", h("b", null, "wall * 2"), " for a slot's width. Change wall to 3 and both follow."),
         ...rows,
-        h("button", { class: "chip", onclick: () => { let k = 1; while (this.doc.params.some((p) => p.name === `p${k}`)) k++; this.doc.params.push({ name: `p${k}`, expr: u === "in" ? "1" : "10" }); this.commit("Parameter"); render(); } }, icon("plus", 18), "Add parameter")), true);
+        h("button", { class: "chip", onclick: () => { let k = 1; while (this.doc.params.some((p) => p.name === `size${k}`)) k++; this.doc.params.push({ name: `size${k}`, expr: u === "in" ? "1" : "10" }); this.commit("Variable"); render(); } }, icon("plus", 18), "Add variable")), true);
     };
     render();
   }
@@ -1615,6 +1617,10 @@ export class App {
         this.doc.features.length
           ? h("p", { class: "note" }, `This part is in ${u === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
           : h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's units"), seg([["mm", "Millimetres"], ["in", "Inches"]], u, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's variables"),
+          h("p", { class: "note" }, VARIABLES_ABOUT),
+          h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
+            this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
@@ -1804,20 +1810,27 @@ export class App {
           { label: "Snap-fit", icon: "snapfit", run: () => this.startFeature("snapfit") },
         ] },
       ] },
-      { id: "modify", label: "Modify", icon: "modify", tools: [
-        { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
-        { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
-        { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
-        { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
-        { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
-        { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
-        { label: "Move / Copy", icon: "move", heading: "Bodies", run: () => this.startFeature("move") },
-        { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
-        { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
-        { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
-        { label: "Split", icon: "split", run: () => this.startFeature("split") },
-        { label: "Delete body", icon: "trash", run: () => this.startFeature("delete") },
-        { label: "Parameters", icon: "params", heading: "Part", run: () => this.paramsDialog() },
+      // three categories, each opening its own list (like Create)
+      { id: "modify", label: "Modify", icon: "modify", big: true, tools: [
+        { label: "Edges", icon: "fillet", sub: [
+          { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
+          { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
+        ] },
+        { label: "Faces", icon: "pressPull", sub: [
+          { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
+          { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
+          { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
+          { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
+          { label: "Split Face", icon: "splitFace", run: () => this.startFeature("splitFace") },
+        ] },
+        { label: "Bodies", icon: "box", sub: [
+          { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
+          { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
+          { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
+          { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
+          { label: "Split Body", icon: "split", run: () => this.startFeature("split") },
+          { label: "Delete Body", icon: "trash", run: () => this.startFeature("delete") },
+        ] },
       ] },
       inspect(true),
       settings,
@@ -2215,7 +2228,7 @@ export class App {
           h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, s.name));
       })));
     }
-    b.append(h("h3", { class: "browser-sub" }, "Parameters"), h("button", { class: "chip", onclick: () => { this.closeBrowser(); this.paramsDialog(); } }, icon("params", 18), `${this.doc.params.length} parameter${this.doc.params.length === 1 ? "" : "s"}`));
+    b.append(h("h3", { class: "browser-sub" }, "Variables"), h("button", { class: "chip", onclick: () => { this.closeBrowser(); this.variablesDialog(); } }, icon("params", 18), `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"}`));
   }
 
   // ---------------------------------------------------------------- modal & toast
@@ -2237,6 +2250,7 @@ export class App {
 }
 
 // ================================================================ small helpers
+const VARIABLES_ABOUT = "A variable is a size with a name. Type its name into any size box — in a feature or on a sketch dimension — instead of a number, and that size follows the variable. You can do sums with them too.";
 function inTriangle(p: [number, number], a: [number, number], b: [number, number], c: [number, number]) {
   const s = (p1: [number, number], p2: [number, number], p3: [number, number]) => (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1]);
   const d1 = s(p, a, b), d2 = s(p, b, c), d3 = s(p, c, a);

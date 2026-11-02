@@ -217,6 +217,13 @@ export interface SplitFeature extends FeatureBase {
   offset: Expr;
 }
 
+/** divide faces along a sketch's lines (pushed along the sketch's facing direction); each body stays one piece */
+export interface SplitFaceFeature extends FeatureBase {
+  type: "splitFace";
+  faces: FaceRef[];
+  sketch: string;
+}
+
 export interface TextFeature extends FeatureBase {
   type: "text";
   text: string;
@@ -314,7 +321,7 @@ export interface LoftFeature extends FeatureBase {
 export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
-  | CombineFeature | SplitFeature | TextFeature | ImportFeature | DeleteFeature
+  | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
   | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature;
 
@@ -376,7 +383,7 @@ export function activeFeatures(doc: CadDoc): Feature[] {
 export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: "Sketch", extrude: "Extrude", revolve: "Revolve", primitive: "Shape", fillet: "Fillet",
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
-  mirror: "Mirror", combine: "Combine", split: "Split", text: "Text", import: "Import", delete: "Delete",
+  mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
   knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit",
 };
@@ -388,5 +395,6 @@ export function sketchesUsedBy(f: Feature): string[] {
   if (a.profile?.sketch) out.push(a.profile.sketch);
   if (f.type === "sweep" && f.path) out.push(f.path);
   if (f.type === "loft") out.push(...f.sections);
+  if (f.type === "splitFace" && f.sketch) out.push(f.sketch);
   return out;
 }

@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+### Added
+- **Split Face** (Modify → Faces) — divide faces along the lines of a sketch. Draw the dividing lines in a sketch on (or facing) the part, pick the faces, and they're split where the lines cross them, pushed straight through along the way the sketch faces. The part stays one piece, but each area is now its own face you can pick, push/pull or draft on its own. Splits stay put through later steps (fillets, moves, joins…).
+
 ### Changed
+- **Modify menu, rebuilt for touch** — three categories like Create: **Edges** (Fillet, Chamfer), **Faces** (Push/Pull, Shell, Draft, Knurl, Split Face) and **Bodies** (Move / Copy, Pattern, Mirror, Combine, Split Body, Delete Body). Same behaviour as Create: lists fly out on hover on desktop, open in place on a phone.
+- **Split is now Split Body**, with a cleaner icon (a body in two halves either side of a dashed cut).
+- **Parameters are now Variables, in Settings** — out of the Modify menu and into Settings → *This part's variables* (still in Bodies & Sketches too), with a plainer explanation: a variable is a size with a name; type its name into any size box instead of a number, and that size follows it.
 - **File and Inspect menus match Create** — the same large, touch-friendly style: tall rows with bigger icons on desktop, and one row of large tiles on a phone.
 
 ## v0.3.3 — 2026-11-01
