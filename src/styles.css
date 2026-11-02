@@ -367,6 +367,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .tray-btn kbd { display: none; }
 .tray-heading { grid-column: 1 / -1; font-size: 11px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 6px 0; }
 .tray-title { display: none; }
+.tray.flyout { display: none; } /* desktop only */
 /* Create's categories: five big tiles in one row on a phone */
 .tray.cats { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
 .tray.cats .tray-btn { padding: 14px 2px 12px; gap: 6px; font-size: 12px; line-height: 1.2; }
@@ -476,6 +477,10 @@ body[data-mode="feature"] .context-bar { display: none; }
   .tray.cats .tray-btn { flex-direction: row; min-height: 52px; padding: 10px 12px; gap: 12px; font-size: 15px; font-weight: 700; }
   .tray-cat > svg:last-child { color: var(--muted); }
   .tray.sub .tray-btn { min-height: 44px; }
+  .tray-cat.open { background: var(--chip); }
+  .tray.flyout { width: 230px; }
+  .tray.flyout.open { display: grid; }
+  .tray.flyout .tray-btn { min-height: 44px; }
   .tray-sub-head { padding: 0 4px 4px 0; }
   .tray-btn kbd { display: inline-block; font: 700 11px/1 var(--font, system-ui); color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 3px 5px; }
   .sheet { left: auto; right: 12px; top: 12px; bottom: 12px; width: 360px; max-height: none; border-radius: var(--r-lg); transform: translateX(110%); }

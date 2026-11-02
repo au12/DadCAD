@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- **Create menu, rebuilt for touch** — five big categories instead of one long list: **Import** (From a file, Templates), **From Sketch** (Extrude, Revolve, Sweep, Loft), **Shapes**, **Features** (Hole, Thread, Text) and **Generators** (Gear, Hinge, Snap-fit). Tap one to open its list; the back arrow returns to the categories. On a phone the five sit in one row of large tiles.
+- **Create menu, rebuilt for touch** — five big categories instead of one long list: **Import** (From a file, Templates), **From Sketch** (Extrude, Revolve, Sweep, Loft), **Shapes**, **Features** (Hole, Thread, Text) and **Generators** (Gear, Hinge, Snap-fit). On desktop, hovering a category (or clicking it) opens its list beside the menu, like a desktop OS menu: the list lines up with the top of the menu (moving up only as far as it must to clear the timeline), you can cut diagonally across other categories to reach it, and moving the mouse away closes the list but leaves the menu open. On a phone the five sit in one row of large tiles; tap one to open its list, and the back arrow returns to the categories.
 - **"Make a…" is now "Templates"** — on the "What are we making?" page, in the Create menu and in its window title.
 - The "What are we making?" page now reads **Make Sketch**, **Open File** and **Templates**.
 - **Leaving a sketch from the rail** — while sketching, File, Create, Modify and Inspect are no longer greyed out: tapping one cancels the sketch and opens that menu. If anything was drawn or changed, it asks first (Keep sketching / Discard). Settings still opens over the sketch without leaving it. While you're still choosing a plane to sketch on, tapping another rail button simply stops choosing.

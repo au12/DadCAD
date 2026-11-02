@@ -1701,6 +1701,8 @@ export class App {
     E.sketchbar = h("div", { class: "sketchbar" });
     E.timeline = h("div", { class: "timeline", role: "list", "aria-label": "Timeline" });
     E.tray = h("div", { class: "tray" });
+    // desktop: a category's list flies out beside the menu (hover or click), like a desktop OS menu
+    E.flyout = h("div", { class: "tray flyout", role: "menu" });
     E.dock = h("nav", { class: "dock", "aria-label": "Tools" });
     E.toasts = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
     E.empty = h("div", { class: "empty-state" },
@@ -1710,7 +1712,7 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
-    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
+    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
   }
   private renderTop() {
@@ -1857,12 +1859,17 @@ export class App {
         h("button", { class: "icon-btn tray-back", "aria-label": `Back to ${g.label}`, title: `Back to ${g.label}`, onclick: () => this.showTray(id) }, icon("back", 22)),
         h("span", null, h("span", { class: "tray-crumb" }, g.label + " › "), cat.label)));
     } else if (desktop) tray.append(h("div", { class: "tray-title" }, g.label));
+    this.closeFlyout();
     tools.forEach((t, i) => {
       if (t.heading) tray.append(h("div", { class: "tray-heading" }, t.heading));
-      const open = t.sub ? () => this.showTray(id, i) : () => { this.closeTray(); t.run!(); };
-      tray.append(h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
-        icon(t.icon, cats ? (desktop ? 24 : 30) : desktop ? 20 : 26), h("span", null, t.label), t.key && desktop ? h("kbd", null, t.key) : null,
-        t.sub && desktop ? icon("chevron", 18) : null));
+      // phones drill into a category in place; desktop opens it beside the menu (and on hover with a mouse)
+      const open = t.sub ? (desktop ? () => this.openFlyout(id, i) : () => this.showTray(id, i)) : () => { this.closeTray(); t.run!(); };
+      const b = this.trayItem(t, cats ? (desktop ? 24 : 30) : desktop ? 20 : 26, desktop, open);
+      if (t.sub && desktop) {
+        b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.hoverCat(id, i, e); });
+        b.addEventListener("pointerleave", () => { if (this.hoveredCat === i) this.hoveredCat = null; });
+      } else if (desktop) b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.closeFlyout(); });
+      tray.append(b);
     });
     tray.classList.add("open");
     this.renderDock();
@@ -1881,15 +1888,92 @@ export class App {
       tray.style.top = `${Math.max(ceil, Math.min(a ? a.top : ceil, floor - hgt))}px`;
     } else { tray.style.left = ""; tray.style.top = ""; tray.style.maxHeight = ""; }
   }
-  private closeTray() { if (!this.openTray && !this.el.tray.classList.contains("open")) return; this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock(); }
+  private trayItem(t: DockTool, size: number, desktop: boolean, open: () => void) {
+    return h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, "aria-expanded": t.sub ? "false" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
+      icon(t.icon, size), h("span", null, t.label), t.key && desktop ? h("kbd", null, t.key) : null,
+      t.sub && desktop ? icon("chevron", 18) : null);
+  }
+  private flyoutCat: number | null = null;
+  private flyoutTimer = 0;
+  private hoveredCat: number | null = null;
+  private aimTimer = 0;
+  private lastPtr: [number, number] | null = null; private prevPtr: [number, number] | null = null;
+  /**
+   * Pointer over a category: open its list — unless it's only passing over on its way into the list that's
+   * already open (heading for it, inside the "safe triangle" from where it was to the list's left edge).
+   * Then wait a moment, and switch only if it has stopped on this row.
+   */
+  private hoverCat(id: string, i: number, e: PointerEvent) {
+    this.hoveredCat = i;
+    clearTimeout(this.aimTimer);
+    const fl = this.el.flyout;
+    const from = this.lastPtr ?? this.prevPtr;
+    if (this.flyoutCat != null && this.flyoutCat !== i && fl.classList.contains("open") && from) {
+      const r = fl.getBoundingClientRect(), p: [number, number] = [e.clientX, e.clientY];
+      const a: [number, number] = [from[0] - 4, from[1]];
+      if (inTriangle(p, a, [r.left, r.top - 12], [r.left, r.bottom + 12])) {
+        this.aimTimer = window.setTimeout(() => { if (this.hoveredCat === i) this.openFlyout(id, i); }, 260);
+        return;
+      }
+    }
+    this.openFlyout(id, i);
+  }
+  /** desktop: show a category's list to the right of the menu, its top level with the menu's top */
+  private openFlyout(id: string, i: number) {
+    clearTimeout(this.flyoutTimer);
+    if (this.flyoutCat === i && this.el.flyout.classList.contains("open")) return;
+    const g = this.dockGroups().find((x) => x.id === id); const cat = g?.tools[i]; if (!cat?.sub) return;
+    this.flyoutCat = i;
+    const fl = this.el.flyout; clear(fl);
+    fl.append(h("div", { class: "tray-title" }, cat.label));
+    for (const t of cat.sub) fl.append(this.trayItem(t, 20, true, () => { this.closeTray(); t.run!(); }));
+    this.el.tray.querySelectorAll<HTMLElement>(".tray-cat").forEach((b, k) => { b.classList.toggle("open", k === i); b.setAttribute("aria-expanded", String(k === i)); });
+    fl.classList.add("open");
+    // level with the top of the menu; if it's too tall for that, as low as it can sit without covering the history bar
+    const tr = this.el.tray.getBoundingClientRect();
+    const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
+    const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
+    fl.style.left = `${tr.right + 6}px`;
+    fl.style.top = `${ceil}px`;
+    fl.style.maxHeight = `${floor - ceil}px`;
+    fl.style.top = `${Math.max(ceil, Math.min(tr.top, floor - fl.offsetHeight))}px`;
+  }
+  private closeFlyout() {
+    clearTimeout(this.flyoutTimer); clearTimeout(this.aimTimer);
+    this.flyoutCat = null;
+    this.el.flyout.classList.remove("open");
+    this.el.tray.querySelectorAll<HTMLElement>(".tray-cat.open").forEach((b) => { b.classList.remove("open"); b.setAttribute("aria-expanded", "false"); });
+  }
+  private closeTray() {
+    this.closeFlyout();
+    if (!this.openTray && !this.el.tray.classList.contains("open")) return;
+    this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock();
+  }
   /** tapping anywhere outside an open tool menu puts it away (the tap still does its job) */
   private watchTrayOutside() {
     document.addEventListener("pointerdown", (e) => {
       if (!this.openTray) return;
       const t = e.target as Element | null;
-      if (!t || this.el.tray.contains(t) || this.el.dock.contains(t)) return;
+      if (!t || this.el.tray.contains(t) || this.el.flyout.contains(t) || this.el.dock.contains(t)) return;
       this.closeTray();
     }, true);
+    // the pointer leaving the menu and its fly-out altogether puts the fly-out away (the menu stays); a short
+    // grace period lets it cross the gap between them, or cut the corner diagonally, without flicker
+    const leave = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      const to = e.relatedTarget as Node | null;
+      if (to && (this.el.tray.contains(to) || this.el.flyout.contains(to))) return;
+      clearTimeout(this.flyoutTimer);
+      this.flyoutTimer = window.setTimeout(() => this.closeFlyout(), 280);
+    };
+    const back = () => clearTimeout(this.flyoutTimer);
+    // where the pointer was a moment ago, for the safe triangle (sampled a few pixels apart so it has a direction)
+    this.el.tray.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse") return;
+      const p: [number, number] = [e.clientX, e.clientY];
+      if (!this.lastPtr || Math.hypot(p[0] - this.lastPtr[0], p[1] - this.lastPtr[1]) > 3) { this.prevPtr = this.lastPtr; this.lastPtr = p; }
+    });
+    for (const el of [this.el.tray, this.el.flyout]) { el.addEventListener("pointerleave", leave); el.addEventListener("pointerenter", back); }
     window.addEventListener("resize", () => this.closeTray());
   }
 
@@ -2123,6 +2207,11 @@ export class App {
 }
 
 // ================================================================ small helpers
+function inTriangle(p: [number, number], a: [number, number], b: [number, number], c: [number, number]) {
+  const s = (p1: [number, number], p2: [number, number], p3: [number, number]) => (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1]);
+  const d1 = s(p, a, b), d2 = s(p, b, c), d3 = s(p, c, a);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
 /** a rail menu entry: an action, or a category that opens its own list */
 type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[] };
 function samePick(a: Pick, b: Pick) {
