@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.4 — 2026-11-01
 
 ### Added
 - **Split Face** (Modify → Faces) — divide faces along the lines of a sketch. Draw the dividing lines in a sketch on (or facing) the part, pick the faces, and they're split where the lines cross them, pushed straight through along the way the sketch faces. The part stays one piece, but each area is now its own face you can pick, push/pull or draft on its own. Splits stay put through later steps (fillets, moves, joins…).
