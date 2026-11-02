@@ -230,8 +230,15 @@ export class HandleLayer {
       // shadow is its outline as the light sees it — the profile turned square-on to the light
       const along = (u: number) => mpp * (gap + u * sx) * k;
       const light = this.lightAt(at);
-      let side = new THREE.Vector3().crossVectors(axis, light);
-      if (side.lengthSq() < 1e-8) side = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0); // lit end-on: a disc
+      // (when the light runs almost along the arrow — you're looking straight down it — that cross product shrinks
+      // to nothing and spins wildly as you orbit; ease over to your screen's sideways instead, so it can't flip)
+      const side = new THREE.Vector3().crossVectors(axis, light);
+      const steady = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0);
+      steady.addScaledVector(axis, -steady.dot(axis));
+      if (steady.lengthSq() < 1e-8) steady.set(1, 0, 0).addScaledVector(axis, -axis.x);
+      const w = 1 - ease(0.05, 0.35, side.length());
+      side.normalize().multiplyScalar(1 - w).addScaledVector(steady.normalize(), w);
+      if (side.lengthSq() < 1e-8) side.copy(steady);
       side.normalize();
       const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
       const shadow = this.castShadow(s, outline3, axis, endOn);
@@ -271,7 +278,12 @@ export class HandleLayer {
     const f = s.surface;
     if (!this.enabled || !f) return null;
     const toCam = this.vp.isOrtho ? this.vp.camera.getWorldDirection(new THREE.Vector3()).negate() : this.vp.camera.position.clone().sub(f.p).normalize();
-    const strength = ease(0.1, 0.35, f.n.dot(toCam)) * ease(0.12, 0.4, -this.lightAt(f.p).dot(f.n)) * (endOn ? 1 : ease(0.12, 0.45, axis.dot(f.n)));
+    // strongest at an easy three-quarter view of the face; fading slowly away to nothing both as the face turns
+    // edge-on and as you come round to looking straight down at it (where the shadow would sit right under the
+    // arrow anyway, and its direction is undefined)
+    const facing = f.n.dot(toCam);
+    const strength = ease(0.03, 0.55, facing) * (1 - ease(0.72, 0.995, facing))
+      * ease(0.02, 0.5, -this.lightAt(f.p).dot(f.n)) * (endOn ? 1 : ease(0.08, 0.6, axis.dot(f.n)));
     if (strength < 0.01) return null;
     const pts = outline.map((p) => {
       const light = this.lightAt(p), ln = Math.min(-0.05, light.dot(f.n));
