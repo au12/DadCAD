@@ -7,7 +7,8 @@ import type { Vec3 } from "../core/types";
 import type { Viewport } from "./viewport";
 
 const SVGNS = "http://www.w3.org/2000/svg";
-const ARROW = "M0,-5.5 L23,-5.5 L23,-13 L45,0 L23,13 L23,5.5 L0,5.5 Z"; // tail at 0, tip at +45 px
+/** the arrow's shape in its own pixels: tail at 0, tip at +45 along it, ±13 across at the head */
+const ARROW_PTS: [number, number][] = [[0, -5.5], [23, -5.5], [23, -13], [45, 0], [23, 13], [23, 5.5], [0, 5.5]];
 const LEN = 45;
 /** screen pixels between the surface an arrow stands on and the arrow's tail */
 const PAD = 7;
@@ -55,6 +56,8 @@ const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
 /** an arrow on screen: its handle, its element, its shadow, how faded it is and the face its base stands on */
 interface Shown {
   h: HandleGeom; el: SVGGElement; sh: SVGPathElement; opacity: number;
+  /** the arrow's outline, its (invisible) grab area and its seen-from-behind dot */
+  path: SVGPathElement; hit: SVGCircleElement; dot: SVGCircleElement;
   /** the face under the arrow's base when it's in plain view: a point on it and its normal (towards the camera) */
   surface: { p: THREE.Vector3; n: THREE.Vector3; body: string; face: number } | null;
   /** how much of the shadow is in plain view — not behind some other part of the model (0–1) */
@@ -138,7 +141,8 @@ export class HandleLayer {
     cp.append(clip);
     sh.setAttribute("clip-path", `url(#${cp.id})`);
     this.shadows.append(cp, sh);
-    return { h, el: this.makeEl(h), sh, opacity: 1, surface: null, cover: 0, clip };
+    const el = this.makeEl(h);
+    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")! };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
@@ -148,7 +152,6 @@ export class HandleLayer {
     const dot = document.createElementNS(SVGNS, "circle");
     dot.setAttribute("class", "end-on"); dot.setAttribute("cx", "0"); dot.setAttribute("cy", "0"); dot.setAttribute("r", "11");
     const path = document.createElementNS(SVGNS, "path");
-    path.setAttribute("d", ARROW);
     path.setAttribute("class", "arrow");
     if (h.color) path.style.fill = h.color;
     g.append(hit, dot, path);
@@ -210,36 +213,44 @@ export class HandleLayer {
       s.el.style.display = "";
       const x = ((ndc.x + 1) / 2) * W, y = ((1 - ndc.y) / 2) * H;
       const mpp = this.mmPerPx(at);
-      const tip = this.vp.worldToScreen(at.clone().addScaledVector(axis, mpp * LEN).toArray() as Vec3);
-      const dx = tip[0] - x, dy = tip[1] - y, pl = Math.hypot(dx, dy);
-      const endOn = pl < LEN * 0.22; // pointing (almost) straight at or away from the camera
+      // The arrow is a flat shape standing straight out of its face along `axis`, turned about that axis to face you
+      // as squarely as it can — and drawn in true perspective: it shortens as it turns towards you, until, seen from
+      // its tip, it's just a thin line (its width, edge-on). Seen from behind (pointing straight away) it's a dot.
+      const cam = this.vp.camera;
+      const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(at).normalize();
+      const facing = axis.dot(toCam); // +1: points at you · −1: points away
+      const flat = this.squareOn(axis, toCam);
+      const gapMm = mpp * ((s.h.gap ?? 0) + PAD); // a little air between the surface and the arrow's tail
+      const tail3 = at.clone().addScaledVector(axis, gapMm), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN);
+      const A = this.vp.worldToScreen(tail3.toArray() as Vec3);
+      const T = this.vp.worldToScreen(tip3.toArray() as Vec3), Sd = this.vp.worldToScreen(tail3.clone().addScaledVector(flat, mpp).toArray() as Vec3);
+      let ux = (T[0] - A[0]) / LEN, uy = (T[1] - A[1]) / LEN; // screen pixels per arrow pixel, along it and across it
+      const vx = Sd[0] - A[0], vy = Sd[1] - A[1];
+      const pl = Math.hypot(ux, uy) * LEN;
+      const endOn = facing < 0 && pl < LEN * 0.22; // from behind: the dot
       s.el.classList.toggle("end-on", endOn);
-      const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
-      const sx = endOn ? 1 : Math.max(0.7, Math.min(1, pl / LEN));
-      // a little air between the surface and the arrow's tail
-      const gap = endOn ? 0 : (s.h.gap ?? 0) + PAD;
-      s.el.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${endOn ? 0 : ang.toFixed(1)}) translate(${gap} 0) scale(${sx.toFixed(3)} 1)`);
+      // head-on it never quite vanishes: at least a thin line's worth of depth, across its width
+      const MINLEN = 3;
+      if (pl < MINLEN) {
+        const vl = Math.hypot(vx, vy) || 1, px = -vy / vl, py = vx / vl;
+        const sg = ux * px + uy * py < 0 ? -1 : 1;
+        ux = ((pl / MINLEN) * ux) + (1 - pl / MINLEN) * sg * px * (MINLEN / LEN);
+        uy = ((pl / MINLEN) * uy) + (1 - pl / MINLEN) * sg * py * (MINLEN / LEN);
+      }
+      const P = (u: number, v: number) => `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`;
+      s.path.setAttribute("d", "M" + ARROW_PTS.map(([u, v]) => P(u, v)).join("L") + "Z");
+      s.hit.setAttribute("cx", (A[0] + ux * LEN / 2).toFixed(1)); s.hit.setAttribute("cy", (A[1] + uy * LEN / 2).toFixed(1));
+      if (endOn) { s.hit.setAttribute("cx", x.toFixed(1)); s.hit.setAttribute("cy", y.toFixed(1)); }
+      s.dot.setAttribute("cx", x.toFixed(1)); s.dot.setAttribute("cy", y.toFixed(1));
       s.el.classList.toggle("active", this.drag?.el === s.el);
-      // where the arrow is in the model (its tail and tip), as drawn: the screen gap and length turned back into mm
-      const k = pl > 1e-6 ? LEN / pl : 1;
-      const tail3 = at.clone().addScaledVector(axis, mpp * gap * k), tip3 = at.clone().addScaledVector(axis, mpp * (gap + LEN * sx) * k);
       if (look) this.lookAt(s, at, axis, endOn ? [at] : [0, 0.25, 0.5, 0.75, 1].map((t) => tail3.clone().lerp(tip3, t)));
       const op = this.drag?.el === s.el ? Math.max(0.75, s.opacity) : s.opacity;
       s.el.style.opacity = op.toFixed(2);
       // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
       // shadow is its outline as the light sees it — the profile turned square-on to the light
-      const along = (u: number) => mpp * (gap + u * sx) * k;
+      const along = (u: number) => gapMm + u * mpp;
       const light = this.lightAt(at);
-      // (when the light runs almost along the arrow — you're looking straight down it — that cross product shrinks
-      // to nothing and spins wildly as you orbit; ease over to your screen's sideways instead, so it can't flip)
-      const side = new THREE.Vector3().crossVectors(axis, light);
-      const steady = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0);
-      steady.addScaledVector(axis, -steady.dot(axis));
-      if (steady.lengthSq() < 1e-8) steady.set(1, 0, 0).addScaledVector(axis, -axis.x);
-      const w = 1 - ease(0.05, 0.35, side.length());
-      side.normalize().multiplyScalar(1 - w).addScaledVector(steady.normalize(), w);
-      if (side.lengthSq() < 1e-8) side.copy(steady);
-      side.normalize();
+      const side = this.squareOn(axis, light.clone().negate());
       const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
       const shadow = this.castShadow(s, outline3, axis, endOn);
       if (look) s.cover = shadow ? this.coverage(shadow.pts) : 0;
@@ -290,6 +301,21 @@ export class HandleLayer {
       return p.clone().addScaledVector(light, Math.max(0, p.clone().sub(f.p).dot(f.n)) / -ln);
     });
     return { pts, strength };
+  }
+  /**
+   * The sideways direction of a flat arrow standing along `axis`, turned about it to face `toward` as squarely as it
+   * can. Looking (almost) straight along the axis that's undefined and would spin wildly as you orbit, so there it
+   * eases over to your screen's sideways instead — steady, no flipping.
+   */
+  private squareOn(axis: THREE.Vector3, toward: THREE.Vector3): THREE.Vector3 {
+    const side = new THREE.Vector3().crossVectors(axis, toward);
+    const steady = new THREE.Vector3().setFromMatrixColumn(this.vp.camera.matrixWorld, 0);
+    steady.addScaledVector(axis, -steady.dot(axis));
+    if (steady.lengthSq() < 1e-8) steady.set(1, 0, 0).addScaledVector(axis, -axis.x);
+    const w = 1 - ease(0.05, 0.35, side.length());
+    side.normalize().multiplyScalar(1 - w).addScaledVector(steady.normalize(), w);
+    if (side.lengthSq() < 1e-8) side.copy(steady);
+    return side.normalize();
   }
   /** the way the arrows' light travels when it reaches a point in the model */
   private lightAt(p: THREE.Vector3): THREE.Vector3 {
