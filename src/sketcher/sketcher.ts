@@ -1423,11 +1423,9 @@ export class Sketcher {
       (this as any)._pillLbl = { remove: () => wrap.remove(), set: () => {} };
     }
     this.pill = wrap;
-    if (focus === "edit" && this.pillInputs[0]) {
-      // you asked to edit this value: focus it inside the tap, so a phone raises its keyboard
-      const inp = this.pillInputs[0].input;
-      inp.focus({ preventScroll: true }); inp.select();
-    } else if (focus) readyInput(this.pillInputs[0]?.input); // ready to type into, without throwing a phone's keyboard up
+    // ready to type into: focused with a mouse and keyboard; on a phone only highlighted, so the keyboard waits for
+    // your tap on the box
+    if (focus) readyInput(this.pillInputs[0]?.input);
 
   }
   private updatePill() {

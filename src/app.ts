@@ -1020,7 +1020,8 @@ export class App {
     // keep the box you're typing in (and where you are in it) through the redraw
     const fields = () => [...s.querySelectorAll<HTMLInputElement>("input, textarea, select")];
     const act = document.activeElement as HTMLInputElement | null;
-    const had = act && s.contains(act) ? { key: act.dataset.key ?? null, idx: fields().indexOf(act), sel: [act.selectionStart, act.selectionEnd] as [number | null, number | null] } : null;
+    // (not on a phone: re-focusing there could bring back a keyboard you'd just put away)
+    const had = act && s.contains(act) && !touchUI() ? { key: act.dataset.key ?? null, idx: fields().indexOf(act), sel: [act.selectionStart, act.selectionEnd] as [number | null, number | null] } : null;
     const scroll = s.querySelector(".sheet-body")?.scrollTop ?? 0;
     clear(s);
     const body = h("div", { class: "sheet-body" });
@@ -1284,7 +1285,7 @@ export class App {
       } else {
         const url = linkFor(token);
         const inp = h("input", { class: "input share-url", value: url, readonly: true, "aria-label": "Share link", onfocus: (e: Event) => (e.target as HTMLInputElement).select() }) as HTMLInputElement;
-        const copy = async () => { try { await navigator.clipboard.writeText(url); this.toast("Link copied"); } catch { inp.focus(); inp.select(); this.toast("Press Ctrl+C / ⌘C to copy"); } };
+        const copy = async () => { try { await navigator.clipboard.writeText(url); this.toast("Link copied"); } catch { readyInput(inp); this.toast(touchUI() ? "Press and hold the link to copy it" : "Press Ctrl+C / ⌘C to copy"); } };
         body.append(
           h("p", null, "Anyone with this link can view and download the part. It always shows your latest saved version."),
           inp,
@@ -2061,11 +2062,16 @@ export class App {
       if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
       return el.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "file", "color"].includes((el as HTMLInputElement).type);
     };
-    let raf = 0, poll = 0;
+    let raf = 0, poll = 0, fullH = 0, fullW = 0;
     const update = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const typing = touchUI() && textLike(document.activeElement);
+        // the keyboard is up when a text box has focus and the visible area has shrunk (a box can keep its focus
+        // after the keyboard is put away, e.g. with Android's back gesture)
+        const vh = vv?.height ?? window.innerHeight, vw = vv?.width ?? window.innerWidth;
+        if (Math.abs(vw - fullW) > 2) { fullW = vw; fullH = vh; } // turned the phone round: start again
+        fullH = Math.max(fullH, vh, document.body.classList.contains("kb") ? 0 : window.innerHeight);
+        const typing = touchUI() && textLike(document.activeElement) && (!vv || vh < fullH - 120);
         const was = document.body.classList.contains("kb");
         document.body.classList.toggle("kb", typing);
         // fit the app to what's visible above the keyboard (iOS lays the keyboard over the page instead of resizing it)
@@ -2082,6 +2088,7 @@ export class App {
     document.addEventListener("focusout", () => setTimeout(update, 0));
     vv?.addEventListener("resize", update);
     vv?.addEventListener("scroll", update);
+    update(); // measure the screen without a keyboard
   }
   /** tapping anywhere outside an open tool menu puts it away (the tap still does its job) */
   private watchTrayOutside() {
@@ -2148,7 +2155,7 @@ export class App {
     const inp = h("input", { class: "input", value: this.bodyName(id) }) as HTMLInputElement;
     this.modal("Rename body", h("div", null, inp, h("div", { class: "row-actions end" },
       h("button", { class: "btn primary", onclick: () => { this.setBodyMeta(id, { name: inp.value.trim() || this.bodyName(id) }); this.closeModal(); } }, "Rename"))));
-    setTimeout(() => { inp.focus(); inp.select(); }, 50);
+    setTimeout(() => readyInput(inp), 50);
   }
 
   /** while the end-of-timeline marker is being dragged, the timeline isn't rebuilt under the finger */

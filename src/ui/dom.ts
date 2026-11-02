@@ -25,10 +25,22 @@ export function append(el: Element, children: Child[]) {
   }
 }
 export function clear(el: Element) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
-/** a touch screen (no mouse): the on-screen keyboard appears whenever a text box gets focus */
-export const touchUI = () => window.matchMedia("(pointer: coarse)").matches && !window.matchMedia("(any-pointer: fine)").matches;
 /**
- * Get a box ready for typing without asking for it. With a keyboard and mouse: focus it with its value selected, so
+ * A phone or tablet: anything whose keyboard is on the screen, so that focusing a text box pops it up over the app.
+ * Judged generously (a touch-first pointer, no hover, or a mobile browser — a stylus or a "desktop site" request
+ * doesn't change that the keyboard is on the glass). Desktops and laptops, touchscreen or not, keep auto-focus.
+ */
+export const touchUI = () => {
+  const mm = (q: string) => window.matchMedia(q).matches;
+  if (mm("(pointer: coarse)") || mm("(hover: none)")) return true;
+  const ua = navigator.userAgent;
+  if (/Android|iPhone|iPad|iPod|Mobi|Silk|Kindle/i.test(ua)) return true;
+  return /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // an iPad asking for the desktop site
+};
+/**
+ * Get a box ready for typing. The only way the app puts the cursor in a text box by itself: never on a phone or
+ * tablet (focusing a text box there always brings the on-screen keyboard up) — there the box is just highlighted,
+ * and your own tap on it brings the keyboard. With a keyboard and mouse: focus it with its value selected, so
  * typing replaces it straight away. On a touch screen: only highlight it — focusing would throw the on-screen keyboard
  * up over the view and whatever tool is open; one tap on the box brings the keyboard, with the value selected.
  */
