@@ -47,7 +47,10 @@ export interface TutLevel {
 }
 
 // ------------------------------------------------------------------ reading the app
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** bumped whenever a tutorial stops or starts: a "Do it for me" still running then stops at its next pause */
+let runToken = 0;
+class Cancelled extends Error {}
+const sleep = (ms: number) => { const t = runToken; return new Promise<void>((res, rej) => setTimeout(() => (t === runToken ? res() : rej(new Cancelled())), ms)); };
 const desktop = () => window.matchMedia("(min-width: 820px)").matches;
 const vis = (el: Element | null | undefined): el is HTMLElement => {
   if (!el || !el.isConnected) return false;
@@ -141,9 +144,8 @@ function cornerSteps(o: { title: string; body: string | ((a: A) => string); menu
   const fil = (a: A) => feats(a, "fillet")[0] as any;
   const good = (a: A) => { const f = fil(a); return !!f && atCorners(f.edges, o.spots(a)) && !a.status.get(f.id)?.error; };
   const setEdges = async (a: A) => {
-    if (fil(a) && !draftIs(a, "fillet")) { await toModel(a); a.editFeature(fil(a)); await sleep(300); }
     const b = firstBody(a), sp = o.spots(a);
-    await feature(a, "fillet", (f) => { if (!atCorners(f.edges, sp)) f.edges = sp.map((p) => ({ body: b, p })); });
+    await feature(a, "fillet", (f) => { if (!atCorners(f.edges, sp)) f.edges = sp.map((p) => ({ body: b, p })); }, undefined, fil(a));
   };
   return [
     {
@@ -168,7 +170,7 @@ function cornerSteps(o: { title: string; body: string | ((a: A) => string); menu
       target: (a) => (!draftIs(a, "fillet") ? (fil(a) ? tlItem(a, fil(a)) : null) : near(num(a, a.draft.radius), o.radius) ? sheetAdd() : sheetInput("radius")),
       done: good,
       nudge: (a) => (fil(a) && !draftIs(a, "fillet") && a.status.get(fil(a).id)?.error ? "That rounding didn't work. Tap Fillet 1 in the timeline and try a smaller radius." : null),
-      auto: async (a) => { await setEdges(a); await feature(a, "fillet", (f) => { f.radius = String(o.radius); }); await addFeature(a); },
+      auto: async (a) => { await setEdges(a); await feature(a, "fillet", (f) => { f.radius = String(o.radius); }, undefined, fil(a)); await addFeature(a); },
     },
   ];
 }
@@ -219,7 +221,8 @@ async function sketchOn(a: A, isIt: (sk: SketchFeature) => boolean, pl: () => Pl
 /** remove everything drawn in the open sketch (keeping its built-in axes) */
 function wipe(a: A) {
   const s = a.sketcher;
-  if (s.isPending) s.cancel();
+  // drop anything half-done (a shape waiting for its size, a dimension, a line chain, spline taps) without keeping it
+  s.resetTool(); s.closePill(); s.render();
   if (!s.sk.entities.some((e: any) => !isSystem(e.id))) return;
   s.mutate("Clear", () => {
     s.sk.entities = s.sk.entities.filter((e: any) => isSystem(e.id));
@@ -254,9 +257,13 @@ async function drawCircle(a: A, x: number, y: number, d: number) {
   a.renderSketchUI();
   await sleep(120);
 }
-/** open a feature (unless it's already open), then set it up and preview it */
-async function feature(a: A, type: string, setup: (f: any) => void, opt?: any) {
-  if (!draftIs(a, type) || (type === "primitive" && a.draft.shape !== opt)) { await toModel(a); a.startFeature(type, opt); await sleep(200); }
+/**
+ * Open a feature, set it up and preview it: `edit` (an existing one) or else a new one — reusing what's open only when
+ * it's that very feature (never, say, Extrude 1 opened from the timeline when a new extrude is wanted).
+ */
+async function feature(a: A, type: string, setup: (f: any) => void, opt?: any, edit?: Feature | null) {
+  const right = draftIs(a, type) && (edit ? a.draft.id === edit.id : a.draftIsNew && (type !== "primitive" || a.draft.shape === opt));
+  if (!right) { await toModel(a); if (edit) a.editFeature(edit); else a.startFeature(type, opt); await sleep(250); }
   if (!a.draft) throw new Error(`couldn't open ${type}`);
   setup(a.draft);
   a.draftChanged(true, 0);
@@ -296,7 +303,7 @@ function sketchOpeningSteps(): TutStep[] {
 
 // ------------------------------------------------------------------ 1. Basics: a keyring tag
 const tagBox = (a: A) => sketchBox(floorNow(a));
-const tagHole = (a: A): Vec3 | null => { const b = tagBox(a), p = partBox(a); return b && p ? [b.x0 + 8, b.cy, p.z1] : null; };
+const tagHole = (a: A): Vec3 | null => { const b = tagBox(a), e = feats(a, "extrude")[0] as any, t = e ? num(a, e.distance) : NaN; return b && t > 0 ? [b.x0 + 8, b.cy, t] : null; };
 const tagSized = (a: A) => { const b = tagBox(a); return !!b && near(b.w, 60) && near(b.h, 25); };
 async function tagRect(a: A) {
   await sketchOn(a, onFloor, XY);
@@ -396,12 +403,19 @@ const BASICS: TutLevel = {
 // ------------------------------------------------------------------ 2. Basics + intermediate: a mounting plate
 const plateBox = (a: A) => sketchBox(floorNow(a));
 const plateSized = (a: A) => { const b = plateBox(a); return !!b && near(b.w, 60) && near(b.h, 40) && near(b.cx, 0, 0.5) && near(b.cy, 0, 0.5); };
-const plateTop = (a: A) => partBox(a)?.z1 ?? 5;
+/** the plate's box, from its sketch and extrude (not from the view, so hiding it or a slow rebuild changes nothing) */
+const plateGeom = (a: A) => {
+  const b = sketchBox(floorSketch(a)), e = feats(a, "extrude").find((f: any) => f.op !== "cut") as any;
+  const t = e ? num(a, e.distance) : NaN;
+  if (b && t > 0) return { x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, cy: b.cy, z1: t };
+  return partBox(a);
+};
+const plateTop = (a: A) => plateGeom(a)?.z1 ?? 5;
 /** a sketch on top of the plate (any flat, upward-facing plane above the floor) */
 const isTopSk = (sk: SketchFeature) => sk.plane.normal[2] > 0.99 && sk.plane.origin[2] > 1e-3;
 const topSketch = (a: A) => { const e = editing(a); return e && isTopSk(e) ? e : sketches(a).find(isTopSk); };
-const plateCorners = (a: A): Vec3[] => { const p = partBox(a); return p ? [[p.x1, p.y0, p.z1 / 2], [p.x1, p.y1, p.z1 / 2], [p.x0, p.y1, p.z1 / 2], [p.x0, p.y0, p.z1 / 2]] : []; };
-const plateHoles = (a: A): Vec3[] => { const p = partBox(a); return p ? [[p.x0 + 8, p.cy, p.z1], [p.x1 - 8, p.cy, p.z1]] : []; };
+const plateCorners = (a: A): Vec3[] => { const p = plateGeom(a); return p ? [[p.x1, p.y0, p.z1 / 2], [p.x1, p.y1, p.z1 / 2], [p.x0, p.y1, p.z1 / 2], [p.x0, p.y0, p.z1 / 2]] : []; };
+const plateHoles = (a: A): Vec3[] => { const p = plateGeom(a); return p ? [[p.x0 + 8, p.cy, p.z1], [p.x1 - 8, p.cy, p.z1]] : []; };
 const plateExt = (a: A) => feats(a, "extrude").find((f: any) => f.op !== "cut") as any;
 const theCut = (a: A) => feats(a, "extrude").find((f: any) => f.op === "cut");
 const theHole = (a: A) => feats(a, "hole")[0] as any;
@@ -471,8 +485,7 @@ const INTERMEDIATE: TutLevel = {
       done: (a) => !!plateExt(a) && near(num(a, plateExt(a).distance), 5),
       nudge: (a) => (plateExt(a) && !draftIs(a, "extrude") && !near(num(a, plateExt(a).distance), 5) ? "The plate isn't 5 mm thick. Tap Extrude 1 in the timeline, set Distance to 5 and tap Update." : null),
       auto: async (a) => {
-        if (plateExt(a) && !draftIs(a, "extrude")) { await toModel(a); a.editFeature(plateExt(a)); await sleep(300); }
-        await feature(a, "extrude", (f) => { f.distance = "5"; }); await addFeature(a);
+        await feature(a, "extrude", (f) => { f.distance = "5"; }, undefined, plateExt(a)); await addFeature(a);
       },
     },
     {
@@ -516,9 +529,9 @@ const INTERMEDIATE: TutLevel = {
     {
       title: "Cut the window",
       body: "Tap Extrude, choose Cut, check Distance is 5 and tap Add. The circle is cut right through the plate.",
-      target: (a) => (!draftIs(a, "extrude") ? ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude") : a.draft.op !== "cut" ? segBtn("Cut") : near(num(a, a.draft.distance), 5) ? sheetAdd() : sheetInput("distance")),
+      target: (a) => (!(draftIs(a, "extrude") && a.draftIsNew) ? (draftIs(a, "extrude") ? q(".sheet.open .sheet-foot .btn.ghost") : ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude")) : a.draft.op !== "cut" ? segBtn("Cut") : near(num(a, a.draft.distance), 5) ? sheetAdd() : sheetInput("distance")),
       done: (a) => !!theCut(a),
-      nudge: (a) => (draftIs(a, "extrude") && a.draft.op === "join" ? "Join would add a disc on top. Choose Cut to make a hole instead." : null),
+      nudge: (a) => (draftIs(a, "extrude") && !a.draftIsNew ? "That's the plate's own extrude. Tap Cancel, then Extrude to make a new one for the window." : draftIs(a, "extrude") && a.draft.op === "join" ? "Join would add a disc on top. Choose Cut to make a hole instead." : null),
       auto: async (a) => {
         const sk = topSketch(a);
         await feature(a, "extrude", (f) => { if (sk) f.profile = { sketch: sk.id, seeds: "all" }; f.op = "cut"; f.flip = true; f.mode = "one"; f.distance = "5"; f.targets = []; });
@@ -540,9 +553,8 @@ const INTERMEDIATE: TutLevel = {
       done: (a) => theHole(a)?.kind === "countersink",
       nudge: (a) => (theHole(a) && theHole(a).kind !== "countersink" && !draftIs(a, "hole") ? "Those are plain holes. Tap Hole 1 in the timeline, choose Countersink and tap Update." : null),
       auto: async (a) => {
-        if (theHole(a) && !draftIs(a, "hole")) { await toModel(a); a.editFeature(theHole(a)); await sleep(300); }
-        else if (!draftIs(a, "hole") || a.draft.points.length < 2) await plateHolesPlaced(a);
-        await feature(a, "hole", (f) => { f.kind = "countersink"; });
+        if (!theHole(a) && !(draftIs(a, "hole") && a.draftIsNew && a.draft.points.length >= 2)) await plateHolesPlaced(a);
+        await feature(a, "hole", (f) => { f.kind = "countersink"; }, undefined, theHole(a));
         await addFeature(a);
       },
     },
@@ -574,7 +586,7 @@ const INTERMEDIATE: TutLevel = {
       title: "Finish and watch it update",
       body: "Tap Finish. The cut follows the new size by itself — that's what makes it parametric.",
       target: () => finishBtn(),
-      done: (a) => a.mode === "model" && near(diaOf(topSketch(a)) ?? 0, 30),
+      done: (a) => !editing(a) && near(diaOf(topSketch(a)) ?? 0, 30),
       auto: async (a) => { if (editing(a)) a.finishSketch(true); await sleep(700); },
     },
     exportStep(),
@@ -585,8 +597,17 @@ const INTERMEDIATE: TutLevel = {
 const wallVar = (a: A) => (a.doc.params ?? []).find((p: any) => p.name === "wall");
 const potBox = (a: A) => feats(a, "primitive").find((f: any) => f.shape === "box") as any;
 const potSized = (a: A) => { const b = potBox(a); return !!b && near(num(a, b.params.width), 80) && near(num(a, b.params.depth), 60) && near(num(a, b.params.height), 90); };
+/** the pot's box, from the Box's own sizes when it sits plainly on the floor (else from what's on screen) */
+const potGeom = (a: A) => {
+  const b = potBox(a);
+  if (b && b.plane?.normal?.[2] > 0.99 && Math.abs(b.plane.origin?.[2] ?? 0) < 1e-6 && !b.centered && (b.offset ?? []).every((v: string) => num(a, v) === 0) && num(a, b.rotate ?? "0") === 0) {
+    const w = num(a, b.params.width), d = num(a, b.params.depth), hh = num(a, b.params.height);
+    if (w > 0 && d > 0 && hh > 0) return { x0: -w / 2, x1: w / 2, y0: -d / 2, y1: d / 2, z0: 0, z1: hh, cx: 0, cy: 0 };
+  }
+  return partBox(a);
+};
 const potMarks = (a: A): { edges: Vec3[]; top: Vec3; front: Vec3 } | null => {
-  const p = partBox(a); if (!p) return null;
+  const p = potGeom(a); if (!p) return null;
   const zm = (p.z0 + p.z1) / 2;
   return { edges: [[p.x1, p.y0, zm], [p.x1, p.y1, zm], [p.x0, p.y1, zm], [p.x0, p.y0, zm]], top: [p.cx + (p.x1 - p.cx) * 0.3, p.cy + (p.y1 - p.cy) * 0.25, p.z1], front: [p.cx, p.y0, p.z0 + (p.z1 - p.z0) * 0.55] };
 };
@@ -664,8 +685,7 @@ const EVERYTHING: TutLevel = {
       done: (a) => potSized(a),
       nudge: (a) => (potBox(a) && !potSized(a) && !draftIs(a, "primitive") ? "The box isn't 80 × 60 × 90 yet. Tap Shape 1 in the timeline, fix the sizes and tap Update." : null),
       auto: async (a) => {
-        if (potBox(a) && !draftIs(a, "primitive")) { await toModel(a); a.editFeature(potBox(a)); await sleep(300); }
-        await feature(a, "primitive", (f) => { Object.assign(f.params, { width: "80", depth: "60", height: "90" }); }, "box"); await addFeature(a);
+        await feature(a, "primitive", (f) => { Object.assign(f.params, { width: "80", depth: "60", height: "90" }); }, "box", potBox(a)); await addFeature(a);
       },
     },
     {
@@ -696,8 +716,8 @@ const EVERYTHING: TutLevel = {
       done: (a) => shellUsesWall(a),
       nudge: (a) => (theShell(a) && !shellUsesWall(a) && !draftIs(a, "shell") ? "The shell has a plain number. Tap Shell 1 in the timeline, type wall into Wall and tap Update." : null),
       auto: async (a) => {
-        if (theShell(a) && !draftIs(a, "shell")) { await toModel(a); a.editFeature(theShell(a)); await sleep(300); } else await potShell(a);
-        await feature(a, "shell", (f) => { f.thickness = "wall"; });
+        if (!theShell(a)) await potShell(a);
+        await feature(a, "shell", (f) => { f.thickness = "wall"; }, undefined, theShell(a));
         await addFeature(a);
       },
     },
@@ -735,7 +755,7 @@ const EVERYTHING: TutLevel = {
       title: "Close Print Check",
       body: "Upright walls print fine, so there's nothing to fix here. Tap ✕ on the Print Check panel to carry on.",
       target: () => q(".panel.open .panel-head .icon-btn"),
-      done: (a) => !!a.__tut?.printClosed,
+      done: (a) => !!a.__tut?.printClosed || (!!a.__tut?.print && a.mode !== "print"),
       auto: async (a) => { if (a.mode === "print") a.exitMode(); await sleep(400); },
     },
     {
@@ -743,7 +763,7 @@ const EVERYTHING: TutLevel = {
       body: describe("Open Inspect → Section and drag the Position slider to slice through the pot. Close it (✕) when you've seen the walls.",
         "Tap Inspect, then Section, and drag the Position slider to slice the pot. Close it (✕) when you've seen the walls."),
       target: (a) => (a.mode === "section" ? (a.__tut?.slid ? q(".panel.open .panel-head .icon-btn") : q(".panel.open input[type=range]")) : menuTarget(a, "inspect", null, "Section")),
-      done: (a) => !!a.__tut?.sectionClosed,
+      done: (a) => !!a.__tut?.sectionClosed || (!!a.__tut?.section && a.mode !== "section"),
       stages: true,
       // first time: open it (so you see the slice); second time: close it
       auto: async (a) => { if (a.mode === "section") { a.exitMode(); await sleep(400); return; } await toModel(a); a.enterSection(); a.__tut.slid = true; await sleep(900); },
@@ -828,16 +848,18 @@ export class Tutorial {
   async start(id: TutLevel["id"], resume?: Saved) {
     const a = this.app;
     const lv = TUTORIALS.find((t) => t.id === id); if (!lv) return;
-    this.halt();
+    this.halt(); runToken++;
     if (!resume) {
       await a.newProject();
       // the steps are written in millimetres
       a.doc.units = "mm";
       a.doc.name = `Tutorial: ${lv.part.replace(/^an? /, "")}`;
+      a.lastSnapshot = a.snap(); // so Undo can never take the part back to other units
       a.renderTop(); a.scheduleSave();
     }
     this.level = lv; this.docId = a.doc.id;
     this.seen = new Set(resume?.seen ?? []); this.flags = { ...(resume?.flags ?? {}) };
+    this.card.className = "tut-card"; this.framed = -1;
     this.cur = -1; this.finished = false; this.confirming = false; this.busy = false; this.min = !!resume?.min; this.lastKey = ""; this.spot = null; this.lastMode = a.mode;
     a.__tut = this.flags;
     this.persist();
@@ -859,7 +881,7 @@ export class Tutorial {
     cancelAnimationFrame(this.raf); this.raf = 0;
   }
   stop() {
-    this.halt();
+    this.halt(); runToken++;
     this.level = null; this.finished = false; this.target = null; this.pts = [];
     this.card.className = "tut-card"; this.ring.classList.remove("on"); clear(this.marksEl);
     document.body.classList.remove("tut-on");
@@ -1011,15 +1033,21 @@ export class Tutorial {
 
   private async doIt() {
     const s = this.level?.steps[this.cur]; if (!s?.auto || this.busy) return;
-    const at = this.cur;
+    const at = this.cur, tok = runToken;
     this.busy = true; this.render();
     let failed = false;
     try { await s.auto(this.app); }
-    catch (e) { failed = true; console.warn("tutorial step", e); this.app.toast("That step couldn't be done for you. Try it by hand, or Undo and try again.", "warn"); }
+    catch (e) {
+      failed = true;
+      if (e instanceof Cancelled || tok !== runToken) return; // the tutorial was left (or another started) meanwhile
+      console.warn("tutorial step", e); this.app.toast("That step couldn't be done for you. Try it by hand, or Undo and try again.", "warn");
+    }
     finally {
-      this.busy = false;
-      this.tick();
-      if (!failed && !s.stages && this.cur === at && this.level && !this.finished) this.app.toast("Nearly — have a look at what's on screen, then try the step again.", "info");
+      if (tok === runToken) {
+        this.busy = false;
+        this.tick();
+        if (!failed && !s.stages && this.cur === at && this.level && !this.finished) this.app.toast("Nearly — have a look at what's on screen, then try the step again.", "info");
+      }
     }
   }
 
@@ -1063,7 +1091,7 @@ export class Tutorial {
     const clampTo = ([x, y]: [number, number]): [number, number] => [Math.round(Math.max(stage.left + 4, Math.min(x, stage.right - cw - 4))), Math.round(Math.max(stage.top + 4, Math.min(y, stage.bottom - ch - 4)))];
     // stay where it is unless something now sits under it
     const hard = ([x, y]: [number, number]) => avoid.reduce((n, r) => n + overlap(x, y, r), 0);
-    if (this.spot && hard(this.spot) < 1) { this.moveTo(clampTo(this.spot)); return; }
+    if (this.spot && hard(clampTo(this.spot)) < 1) { this.moveTo(clampTo(this.spot)); return; }
     let best = tries[0], bestN = Infinity;
     for (const t of tries) { const n = cover(t); if (n < bestN - 1) { bestN = n; best = t; } if (n < 1) break; }
     this.spot = clampTo(best);
