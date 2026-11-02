@@ -18,6 +18,7 @@ import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates
 import { $, clear, h, icon } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
+import { Tutorial } from "./ui/tutorial";
 import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template";
@@ -59,11 +60,13 @@ export class App {
   private el: Record<string, HTMLElement> = {};
   private sketchDisplays: THREE.Object3D[] = [];
   private openTray: string | null = null;
+  tutorial!: Tutorial;
 
   // ================================================================ boot
   async start(root: HTMLElement) {
     this.buildShell(root);
     this.vp = new Viewport(this.el.viewport);
+    this.tutorial = new Tutorial(this);
     this.vp.handles = new HandleLayer(this.vp, {
       change: (hd, v) => this.handleChange(hd, v),
       end: (hd, v, moved) => this.handleEnd(hd, v, moved),
@@ -132,6 +135,8 @@ export class App {
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
     this.el.splash?.classList.add("gone");
+    // a tutorial left part-way through carries on where it was
+    if (!this.readOnly) this.tutorial.resumeIfAny();
     setTimeout(() => this.el.splash?.remove(), 600);
   }
 
@@ -237,7 +242,8 @@ export class App {
     const res = await this.kernel.evaluate(this.docForEval());
     if (!res || seq !== this.rebuildSeq) return;
     this.applyResult(res);
-    if (this.fitOnNextResult) { this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.fit(true), 30); }
+    if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
+    else if (this.fitOnNextResult) { this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.fit(true), 30); }
     else if (fit) setTimeout(() => this.vp.fit(false), 30);
   }
   private docForEval(): CadDoc {
@@ -265,6 +271,8 @@ export class App {
       for (const p of upd.points) { const q = sk.points.find((x) => x.id === p.id); if (q) { q.x = p.x; q.y = p.y; } }
       for (const r of upd.radii ?? []) { const e = sk.entities.find((x) => x.id === r.id); if (e && (e.kind === "circle" || e.kind === "arc")) e.r = r.r; }
       if (upd.links) sk.links = upd.links;
+      for (const r of upd.ranges ?? []) { const e = sk.entities.find((x) => x.id === r.id); if (e && e.kind === "spline") e.range = r.range; }
+      if (upd.plane) sk.plane = upd.plane;
     }
     // body metadata for new bodies
     let n = Object.keys(this.doc.bodies).length;
@@ -310,7 +318,8 @@ export class App {
     }
     this.draftFitBox = box;
     this.updateInsets();
-    this.vp.fit(true, box);
+    // only move the view when the preview has (partly) left it — never just because something was picked
+    if (!this.vp.boxInView(box)) this.vp.fit(true, box);
   }
   // ---------------------------------------------------------------- drag arrows
   /** arrows that also move the part need its offset to be plain numbers (not formulas) to nudge */
@@ -377,6 +386,8 @@ export class App {
       const o = pl.origin; const n = pl.normal;
       const d = o[0] * n[0] + o[1] * n[1] + o[2] * n[2];
       pl.origin = [n[0] * d, n[1] * d, n[2] * d].map((v) => +v.toFixed(6)) as Vec3;
+      // remember the face, so a sketch on it can follow it if it moves later
+      pl.face = { body: p.body, p: this.snapPoint(p.point), n: pl.normal };
       return pl;
     }
     return null;
@@ -640,10 +651,12 @@ export class App {
       this.mode = "model"; document.body.dataset.mode = "model";
       this.renderDock(); this.renderTop();
       if (this.dropIfEmpty(sk)) { this.renderContext(); return; }
+      this.homeOnNextResult = true;
       this.rebuild();
       const idx = this.doc.features.indexOf(sk);
       const used = this.doc.features.slice(idx + 1).some((f) => sketchesUsedBy(f).includes(sk.id));
       const hasRegions = defaultSeeds(sk).length > 0;
+      // back to the 3D view; once the model is rebuilt it's framed with the new sketch (a big one would run off screen)
       this.vp.setView(HOME_VIEW, [0, 0, 1], true);
       if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
       else this.renderContext();
@@ -770,7 +783,7 @@ export class App {
         line: "Press to place the start (drag to adjust) · tap the end · type the length", rect: "Press a corner (drag to adjust) · tap the other corner · type the size",
         rectCenter: "Tap the center, then a corner", circle: "Tap the center, then the edge", arc: "Tap start, end, then a point on the arc",
         polygon: "Tap the center, then a corner", slot: "Tap both ends, then the width", point: "Tap to place points",
-        dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a line segment to trim it back to the nearest crossing",
+        dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a piece of a line, arc or spline to trim it back to the nearest crossings",
       };
       ctx.append(h("span", { class: "hint-text" }, hint[sk.tool] ?? ""));
     }
@@ -801,7 +814,7 @@ export class App {
     this.draft = f; this.draftIsNew = isNew; this.draftFitBox = null;
     const def = FEATURES[f.type];
     // default active picker: first pick field without a value, else first pick field
-    const fields = def.fields(f, this).filter((x) => x.kind === "pick" || x.kind === "holePoints") as any[];
+    const fields = def.fields(f, this).filter((x) => (x.kind === "pick" || x.kind === "holePoints") && (!(x as any).show || (x as any).show(f))) as any[];
     const empty = fields.find((x) => { const v = getPath(f, x.key); return !v || (Array.isArray(v) && !v.length) || (x.key === "profile" && v.seeds !== "all" && !v.seeds.length); });
     this.setActivePick((empty ?? fields[0])?.key ?? null, false);
     this.renderSheet();
@@ -856,6 +869,8 @@ export class App {
   }
   /** fit everything once the next model result lands (after a cancel put the old sizes back, or the timeline slider moved) */
   private fitOnNextResult = false;
+  /** the Home view, framing everything, once the next model result lands (after finishing a sketch) */
+  private homeOnNextResult = false;
   cancelFeature() {
     // the preview may have resized the part and the camera followed it: frame the restored model
     this.fitOnNextResult = true;
@@ -999,6 +1014,10 @@ export class App {
     const el = $("#sheet-status"); if (!el || !this.draft) return;
     const st = this.status.get(this.draft.id);
     clear(el);
+    // a new feature that's still waiting for its first picks isn't wrong yet: the pick field already says what to tap
+    const f = this.draft as any;
+    const waiting = this.draftIsNew && !!st?.error && FEATURES[f.type].fields(f, this).some((x: any) => x.kind === "pick" && x.multi && (!x.show || x.show(f)) && Array.isArray(getPath(f, x.key)) && !getPath(f, x.key).length);
+    if (waiting) { el.className = "sheet-status"; return; }
     el.className = "sheet-status" + (st?.error ? " err" : st?.warning ? " warn" : "");
     if (st?.error) el.append(icon("warning", 16), st.error);
     else if (st?.warning) el.append(icon("warning", 16), st.warning);
@@ -1577,6 +1596,8 @@ export class App {
   /** a part's variables (stored as doc.params) */
   variablesDialog() {
     const u = this.doc.units;
+    // re-rendered in place: rebuilding the whole window while a box in it still has focus trips over its own blur
+    const holder = h("div", null);
     const render = () => {
       const ctx = this.evalCtx();
       const rows = this.doc.params.map((p, i) => {
@@ -1588,13 +1609,15 @@ export class App {
           h("span", { class: "param-val" }, val),
           h("button", { class: "icon-btn", "aria-label": "Delete", onclick: () => { this.doc.params.splice(i, 1); this.commit("Variable"); render(); } }, icon("trash", 18)));
       });
-      this.modal("Variables", h("div", null,
+      clear(holder);
+      holder.append(
         h("p", { class: "note" }, VARIABLES_ABOUT),
         h("p", { class: "note" }, "Example: make ", h("b", null, "wall = 2"), ", then type ", h("b", null, "wall"), " for a shell's thickness and ", h("b", null, "wall * 2"), " for a slot's width. Change wall to 3 and both follow."),
         ...rows,
-        h("button", { class: "chip", onclick: () => { let k = 1; while (this.doc.params.some((p) => p.name === `size${k}`)) k++; this.doc.params.push({ name: `size${k}`, expr: u === "in" ? "1" : "10" }); this.commit("Variable"); render(); } }, icon("plus", 18), "Add variable")), true);
+        h("button", { class: "chip", onclick: () => { let k = 1; while (this.doc.params.some((p) => p.name === `size${k}`)) k++; this.doc.params.push({ name: `size${k}`, expr: u === "in" ? "1" : "10" }); this.commit("Variable"); render(); } }, icon("plus", 18), "Add variable"));
     };
     render();
+    this.modal("Variables", holder, true);
   }
   settingsDialog() {
     const s = this.settings, c = s.snap;
@@ -1728,7 +1751,8 @@ export class App {
       h("div", { class: "empty-actions" },
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Make Sketch"),
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
-        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates")));
+        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
+        h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
@@ -1784,6 +1808,7 @@ export class App {
         { label: "Export", icon: "export", run: () => this.exportDialog() },
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
+        { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser() },
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       // five big categories, each opening its own short list — easy to hit with a thumb

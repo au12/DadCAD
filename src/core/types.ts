@@ -8,7 +8,8 @@ export type V2 = [number, number];
 /** Numeric field: a number or an expression string ("20", "w/2", "3/8in"). */
 export type Expr = string;
 
-export interface PlaneDef { origin: Vec3; xDir: Vec3; normal: Vec3; label?: string }
+/** `face`: the model face it was made on (a sketch on it follows the face when it moves) */
+export interface PlaneDef { origin: Vec3; xDir: Vec3; normal: Vec3; label?: string; face?: { body: string; p: Vec3; n: Vec3 } }
 
 export const STD_PLANES: Record<"XY" | "XZ" | "YZ", PlaneDef> = {
   XY: { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" },
@@ -25,7 +26,12 @@ export type SkEntity =
   | { id: string; kind: "arc"; c: string; s: string; e: string; r: number; construction?: boolean; ref?: boolean; link?: string } // CCW s→e
   | { id: string; kind: "point"; p: string; construction?: boolean; ref?: boolean; link?: string }
   /** smooth curve through its points (in order); closed loops back to the first */
-  | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean };
+  /**
+   * `range`: only this stretch of the curve through `pts` is used (a trimmed spline), as [from, to] along it, 0…1
+   * (splineAt); on a closed curve `to` < `from` runs on round past the start. `ends`: points kept exactly at the
+   * two ends of that stretch (they follow the curve; the curve is reshaped through `pts`).
+   */
+  | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean; range?: [number, number]; ends?: [string, string]; cutBy?: [string | null, string | null] };
 
 export type SkConstraintType =
   | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"
@@ -265,6 +271,12 @@ export interface SweepFeature extends FeatureBase {
   type: "sweep";
   profile: ProfileRef;
   path: string;              // sketch holding the path (one connected chain)
+  /** where the path comes from: a sketch (default) or edges picked on the model */
+  pathFrom?: "sketch" | "edges";
+  pathEdges?: EdgeRef[];
+  /** edge paths: move the profile to the start of the path, facing along it (default on), and turn it in quarter turns */
+  placeProfile?: boolean;
+  profileTurn?: number;
   frenet: boolean;           // twist with the path (springs, helix-like paths)
   op: BoolOp;
   targets: string[];
@@ -393,7 +405,7 @@ export function sketchesUsedBy(f: Feature): string[] {
   const out: string[] = [];
   const a = f as any;
   if (a.profile?.sketch) out.push(a.profile.sketch);
-  if (f.type === "sweep" && f.path) out.push(f.path);
+  if (f.type === "sweep" && f.path && f.pathFrom !== "edges") out.push(f.path);
   if (f.type === "loft") out.push(...f.sections);
   if (f.type === "splitFace" && f.sketch) out.push(f.sketch);
   return out;

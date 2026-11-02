@@ -37,6 +37,13 @@ export interface FeatureDef {
 }
 
 const LEN = (u: Units, mm: number) => (u === "in" ? trimNum(mm / 25.4, 3) : trimNum(mm, 2));
+/** opened from a tapped face: put the new thing where the face was tapped rather than at the plane's origin */
+function tappedOffset(app: App, pl: PlaneDef | null): [string, string] {
+  const p = app.selection[0];
+  if (!pl || p?.kind !== "face") return ["0", "0"];
+  const l = toLocal(pl, p.point), u = app.doc.units;
+  return [l[0], l[1]].map((x) => (u === "in" ? trimNum(x / 25.4, 3) : trimNum(x, 2))) as [string, string];
+}
 
 const OPS: { value: BoolOp; label: string }[] = [
   { value: "new", label: "New body" }, { value: "join", label: "Join" }, { value: "cut", label: "Cut" }, { value: "intersect", label: "Intersect" },
@@ -132,7 +139,7 @@ export const FEATURES: Record<string, FeatureDef> = {
         wedge: { width: LEN(u, 20), depth: LEN(u, 20), height: LEN(u, 15) },
       };
       const sel = app.selectedPlane();
-      return { id: uid("f"), name: "", type: "primitive", shape, params: p[shape], plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", centered: false, op: app.bodyIds().length && sel ? "join" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "primitive", shape, params: p[shape], plane: sel ?? STD_PLANES.XY, offset: [...tappedOffset(app, sel), "0"], rotate: "0", centered: false, op: app.bodyIds().length && sel ? "join" : "new", targets: [] } as Feature;
     },
     fields: (f) => {
       const names: Record<string, string> = { width: "Width", depth: "Depth", height: "Height", diameter: "Diameter", inner: "Inner Ø", top: "Top Ø", tube: "Tube Ø", sides: "Sides", radius: "Corner radius" };
@@ -308,7 +315,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     help: "Emboss or engrave text — labels, names, version numbers. Tap a flat face to put it there; tap again to move it.",
     create: (app) => {
       const sel = app.selectedPlane();
-      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: ["0", "0"], size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "text", key: "text", label: "Text", multiline: true },
@@ -348,21 +355,31 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   sweep: {
     type: "sweep", label: "Sweep", icon: "sweep",
-    help: "Run a closed profile along a path — cables, handles, pipes, rails. Draw the path in its own sketch.",
+    help: "Run a closed profile along a path — cables, handles, pipes, rails. The path can be a sketch (lines, arcs, splines) or edges of the model, for lips, gaskets and trims that follow the part.",
     create: (app) => {
       const sks = recentSketches(app);
       const profile = sks.find((s) => findRegions(s).length > 0);
+      if (!profile) { app.toast("Sweep needs a closed profile — draw its cross-section in a sketch first", "warn"); return null; }
+      const edges = app.selectedEdges();
       const path = sks.find((s) => s !== profile && pathish(s));
-      if (!profile || !path) { app.toast("Sweep needs two sketches: a closed profile and a path drawn in its own sketch", "warn"); return null; }
-      return { id: uid("f"), name: "", type: "sweep", profile: { sketch: profile.id, seeds: defaultSeeds(profile) }, path: path.id, frenet: false, op: "new", targets: [] } as Feature;
+      // edges picked on the model, or no path sketch: follow model edges
+      const fromEdges = edges.length > 0 || !path;
+      return { id: uid("f"), name: "", type: "sweep", profile: { sketch: profile.id, seeds: defaultSeeds(profile) }, path: path?.id ?? "", pathFrom: fromEdges ? "edges" : "sketch", pathEdges: edges, placeProfile: true, profileTurn: 0, frenet: false, op: fromEdges && app.bodyIds().length ? "join" : "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
-      { kind: "select", key: "path", label: "Path sketch", options: (f, app) => recentSketches(app).filter((s) => s.id !== f.profile.sketch).map((s) => ({ value: s.id, label: s.name + (pathish(s) ? "" : " (no open path)") })) },
+      { kind: "segment", key: "pathFrom", label: "Path", options: [{ value: "sketch", label: "A sketch" }, { value: "edges", label: "Model edges" }],
+        onChange: (f, app) => { f.pathEdges ??= []; f.placeProfile ??= true; f.profileTurn ??= 0; app.setActivePick(f.pathFrom === "edges" ? "pathEdges" : null); } },
+      { kind: "select", key: "path", label: "Path sketch", show: (f) => f.pathFrom !== "edges", options: (f, app) => recentSketches(app).filter((s) => s.id !== f.profile.sketch).map((s) => ({ value: s.id, label: s.name + (pathish(s) ? "" : " (no open path)") })) },
+      { kind: "pick", key: "pathEdges", label: "Edges", filter: "edge", multi: true, what: "connected edges", show: (f) => f.pathFrom === "edges" },
+      { kind: "toggle", key: "placeProfile", label: "Put the profile at the start of the edges", show: (f) => f.pathFrom === "edges" },
+      { kind: "segment", key: "profileTurn", label: "Turn the profile", options: [{ value: 0, label: "0°" }, { value: 90, label: "90°" }, { value: 180, label: "180°" }, { value: 270, label: "270°" }], show: (f) => f.pathFrom === "edges" && f.placeProfile !== false },
       { kind: "toggle", key: "frenet", label: "Twist with the path (springs)" },
       { kind: "segment", key: "op", options: OPS },
       { kind: "pick", key: "targets", label: "Bodies", filter: "body", multi: true, what: "bodies (optional)", show: (f) => f.op !== "new" },
-      { kind: "note", text: () => "Tip: put the profile's sketch on a plane at the start of the path, facing along it." },
+      { kind: "note", text: (f) => f.pathFrom === "edges"
+        ? "Pick edges that join end to end. The profile's sketch origin goes to where the edges start, and its up (sketch Y) points away from the face the edges run along."
+        : "Tip: put the profile's sketch on a plane at the start of the path, facing along it." },
     ],
   },
   loft: {
@@ -529,7 +546,7 @@ function recentSketches(app: App): SketchFeature[] {
 }
 /** does the sketch hold an open path (or any curves at all, for a closed loop path)? */
 function pathish(sk: SketchFeature): boolean {
-  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle") && !e.construction && !["axX", "axY"].includes(e.id));
+  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle" || e.kind === "spline") && !e.construction && !["axX", "axY"].includes(e.id));
   return curves.length > 0 && (findRegions(sk).length === 0 || curves.length <= 2);
 }
 function timelineOrder(app: App, ids: string[]): string[] {
@@ -589,7 +606,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
     switch (fld.kind) {
       case "expr": root.append(exprField(app, f, fld, u)); break;
       case "segment": {
-        const cur = getPath(f, fld.key);
+        const cur = getPath(f, fld.key) ?? fld.options[0]?.value; // nothing saved yet (older parts): the first choice
         root.append(h("div", { class: "field" }, fld.label ? h("div", { class: "field-label" }, fld.label) : null,
           h("div", { class: "segmented" + (fld.options.every((o) => o.icon && !o.label) ? " icons" : ""), role: "radiogroup" },
             ...fld.options.map((o) => h("button", {

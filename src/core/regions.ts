@@ -4,7 +4,7 @@
 
 import type { SketchFeature, V2 } from "./types";
 import { normAngle } from "./vec";
-import { splineAt, splineBeziers, splineNearest, splinePoly, splineSub, type Bez } from "./spline";
+import { entityBeziers, inRange, splineAt, splineBeziers, splineNearest, splinePoly, splineSub, type Bez } from "./spline";
 
 export type Seg =
   | { kind: "line"; a: V2; b: V2 }
@@ -25,10 +25,13 @@ type Round = Extract<Curve, { kind: "arc" | "circle" }>;
 const ARC_STEPS = 48;
 
 function curvesOf(sk: SketchFeature): Curve[] {
+  return sk.entities.filter((e) => !(e as any).construction).map((e) => curveOf(sk, e)).filter(Boolean) as Curve[];
+}
+/** one sketch entity as a curve (null for points and degenerate shapes) */
+function curveOf(sk: SketchFeature, e: SketchFeature["entities"][number]): Curve | null {
   const P = new Map(sk.points.map((p) => [p.id, [p.x, p.y] as V2]));
   const out: Curve[] = [];
-  for (const e of sk.entities) {
-    if ((e as any).construction) continue;
+  {
     if (e.kind === "line") {
       const a = P.get(e.p1), b = P.get(e.p2);
       if (a && b && Math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-9) out.push({ kind: "line", a, b });
@@ -36,7 +39,7 @@ function curvesOf(sk: SketchFeature): Curve[] {
       const c = P.get(e.c); if (c && e.r > 1e-9) out.push({ kind: "circle", c, r: e.r });
     } else if (e.kind === "arc") {
       const c = P.get(e.c), s = P.get(e.s), en = P.get(e.e);
-      if (!c || !s || !en) continue;
+      if (!c || !s || !en) return null;
       const t0 = Math.atan2(s[1] - c[1], s[0] - c[0]);
       const t1 = Math.atan2(en[1] - c[1], en[0] - c[0]);
       let sweep = normAngle(t1 - t0); if (sweep < 1e-9) sweep = 2 * Math.PI;
@@ -45,10 +48,42 @@ function curvesOf(sk: SketchFeature): Curve[] {
     } else if (e.kind === "spline") {
       const pts = e.pts.map((id) => P.get(id)).filter(Boolean) as V2[];
       const clean = pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-9);
-      if (clean.length >= 2) out.push({ kind: "bez", bs: splineBeziers(clean, !!e.closed && clean.length >= 3), closed: !!e.closed && clean.length >= 3 });
+      if (clean.length >= 2) {
+        const closed = !!e.closed && clean.length >= 3;
+        // (a trimmed spline is the stretch it keeps — an open curve even if the original was a loop)
+        out.push({ kind: "bez", bs: clean.length === pts.length ? entityBeziers(clean, closed, e.range) : splineBeziers(clean, closed), closed: closed && !e.range });
+      }
     }
   }
-  return out;
+  return out[0] ?? null;
+}
+
+/**
+ * Where the other (non-construction) curves of a sketch cross a spline: positions along it, 0…1 over the whole
+ * spline (as splineAt), sorted. Used to trim a spline back to what it crosses.
+ */
+export function splineCuts(sk: SketchFeature, eid: string): number[] { return splineCrossings(sk, eid).map((c) => c.t); }
+/** …and which curve crosses at each */
+export function splineCrossings(sk: SketchFeature, eid: string, only?: string): { t: number; by: string }[] {
+  const e = sk.entities.find((x) => x.id === eid);
+  if (!e || e.kind !== "spline") return [];
+  // positions along the whole curve through its points (a trimmed spline: only those within the stretch it keeps)
+  const c = curveOf(sk, { ...e, range: undefined });
+  if (!c || c.kind !== "bez") return [];
+  const size = Math.max(1, ...c.bs.flatMap((b) => b.map((q) => Math.max(Math.abs(q[0]), Math.abs(q[1])))));
+  const eps = 1e-6 * size;
+  const ts: { t: number; by: string }[] = [];
+  for (const o of sk.entities) {
+    if (o.id === eid || (o as any).construction || o.id === "axX" || o.id === "axY") continue;
+    if (only && o.id !== only) continue;
+    const oc = curveOf(sk, o); if (!oc) continue;
+    for (const p of intersect(c, oc, eps)) {
+      const t = paramOf(c, p) ?? splineNearest(c.bs, p).t;
+      if (t > 1e-6 && t < 1 - 1e-6 && (only || inRange(t, e.range))) ts.push({ t, by: o.id });
+    }
+  }
+  ts.sort((a, b) => a.t - b.t);
+  return ts.filter((x, i) => i === 0 || x.t - ts[i - 1].t > 1e-6);
 }
 
 // --- parametric evaluation: param in [0,1] for line/arc, angle in [0,2π) for circle ---

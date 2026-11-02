@@ -27,6 +27,10 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
 </p>
 <p align="center">
+  <img src="docs/screenshots/desktop-tutorial.png" width="74%" alt="A tutorial on desktop: the card asks for the four upright corner edges of a mounting plate, with numbered spots on the edges still to pick">
+  <img src="docs/screenshots/mobile-tutorial.png" width="24%" alt="A tutorial on a phone: numbered spots show where to tap to draw a centred rectangle">
+</p>
+<p align="center">
   <img src="docs/screenshots/desktop-make-a.png" width="74%" alt="Templates: a project enclosure with screw posts and a screw-down lid, with its sizes ready to change in the side panel">
   <img src="docs/screenshots/mobile-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
 </p>
@@ -57,8 +61,9 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Drawing tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, spline (a smooth curve through the points you tap — open or closed), polygon (any number of sides), slot, point, dimension, trim, construction geometry.
 - **Trace a photo:** take a picture of the part (on a phone, right from the sketch) and it lies under the sketch. Set its real size with two points on a ruler, or lay the part on a sheet of paper and tap the four corners — DadCAD straightens the camera angle and sets the scale in one go. A magnifier follows your finger so every point lands exactly. Then trace over it with lines, arcs and splines.
 - **Editing tools:**
+  - **Trim** — tap a piece of a line, arc, circle or spline to cut it back to the nearest crossings. Trimmed splines stay exactly on the original curve, and cut ends stay on the lines that cut them when you reshape it.
   - **Fillet** — tap a corner where two lines meet, type the radius (preview shows as you type). Tangency and the radius dimension are added for you.
-  - **Offset** — tap any line, arc or circle and the whole connected outline is offset (outward for closed shapes, *Flip side* for the other way). Lines stay parallel, arcs concentric, smooth joints stay tangent.
+  - **Offset** — tap any line, arc, circle or spline and the whole connected outline is offset (outward for closed shapes, *Flip side* for the other way). Lines stay parallel, arcs concentric, smooth joints stay tangent; splines get a close-fitting parallel copy.
   - **Mirror** — tap shapes (taps pick whole outlines), then the line or axis to mirror across. Copies are tied with symmetry constraints, so they follow the originals.
   - **Pattern** — repeat shapes in a row (count, spacing, angle) or around a centre you tap (count, total angle). Copies keep the originals' shape relations.
   - **Project** — tap a model edge, or a face to bring in its whole outline, as fixed purple reference geometry you can snap to, dimension from and extrude.
@@ -70,7 +75,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Dimensions:** length, horizontal / vertical / aligned distance, point-to-line, radius, diameter, angle. Tap a dimension to edit it. Values can be expressions and variables (`len/4`, `3/8in`, `bolt_d + 0.4`).
 - **Real constraint solver:** FreeCAD's *planegcs* compiled to WebAssembly. Drag points and everything that's constrained follows.
 - **Profiles detected automatically:** overlapping shapes, crossing lines and nested holes become separate tappable regions. A circle inside a rectangle is a hole by default.
-- **Sketch on any flat face** or on the origin planes.
+- **Sketch on any flat face** or on the origin planes. A sketch on a face moves with that face when an earlier step changes.
 - **Projected edges stay linked:** project a model edge or face into a sketch and it follows when the model changes — and so does everything you've tied to it. If its source disappears, the edges turn dashed red and keep their last position until you unlink or re-project.
 
 ### Modeling
@@ -78,7 +83,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 |---|---|---|
 | Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet (any edges) | Measure (distance, diameters, lengths, areas, angles) |
 | Revolve (sketch axes or any sketch line) | Chamfer | Section view (live slider, cut area, coloured caps) |
-| **Sweep** a closed profile (holes included) along a path sketch | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
+| **Sweep** a closed profile (holes included) along a path sketch (lines, arcs, splines) or along edges of the part | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
 | **Loft** between shapes in two or more sketches (smooth or ruled) | **Draft** walls a few degrees (base or top keeps its size) | Overlap check between bodies (interference) |
 | Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print Check**: overhang shading, bed contact, best orientation, lay flat |
 | Hole: simple / counterbore / countersink, depth or through, **tapped** | **Knurl** knobs and thumb screws (diamond or straight) | |
@@ -203,11 +208,14 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 
 ## Using DadCAD
 
+### Never used CAD? Take a tutorial
+Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). Three guided walk-throughs each make one real, printable part from scratch — **Basics** (a keyring tag, ~5 min), **Basics + intermediate** (a mounting plate, ~12 min) and **Everything** (a desk organiser, ~20 min). A card says what to do, a ring points at the button to tap and numbered spots show where to tap on the model. It checks your work as you go, tells you how to fix anything that's gone a different way, and **Do it for me** does any step for you.
+
 ### Your first part in 60 seconds
 1. Tap **Sketch** and tap the floor plane (or any flat face).
 2. The **Rectangle** tool is ready. Tap one corner (hold and slide to fine-tune it), tap the other — the size box is already selected: type the width, `Tab`, the height, `Enter`.
 3. Draw a **Circle** inside it if you want a hole. It's a hole automatically.
-4. Tap **Finish sketch**, then **Extrude** in the action bar. Set the distance, tap **Add**.
+4. Tap **Finish**, then **Extrude** in the action bar. Set the distance, tap **Add**.
 5. Tap an edge → **Fillet**. Tap the top face → **Hole**. Tap a round face → **Thread**.
 6. **File → Export → 3MF** and send it to your slicer.
 

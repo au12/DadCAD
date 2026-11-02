@@ -5,16 +5,16 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { EvalCtx, Units } from "../core/expr";
 import { evaluate, fmtBare, trimNum } from "../core/expr";
-import { findRegions, pointInRegion, type Region } from "../core/regions";
+import { findRegions, pointInRegion, splineCrossings, type Region } from "../core/regions";
 import { ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN } from "../core/solver";
 import type { ProjLink, SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
 import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
-import { splineBeziers, splinePoly } from "../core/spline";
+import { entityBeziers, inRange, nearestInRange, splineAt, splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
 import { h, icon } from "../ui/dom";
 import { UnderlayEditor } from "./underlay";
-import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, type ProjPrim } from "./ops";
+import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, syncSplineEnds, type ProjPrim } from "./ops";
 
 export type SketchTool = "photo" | "select" | "line" | "spline" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
   | "fillet" | "offset" | "mirror" | "pattern" | "project";
@@ -214,6 +214,7 @@ export class Sketcher {
   }
   private solve(drag: { point: string; x: number; y: number }[] = []): boolean {
     const r = solveSketch(this.sk, this.host.ctx(), drag);
+    syncSplineEnds(this.sk);
     if (!r.ok && drag.length === 0 && r.conflicting.length) this.host.toast("Those constraints fight each other — removed the last one", "warn");
     this.regions = findRegions(this.sk);
     return r.ok;
@@ -230,6 +231,7 @@ export class Sketcher {
       return false;
     }
     const r = solveSketch(this.sk, this.host.ctx());
+    syncSplineEnds(this.sk);
     if (!r.ok) {
       const b = JSON.parse(before);
       this.sk.points = b.p; this.sk.entities = b.e; this.sk.constraints = b.c;
@@ -931,11 +933,9 @@ export class Sketcher {
       if (!this.opVals.r) this.opVals.r = fmtBare(this.defaultFilletR(corner), this.host.units());
       this.openOpPill(true);
     } else if (t === "offset") {
-      const sh = this.hitTest(raw, touch, false, true);
-      if (sh && this.ent(sh)?.kind === "spline") { this.host.toast("Offset works on lines, arcs and circles — not splines yet", "info"); return; }
       const hit = this.hitTest(raw, touch, false, true);
       const e = hit ? this.ent(hit) : null;
-      if (!e || e.kind === "point" || isSystem(e.id)) { if (this.opTarget) this.opBack(); else this.host.toast("Tap a line, arc or circle", "info"); return; }
+      if (!e || e.kind === "point" || isSystem(e.id)) { if (this.opTarget) this.opBack(); else this.host.toast("Tap a line, arc, circle or spline", "info"); return; }
       this.opTarget = e.id;
       this.opHighlight = new Set(this.shapeOf(e.id));
       if (!this.opVals.d) this.opVals.d = fmtBare(this.host.units() === "in" ? 25.4 / 16 : 2, this.host.units());
@@ -1092,7 +1092,7 @@ export class Sketcher {
     if (t === "fillet") return this.opTarget ? { hint: "Type the radius, then Enter or ✓" + err, actions: [apply, back] } : { hint: "Tap a corner where two lines meet", actions: [] };
     if (t === "offset") return this.opTarget
       ? { hint: "Type the distance — the whole connected outline is offset" + err, actions: [apply, { label: "Flip side", icon: "flip", on: this.offFlip, run: () => { this.offFlip = !this.offFlip; this.captureOpVals(); this.openOpPill(false); } }, back] }
-      : { hint: "Tap a line, arc or circle to offset its outline", actions: [] };
+      : { hint: "Tap a line, arc, circle or spline to offset it", actions: [] };
     if (t === "mirror" || t === "pattern") {
       const n = this.selection.size;
       if (this.opPhase === "select") return {
@@ -1125,11 +1125,9 @@ export class Sketcher {
     const e = hit ? this.ent(hit) : undefined;
     if (!e || isSystem(e.id)) return;
     if ((e as any).link) { this.host.toast("Projected edges follow the model, so they can't be trimmed — unlink it first", "info"); return; }
+    if (e.kind === "spline") { this.trimSpline(e, raw); return; }
     // simple trim: delete the segment between the nearest intersections by splitting lines
-    if (e.kind !== "line") {
-      if (e.kind === "spline") this.host.toast("Splines can't be cut yet — trimming removed the whole curve (undo brings it back)", "info");
-      this.selection = new Set([e.id]); this.deleteSelection(); return;
-    }
+    if (e.kind !== "line") { this.selection = new Set([e.id]); this.deleteSelection(); return; }
     const a = this.pv(e.p1), b = this.pv(e.p2);
     const ts: number[] = [];
     for (const o of this.sk.entities) {
@@ -1146,6 +1144,68 @@ export class Sketcher {
       this.sk.entities = this.sk.entities.filter((x) => x.id !== e.id);
       if (lo > 0) { const p = this.addPoint(at(lo)); this.addEnt({ kind: "line", p1: e.p1, p2: p, construction: e.construction } as any); }
       if (hi < 1) { const p = this.addPoint(at(hi)); this.addEnt({ kind: "line", p1: p, p2: e.p2, construction: e.construction } as any); }
+      this.cleanupPoints();
+    });
+  }
+  /**
+   * Trim a spline: cut out the stretch you tapped, between the nearest curves crossing it on either side (or its
+   * ends). What's left stays exactly the same curve — each piece keeps the original's points and just records which
+   * stretch of it to use, with an end point sitting right on each cut.
+   */
+  private trimSpline(e: SkEntity & { kind: "spline" }, raw: V2) {
+    const pts = e.pts.map((id) => this.pv(id));
+    const loop = !!e.closed && pts.length >= 3;
+    const full = splineBeziers(pts, loop);
+    const crossings = splineCrossings(this.sk, e.id);
+    const cuts = crossings.map((c) => c.t);
+    const whole = loop && !e.range; // an untrimmed loop: no ends of its own
+    if (!cuts.length || (whole && cuts.length < 2)) {
+      if (whole && cuts.length === 1) { this.host.toast("A closed spline needs two crossings to trim between — this one is crossed once", "info"); return; }
+      this.selection = new Set([e.id]); this.deleteSelection();
+      this.host.toast("Nothing crosses this spline, so trimming removed all of it (undo brings it back)", "info");
+      return;
+    }
+    // work along the stretch in use, measured from its start (so a stretch running round past a loop's start is easy)
+    const r0 = e.range ? e.range[0] : 0;
+    const len = e.range ? (e.range[1] > e.range[0] ? e.range[1] - e.range[0] : e.range[1] + 1 - e.range[0]) : 1;
+    const along = (t: number) => ((t - r0) % 1 + 1) % 1;               // 0…len
+    const back = (u: number) => { const t = r0 + u; return t > 1 + 1e-12 ? t - 1 : t; };
+    const tap = along(nearestInRange(full, raw, e.range).t);
+    const us = cuts.map(along).filter((u) => u > 1e-6 && u < len - 1e-6).sort((x, y) => x - y);
+    const lo = us.filter((u) => u < tap), hi = us.filter((u) => u > tap);
+    const keep: [number, number][] = [];
+    if (whole) {
+      // a loop: keep the far side, from the crossing after the tap, round to the one before it
+      const a = hi.length ? hi[0] : us[0], b = lo.length ? lo[lo.length - 1] : us[us.length - 1];
+      keep.push([back(a), back(b)]);
+    } else {
+      const a = lo.length ? lo[lo.length - 1] : 0, b = hi.length ? hi[0] : len;
+      if (a > 1e-6) keep.push([back(0), back(a)]);
+      if (b < len - 1e-6) keep.push([back(b), back(len)]);
+    }
+    if (!keep.length) { this.selection = new Set([e.id]); this.deleteSelection(); return; }
+    const oldEnds = e.ends ?? (loop ? null : [e.pts[0], e.pts[e.pts.length - 1]]);
+    const oldBy: [string | null, string | null] = e.cutBy ?? [null, null];
+    // the curve that crosses at a cut (so the end can stay on it when things move)
+    const byAt = (t: number) => crossings.find((c) => Math.abs(c.t - t) < 1e-7)?.by ?? null;
+    const startT = e.range ? e.range[0] : 0, endT = e.range ? e.range[1] : 1;
+    this.mutate("Trim", () => {
+      this.sk.constraints = this.sk.constraints.filter((c) => !c.refs.includes(e.id));
+      this.sk.entities = this.sk.entities.filter((x) => x.id !== e.id);
+      for (const [a, b] of keep) {
+        // an end that's still the original end keeps its point (and anything joined to it); a cut gets a new one
+        const endPt = (t: number, which: 0 | 1): string => {
+          if (oldEnds && Math.abs(t - (which ? endT : startT)) < 1e-9) return oldEnds[which];
+          const at = splineAt(full, t);
+          const id = this.addPoint(at);
+          const p = this.sk.points.find((q) => q.id === id); if (p) p.fixed = true; // it follows the curve
+          return id;
+        };
+        const fullOpen = !loop && a < 1e-9 && b > 1 - 1e-9;
+        const by = (t: number, which: 0 | 1) => (Math.abs(t - (which ? endT : startT)) < 1e-9 && e.range ? oldBy[which] : byAt(t));
+        this.addEnt({ kind: "spline", pts: [...e.pts], closed: e.closed, construction: e.construction,
+          ...(fullOpen ? {} : { range: [a, b] as [number, number], ends: [endPt(a, 0), endPt(b, 1)] as [string, string], cutBy: [by(a, 0), by(b, 1)] as [string | null, string | null] }) } as any);
+      }
       this.cleanupPoints();
     });
   }
@@ -1195,7 +1255,7 @@ export class Sketcher {
     this.sk.constraints = this.sk.constraints.filter((c) => c.refs.every((r) => this.sk.points.some((p) => p.id === r) || this.sk.entities.some((e) => e.id === r)));
   }
   entityPoints(e: SkEntity): string[] {
-    if (e.kind === "spline") return [...e.pts];
+    if (e.kind === "spline") return [...e.pts, ...(e.ends ?? [])];
     if (e.kind === "line") return [e.p1, e.p2];
     if (e.kind === "circle") return [e.c];
     if (e.kind === "arc") return [e.c, e.s, e.e];
@@ -1730,7 +1790,7 @@ export function segsOf(sk: SketchFeature, e: SkEntity): number[] {
   const push = (a: V2, b: V2) => out.push(a[0], a[1], 0, b[0], b[1], 0);
   if (e.kind === "line") push(P(e.p1), P(e.p2));
   else if (e.kind === "spline") {
-    const poly = splinePoly(splineBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3), 24);
+    const poly = splinePoly(entityBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3, e.range), 24);
     for (let i = 0; i + 1 < poly.length; i++) push(poly[i], poly[i + 1]);
   } else if (e.kind === "circle" || e.kind === "arc") {
     const c = P(e.c);

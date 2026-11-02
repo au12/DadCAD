@@ -11,8 +11,8 @@ import type {
 } from "../core/types";
 import { activeFeatures } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
-import { chainFrom, primSig, type ProjPrim } from "../sketcher/ops";
-import { splineBeziers } from "../core/spline";
+import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
+import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid } from "./text";
 import { featureHandles, type HandleGeom } from "./handles";
@@ -40,7 +40,7 @@ export interface EvalResult {
   bodies: BodyMesh[];
   status: FeatureStatus[];
   /** what evaluating a sketch changed (solved positions, linked projections following the model) — written back into the document */
-  sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[]; radii?: { id: string; r: number }[]; links?: ProjLink[] }>;
+  sketchUpdates: Record<string, { points: { id: string; x: number; y: number }[]; radii?: { id: string; r: number }[]; links?: ProjLink[]; ranges?: { id: string; range: [number, number] }[]; plane?: PlaneDef }>;
   ms: number;
   /** drag arrows for the feature named by `doc.focus` (the one open in the panel) */
   handles?: HandleGeom[];
@@ -280,6 +280,12 @@ export class Engine {
       if (f.suppressed) { /* skip */ }
       else if (f.type === "sketch") {
         sketchCopy = JSON.parse(JSON.stringify(f)) as SketchFeature;
+        // a sketch made on a model face moves with that face (say the part below it got taller)
+        if (sketchCopy.plane.face) {
+          const fl = followFace(sketchCopy.plane, state);
+          if (fl === "gone") st.warning = "The face this sketch was drawn on is gone, so the sketch stays where it was";
+          else if (fl) { sketchCopy.plane = fl; sketchUpdates[f.id] = { points: [], plane: fl }; }
+        }
         // linked projections follow the model as it is at this point in the timeline
         let linkMoved = false;
         if (sketchCopy.links?.length) {
@@ -292,11 +298,12 @@ export class Engine {
         const paramDriven = doc.params.length > 0 && sketchCopy.constraints.some((c) => c.expr && /[A-Za-z_]/.test(c.expr.replace(/\b(mm|cm|in|ft|deg|rad|m)\b/g, "")));
         if ((paramDriven || linkMoved) && solverReady()) {
           const r = solveSketch(sketchCopy, ctx);
+          syncSplineEnds(sketchCopy); // trimmed splines' cut ends follow what cut them
           if (!r.ok) st.warning = st.warning ?? (linkMoved ? "After the model changed, the sketch couldn't keep all its rules" : "Sketch could not satisfy all dimensions");
-          if (r.ok || linkMoved) sketchUpdates[f.id] = { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
+          if (r.ok || linkMoved) sketchUpdates[f.id] = { ...sketchUpdates[f.id], points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })), ranges: splineRanges(sketchCopy) };
         }
         if (linkMoved) {
-          sketchUpdates[f.id] ??= { points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })) };
+          sketchUpdates[f.id] = { ...sketchUpdates[f.id], points: sketchCopy.points.map((p) => ({ id: p.id, x: p.x, y: p.y })), ranges: splineRanges(sketchCopy) };
           sketchUpdates[f.id].radii = sketchCopy.entities.filter((e) => e.kind === "circle" || e.kind === "arc").map((e) => ({ id: e.id, r: (e as any).r }));
           sketchUpdates[f.id].links = sketchCopy.links;
         }
@@ -520,6 +527,8 @@ export class Engine {
         return state;
       }
       case "hole": {
+        // nothing tapped yet: leave the part as it is (the panel already says to tap a face)
+        if (!f.plane || !f.points.length) return state;
         const d = E(f.diameter);
         const through = f.through;
         // "through" depth = how far the bodies extend below the hole plane (+ margin)
@@ -839,14 +848,32 @@ export class Engine {
       case "sweep": {
         const sk = sketches.get(f.profile.sketch);
         if (!sk) throw new Error("Profile sketch missing");
-        const ps = sketches.get(f.path);
-        if (!ps) throw new Error("Pick the sketch that holds the path");
-        if (ps.id === sk.id) throw new Error("Draw the path in its own sketch");
-        const spine = pathWire(ps);
+        let spine: R.Wire;
+        let profilePlane = sk.plane;
+        if (f.pathFrom === "edges") {
+          // edges picked on the model, joined end to end
+          const ep = edgePath(state, f.pathEdges ?? []);
+          spine = ep.wire;
+          if (f.placeProfile !== false) {
+            // the profile goes to where the edges start, facing along them, with its up (sketch Y) pointing away from
+            // the face they run along; quarter turns about the path to orient it any other way
+            const t = ep.tangent;
+            const up = ep.up;
+            let xd = norm(cross(up, t));
+            const turn = (((f.profileTurn ?? 0) % 360) + 360) % 360;
+            if (turn) xd = norm(rotateVec(xd, t, turn));
+            profilePlane = { origin: ep.start, xDir: xd, normal: t, label: "path start" } as any;
+          }
+        } else {
+          const ps = sketches.get(f.path);
+          if (!ps) throw new Error("Pick the sketch that holds the path");
+          if (ps.id === sk.id) throw new Error("Draw the path in its own sketch");
+          spine = pathWire(ps);
+        }
         const regions = regionsForSeeds(findRegions(sk), f.profile.seeds);
         if (!regions.length) throw new Error("No closed profile selected");
         const sweepLoop = (l: Loop): Shape => {
-          const w = (loopDrawing(l).sketchOnPlane(rPlane(sk.plane)) as any).wire as R.Wire;
+          const w = (loopDrawing(l).sketchOnPlane(rPlane(profilePlane)) as any).wire as R.Wire;
           const out = R.genericSweep(w, spine, { frenet: f.frenet, transitionMode: "right" } as any, false) as Shape;
           if (isEmpty(out)) throw new Error("Sweep failed — make sure the profile sits at the start of the path");
           return out;
@@ -1154,17 +1181,95 @@ function placeGen(s: Shape, f: { plane: PlaneDef; offset: [string, string, strin
   return placeOnPlane(s, f.plane);
 }
 
-/** one connected chain of curves in a sketch → a 3D wire */
+/**
+ * Where a face-based sketch plane should be now: the flat face of the same body that faces the same way, nearest the
+ * point it was on, with the plane slid along its normal onto it. null when nothing moved; "gone" when there's no
+ * such face any more.
+ */
+function followFace(pl: PlaneDef, state: State): PlaneDef | null | "gone" {
+  const fr = pl.face!;
+  const b = state.get(fr.body); if (!b) return "gone";
+  const n = norm(fr.n);
+  let best: R.Face | null = null, bd = Infinity;
+  const v = R.makeVertex(fr.p);
+  for (const fc of b.shape.faces) {
+    if (fc.geomType !== "PLANE") continue;
+    let fn: Vec3; try { fn = faceNormal(fc); } catch { continue; }
+    if (dot(fn, n) < 0.9999) continue;
+    let d: number; try { d = R.measureDistanceBetween(v, fc); } catch { continue; }
+    if (d < bd) { bd = d; best = fc; }
+  }
+  if (!best) return "gone";
+  // how far the face's plane has moved along the normal
+  const onFace = best.center.toTuple() as Vec3;
+  const delta = dot(sub(onFace, fr.p), n);
+  if (Math.abs(delta) < 1e-7) return null;
+  const r6 = (x: Vec3) => x.map((c) => +c.toFixed(6)) as Vec3;
+  return { ...pl, origin: r6(add(pl.origin, scale(n, delta))), face: { ...fr, p: r6(add(fr.p, scale(n, delta))) } };
+}
+const splineRanges = (sk: SketchFeature) => sk.entities.filter((e) => e.kind === "spline" && e.range).map((e) => ({ id: e.id, range: (e as any).range as [number, number] }));
+/** rotate v about unit axis a by deg degrees */
+function rotateVec(v: Vec3, a: Vec3, deg: number): Vec3 {
+  const t = (deg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t), d = dot(a, v), cr = cross(a, v);
+  return [v[0] * c + cr[0] * s + a[0] * d * (1 - c), v[1] * c + cr[1] * s + a[1] * d * (1 - c), v[2] * c + cr[2] * s + a[2] * d * (1 - c)];
+}
+/**
+ * Model edges picked as a sweep path, joined end to end into one wire: where it starts, which way it heads there,
+ * and "up" — the outward normal of the face the edges run along (the one face holding them all, when there is one).
+ */
+function edgePath(state: State, refs: EdgeRef[]): { wire: R.Wire; start: Vec3; tangent: Vec3; up: Vec3 } {
+  if (!refs.length) throw new Error("Tap the model edges to sweep along");
+  const found: { e: R.Edge; body: Shape }[] = [];
+  for (const r of refs) {
+    const b = state.get(r.body); if (!b) throw new Error("A picked edge's body is gone");
+    const e = nearestEdge(b.shape, r.p); if (!e) throw new Error("A picked edge was not found (geometry changed?)");
+    if (!found.some((x) => x.e.isSame(e))) found.push({ e, body: b.shape });
+  }
+  // order: start from an end that only one edge touches (an open chain), then walk joint to joint
+  const P = (e: R.Edge, end: 0 | 1): Vec3 => (end ? e.endPoint : e.startPoint).toTuple() as Vec3;
+  const near = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4;
+  const touching = (p: Vec3) => found.filter((x) => near(P(x.e, 0), p) || near(P(x.e, 1), p)).length;
+  let first = found.findIndex((x) => touching(P(x.e, 0)) === 1);
+  let firstFwd = true;
+  if (first < 0) { first = found.findIndex((x) => touching(P(x.e, 1)) === 1); firstFwd = false; }
+  if (first < 0) { first = 0; firstFwd = true; } // a closed loop: start anywhere
+  const order: { e: R.Edge; fwd: boolean }[] = [{ e: found[first].e, fwd: firstFwd }];
+  const left = found.filter((_, i) => i !== first).map((x) => x.e);
+  let tip = P(found[first].e, firstFwd ? 1 : 0);
+  while (left.length) {
+    const i = left.findIndex((e) => near(P(e, 0), tip) || near(P(e, 1), tip));
+    if (i < 0) throw new Error("The picked edges have to join end to end into one path");
+    const e = left.splice(i, 1)[0], fwd = near(P(e, 0), tip);
+    order.push({ e, fwd }); tip = P(e, fwd ? 1 : 0);
+  }
+  const wire = R.assembleWire(order.map((o) => o.e));
+  const e0 = order[0];
+  const start = P(e0.e, e0.fwd ? 0 : 1);
+  let tangent = norm(e0.e.tangentAt(e0.fwd ? 0 : 1).toTuple() as Vec3);
+  if (!e0.fwd) tangent = scale(tangent, -1);
+  // the face the path runs along: of the faces holding every edge (else the first edge), the one facing most
+  // upwards — an edge always lies between two faces, and a lip or rim usually stands on the top one
+  const body = found[0].body;
+  const faces = body.faces.filter((fc) => fc.edges.some((x) => x.isSame(e0.e)));
+  const all = faces.filter((fc) => order.every((o) => fc.edges.some((x) => x.isSame(o.e))));
+  const pool = all.length ? all : faces;
+  const face = pool.sort((a, b) => faceNormal(b, start)[2] - faceNormal(a, start)[2])[0];
+  let up: Vec3 = face ? faceNormal(face, start) : anyPerp(tangent);
+  up = norm(sub(up, scale(tangent, dot(up, tangent)))); // square to the path
+  if (!(Math.hypot(...up) > 0.5)) up = anyPerp(tangent);
+  return { wire, start, tangent, up };
+}
+/** one connected chain of curves in a sketch → a 3D wire (lines, arcs, circles and splines) */
 function pathWire(sk: SketchFeature): R.Wire {
   const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
   const W = (p: [number, number]) => toWorld(sk.plane, p[0], p[1]);
-  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle") && !e.construction && !["axX", "axY"].includes(e.id));
-  if (!curves.length) throw new Error(sk.entities.some((e) => e.kind === "spline") ? "Sweep paths can be lines, arcs and circles — splines aren't supported as paths yet" : "The path sketch has no lines or arcs");
+  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle" || e.kind === "spline") && !e.construction && !["axX", "axY"].includes(e.id));
+  if (!curves.length) throw new Error("The path sketch has no lines, arcs or splines");
   const seen = new Set<string>();
   const chains: { id: string; fwd: boolean }[][] = [];
   for (const e of curves) {
     if (seen.has(e.id)) continue;
-    const ch = chainFrom(sk, e.id);
+    const ch = chainFrom(sk, e.id, { splines: true });
     ch.items.forEach((i) => seen.add(i.id));
     chains.push(ch.items);
   }
@@ -1180,6 +1285,11 @@ function pathWire(sk: SketchFeature): R.Wire {
       let a1 = Math.atan2(en[1] - c[1], en[0] - c[0]); while (a1 <= a0) a1 += 2 * Math.PI;
       const am = (a0 + a1) / 2;
       edges.push(R.makeThreePointArc(W(s), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
+    } else if (e.kind === "spline") {
+      // one Bézier edge per span, in the order the chain runs
+      let spans = entityBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3, e.range);
+      if (!it.fwd) spans = spans.slice().reverse().map((b) => [b[3], b[2], b[1], b[0]] as typeof b);
+      for (const b of spans) edges.push(R.makeBezierCurve(b.map((q) => W(q as [number, number])) as any));
     }
   }
   return R.assembleWire(edges);
@@ -1234,7 +1344,7 @@ function sketchCurveEdges(sk: SketchFeature): R.Edge[] {
         const am = (a0 + a1) / 2;
         out.push(R.makeThreePointArc(W(s0), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
       } else if (e.kind === "spline") {
-        for (const bz of splineBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3)) out.push(R.makeBezierCurve(bz.map((q: [number, number]) => W(q)) as any));
+        for (const bz of entityBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3, e.range)) out.push(R.makeBezierCurve(bz.map((q: [number, number]) => W(q)) as any));
       }
     } catch { /* a degenerate curve: skip it */ }
   }

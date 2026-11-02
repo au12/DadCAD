@@ -42,6 +42,70 @@ export function bezAt(b: Bez, u: number): V2 {
   const v = 1 - u, a = v * v * v, c = 3 * v * v * u, d = 3 * v * u * u, e = u * u * u;
   return [a * b[0][0] + c * b[1][0] + d * b[2][0] + e * b[3][0], a * b[0][1] + c * b[1][1] + d * b[2][1] + e * b[3][1]];
 }
+/** is t inside a range (on a closed curve, `to` < `from` wraps round) */
+export function inRange(t: number, r?: [number, number]): boolean {
+  if (!r) return true;
+  return r[1] >= r[0] ? t >= r[0] - 1e-9 && t <= r[1] + 1e-9 : t >= r[0] - 1e-9 || t <= r[1] + 1e-9;
+}
+/** the spans of a sketch spline as drawn: the whole curve through `pts`, or just its `range` */
+export function entityBeziers(pts: V2[], closed: boolean, range?: [number, number]): Bez[] {
+  const full = splineBeziers(pts, closed);
+  if (!range || !full.length) return full;
+  const [a, b] = range;
+  return b > a ? splineSub(full, a, b) : [...splineSub(full, a, 1), ...splineSub(full, 0, b)];
+}
+/** the point of the curve nearest p, within its range */
+export function nearestInRange(bs: Bez[], p: V2, range?: [number, number]): { t: number; d: number } {
+  if (!range) return splineNearest(bs, p);
+  const n = bs.length, N = n * 48;
+  let bt = range[0], bd = Infinity;
+  for (let k = 0; k <= N; k++) { const t = k / N; if (!inRange(t, range)) continue; const d = dist(splineAt(bs, t), p); if (d < bd) { bd = d; bt = t; } }
+  let lo = bt - 1 / N, hi = bt + 1 / N;
+  for (let it = 0; it < 40; it++) {
+    const a = lo + (hi - lo) * 0.382, b = lo + (hi - lo) * 0.618;
+    const da = inRange(((a % 1) + 1) % 1, range) ? dist(splineAt(bs, ((a % 1) + 1) % 1), p) : Infinity;
+    const db = inRange(((b % 1) + 1) % 1, range) ? dist(splineAt(bs, ((b % 1) + 1) % 1), p) : Infinity;
+    if (da < db) hi = b; else lo = a;
+  }
+  const t = (((lo + hi) / 2) % 1 + 1) % 1;
+  return inRange(t, range) ? { t, d: dist(splineAt(bs, t), p) } : { t: bt, d: bd };
+}
+/** the direction a span heads at u (its derivative) */
+export function bezDeriv(b: Bez, u: number): V2 {
+  const v = 1 - u, a = 3 * v * v, c = 6 * v * u, d = 3 * u * u;
+  return [a * (b[1][0] - b[0][0]) + c * (b[2][0] - b[1][0]) + d * (b[3][0] - b[2][0]), a * (b[1][1] - b[0][1]) + c * (b[2][1] - b[1][1]) + d * (b[3][1] - b[2][1])];
+}
+/**
+ * Points for a new spline that follows an existing one (through `pts`) from t0 to t1, t over the whole spline as
+ * splineAt; on a closed spline t1 < t0 runs on round past the start. Its own through-points in that stretch are kept
+ * (`src` = their index), new ones are made exactly at t0 and t1, and extra ones from the original curve fill any
+ * stretch longer than half a span, so the new spline keeps the original's shape closely.
+ */
+export function splinePiece(pts: V2[], closed: boolean, t0: number, t1: number): { at: V2; src?: number }[] {
+  const n = pts.length, spans = closed ? n : n - 1, bs = splineBeziers(pts, closed);
+  const wrap = closed && t1 <= t0;
+  const end = wrap ? t1 + 1 : t1;
+  const tAt = (i: number) => i / spans;
+  const params: { t: number; src?: number }[] = [{ t: t0 }];
+  for (let k = 0; k < (wrap ? 2 : 1); k++) for (let i = 0; i < (closed ? n : n); i++) {
+    const t = tAt(i) + k;
+    if (t > t0 + 1e-9 && t < end - 1e-9) params.push({ t, src: i });
+  }
+  params.push({ t: end });
+  params.sort((a, b) => a.t - b.t);
+  const out: { at: V2; src?: number }[] = [];
+  const half = 0.5 / spans;
+  for (let i = 0; i < params.length; i++) {
+    const p = params[i];
+    out.push({ at: p.src != null ? pts[p.src] : splineAt(bs, p.t > 1 ? p.t - 1 : p.t), src: p.src });
+    const nx = params[i + 1];
+    if (nx && nx.t - p.t > half + 1e-9) {
+      const k = Math.ceil((nx.t - p.t) / half);
+      for (let j = 1; j < k; j++) { const t = p.t + ((nx.t - p.t) * j) / k; out.push({ at: splineAt(bs, t > 1 ? t - 1 : t) }); }
+    }
+  }
+  return out;
+}
 /** the part of a span between u0 and u1 (de Casteljau) */
 export function bezSub(b: Bez, u0: number, u1: number): Bez {
   if (u0 <= 0 && u1 >= 1) return b;

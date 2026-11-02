@@ -6,6 +6,8 @@ import type { SketchFeature, SkConstraint, SkConstraintType, SkEntity, V2 } from
 import { uid } from "../core/types";
 import { isSystem } from "../core/solver";
 import { d2, normAngle } from "../core/vec";
+import { bezAt, bezDeriv, entityBeziers, splineAt, splineBeziers, splinePoly, type Bez } from "../core/spline";
+import { splineCrossings } from "../core/regions";
 
 type Sk = SketchFeature;
 const EPS = 1e-7;
@@ -22,7 +24,9 @@ const mul = (a: V2, s: number): V2 => [a[0] * s, a[1] * s];
 const unit = (a: V2): V2 => { const l = Math.hypot(a[0], a[1]); return l < 1e-12 ? [0, 0] : [a[0] / l, a[1] / l]; };
 const crossz = (a: V2, b: V2) => a[0] * b[1] - a[1] * b[0];
 const dotv = (a: V2, b: V2) => a[0] * b[0] + a[1] * b[1];
-const ends = (e: SkEntity): [string, string] | null => (e.kind === "line" ? [e.p1, e.p2] : e.kind === "arc" ? [e.s, e.e] : null);
+const ends = (e: SkEntity): [string, string] | null => (e.kind === "line" ? [e.p1, e.p2] : e.kind === "arc" ? [e.s, e.e]
+  : e.kind === "spline" && e.ends ? e.ends // a trimmed spline: its cut ends
+  : e.kind === "spline" && !e.closed && e.pts.length >= 2 ? [e.pts[0], e.pts[e.pts.length - 1]] : null);
 const isCurve = (e: SkEntity) => e.kind === "line" || e.kind === "arc" || e.kind === "circle";
 
 /** points that are the same location as `pid` through shared ids or coincident constraints */
@@ -99,12 +103,13 @@ export function applyFillet(sk: Sk, pid: string, r: number, radiusExpr?: string)
 export interface Chain { items: { id: string; fwd: boolean }[]; closed: boolean }
 
 /** walk outwards from an entity through points shared by exactly two curves of the same kind (normal/construction) */
-export function chainFrom(sk: Sk, eid: string): Chain {
+/** `splines`: open splines join the chain too (sweep paths); otherwise only lines and arcs do */
+export function chainFrom(sk: Sk, eid: string, opts: { splines?: boolean } = {}): Chain {
   const e0 = entOf(sk, eid);
-  if (!e0 || !isCurve(e0) || isSystem(e0.id)) throw new Error("Tap a line, arc or circle");
-  if (e0.kind === "circle") return { items: [{ id: e0.id, fwd: true }], closed: true };
+  if (!e0 || !(isCurve(e0) || (opts.splines && e0.kind === "spline")) || isSystem(e0.id)) throw new Error("Tap a line, arc or circle");
+  if (e0.kind === "circle" || (e0.kind === "spline" && e0.closed && !e0.range)) return { items: [{ id: e0.id, fwd: true }], closed: true };
   const constr = !!e0.construction;
-  const pool = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc") && !isSystem(e.id) && !!e.construction === constr);
+  const pool = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || (opts.splines && e.kind === "spline" && (!e.closed || !!e.range))) && !isSystem(e.id) && !!e.construction === constr);
   // map every endpoint to a canonical id so coincident-constrained ends join
   const canon = new Map<string, string>();
   for (const e of pool) for (const p of ends(e)!) if (!canon.has(p)) { const set = coincidentSet(sk, p); for (const q of set) canon.set(q, p); }
@@ -200,7 +205,55 @@ function joinPoint(A: OffCurve, B: OffCurve, near: V2): V2 | null {
  * Offset a chain by `dist` (positive = outward for closed loops, left of the chain for open ones; `flip` swaps).
  * Lines stay parallel to their originals, arcs share their original centre (concentric), corners are re-joined.
  */
+/**
+ * Offset a spline: a new spline through points pushed out sideways from it (at each of its own points and halfway
+ * between), so it runs parallel. Open splines go to the left of their direction (flip: right); closed ones outwards
+ * (flip: inwards).
+ */
+export function applySplineOffset(sk: Sk, eid: string, dist: number, flip = false): string[] {
+  if (!(Math.abs(dist) > 1e-9)) throw new Error("The offset distance can't be zero");
+  const e = entOf(sk, eid);
+  if (!e || e.kind !== "spline") throw new Error("Tap a spline");
+  const pts = e.pts.map((id) => ptOf(sk, id));
+  const closed = !!e.closed && pts.length >= 3 && !e.range; // a trimmed loop is an open stretch
+  const bs = entityBeziers(pts, !!e.closed && pts.length >= 3, e.range);
+  if (!bs.length) throw new Error("That spline is too short to offset");
+  let side = 1;
+  if (closed) { const poly = splinePoly(bs, 16); let a = 0; for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length]; a += p[0] * q[1] - q[0] * p[1]; } side = a > 0 ? -1 : 1; }
+  if (flip) side = -side;
+  const off = dist * side;
+  // the true offset curve, t over the whole stretch (0…1, as splineAt over its spans)
+  const n = bs.length;
+  const trueAt = (t: number): V2 => {
+    const x = Math.min(n, Math.max(0, t * n)), i = Math.min(n - 1, Math.floor(x)), u = x - i;
+    const p = bezAt(bs[i], u), d = bezDeriv(bs[i], u), l = Math.hypot(d[0], d[1]) || 1;
+    return [p[0] - (d[1] / l) * off, p[1] + (d[0] / l) * off];
+  };
+  const truePoly: V2[] = []; for (let k = 0; k <= n * 64; k++) truePoly.push(trueAt(k / (n * 64)));
+  // offsetting into a bend tighter than the distance folds the curve over itself: refuse rather than make a knot
+  if (selfCrosses(truePoly, closed)) throw new Error(`That's further than the tightest bend allows on that side — try less than ${fmtMm(minRadius(bs))} or the other side`);
+  const offTrue = (p: V2) => { let best = Infinity; for (let k = 0; k + 1 < truePoly.length; k++) best = Math.min(best, segDist(p, truePoly[k], truePoly[k + 1])); return best; };
+  // fit a spline through samples of it, adding samples where the fit strays (> 0.02 mm, or 0.1% of the size)
+  const size = Math.max(...truePoly.map((q) => Math.max(Math.abs(q[0]), Math.abs(q[1]))), 1);
+  const tol = Math.max(0.02, size * 1e-3);
+  let ts: number[] = []; for (let k = 0; k <= n * 2; k++) ts.push(k / (n * 2));
+  if (closed) ts.pop(); // a loop's last sample is its first
+  for (let pass = 0; pass < 8 && ts.length < n * 12; pass++) {
+    const q = ts.map(trueAt), fb = splineBeziers(q, closed), add: number[] = [];
+    fb.forEach((b, k) => {
+      let worst = 0; for (const u of [0.25, 0.5, 0.75]) worst = Math.max(worst, offTrue(bezAt(b, u)));
+      if (worst > tol) { const t0 = ts[k], t1 = k + 1 < ts.length ? ts[k + 1] : 1; add.push((t0 + t1) / 2); }
+    });
+    if (!add.length) break;
+    ts = [...ts, ...add].sort((a, b) => a - b);
+  }
+  const out = ts.map(trueAt);
+  const ids = out.map((p) => addPt(sk, p));
+  return [addEnt(sk, { kind: "spline", pts: ids, closed, construction: !!e.construction } as any)];
+}
+
 export function applyOffset(sk: Sk, eid: string, dist: number, flip = false): string[] {
+  if (entOf(sk, eid)?.kind === "spline") return applySplineOffset(sk, eid, dist, flip);
   if (!(Math.abs(dist) > 1e-9)) throw new Error("The offset distance can't be zero");
   const ch = chainFrom(sk, eid);
   const constr = !!entOf(sk, eid)!.construction;
@@ -321,7 +374,7 @@ export function applyMirror(sk: Sk, ids: string[], lineId: string): string[] {
     else if (e.kind === "point") made.push(addEnt(sk, { kind: "point", p: mp(e.p), construction: cons } as any));
     else if (e.kind === "circle") { const id = addEnt(sk, { kind: "circle", c: mp(e.c), r: e.r, construction: cons } as any); addCon(sk, "equal", [e.id, id]); made.push(id); }
     else if (e.kind === "arc") made.push(addEnt(sk, { kind: "arc", c: mp(e.c), s: mp(e.e), e: mp(e.s), r: e.r, construction: cons } as any)); // reflection flips the turning direction
-    else if (e.kind === "spline") made.push(addEnt(sk, { kind: "spline", pts: e.pts.map(mp), closed: !!e.closed, construction: cons } as any));
+    else if (e.kind === "spline") made.push(addEnt(sk, { kind: "spline", pts: e.pts.map(mp), closed: !!e.closed, range: e.range, ends: e.ends?.map(mp), construction: cons } as any));
   }
   return made;
 }
@@ -358,6 +411,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
       delete ne.id; delete ne.ref; delete ne.link;
       for (const key of ["p1", "p2", "c", "s", "e", "p"]) if (ne[key]) ne[key] = map.get(ne[key]);
       if (Array.isArray(ne.pts)) ne.pts = ne.pts.map((q: string) => map.get(q));
+      if (Array.isArray(ne.ends)) ne.ends = ne.ends.map((q: string) => map.get(q));
       const id = addEnt(sk, ne);
       map.set(e.id, id); made.push(id);
       if ((e.kind === "circle" || e.kind === "arc") && !internal.some((c) => c.type === "equal" && c.refs.includes(e.id))) addCon(sk, "equal", [e.id, id]);
@@ -367,7 +421,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
   return made;
 }
 export function entPoints(e: SkEntity): string[] {
-  if (e.kind === "spline") return [...e.pts];
+  if (e.kind === "spline") return [...e.pts, ...(e.ends ?? [])];
   if (e.kind === "line") return [e.p1, e.p2];
   if (e.kind === "circle") return [e.c];
   if (e.kind === "arc") return [e.c, e.s, e.e];
@@ -444,3 +498,62 @@ export function pruneLinks(sk: Sk) {
 }
 
 export { EPS };
+
+/**
+ * After a trimmed spline's points (or the curves it was cut by) moved: each cut end slides to where its cutting
+ * curve now crosses the spline (the crossing nearest where it was), and the end points go back exactly onto the
+ * ends of the stretch.
+ */
+export function syncSplineEnds(sk: Sk) {
+  for (const e of sk.entities) {
+    if (e.kind !== "spline" || !e.range || !e.ends) continue;
+    const pts = e.pts.map((id) => sk.points.find((q) => q.id === id)).filter(Boolean) as { x: number; y: number }[];
+    if (pts.length !== e.pts.length || pts.length < 2) continue;
+    const loop = !!e.closed && pts.length >= 3;
+    const full = splineBeziers(pts.map((p) => [p.x, p.y] as V2), loop);
+    const next: [number, number] = [e.range[0], e.range[1]];
+    for (const i of [0, 1] as const) {
+      const by = e.cutBy?.[i];
+      if (!by || !entOf(sk, by)) continue;
+      const gap = (a: number, b: number) => (loop ? Math.min(Math.abs(a - b), 1 - Math.abs(a - b)) : Math.abs(a - b));
+      const xs = splineCrossings(sk, e.id, by).map((c) => c.t).sort((a, b) => gap(a, e.range![i]) - gap(b, e.range![i]));
+      if (xs.length && gap(xs[0], e.range[i]) < 0.25) next[i] = xs[0];
+    }
+    // (an open stretch has to keep running forwards; if the crossings swapped round, leave it as it was)
+    if (loop || next[1] > next[0] + 1e-6) e.range = next;
+    e.ends.forEach((pid, i) => {
+      const p = sk.points.find((q) => q.id === pid); if (!p) return;
+      const at = splineAt(full, e.range![i]);
+      p.x = at[0]; p.y = at[1];
+    });
+  }
+}
+function segDist(p: V2, a: V2, b: V2): number {
+  const vx = b[0] - a[0], vy = b[1] - a[1], l2 = vx * vx + vy * vy || 1e-12;
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / l2));
+  return Math.hypot(p[0] - a[0] - vx * t, p[1] - a[1] - vy * t);
+}
+function selfCrosses(poly: V2[], closed: boolean): boolean {
+  const n = poly.length - 1;
+  const hit = (a: V2, b: V2, c: V2, d: V2) => {
+    const d1 = crossz(sub(b, a), sub(c, a)), d2_ = crossz(sub(b, a), sub(d, a)), d3 = crossz(sub(d, c), sub(a, c)), d4 = crossz(sub(d, c), sub(b, c));
+    return d1 * d2_ < 0 && d3 * d4 < 0;
+  };
+  for (let i = 0; i < n; i++) for (let j = i + 2; j < n; j++) {
+    if (closed && i === 0 && j === n - 1) continue;
+    if (hit(poly[i], poly[i + 1], poly[j], poly[j + 1])) return true;
+  }
+  return false;
+}
+/** the tightest radius of curvature along some spans (sampled) */
+function minRadius(bs: Bez[]): number {
+  let r = Infinity;
+  for (const b of bs) for (let k = 0; k <= 16; k++) {
+    const u = k / 16, d = bezDeriv(b, u);
+    const v = 1 - u, dd: V2 = [6 * v * (b[2][0] - 2 * b[1][0] + b[0][0]) + 6 * u * (b[3][0] - 2 * b[2][0] + b[1][0]), 6 * v * (b[2][1] - 2 * b[1][1] + b[0][1]) + 6 * u * (b[3][1] - 2 * b[2][1] + b[1][1])];
+    const c = Math.abs(crossz(d, dd)) / Math.pow(Math.hypot(d[0], d[1]) || 1e-9, 3);
+    if (c > 1e-12) r = Math.min(r, 1 / c);
+  }
+  return r;
+}
+const fmtMm = (v: number) => (isFinite(v) ? `${Math.max(0, v).toFixed(v < 1 ? 2 : 1)} mm` : "that");

@@ -17,6 +17,8 @@ Last updated: v0.3.4, v0.4.0 under way (November 2026).
 
 ## In progress — v0.4.0
 
+All five are built and waiting for the v0.4.0 release.
+
 | Idea | Why it matters | Notes |
 |---|---|---|
 | Interactive tutorials for people new to CAD | Takes someone who's never used CAD to a finished, printable part — the biggest hurdle for new users | A **Tutorial** button on the "What are we making?" page offers three levels, each a guided walk-through of making one real part: **Basics**, **Basics + intermediate** and **Everything**. Steps point at the next button or field, wait for the user to do it, check the result, and can be done for you if you get stuck |

@@ -545,6 +545,17 @@ export class Viewport {
     this.requestRender();
   }
   private insets = { right: 0, bottom: 0 };
+  /** is the whole box on screen, in the part of the view no panel covers? */
+  boxInView(box: THREE.Box3, marginPx = 12): boolean {
+    const w = this.el.clientWidth - this.insets.right, hgt = this.el.clientHeight - this.insets.bottom;
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+      const v = new THREE.Vector3(x, y, z).project(this.camera);
+      if (v.z > 1) return false;
+      const sx = ((v.x + 1) / 2) * this.el.clientWidth, sy = ((1 - v.y) / 2) * this.el.clientHeight;
+      if (sx < marginPx || sy < marginPx || sx > w - marginPx || sy > hgt - marginPx) return false;
+    }
+    return true;
+  }
   /** keep the model centred in the part of the view not covered by panels */
   setInsets(right: number, bottom: number) {
     this.insets = { right: Math.max(0, right), bottom: Math.max(0, bottom) };
