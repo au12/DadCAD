@@ -375,7 +375,8 @@ body[data-mode="model"]:not([data-readonly]) .timeline:has(.tl-item) { cursor: p
 .tray-title { display: none; }
 .tray.flyout { display: none; } /* desktop only */
 /* Create's categories: five big tiles in one row on a phone */
-.tray.cats { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+/* (also File and Inspect: short menus in the same large, touch-friendly style) */
+.tray.cats { grid-template-columns: repeat(var(--cols, 5), minmax(0, 1fr)); gap: 4px; }
 .tray.cats .tray-btn { padding: 14px 2px 12px; gap: 6px; font-size: 12px; line-height: 1.2; }
 .tray.cats .tray-btn span { overflow-wrap: anywhere; }
 /* a category's own list: back arrow + where you are */

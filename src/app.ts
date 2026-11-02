@@ -1753,8 +1753,9 @@ export class App {
     el.classList.toggle("on", !!text);
     if (text) { el.append(h("span", null, text)); if (onCancel) el.append(h("button", { class: "chip", onclick: onCancel }, "Cancel")); }
   }
-  private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[] }[] {
-    const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", tools: [
+  /** `big`: a short menu shown in the large, touch-friendly style (tall rows on desktop, one row of tiles on phones) */
+  private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[]; big?: boolean }[] {
+    const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", big: true, tools: [
       { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
       { label: "Section", icon: "section", run: () => this.enterSection() },
       { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
@@ -1763,7 +1764,7 @@ export class App {
     ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
     if (this.readOnly) return [
-      { id: "file", label: "File", icon: "file", tools: [
+      { id: "file", label: "File", icon: "file", big: true, tools: [
         { label: "Download", icon: "download", run: () => this.exportDialog() },
         { label: "Copy to my parts", icon: "copy", run: () => this.copySharedToMine() },
       ] },
@@ -1771,7 +1772,7 @@ export class App {
       settings,
     ];
     return [
-      { id: "file", label: "File", icon: "file", tools: [
+      { id: "file", label: "File", icon: "file", big: true, tools: [
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
         { label: "New part", icon: "plus", run: () => this.newProject() },
         { label: "Export", icon: "export", run: () => this.exportDialog() },
@@ -1780,7 +1781,7 @@ export class App {
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       // five big categories, each opening its own short list — easy to hit with a thumb
-      { id: "create", label: "Create", icon: "create", tools: [
+      { id: "create", label: "Create", icon: "create", big: true, tools: [
         { label: "Import", icon: "import", sub: [
           { label: "From a file", icon: "import", run: () => this.importFile() },
           { label: "Templates", icon: "create", run: () => this.makeDialog() },
@@ -1861,9 +1862,10 @@ export class App {
     tray.setAttribute("role", "menu");
     const cat = subIdx != null ? g.tools[subIdx] : null;
     const tools = cat?.sub ?? g.tools;
-    const cats = !cat && tools.some((t) => t.sub);
+    const cats = !cat && (!!g.big || tools.some((t) => t.sub));
     tray.classList.toggle("two", desktop && tools.length > 9);
     tray.classList.toggle("cats", cats);
+    tray.style.setProperty("--cols", String(Math.min(5, tools.length)));
     tray.classList.toggle("sub", !!cat);
     if (cat) {
       // a category's list: a back button to the categories, and where you are

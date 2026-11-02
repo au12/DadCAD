@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **File and Inspect menus match Create** — the same large, touch-friendly style: tall rows with bigger icons on desktop, and one row of large tiles on a phone.
+
 ## v0.3.3 — 2026-11-01
 
 ### Added
