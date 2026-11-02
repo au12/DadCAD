@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.3.2 — 2026-11-01
 
 ### Changed
 - **Drag arrows sit in the scene better:**
