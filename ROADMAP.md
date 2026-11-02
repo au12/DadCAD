@@ -11,32 +11,82 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.3.4 (November 2026).
+Last updated: v0.3.4, v0.4.0 under way (November 2026).
 
 ---
 
-## Next up
+## In progress — v0.4.0
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Spline paths for Sweep | Smooth handles, cable routes and pipes traced from a photo | Splines are in sketches now; Sweep only takes lines, arcs and circles as its path |
-| Trim and offset for splines | Splines currently can't be cut back or offset | Trim removes the whole curve today; offset explains it isn't supported |
-| Sketch planes that follow their face | A sketch on a face keeps its original position if the face moves upstream | Linked projections follow the model; the sketch plane itself doesn't yet |
+| Interactive tutorials for people new to CAD | Takes someone who's never used CAD to a finished, printable part — the biggest hurdle for new users | A **Tutorial** button on the "What are we making?" page offers three levels, each a guided walk-through of making one real part: **Basics**, **Basics + intermediate** and **Everything**. Steps point at the next button or field, wait for the user to do it, check the result, and can be done for you if you get stuck |
+| Spline paths for Sweep | Smooth handles, cable routes and pipes traced from a photo | Sweep only took lines, arcs and circles as its path |
+| Sweeps along model edges | Lips, gaskets and rails that follow an existing edge | Pick edges on the model as the path instead of a path sketch |
+| Trim and offset for splines | Splines couldn't be cut back or offset | Trim removed the whole curve; offset explained it wasn't supported |
+| Sketch planes that follow their face | A sketch on a face kept its original position if the face moved upstream | Linked projections follow the model; the sketch plane itself didn't |
+
+## To fix
+
+Things that don't work well enough today, most important first.
+
+| Problem | What goes wrong | Direction |
+|---|---|---|
+| **File import, especially STL** | STL imports hardly ever work: most real-world meshes have small holes, flipped or duplicate triangles, or are just big, and turning them into a solid fails or takes too long. Units are guessed, and 3MF files with several objects or build-plate transforms come in oddly | Repair the mesh before making a solid (merge near vertices, fix normals, fill small holes, drop duplicates); for big meshes, keep them as a mesh body you can still measure, cut, combine and export rather than refusing; ask for units when a file doesn't say; bring 3MF objects in as separate bodies at their plate positions; clear messages saying what was fixed or why it failed |
+| Pattern / mirror copies don't keep Split Face lines through later steps | The copies get the split faces, but a later change to a copy can merge them back | Carry the split lines over to the copies, transformed with them |
+| Automated regression tests in CI | Engine and UI checks run by hand today, so a change can quietly break an older feature | Run the engine tests and a Playwright smoke test (sketch → extrude → fillet → export, on desktop and phone) on every push |
 
 ## Ideas
 
+Rough order within each group: most useful for printing first.
+
+### Modeling
+
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Interactive tutorials for people new to CAD | Takes someone who's never used CAD to a finished, printable part — the biggest hurdle for new users | A **Tutorial** button on the "What are we making?" page offers three levels, each a guided walk-through of making one real part: **Basics** (sketch, dimensions, extrude, export), **Basics + intermediate** (adds constraints, fillets, holes, cuts, the timeline) and **Everything** (a fuller tour: patterns, mirror, shell, revolve, photo tracing, print check and so on). Steps highlight the next button or field, wait for the user to do it, check the result and nudge if it's off; skippable, resumable, and works on a phone as well as desktop |
-| Sweeps along model edges | Lips, gaskets and rails that follow an existing edge | Pick edges on the model as the path instead of a path sketch |
+| Better mesh → solid conversion | Most downloadable parts are STL; editing them needs real faces | Rebuild flat, cylindrical and other simple surfaces from the mesh so they become proper faces you can push/pull, fillet and measure — the approach from Unfacet (au12/unfacet). Fall back to a faceted solid when a region isn't a simple surface |
+| Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
+| Teardrop holes and "make printable" helpers | Horizontal holes and first-layer flare are the classic print problems | Teardrop or diamond tops for sideways holes; a small chamfer on bottom edges for elephant's foot; flag overhangs that need it |
+| Heat-set insert and fit presets | Every functional print needs inserts, nuts or press fits | Hole presets for M2–M5 heat-set inserts, captive nut traps, and press / snug / sliding fit clearances that adjust the hole size |
+| Fillet or chamfer a whole body or face loop in one pick | Rounding every edge is the commonest finishing step | Pick a body or a face to fillet all its edges; skip edges that would fail |
+| Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
+| Springs and coils | Common functional printed parts | Helix generator with pitch, turns and wire profile; reuse the thread machinery |
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
+| Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
+| Text on curved faces | Labels on bottles, knobs and pots | Wrap text round cylinders and cones |
+
+### Sketching
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Show how constrained a sketch is | Beginners can't tell why a sketch moves when they don't want it to | Colour fully fixed geometry differently and say how many sizes are still free |
+| Import DXF / SVG into a sketch | Laser, Cricut and drawing files become printable parts | Lines, arcs and Béziers come in as sketch geometry at true size |
+| Export a face or sketch as DXF / SVG | Laser cutting and vinyl from the same design | |
 | Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
-| More "Make a…" parts | Every template removes a blank-screen moment | Candidates: hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
-| Photo underlay: lens-distortion correction | Wide phone lenses bow straight edges near the corners | Perspective correction is done; barrel distortion isn't |
+| Edge tracing from the photo | Turn a high-contrast outline straight into sketch geometry | Contour detection → spline fit; always editable afterwards |
 | Photo underlay: auto-detect the paper's corners | Saves four taps | Edge detection on the photo, then fine-tune with the magnifier |
+| Photo underlay: lens-distortion correction | Wide phone lenses bow straight edges near the corners | Perspective correction is done; barrel distortion isn't |
+
+### Printing
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Multi-colour by face for 3MF | Multi-material printers are common now | Paint faces or bodies; export colour groups in 3MF |
+| Print-in-place clearance check | Moving parts fuse when gaps are too small | Find faces between bodies closer than a set clearance |
+| Estimated print time and filament | Decide before slicing | Rough estimate from volume, walls and layer height; exact numbers come with slicer hand-off |
+
+### Files and workflow
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Command search | Find any tool by typing ("fillet", "hole") — fast on desktop, easier than hunting menus | Also lists keyboard shortcuts |
+| Insert a part from another part | Reuse a bracket or a knob without redrawing it | Bring in as a linked body that updates when the source part changes |
+| Configurations (size tables) | One design, several sizes (small/medium/large) | Rows of variable values; export any row |
+| Folders and notes in the timeline | Long parts get hard to follow | Group steps, add a note to a step |
+| More templates | Every template removes a blank-screen moment | Candidates: hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
 | Select a whole sketch from the Bodies & Sketches list | Picks every shape of a sketch at once, ready to extrude | Tapping a sketch's name edits it today; would need a separate select affordance |
 | Region picks on face sketches follow edits | A picked shape stays picked after its sketch is edited | Picks are dropped today when the sketch is redrawn |
-| Edge tracing from the photo | Turn a high-contrast outline straight into sketch geometry | Contour detection → spline fit; always editable afterwards |
+| See-through and section shading per body | Seeing inside assemblies of bodies | Per-body transparency and an X-ray toggle |
+| Larger UI scale setting | Comfort on small tablets and for older eyes | A size option in Settings |
 
 ## Deferred
 
