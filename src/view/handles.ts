@@ -64,6 +64,10 @@ interface Shown {
    * `lift`, how far along the axis its base slides to come out of the part when it starts buried (move, pattern).
    */
   side: { sign: 1 | -1; lift: number; free: number } | null;
+  /** while dragging: a different side seen once, waiting for a second look to confirm it */
+  pending: 1 | -1 | null;
+  /** the handle's direction last frame (a drag through zero flips it) */
+  lastAxis: THREE.Vector3 | null;
   /** the face under the arrow's base when it's in plain view: a point on it and its normal (towards the camera) */
   surface: { p: THREE.Vector3; n: THREE.Vector3; body: string; face: number } | null;
   /** how much of the shadow is in plain view — not behind some other part of the model (0–1) */
@@ -148,7 +152,7 @@ export class HandleLayer {
     sh.setAttribute("clip-path", `url(#${cp.id})`);
     this.shadows.append(cp, sh);
     const el = this.makeEl(h);
-    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null };
+    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null, pending: null, lastAxis: null };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
@@ -214,9 +218,27 @@ export class HandleLayer {
     else if (!this.seenTimer) this.seenTimer = window.setTimeout(() => { this.seenTimer = 0; this.vp.requestRender(); }, every);
     for (const s of this.shown) {
       const pos = this.posOf(s.h);
-      // which side the arrow stands on: worked out from the model as shown, a few times a second — but not while
-      // this arrow is being dragged (the preview lags the pointer, and the answer mustn't flicker meanwhile)
-      if (!s.side || (look && this.drag?.el !== s.el)) s.side = this.openSide(pos.at, pos.axis, this.mmPerPx(pos.at) * ((s.h.gap ?? 0) + PAD + LEN));
+      // which side the arrow stands on, worked out from the model as shown, a few times a second
+      const want = this.mmPerPx(pos.at) * ((s.h.gap ?? 0) + PAD + LEN);
+      const dragging = this.drag?.el === s.el;
+      if (dragging && s.side && s.lastAxis && pos.axis.dot(s.lastAxis) < 0) {
+        // dragged through zero: the handle's direction just flipped — keep standing on the same side of the
+        // model for now (right for a face pushed in past where it started); the looks below correct it if not
+        s.side = { ...s.side, sign: s.side.sign === 1 ? -1 : 1 }; s.pending = null; this.seenAt = 0;
+      }
+      s.lastAxis = pos.axis.clone();
+      if (!s.side) s.side = this.openSide(pos.at, pos.axis, want);
+      else if (look) {
+        const next = this.openSide(pos.at, pos.axis, want);
+        if (!dragging) { s.side = next; s.pending = null; }
+        else if ((next.lift > 0) === (s.side.lift > 0)) {
+          // mid-drag the preview lags the pointer: take a new side only once two looks in a row agree on it, and
+          // never swap between standing on the surface and sliding out of a buried spot (that would make it jump)
+          if (next.sign === s.side.sign) { s.pending = null; s.side = { ...s.side, free: next.free }; }
+          else if (s.pending === next.sign) { s.side = { ...next, lift: s.side.lift }; s.pending = null; }
+          else s.pending = next.sign;
+        }
+      }
       const axis = pos.axis.clone().multiplyScalar(s.side.sign);       // the way out of the part, into the open
       const at = pos.at.clone().addScaledVector(pos.axis, s.side.lift); // on the surface
       const ndc = at.clone().project(this.vp.camera);
