@@ -1706,8 +1706,8 @@ export class App {
     E.empty = h("div", { class: "empty-state" },
       h("p", { class: "empty-title" }, "What are we making?"),
       h("div", { class: "empty-actions" },
-        h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Start a sketch"),
-        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open a part"),
+        h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Make Sketch"),
+        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.browser);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.dock), E.toasts, E.splash);
