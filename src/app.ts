@@ -15,7 +15,7 @@ import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon } from "./ui/dom";
+import { $, clear, h, icon, readyInput, touchUI } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { Tutorial } from "./ui/tutorial";
@@ -112,6 +112,7 @@ export class App {
     this.watchBrowserOutside();
     this.watchTrayOutside();
     window.addEventListener("resize", () => this.updateInsets());
+    this.watchKeyboard();
     window.addEventListener("online", () => this.store.syncAll());
     window.addEventListener("beforeunload", () => { if (this.saveTimer) this.saveNow(); });
 
@@ -353,8 +354,7 @@ export class App {
       if (!inp) return;
       if (this.el.sheet.classList.contains("peek")) { this.el.sheet.classList.remove("peek"); setTimeout(() => this.updateInsets(), 260); }
       inp.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      inp.focus({ preventScroll: true });
-      inp.select();
+      readyInput(inp);
     });
   }
   private setFieldText(key: string, text: string) {
@@ -772,7 +772,7 @@ export class App {
       ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
       ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
     } else if (sk.isPending) {
-      ctx.append(h("span", { class: "hint-text" }, "Type an exact size, then Enter or ✓"),
+      ctx.append(h("span", { class: "hint-text" }, touchUI() ? "Tap the size box at the top to type an exact size" : "Type an exact size, then Enter or ✓"),
         h("button", { class: "chip primary", onclick: () => sk.accept() }, icon("check", 18), "Add"),
         h("button", { class: "chip", onclick: () => sk.cancel() }, icon("close", 18), "Cancel"));
     } else if (sk.busy) {
@@ -838,11 +838,32 @@ export class App {
   /** called whenever a field changes */
   draftChanged(rerender: boolean, delay = 220) {
     if (!this.draft) return;
-    if (rerender) this.renderSheet();
+    if (rerender) {
+      // a box in the panel still has focus (this is its change event, as you move to the next box): redraw once the
+      // focus has landed, so it can be kept — redrawing now would throw away the box you just tapped (and on a
+      // phone, close the keyboard)
+      if (this.el.sheet.contains(document.activeElement)) { clearTimeout(this.sheetTimer); this.sheetTimer = window.setTimeout(() => { if (this.draft) this.renderSheet(); }, 0); }
+      else this.renderSheet();
+    }
     this.vp.setSelection(this.draftPicks());
     clearTimeout(this.previewTimer);
     this.previewTimer = window.setTimeout(() => this.rebuild(), delay);
   }
+  /**
+   * A typed value was committed. The panel is redrawn only if that changes what it shows (a box appearing, a note's
+   * text): redrawing as you move to the next box would throw that box away under your finger — and on a phone,
+   * close the keyboard you just opened.
+   */
+  valueChanged() {
+    if (!this.draft) return;
+    this.draftChanged(this.sheetShape() !== this.shownShape, 0);
+  }
+  /** what the panel shows for the current draft: which fields, and any notes' text */
+  private sheetShape() {
+    const f = this.draft as any; if (!f) return "";
+    return FEATURES[f.type].fields(f, this).filter((x: any) => !x.show || x.show(f)).map((x: any) => x.kind + ":" + x.key + (x.kind === "note" ? ":" + x.text(f, this) : "")).join("|");
+  }
+  private shownShape = "";
   refreshSheet() { if (this.mode === "feature") this.renderSheet(); this.draftChanged(false); }
   okFeature() {
     if (!this.draft) return;
@@ -991,10 +1012,16 @@ export class App {
     else setPath(f, fld.key, cur === id ? "" : id);
     this.draftChanged(true);
   }
+  private sheetTimer = 0;
   private renderSheet() {
     const f = this.draft; if (!f) return;
     const def = FEATURES[f.type];
     const s = this.el.sheet;
+    // keep the box you're typing in (and where you are in it) through the redraw
+    const fields = () => [...s.querySelectorAll<HTMLInputElement>("input, textarea, select")];
+    const act = document.activeElement as HTMLInputElement | null;
+    const had = act && s.contains(act) ? { key: act.dataset.key ?? null, idx: fields().indexOf(act), sel: [act.selectionStart, act.selectionEnd] as [number | null, number | null] } : null;
+    const scroll = s.querySelector(".sheet-body")?.scrollTop ?? 0;
     clear(s);
     const body = h("div", { class: "sheet-body" });
     renderFields(this, f, def, body);
@@ -1008,6 +1035,12 @@ export class App {
       h("footer", { class: "sheet-foot" },
         h("button", { class: "btn ghost", onclick: () => this.cancelFeature() }, "Cancel"),
         h("button", { class: "btn primary", onclick: () => this.okFeature() }, icon("check", 18), this.draftIsNew ? "Add" : "Update")));
+    body.scrollTop = scroll;
+    this.shownShape = this.sheetShape();
+    if (had) {
+      const n = (had.key ? s.querySelector<HTMLInputElement>(`[data-key="${CSS.escape(had.key)}"]`) : null) ?? fields()[had.idx];
+      if (n) { n.focus({ preventScroll: true }); try { if (had.sel[0] != null) n.setSelectionRange(had.sel[0], had.sel[1]); } catch { /* not a text box */ } }
+    }
     this.renderSheetStatus();
   }
   private renderSheetStatus() {
@@ -2015,6 +2048,40 @@ export class App {
     this.closeFlyout();
     if (!this.openTray && !this.el.tray.classList.contains("open")) return;
     this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock();
+  }
+  /**
+   * Touch screens: while the on-screen keyboard is up (a text box has focus), the app shrinks to the part of the
+   * screen the keyboard leaves and puts away the rail, the timeline and the sketch tool row, so the view keeps as
+   * much room as it can. Everything comes back when the keyboard goes.
+   */
+  private watchKeyboard() {
+    const vv = window.visualViewport;
+    const textLike = (el: Element | null) => {
+      if (!(el instanceof HTMLElement) || (el as HTMLInputElement).readOnly) return false;
+      if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
+      return el.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "file", "color"].includes((el as HTMLInputElement).type);
+    };
+    let raf = 0, poll = 0;
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const typing = touchUI() && textLike(document.activeElement);
+        const was = document.body.classList.contains("kb");
+        document.body.classList.toggle("kb", typing);
+        // fit the app to what's visible above the keyboard (iOS lays the keyboard over the page instead of resizing it)
+        if (vv && typing) { document.documentElement.style.setProperty("--app-h", `${Math.round(vv.height)}px`); if (vv.offsetTop) window.scrollTo(0, 0); }
+        else document.documentElement.style.removeProperty("--app-h");
+        if (was !== typing) setTimeout(() => this.updateInsets(), 30);
+        // a focused box that's removed from the page (a panel redrawn, a window closed) never says it lost focus:
+        // keep checking while the keyboard is thought to be up
+        clearInterval(poll);
+        if (typing) poll = window.setInterval(() => { if (!textLike(document.activeElement)) update(); }, 300);
+      });
+    };
+    document.addEventListener("focusin", update);
+    document.addEventListener("focusout", () => setTimeout(update, 0));
+    vv?.addEventListener("resize", update);
+    vv?.addEventListener("scroll", update);
   }
   /** tapping anywhere outside an open tool menu puts it away (the tap still does its job) */
   private watchTrayOutside() {

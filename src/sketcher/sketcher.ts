@@ -12,7 +12,7 @@ import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import { entityBeziers, inRange, nearestInRange, splineAt, splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
-import { h, icon } from "../ui/dom";
+import { h, icon, readyInput } from "../ui/dom";
 import { UnderlayEditor } from "./underlay";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, syncSplineEnds, type ProjPrim } from "./ops";
 
@@ -548,7 +548,7 @@ export class Sketcher {
     this.pending = true;
     this.pendingBase = this.pts.map((p) => [p[0], p[1]] as V2);
     this.renderPreview(false);
-    this.openPill(true); // focused + selected so you can type the exact size right away
+    this.openPill(true); // ready for the exact size (focused with a keyboard; highlighted on a touch screen)
     this.host.changed();
   }
   /** Enter / ✓ / tapping on: build the shape, using whatever values were typed */
@@ -886,7 +886,7 @@ export class Sketcher {
         catch { c.expr = before.expr; c.value = before.value; this.host.toast("That isn't a number I understand", "error"); }
       });
       this.closePill();
-    }, true);
+    }, "edit");
   }
 
   // -------------------------------------------------------------- editing tools
@@ -1390,7 +1390,7 @@ export class Sketcher {
     this.pendingBase = this.pts.map((p) => [p[0], p[1]] as V2);
     this.acceptPending();
   }
-  private showPill(at: V2 | null, fields: { key: string; label: string; value: string }[], onOk: (v: Record<string, string>) => void, focus: boolean, toggles?: { label: string; active: boolean; on: () => void }[]) {
+  private showPill(at: V2 | null, fields: { key: string; label: string; value: string }[], onOk: (v: Record<string, string>) => void, focus: boolean | "edit", toggles?: { label: string; active: boolean; on: () => void }[]) {
     this.closePill();
     const wrap = h("div", { class: "dim-pill" });
     this.pillInputs = [];
@@ -1423,11 +1423,12 @@ export class Sketcher {
       (this as any)._pillLbl = { remove: () => wrap.remove(), set: () => {} };
     }
     this.pill = wrap;
-    if (focus && this.pillInputs[0]) {
-      // focus synchronously inside the tap so phones raise the keyboard
+    if (focus === "edit" && this.pillInputs[0]) {
+      // you asked to edit this value: focus it inside the tap, so a phone raises its keyboard
       const inp = this.pillInputs[0].input;
       inp.focus({ preventScroll: true }); inp.select();
-    }
+    } else if (focus) readyInput(this.pillInputs[0]?.input); // ready to type into, without throwing a phone's keyboard up
+
   }
   private updatePill() {
     if (!this.pill || this.dimPending || this.pending) return;

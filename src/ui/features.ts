@@ -642,7 +642,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         const arr = getPath(f, fld.key) as string[];
         const row = h("div", { class: "vec" });
         arr.forEach((v, i) => {
-          const inp = h("input", { class: "input num", value: v, inputmode: "text", "data-key": `${fld.key}.${i}`, "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.draftChanged(true); } });
+          const inp = h("input", { class: "input num", value: v, inputmode: "text", "data-key": `${fld.key}.${i}`, "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.valueChanged(); } });
           row.append(h("label", { class: "vec-cell" }, h("span", null, "XYZ"[i]), inp));
         });
         root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label, fld.unit === "len" ? h("span", { class: "unit" }, u) : null), row));
@@ -677,7 +677,7 @@ function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: U
   const err = h("div", { class: "field-err" });
   const commit = (live: boolean) => {
     const v = inp.value.trim();
-    try { evaluate(v, ctx); err.textContent = ""; inp.classList.remove("bad"); setPath(f, fld.key, v); app.draftChanged(!live); }
+    try { evaluate(v, ctx); err.textContent = ""; inp.classList.remove("bad"); setPath(f, fld.key, v); if (live) app.draftChanged(false); else app.valueChanged(); }
     catch (e: any) { if (!live) { err.textContent = e.message; inp.classList.add("bad"); } }
   };
   inp.addEventListener("input", () => commit(true));
@@ -751,7 +751,7 @@ function holePointsField(app: App, f: any) {
   const u = app.doc.units;
   const list = h("div", { class: "hole-list" });
   (f.points as [string, string][]).forEach((pt, i) => {
-    const mk = (k: 0 | 1) => h("input", { class: "input num", value: pt[k], inputmode: "text", "aria-label": k ? "Y" : "X", onchange: (e: Event) => { pt[k] = (e.target as HTMLInputElement).value || "0"; app.draftChanged(true); } });
+    const mk = (k: 0 | 1) => h("input", { class: "input num", value: pt[k], inputmode: "text", "aria-label": k ? "Y" : "X", onchange: (e: Event) => { pt[k] = (e.target as HTMLInputElement).value || "0"; app.valueChanged(); } });
     list.append(h("div", { class: "hole-row" }, h("span", { class: "hole-n" }, String(i + 1)), h("label", { class: "vec-cell" }, h("span", null, "X"), mk(0)), h("label", { class: "vec-cell" }, h("span", null, "Y"), mk(1)),
       h("button", { class: "icon-btn", "aria-label": "Remove hole", onclick: () => { f.points.splice(i, 1); app.draftChanged(true); } }, icon("trash", 18))));
   });

@@ -10,11 +10,14 @@
 - **Sketches follow their face** — a sketch drawn on a face of the part moves with that face when an earlier step changes (make the box taller and a sketch on its top rises with it, along with everything built from it). If the face disappears altogether, the sketch stays where it was and says so.
 
 ### Changed
+- **No surprise keyboard on phones and tablets** — after drawing a shape, dragging an arrow, picking a corner for a sketch fillet or offset, or setting a photo's scale, the size box is now highlighted (with a gentle pulse) rather than focused, so the on-screen keyboard no longer pops up over the view and whatever tool is open. One tap on the box brings the keyboard with the value selected, ready to type over. Things you open on purpose to type into — tapping a dimension to edit it, renaming — still bring the keyboard straight up. With a mouse and keyboard nothing changes: the box is focused so you can just type.
+- **More room while you type on a phone** — while the on-screen keyboard is up, the app fits itself to the space above it and puts away the bottom bar, the timeline, the sketch tool row, the action bar and the view buttons; they come back as soon as the keyboard goes.
 - **Finishing a sketch frames it** — back in 3D, the view now fits the part and the new sketch, so a sketch bigger than the starting view no longer runs off screen.
 - **Text and shapes start where you tapped** — opening Text or *Add shape* from a tapped face puts it at the tapped spot, rather than at the face's projection of the origin.
 - **No red warning before you've picked anything** — a new Fillet, Shell, Hole and the like no longer shows "Select at least one edge" (or similar) in red before you've had a chance to pick; the pick box already says what to tap.
 
 ### Fixed
+- **Moving between size boxes no longer loses the one you tapped** — finishing one value (say Width) and tapping the next (Depth) redrew the whole panel, throwing away the box you'd just tapped; on a phone the keyboard closed again straight away. The panel now only redraws when a value changes what it shows, and keeps your place in the box you're typing in when it does.
 - **Hole preview error** — opening Hole showed "Cannot read properties of null" until a face was tapped.
 - **Variables window** — pressing Enter after renaming a variable could throw an error as the window redrew; it now updates in place.
 

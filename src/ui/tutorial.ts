@@ -337,7 +337,8 @@ const BASICS: TutLevel = {
     },
     {
       title: "Type the exact size",
-      body: "Type 60, press Tab, type 25, then press Enter (or tap ✓). Sizes are in millimetres.",
+      body: describe("Type 60, press Tab, type 25, then press Enter (or click ✓). Sizes are in millimetres.",
+        "Tap W in the size box at the top and type 60, then tap H and type 25, then tap ✓. Sizes are in millimetres."),
       target: () => pillInput(),
       done: tagSized,
       nudge: (a) => (!editing(a) || a.sketcher.isPending || tagSized(a) || !tagBox(a) ? null : "Not quite 60 × 25. Tap Undo (top right) and draw it again, or let “Do it for me” fix it."),
@@ -428,7 +429,8 @@ async function plateRect(a: A) {
 }
 async function plateTopSketch(a: A) {
   const z = plateTop(a);
-  await sketchOn(a, isTopSk, () => planeOnFace(a, [12, 10, z], [0, 0, 1]));
+  const g = plateGeom(a);
+  await sketchOn(a, isTopSk, () => planeOnFace(a, g ? [(g.x0 + g.x1) / 2, g.cy, z] : [0, 0, z], [0, 0, 1]));
 }
 async function plateHolesPlaced(a: A) {
   const pts = plateHoles(a); if (!pts.length) throw new Error("no plate");
@@ -461,7 +463,7 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Size it: 60 by 40",
-      body: "Type 60, press Tab, type 40, then press Enter.",
+      body: describe("Type 60, press Tab, type 40, then press Enter.", "Tap W in the size box at the top and type 60, then tap H and type 40, then tap ✓."),
       target: () => pillInput(),
       done: plateSized,
       nudge: (a) => {
@@ -504,15 +506,17 @@ const INTERMEDIATE: TutLevel = {
     {
       title: "Sketch on the top",
       body: "Tap the top face of the plate (the spot), then tap Sketch in the bar that appears.",
-      marks: (a) => (a.mode === "model" && !ctxChip("Sketch") ? [[12, 10, plateTop(a)]] : []),
+      marks: (a) => { const g = plateGeom(a); return a.mode === "model" && !ctxChip("Sketch") && g ? [[(g.x0 + g.x1) / 2, g.cy, g.z1]] : []; },
       target: (a) => (editing(a) && !topSketch(a) ? cancelBtn() : ctxChip("Sketch")),
       done: (a) => !!topSketch(a),
-      nudge: (a) => (editing(a) && !topSketch(a) ? "This sketch isn't on the top face. Tap Cancel, then tap the big flat top of the plate." : null),
+      nudge: (a) => (editing(a) && !topSketch(a) ? "This sketch isn't on the top face. Tap Cancel, then tap the big flat top of the plate."
+        : a.mode === "model" && a.selection.length && a.selection[0].kind !== "face" ? "That picked an edge, not the face. Tap Clear, then tap the middle of the top." : null),
       auto: plateTopSketch,
     },
     {
       title: "Draw a 20 mm circle in the middle",
-      body: "Tap Circle, then the centre (spot 1), then spot 2. Type 20 and press Enter — that's the diameter.",
+      body: describe("Click Circle, then the centre (spot 1), then spot 2. Type 20 and press Enter — that's the diameter.",
+        "Tap Circle, then the centre (spot 1), then spot 2. Tap the Ø box at the top, type 20 and tap ✓ — that's the diameter."),
       target: (a) => (!editing(a) ? null : a.sketcher.isPending ? pillInput() : a.sketcher.tool !== "circle" ? toolBtn("Circle") : null),
       marks: (a) => (editing(a) && a.sketcher.tool === "circle" && !a.sketcher.isPending ? [a.sketcher.pts.length ? null : [0, 0, plateTop(a)], [10, 0, plateTop(a)]] : []),
       done: (a) => diaOf(topSketch(a)) != null || !!theCut(a),
@@ -567,7 +571,7 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Make it 30",
-      body: "Tap the Ø20 dimension, type 30 and press Enter.",
+      body: describe("Click the Ø20 dimension, type 30 and press Enter.", "Tap the Ø20 dimension, type 30 and tap ✓."),
       target: () => (pillInput() ?? dimLabel("Ø20")),
       done: (a) => near(diaOf(topSketch(a)) ?? 0, 30),
       auto: async (a) => {
@@ -727,7 +731,8 @@ const EVERYTHING: TutLevel = {
       marks: (a) => (a.mode === "model" && !ctxChip("Text") && potMarks(a) ? [potMarks(a)!.front] : []),
       target: () => ctxChip("Text"),
       done: (a) => (draftIs(a, "text") && a.draft.plane?.normal?.[1] < -0.99) || !!frontText(a),
-      nudge: (a) => (draftIs(a, "text") && !(a.draft.plane?.normal?.[1] < -0.99) ? "Tap the front face of the pot to put the text there." : null),
+      nudge: (a) => (draftIs(a, "text") && !(a.draft.plane?.normal?.[1] < -0.99) ? "Tap the front face of the pot to put the text there."
+        : a.mode === "model" && a.selection.length && a.selection[0].kind !== "face" ? "That picked an edge, not the face. Tap Clear, then tap the middle of the front." : null),
       auto: potText,
     },
     {
@@ -940,7 +945,7 @@ export class Tutorial {
     const body = typeof s.body === "function" ? s.body(a) : s.body;
     const phone = !desktop();
     // on a phone a feature's panel fills the lower half: the card shrinks to its title so the part stays in view
-    const autoMin = phone && !!(q(".sheet.open") || q(".panel.open")) && !nudge && !this.confirming && !this.opened;
+    const autoMin = phone && !!(q(".sheet.open") || q(".panel.open") || document.body.classList.contains("kb")) && !nudge && !this.confirming && !this.opened;
     const mini = this.min || autoMin;
     const key = [lv.id, this.cur, this.busy, this.confirming, stuck, nudge, body, mini, phone].join("|");
     if (key !== this.lastKey) {

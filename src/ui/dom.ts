@@ -25,6 +25,20 @@ export function append(el: Element, children: Child[]) {
   }
 }
 export function clear(el: Element) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+/** a touch screen (no mouse): the on-screen keyboard appears whenever a text box gets focus */
+export const touchUI = () => window.matchMedia("(pointer: coarse)").matches && !window.matchMedia("(any-pointer: fine)").matches;
+/**
+ * Get a box ready for typing without asking for it. With a keyboard and mouse: focus it with its value selected, so
+ * typing replaces it straight away. On a touch screen: only highlight it — focusing would throw the on-screen keyboard
+ * up over the view and whatever tool is open; one tap on the box brings the keyboard, with the value selected.
+ */
+export function readyInput(inp: HTMLInputElement | HTMLTextAreaElement | null | undefined) {
+  if (!inp) return;
+  if (!touchUI()) { inp.focus({ preventScroll: true }); inp.select(); return; }
+  inp.classList.add("ready");
+  const go = () => { inp.classList.remove("ready"); setTimeout(() => inp.select(), 0); };
+  inp.addEventListener("focus", go, { once: true });
+}
 export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T | null;
 
 export function icon(name: string, size = 22): SVGSVGElement {

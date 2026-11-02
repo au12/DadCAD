@@ -10,7 +10,7 @@ import { evaluate, fmtBare, trimNum } from "../core/expr";
 import type { SketchFeature, Underlay, V2 } from "../core/types";
 import { d2 } from "../core/vec";
 import type { Viewport } from "../view/viewport";
-import { h, icon } from "../ui/dom";
+import { h, icon, readyInput } from "../ui/dom";
 
 export interface UnderlayHost {
   vp: Viewport;
@@ -371,7 +371,7 @@ export class UnderlayEditor {
     this.host.vp.el.append(wrap);
     this.pill = wrap;
     const first = Object.values(inputs)[0];
-    first?.focus({ preventScroll: true }); first?.select();
+    readyInput(first); // highlighted (not focused) on a touch screen, so no keyboard pops up unasked
   }
   private closePill() { this.pill?.remove(); this.pill = null; }
 

@@ -49,7 +49,7 @@ body {
   font-family: var(--font); font-size: 15px; line-height: 1.4; color: var(--fg); background: var(--bg);
   -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
 }
-#app { height: 100%; display: grid; grid-template-rows: var(--top) 1fr auto; grid-template-columns: minmax(0, 1fr); }
+#app { height: var(--app-h, 100%); display: grid; grid-template-rows: var(--top) 1fr auto; grid-template-columns: minmax(0, 1fr); }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: 0.35; cursor: default; }
 :focus-visible { outline: 2px solid var(--marigold); outline-offset: 2px; }
@@ -661,3 +661,16 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .tut-mini > small { flex: none; font-size: 12px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tut-count { white-space: nowrap; }
 @media (max-width: 819px) { .tut-badge:not(.only) > span { display: none; } .tut-badge:not(.only) { padding: 0 6px 0 8px; gap: 2px; } }
+
+/* ---------------------------------------------------------------- on-screen keyboard (touch screens) */
+/* a box that's ready to type into, without having raised the keyboard: one tap opens it */
+.input.ready, .dim-input.ready { box-shadow: 0 0 0 2px var(--marigold); animation: ready-pulse 1.6s ease-in-out 2; }
+@keyframes ready-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--marigold) 55%, transparent); } }
+/* while the keyboard is up, everything but the view and what you're typing into steps aside */
+@media (max-width: 819px) {
+  body.kb .dock, body.kb .timeline, body.kb .tray, body.kb .flyout, body.kb .context-bar,
+  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .empty-state { display: none !important; }
+  body.kb .sheet { max-height: 75%; }
+  body.kb .modal-card { max-height: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .input.ready, .dim-input.ready { animation: none; } }
