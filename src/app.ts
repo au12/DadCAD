@@ -1700,6 +1700,16 @@ export class App {
     E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
     E.sketchbar = h("div", { class: "sketchbar" });
     E.timeline = h("div", { class: "timeline", role: "list", "aria-label": "Timeline" });
+    // a click between steps (anywhere on the bare timeline) snaps the end-of-timeline slider to that gap
+    E.timeline.addEventListener("click", (e) => {
+      if (e.target !== E.timeline || this.mode !== "model" || this.readOnly) return;
+      const its = [...E.timeline.querySelectorAll<HTMLElement>(".tl-item")];
+      if (!its.length) return;
+      const gaps = [...its.map((el) => el.getBoundingClientRect().left), its[its.length - 1].getBoundingClientRect().right];
+      let k = 0; gaps.forEach((gx, i) => { if (Math.abs(e.clientX - gx) < Math.abs(e.clientX - gaps[k])) k = i; });
+      const n = this.doc.features.length;
+      if (k !== (this.doc.rollback ?? n)) this.rollbackTo(k >= n ? null : k);
+    });
     E.tray = h("div", { class: "tray" });
     // desktop: a category's list flies out beside the menu (hover or click), like a desktop OS menu
     E.flyout = h("div", { class: "tray flyout", role: "menu" });

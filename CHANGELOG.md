@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Click between timeline steps to jump there** — clicking (or tapping) the timeline in a gap between two steps moves the end-of-timeline slider straight to that gap, the same as dragging it there; clicking past the last step brings everything back. Steps sit a little further apart so the gaps are easy to hit, and it can be undone like any other step back.
+
 ### Changed
 - **Create menu: snappier category lists on desktop** — moving between categories now switches the list (and its highlight) instantly; the brief hold only applies while the mouse is actually moving right towards the list that's open, and ends the moment it pauses. Lists are placed beside the menu by trying, in order: top level with the top of the menu; bottom level with the bottom of the menu; top level with the category's own row — taking the first that sits right next to that category and fits above the timeline. Any future rail menu with categories uses the same rules.
 - **Drag arrows stand straight out of their face, in true perspective** — each arrow is a flat shape standing perpendicular to the face it sizes, turned about its own axis to face you. It shortens naturally as you come round to look down it, until, seen from its tip, it's just a thin line (its width, edge-on), which you can still grab and drag. The round dot now appears only when an arrow points straight away from you (seen from behind).

@@ -336,8 +336,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 /* ---------------------------------------------------------------- bottom: timeline, tray, dock */
 .bottom { position: relative; background: var(--bg); border-top: 1px solid var(--line); z-index: 25; }
 .timeline {
-  height: var(--tl); display: flex; align-items: center; gap: 4px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line);
+  height: var(--tl); display: flex; align-items: center; gap: 8px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line);
 }
+/* the bare timeline between steps is clickable: it moves the end-of-timeline slider there */
+body[data-mode="model"]:not([data-readonly]) .timeline:has(.tl-item) { cursor: pointer; }
 .timeline::-webkit-scrollbar { display: none; }
 .tl-item {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 8px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 700; white-space: nowrap; flex: none;
