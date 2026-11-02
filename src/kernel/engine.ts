@@ -303,7 +303,12 @@ export class Engine {
           if (e instanceof Warning) { state = e.state; st.warning = e.message; }
           else st.error = errMsg(e);
         }
-        if (state !== before) st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
+        if (state !== before) {
+          st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
+          // one smooth face where the kernel left several on the same surface (an extruded circle is built as two
+          // half-cylinders): no seam line down the middle, and picking or highlighting takes the whole surface
+          for (const id of st.bodies) { const b = state.get(id)!; if (!b.threaded && f.type !== "import") state.set(id, { ...b, shape: smoothFaces(b.shape) }); }
+        }
       }
       st.ms = Math.round(performance.now() - ts);
       status.push(st);
@@ -1168,6 +1173,69 @@ function errMsg(e: any): string {
   return String(e?.message ?? e ?? "Error");
 }
 
+const smoothed = new WeakMap<object, Shape>();
+/** merge faces that lie on one surface into a single face (OCCT's UnifySameDomain); the shape as is if that fails */
+export function smoothFaces(shape: Shape): Shape {
+  const hit = smoothed.get(shape); if (hit) return hit;
+  let out = shape;
+  try {
+    if (shape.faces.length <= 3000) {
+      const oc: any = R.getOC();
+      const up = new oc.ShapeUpgrade_UnifySameDomain(shape.wrapped, true, true, false);
+      up.Build();
+      const merged = R.cast(up.Shape()) as Shape;
+      up.delete();
+      // …and only if every face still meshes (one wrapped-all-round face, as merging a torus's halves gives, doesn't:
+      // keep the halves then — the smooth line between them is hidden anyway)
+      if (!isEmpty(merged) && merged.faces.length < shape.faces.length && meshesWhole(merged)) out = merged;
+    }
+  } catch { /* keep it as it was */ }
+  smoothed.set(shape, out); smoothed.set(out, out);
+  return out;
+}
+/** does a coarse mesh give every face some triangles? */
+function meshesWhole(shape: Shape): boolean {
+  try {
+    const m = shape.mesh({ tolerance: Math.max(0.05, diag(bboxOf(shape)) / 300), angularTolerance: 0.5 });
+    return m.faceGroups.length === shape.faces.length && m.faceGroups.every((g) => g.count > 0);
+  } catch { return false; }
+}
+/**
+ * Edges that aren't real creases, by the shape's edge order: seams (where a round face meets itself), the
+ * collapsed edges at a sphere's poles, perfectly smooth joins, and tangent joins between two curved faces of the
+ * same kind (the spans of an extruded spline). Tangent joins between different kinds — a fillet meeting a flat
+ * face — are real boundaries and stay.
+ */
+function quietEdges(shape: Shape): boolean[] {
+  const oc: any = R.getOC();
+  const edges = shape.edges;
+  if (edges.length > 4000) return edges.map(() => false);
+  try { oc.BRepLib.EncodeRegularity(shape.wrapped, 1e-3); } catch { /* use what's recorded */ }
+  const S = oc.GeomAbs_Shape;
+  const smooth = [S.GeomAbs_C1, S.GeomAbs_G2, S.GeomAbs_C2, S.GeomAbs_C3, S.GeomAbs_CN];
+  // the faces around each edge (grouped by hash, confirmed by identity)
+  const around = new Map<number, { e: R.Edge; faces: R.Face[] }[]>();
+  const rec = (e: R.Edge) => {
+    const h = e.hashCode, list = around.get(h) ?? [];
+    let r = list.find((x) => x.e.isSame(e));
+    if (!r) { r = { e, faces: [] }; list.push(r); around.set(h, list); }
+    return r;
+  };
+  for (const f of shape.faces) for (const e of f.edges) { const r = rec(e); if (!r.faces.includes(f)) r.faces.push(f); }
+  return edges.map((e) => {
+    try {
+      if (oc.BRep_Tool.Degenerated(e.wrapped)) return true;
+      const r = rec(e);
+      if (r.faces.some((f) => oc.BRep_Tool.IsClosed(e.wrapped, f.wrapped))) return true;
+      if (r.faces.length !== 2) return false;
+      const [f1, f2] = r.faces;
+      const c = oc.BRep_Tool.Continuity(e.wrapped, f1.wrapped, f2.wrapped);
+      if (smooth.includes(c)) return true;
+      return c === S.GeomAbs_G1 && f1.geomType === f2.geomType && f1.geomType !== "PLANE";
+    } catch { return false; }
+  });
+}
+
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
   const bb = bboxOf(b.shape);
   const dg = diag(bb);
@@ -1180,9 +1248,18 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
   let edges = new Float32Array(0), edgeGroups = new Int32Array(0);
   if (withEdges) {
     const em = b.shape.meshEdges({ tolerance: tol, angularTolerance: ang });
-    edges = new Float32Array(em.lines);
+    // seams and smooth joins aren't edges you'd see on the real part: leave them out (their groups stay, empty, so
+    // edge numbers still line up with the shape's)
+    const quiet = b.threaded ? [] : quietEdges(b.shape);
+    const keep: number[] = [];
     edgeGroups = new Int32Array(em.edgeGroups.length * 2);
-    em.edgeGroups.forEach((g, i) => { edgeGroups[i * 2] = g.start; edgeGroups[i * 2 + 1] = g.count; });
+    em.edgeGroups.forEach((g, i) => {
+      edgeGroups[i * 2] = keep.length / 3;
+      if (quiet[i]) { edgeGroups[i * 2 + 1] = 0; return; }
+      for (let k = g.start * 3; k < (g.start + g.count) * 3; k++) keep.push(em.lines[k]);
+      edgeGroups[i * 2 + 1] = g.count;
+    });
+    edges = new Float32Array(keep);
   }
   const faceTypes = withEdges ? b.shape.faces.map((f) => f.geomType) : [];
   return {
