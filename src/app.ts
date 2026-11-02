@@ -1866,7 +1866,8 @@ export class App {
       const open = t.sub ? (desktop ? () => this.openFlyout(id, i) : () => this.showTray(id, i)) : () => { this.closeTray(); t.run!(); };
       const b = this.trayItem(t, cats ? (desktop ? 24 : 30) : desktop ? 20 : 26, desktop, open);
       if (t.sub && desktop) {
-        b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.hoverCat(id, i, e); });
+        b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { this.hoveredCat = i; this.aimCheck(id, i, e); } });
+        b.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") { this.hoveredCat = i; this.aimCheck(id, i, e); } });
         b.addEventListener("pointerleave", () => { if (this.hoveredCat === i) this.hoveredCat = null; });
       } else if (desktop) b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.closeFlyout(); });
       tray.append(b);
@@ -1897,28 +1898,25 @@ export class App {
   private flyoutTimer = 0;
   private hoveredCat: number | null = null;
   private aimTimer = 0;
-  private lastPtr: [number, number] | null = null; private prevPtr: [number, number] | null = null;
+  private lastPtr: [number, number] | null = null;
   /**
-   * Pointer over a category: open its list — unless it's only passing over on its way into the list that's
-   * already open (heading for it, inside the "safe triangle" from where it was to the list's left edge).
-   * Then wait a moment, and switch only if it has stopped on this row.
+   * The pointer over a category: open its list straight away — unless it's moving towards the list that's already
+   * open (rightwards, inside the triangle from where it just was to that list's near edge), cutting across this row
+   * on its way there. Then hold off, re-checking on every movement, and switch as soon as it pauses here.
    */
-  private hoverCat(id: string, i: number, e: PointerEvent) {
-    this.hoveredCat = i;
+  private aimCheck(id: string, i: number, e: PointerEvent) {
     clearTimeout(this.aimTimer);
-    const fl = this.el.flyout;
-    const from = this.lastPtr ?? this.prevPtr;
-    if (this.flyoutCat != null && this.flyoutCat !== i && fl.classList.contains("open") && from) {
-      const r = fl.getBoundingClientRect(), p: [number, number] = [e.clientX, e.clientY];
-      const a: [number, number] = [from[0] - 4, from[1]];
-      if (inTriangle(p, a, [r.left, r.top - 12], [r.left, r.bottom + 12])) {
-        this.aimTimer = window.setTimeout(() => { if (this.hoveredCat === i) this.openFlyout(id, i); }, 260);
-        return;
-      }
+    if (this.flyoutCat === i) return;
+    const fl = this.el.flyout, from = this.lastPtr, p: [number, number] = [e.clientX, e.clientY];
+    let aiming = false;
+    if (this.flyoutCat != null && fl.classList.contains("open") && from) {
+      const r = fl.getBoundingClientRect();
+      aiming = p[0] - from[0] > 0.5 && inTriangle(p, from, [r.left, r.top], [r.left, r.bottom]);
     }
-    this.openFlyout(id, i);
+    if (!aiming) { this.openFlyout(id, i); return; }
+    this.aimTimer = window.setTimeout(() => { if (this.hoveredCat === i) this.openFlyout(id, i); }, 110);
   }
-  /** desktop: show a category's list to the right of the menu, its top level with the menu's top */
+  /** desktop: show a category's list to the right of the menu (placed by placeFlyout) */
   private openFlyout(id: string, i: number) {
     clearTimeout(this.flyoutTimer);
     if (this.flyoutCat === i && this.el.flyout.classList.contains("open")) return;
@@ -1929,14 +1927,31 @@ export class App {
     for (const t of cat.sub) fl.append(this.trayItem(t, 20, true, () => { this.closeTray(); t.run!(); }));
     this.el.tray.querySelectorAll<HTMLElement>(".tray-cat").forEach((b, k) => { b.classList.toggle("open", k === i); b.setAttribute("aria-expanded", String(k === i)); });
     fl.classList.add("open");
-    // level with the top of the menu; if it's too tall for that, as low as it can sit without covering the history bar
+    this.placeFlyout(i);
+  }
+  /**
+   * Where a category's list goes, beside the menu (for any rail menu with categories), trying in turn:
+   *  1. its top level with the top of the menu,
+   *  2. its bottom level with the bottom of the menu,
+   *  3. its top level with the top of the category's own row —
+   * taking the first that sits right beside that row (so the list is next to what opened it) and fits between
+   * the top of the 3D view and the history bar. If none fits, the last is nudged just enough to fit.
+   */
+  private placeFlyout(i: number) {
+    const fl = this.el.flyout;
     const tr = this.el.tray.getBoundingClientRect();
+    const row = this.el.tray.querySelectorAll<HTMLElement>(".tray-cat")[i]?.getBoundingClientRect();
     const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
     const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
     fl.style.left = `${tr.right + 6}px`;
     fl.style.top = `${ceil}px`;
     fl.style.maxHeight = `${floor - ceil}px`;
-    fl.style.top = `${Math.max(ceil, Math.min(tr.top, floor - fl.offsetHeight))}px`;
+    const hgt = fl.offsetHeight;
+    const fits = (top: number) => top >= ceil - 0.5 && top + hgt <= floor + 0.5;
+    const beside = (top: number) => !row || (top <= row.top + 0.5 && top + hgt >= row.bottom - 0.5);
+    const tries = [tr.top, tr.bottom - hgt, row ? row.top : tr.top];
+    const top = tries.find((t) => fits(t) && beside(t)) ?? Math.max(ceil, Math.min(tries[2], floor - hgt));
+    fl.style.top = `${top}px`;
   }
   private closeFlyout() {
     clearTimeout(this.flyoutTimer); clearTimeout(this.aimTimer);
@@ -1971,7 +1986,7 @@ export class App {
     this.el.tray.addEventListener("pointermove", (e) => {
       if (e.pointerType !== "mouse") return;
       const p: [number, number] = [e.clientX, e.clientY];
-      if (!this.lastPtr || Math.hypot(p[0] - this.lastPtr[0], p[1] - this.lastPtr[1]) > 3) { this.prevPtr = this.lastPtr; this.lastPtr = p; }
+      if (!this.lastPtr || Math.hypot(p[0] - this.lastPtr[0], p[1] - this.lastPtr[1]) > 3) this.lastPtr = p;
     });
     for (const el of [this.el.tray, this.el.flyout]) { el.addEventListener("pointerleave", leave); el.addEventListener("pointerenter", back); }
     window.addEventListener("resize", () => this.closeTray());

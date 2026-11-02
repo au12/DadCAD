@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- **Create menu: snappier category lists on desktop** — moving between categories now switches the list (and its highlight) instantly; the brief hold only applies while the mouse is actually moving right towards the list that's open, and ends the moment it pauses. Lists are placed beside the menu by trying, in order: top level with the top of the menu; bottom level with the bottom of the menu; top level with the category's own row — taking the first that sits right next to that category and fits above the timeline. Any future rail menu with categories uses the same rules.
 - **Drag arrows stand straight out of their face, in true perspective** — each arrow is a flat shape standing perpendicular to the face it sizes, turned about its own axis to face you. It shortens naturally as you come round to look down it, until, seen from its tip, it's just a thin line (its width, edge-on), which you can still grab and drag. The round dot now appears only when an arrow points straight away from you (seen from behind).
 - **Negative values show as red arrows pointing in** — when a drag arrow's value goes below zero (a reversed extrude, a negative offset), the arrow turns red and turns round: it stays in the same place standing off its face, but points in at it.
 - **Drag-arrow shadows come from the camera** — cast by a light just above your point of view (like a flash on top of a camera), so each shadow falls just below its arrow from wherever you look, instead of always down and to the right.
