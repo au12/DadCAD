@@ -854,7 +854,7 @@ export class App {
     this.commit(f.name);
     if (st?.error) this.toast(`${f.name}: ${st.error}`, "error");
   }
-  /** fit everything once the next model result lands (after a cancel put the old sizes back) */
+  /** fit everything once the next model result lands (after a cancel put the old sizes back, or the timeline slider moved) */
   private fitOnNextResult = false;
   cancelFeature() {
     // the preview may have resized the part and the camera followed it: frame the restored model
@@ -1366,7 +1366,9 @@ export class App {
 
   // ---------------------------------------------------------------- timeline actions
   rollbackTo(i: number | null) {
-    this.doc.rollback = i == null || i >= this.doc.features.length ? null : i;
+    const next = i == null || i >= this.doc.features.length ? null : i;
+    if (next !== (this.doc.rollback ?? null)) this.fitOnNextResult = true; // the slider moved: frame the model at that point
+    this.doc.rollback = next;
     this.commit("Rollback");
   }
   deleteFeature(f: Feature) {
@@ -2076,7 +2078,8 @@ export class App {
       // live preview of the model at that point (only the last position gets built)
       this.doc.rollback = k >= its.length ? null : k;
       clearTimeout(this.markerTimer);
-      this.markerTimer = window.setTimeout(() => this.rebuild(), 60);
+      // …and frame it, so whatever is left (or comes back) is in view
+      this.markerTimer = window.setTimeout(() => { this.fitOnNextResult = true; this.rebuild(); }, 60);
     };
     const edgeScroll = () => {
       scrollRaf = 0; if (start == null) return;
