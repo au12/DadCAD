@@ -989,6 +989,8 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
   body[data-mode="template"] .view-btns, body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns,
   body[data-mode="print"] .view-btns, body[data-mode="clearance"] .view-btns, body[data-mode="supports"] .view-btns { right: calc(358px + 42px / var(--ui)); }
 }
-/* rolled back: undo / redo are ◀ ▶ steps along the timeline */
-.icon-btn.hist.step:not(:disabled) { color: color-mix(in srgb, var(--marigold) 75%, var(--fg)); }
-:root[data-theme="dark"] .icon-btn.hist.step:not(:disabled) { color: var(--marigold); }
+/* rolled back: undo / redo are ◀ ▶ steps along the timeline, in the jump-to-end button's marigold */
+.icon-btn.hist.step:not(:disabled) { background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
+.icon-btn.hist.step:not(:disabled):hover { background: var(--marigold); filter: brightness(1.06); }
+/* the step icons on the timeline: the same pale marigold tile and dark icon in both themes */
+:root[data-theme="dark"] .tl-item:not(.rolled):not(.err):not(.warn) .tl-icon { background: color-mix(in srgb, var(--marigold) 26%, #fff); color: var(--marigold-ink); }

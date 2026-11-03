@@ -730,6 +730,10 @@ export class App {
     // command search: Ctrl/⌘+K or "/" wherever you are (S in the model)
     if ((mod && e.key.toLowerCase() === "k") || (!mod && e.key === "/" && !document.querySelector(".modal"))) { e.preventDefault(); e.stopImmediatePropagation(); this.openSearch(); return; }
     if (this.mode !== "model" || mod) return;
+    // rolled back: ← → step the timeline's slider one place, like the ◀ ▶ buttons
+    if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && this.stepping() && !document.querySelector(".modal")) {
+      e.preventDefault(); this.step(e.key === "ArrowLeft" ? -1 : 1); return;
+    }
     const k = e.key.toLowerCase();
     if (this.readOnly && !["m", "p", "s", "x", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
