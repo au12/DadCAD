@@ -1,13 +1,9 @@
 # Changelog
 
-## Unreleased
-
-### Changed
-- **Rotate controls in 3D and in colour** — turning, the curved arrow, its value tag and its axis are coloured for the axis it turns about (X red, Y green, Z blue, any other direction purple). The whole circle it turns along shows faintly, dashed, lying in its plane, and the axis itself runs through the middle as it really lies in space — its + end marked, the other half dashed. Seen end-on, the axis becomes a dashed ring round the dot.
-
 ## v0.5.2 — 2026-11-03
 
 ### Changed
+- **Rotate controls in 3D and in colour** — turning, the curved arrow, its value tag and its axis are coloured for the axis it turns about (X red, Y green, Z blue, any other direction purple). The whole circle it turns along shows faintly, dashed, lying in its plane, and the axis itself runs through the middle as it really lies in space — its + end marked, the other half dashed. Seen end-on, the axis becomes a dashed ring round the dot.
 - **The move dot is the rotate button** — with the move arrows out (in Move, or in any tool after tapping its move dot), the dot in the middle now shows a rotate icon: tap it to turn with the curved arrow, and it becomes a red ✕ that goes back to the arrows. The separate turn button is gone. In tools other than Move, a move is finished from the top bar or the keyboard: **Done** (Enter) keeps it, **✕** (Esc) puts it back where it was — then the tool's own arrows return and Confirm confirms the tool as usual.
 - **Move arrows show their true direction in space** — the X / Y / Z move arrows are now foreshortened as their axis turns towards or away from you (a short arrow means it runs mostly into or out of the screen), and an arrow grows gradually darker the more it points away from you. One that's nearly end-on fades out, as does one that would lie on top of another arrow from where you're looking, so two arrows never seem to point the same way; its value tag fades with it, and comes back while you drag it or type its value. All of this changes smoothly with the view and eases quickly in and out as you orbit, so nothing pops or flickers. Dragging still follows the arrow exactly.
 
