@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 — 2026-11-03
 
 ### Added
 - **Command search** — press `S` in the model (or Ctrl/⌘+K, or `/` anywhere), or tap the new magnifier at the top right, and type what you're after: every tool, view and setting is listed with where it lives in the menus and its shortcut. Matching is forgiving — words in any order, the start of any word, everyday words ("round" finds Fillet, "bevel" Chamfer, "stl" Export) — and Enter runs the top result. With nothing typed it lists everything, grouped like the menus. While sketching it offers the sketch tools first. On a phone the list is there to tap; tap the box to type.
