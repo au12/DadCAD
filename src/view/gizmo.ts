@@ -1,11 +1,12 @@
 // The position control: for anything the open tool places or moves (a shape, text, a gear, a hole, a Move), a dot
 // at its middle with a close cluster of X / Y / Z arrows — each big enough for a thumb — and its values beside
 // them, to tap and type. Drag an arrow to slide along it, drag the dot to slide freely across the plane it sits on.
-// The small turn button swaps the arrows for one curved arrow lying in the plane the thing turns in: drag along it
-// and it follows your finger, turning the thing with it; the dot becomes a red ✕ that goes back to the arrows.
-// In Move the arrows are always out. In any other tool they wait behind a small dot (it grows to show a move icon
-// under the pointer) so the tool's own arrows have the room: tap the dot to bring them out — the tool's arrows step
-// aside, and the dot turns into a red ✕ — and tap the ✕ to put them away again.
+// With the arrows out, the dot is also the rotate button: tap it and the arrows give way to one curved arrow lying
+// in the plane the thing turns in (drag along it and it follows your finger); the dot becomes a red ✕ that goes
+// back to the arrows. In Move the arrows are always out. In any other tool they wait behind a small dot (it grows
+// to show a move icon under the pointer) so the tool's own arrows have the room: tap it to bring them out — the
+// tool's arrows step aside — and finish with Confirm (keep the move) or Cancel (put it back), from the keyboard
+// or the top bar; the arrows then go away again.
 import { placePill } from "./pills";
 import * as THREE from "three";
 import type { GizmoGeom } from "../kernel/handles";
@@ -49,7 +50,7 @@ interface Drag {
   startHit?: THREE.Vector3;  // free: where the ray met the plane at the start
   a0: number; last: number; turned: number; // turning: angles (degrees: in the turning plane, or on screen when edge-on)
   frame?: Frame;        // turning: the plane, as it lay when the drag started
-  edge?: boolean;       // turning, seen edge-on: drag up / down instead
+  edge?: boolean;       // turning, seen edge-on: drag along the curve drawn on screen instead
 }
 
 export class GizmoLayer {
@@ -59,8 +60,11 @@ export class GizmoLayer {
   private drag: Drag | null = null;
   private turning = false;
   private editing: { key: string; text: string } | null = null;
-  /** a tool other than Move: are the move arrows out? */
+  /** a tool other than Move: are the move arrows out? (and the values they started from, to put back on Cancel) */
   private open = false;
+  private openVals: Record<string, number> | null = null;
+  /** the turning ring is drawn flat on screen (seen nearly edge-on) — with a little hysteresis so it doesn't flicker */
+  private ringFlat = false;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     pills: HTMLButtonElement[]; turnPill: HTMLButtonElement; turnBtn: HTMLButtonElement; axisBtns: HTMLElement;
@@ -119,10 +123,32 @@ export class GizmoLayer {
   private setOpen(on: boolean) {
     if (this.open === on) return;
     this.open = on;
-    if (!on) this.turning = false;
+    if (on && this.g) {
+      this.openVals = {};
+      for (const a of this.g.axes) this.openVals[a.key] = a.value;
+      if (this.g.rotate) this.openVals[this.g.rotate.key] = this.g.rotate.value;
+    }
+    if (!on) { this.turning = false; this.openVals = null; }
     this.syncMode();
     this.ev.open?.(on);
     this.vp.requestRender();
+  }
+  /**
+   * A tool's move arrows are out: Confirm (Enter, or the top bar) keeps where it's been moved to, Cancel (Esc, or
+   * the top bar's ✕) puts it back — either way the arrows go away again and the tool's own arrows return.
+   */
+  finishMove(keep: boolean) {
+    if (!this.open) return;
+    this.drag = null; this.editing = null;
+    const back = this.openVals;
+    if (!keep && back && this.g) {
+      const now: Record<string, number> = {};
+      for (const a of this.g.axes) now[a.key] = a.value;
+      if (this.g.rotate) now[this.g.rotate.key] = this.g.rotate.value;
+      const changed = Object.keys(back).some((k) => Math.abs((now[k] ?? back[k]) - back[k]) > 1e-9);
+      if (changed) { this.ev.change(back); this.ev.end(true); }
+    }
+    this.setOpen(false);
   }
   /** only the dot is showing (a tool that isn't Move, arrows put away) */
   private get folded() { return !!this.g && !this.g.primary && !this.open; }
@@ -130,7 +156,7 @@ export class GizmoLayer {
 
   set(g: GizmoGeom | null) {
     // mid-drag the preview catches up with the pointer: keep drawing from where the drag started
-    if ((!g || g.primary) && this.open) { this.open = false; this.ev.open?.(false); }
+    if ((!g || g.primary) && this.open) { this.open = false; this.openVals = null; this.ev.open?.(false); }
     if (!g) this.turning = false;
     this.g = g;
     if (g && !g.rotate) this.turning = false;
@@ -146,14 +172,18 @@ export class GizmoLayer {
     this.svg.classList.toggle("turning", this.turning);
     const folded = this.folded;
     this.svg.classList.toggle("folded", folded);
-    // turning: the dot is a red ✕ back to the arrows; out in a tool that isn't Move: a red ✕ that puts them away
-    const closing = on && (this.turning || (!this.g!.primary && this.open));
+    // the dot: folded, the move icon that brings the arrows out; with the arrows out, the rotate button (where
+    // there's turning to do); turning, a red ✕ back to the arrows. Finishing a move is Confirm / Cancel, never the dot.
+    const closing = on && this.turning;
+    const rotates = on && !folded && !this.turning && !!this.g!.rotate;
     this.svg.classList.toggle("unfolded", closing);
-    const want = closing ? CLOSE_ICON : MOVE_ICON;
+    this.svg.classList.toggle("rotates", rotates);
+    const want = closing ? CLOSE_ICON : rotates ? ROTATE_ICON : MOVE_ICON;
     if (this.icon.innerHTML !== want) this.icon.innerHTML = want;
     const E = this.els;
-    E.dot.setAttribute("aria-label", folded ? "Move" : this.turning ? "Back to moving" : closing ? "Done moving" : "Slide");
-    E.turnBtn.style.display = on && !folded && !this.turning && this.g!.rotate ? "" : "none";
+    E.dot.setAttribute("aria-label", folded ? "Move" : this.turning ? "Back to moving" : rotates ? "Rotate" : "Slide");
+    E.dot.setAttribute("title", folded ? "Move" : this.turning ? "Back to moving" : rotates ? "Rotate (drag to slide)" : "Drag to slide");
+    E.turnBtn.style.display = "none"; // (the dot is the rotate button now)
     E.turnBtn.classList.toggle("on", this.turning);
     E.turnBtn.setAttribute("aria-pressed", String(this.turning));
     E.turnBtn.title = this.turning ? "Back to moving" : "Rotate";
@@ -307,20 +337,27 @@ export class GizmoLayer {
     if (this.turning && g.rotate) {
       const d = this.drag?.kind === "turn" ? this.drag : null;
       const fr = d?.frame ?? this.frame(g, center);
-      const flat = d ? !!d.edge : Math.abs(fr.facing) < EDGE;
+      // how squarely the turning plane faces you: 1 = draw it lying in that plane, 0 = seen edge-on, where that
+      // would be a line, so a curve on screen instead; in between the two blend, so it never jumps as you orbit
+      const lie = smooth(EDGE - 0.1, EDGE + 0.28, Math.abs(fr.facing));
+      this.ringFlat = lie < 0.5;
       let pts: [number, number][];
       let both = true;
-      if (flat) {
-        // seen edge-on, the ring would be a line: a curve on screen instead (dragged up / down)
-        const a0 = -125, a1 = -55;
-        pts = sample(a0, a1, (a) => [cx + Math.cos(rad(a)) * RING, cy + Math.sin(rad(a)) * RING]);
-      } else {
-        const at = (a: number): [number, number] => { const p = this.vp.worldToScreen(this.onRing(fr, center, a).toArray() as Vec3); return [p[0], p[1]]; };
-        if (d && d.moved) { pts = sample(d.a0, d.a0 + Math.max(-350, Math.min(350, d.turned)), at); both = false; }
+      const at = (a: number): [number, number] => { const p = this.vp.worldToScreen(this.onRing(fr, center, a).toArray() as Vec3); return [p[0], p[1]]; };
+      const flatCurve = () => sample(-125, -55, (a) => [cx + Math.cos(rad(a)) * RING, cy + Math.sin(rad(a)) * RING]);
+      if (d && d.edge) pts = flatCurve();
+      else if (d && d.moved) { pts = sample(d.a0, d.a0 + Math.max(-350, Math.min(350, d.turned)), at); both = false; }
+      else {
+        // centred on the ring's highest point on screen, where it's easiest to see and reach (worked out exactly,
+        // so the arrow glides round as the view turns rather than hopping)
+        const top = this.topAngle(fr, center);
+        let ring = sample(top - 45, top + 45, at);
+        if (ring[0][0] > ring[ring.length - 1][0]) ring = ring.reverse(); // left to right, like the flat curve
+        if (lie >= 1 || d) pts = ring;
         else {
-          // centred on the ring's highest point on screen, where it's easiest to see and reach
-          const top = topAngle(at);
-          pts = sample(top - 45, top + 45, at);
+          const flat = flatCurve();
+          const k = (i: number) => Math.round((i * (flat.length - 1)) / (ring.length - 1));
+          pts = ring.map((p, i) => [flat[k(i)][0] + (p[0] - flat[k(i)][0]) * lie, flat[k(i)][1] + (p[1] - flat[k(i)][1]) * lie]);
         }
       }
       const { body, heads } = polyArrow(pts, both);
@@ -351,6 +388,13 @@ export class GizmoLayer {
     const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
     return { n, u, v, R: RING * this.mmPerPx(center), facing: n.dot(toCam) };
   }
+  /** the angle round the ring whose point is highest on screen */
+  private topAngle(f: Frame, c: THREE.Vector3): number {
+    const C = this.vp.worldToScreen(c.toArray() as Vec3);
+    const U = this.vp.worldToScreen(c.clone().addScaledVector(f.u, f.R).toArray() as Vec3);
+    const V = this.vp.worldToScreen(c.clone().addScaledVector(f.v, f.R).toArray() as Vec3);
+    return (Math.atan2(-(V[1] - C[1]), -(U[1] - C[1])) * 180) / Math.PI;
+  }
   private onRing(f: Frame, c: THREE.Vector3, deg: number) {
     const t = rad(deg);
     return c.clone().addScaledVector(f.u, Math.cos(t) * f.R).addScaledVector(f.v, Math.sin(t) * f.R);
@@ -380,7 +424,7 @@ export class GizmoLayer {
     if (kind === "turn" && base.rotate) {
       const c = v3(base.center);
       d.frame = this.frame(base, c);
-      d.edge = Math.abs(d.frame.facing) < EDGE;
+      d.edge = this.ringFlat;
       const a = d.edge ? 0 : this.ringAngle(d.frame, c, e);
       if (a == null) d.edge = true;
       d.a0 = a ?? 0; d.last = d.a0;
@@ -411,7 +455,9 @@ export class GizmoLayer {
       for (const i of g.free) { const ax = g.axes[i]; d.vals[ax.key] = this.snap(ax.value + delta.dot(v3(ax.dir)), false, mpp, fine); }
     } else if (d.kind === "turn" && g.rotate) {
       let raw: number;
-      if (d.edge || !d.frame) raw = g.rotate.value + (d.sy - e.clientY) * 0.5; // edge-on: drag up / down
+      // edge-on: the curve over the dot is dragged along (sideways, as it's drawn); clockwise on screen is a
+      // negative turn when the axis points at you, positive when it points away
+      if (d.edge || !d.frame) raw = g.rotate.value - (e.clientX - d.sx) * 0.5 * (d.frame && d.frame.facing < 0 ? -1 : 1);
       else {
         // follow the finger round the ring in the turning plane itself (so it can't flip as the view changes)
         const a = this.ringAngle(d.frame, center, e);
@@ -435,7 +481,8 @@ export class GizmoLayer {
     // away they go
     if (!d.moved && !cancel && d.kind === "free") {
       if (this.turning) { this.turning = false; this.syncMode(); this.ev.end(false); this.vp.requestRender(); return; }
-      if (!d.base.primary) { this.setOpen(!this.open); this.ev.end(false); return; }
+      if (!d.base.primary && !this.open) { this.setOpen(true); this.ev.end(false); return; }
+      if (d.base.rotate) { this.turning = true; this.syncMode(); this.ev.end(false); this.vp.requestRender(); return; }
     }
     if (cancel && d.moved) {
       const back: Record<string, number> = {};
@@ -464,6 +511,7 @@ export class GizmoLayer {
 
 const MOVE_ICON = `<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>`;
 const CLOSE_ICON = `<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>`;
+const ROTATE_ICON = `<path d="M19.5 12a7.5 7.5 0 1 1-2.4-5.5"/><path d="M19.8 3.8v3.9h-3.9"/>`;
 const TURN_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.5 3.5v4h-4"/></svg>`;
 
 /** an arrow along +x from `s` to `s + l` (screen pixels), as a filled outline */
@@ -480,12 +528,6 @@ function smooth(a: number, b: number, x: number) { const t = Math.max(0, Math.mi
 function sample(a0: number, a1: number, at: (a: number) => [number, number]): [number, number][] {
   const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) / 3));
   return Array.from({ length: n + 1 }, (_, i) => at(a0 + ((a1 - a0) * i) / n));
-}
-/** the angle whose point is highest on screen */
-function topAngle(at: (a: number) => [number, number]): number {
-  let best = 0, by = Infinity;
-  for (let a = 0; a < 360; a += 5) { const y = at(a)[1]; if (y < by) { by = y; best = a; } }
-  return best;
 }
 function polyline(pts: [number, number][]) { return pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(""); }
 /** a polyline cut back by `len` px from its end (or start), and the point / direction where it was cut */

@@ -87,7 +87,7 @@ export class App {
       edit: (key, angle, at) => this.editDraftValue(key, angle ? "angle" : "len", at, (t) => this.vp.gizmo?.setEditing(t == null ? null : key, t ?? "")),
       setAxis: (key, v) => { if (this.draft) { setPath(this.draft, key, v); this.draftChanged(true, 0); } },
       // a tool's move arrows came out: its own arrows (and their values) step aside until they're put away
-      open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); },
+      open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); this.renderMoveTop(on); },
     });
     this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : "len", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
     this.vp.onTap = (p, e) => this.onTap(p, e);
@@ -1073,6 +1073,8 @@ export class App {
   refreshSheet() { if (this.mode === "feature") this.renderSheet(); this.draftChanged(false); }
   okFeature() {
     if (!this.draft) return;
+    // a tool's move arrows are out: Confirm keeps the move and puts them away (the tool stays open)
+    if (this.vp.gizmo?.isOpen) { if (keypadOpen()) closeKeypad(true); this.vp.gizmo.finishMove(true); return; }
     if (keypadOpen()) closeKeypad(true); // a number still being typed counts
     const st = this.status.get(this.draft.id);
     const f = this.draft;
@@ -1099,7 +1101,16 @@ export class App {
   private fitOnNextResult = false;
   /** the Home view, framing everything, once the next model result lands (after finishing a sketch) */
   private homeOnNextResult = false;
+  /** while a tool's move arrows are out, Confirm and ✕ finish the move (not the tool): say so */
+  private renderMoveTop(on: boolean) {
+    const E = this.el;
+    E.confirm.title = on ? "Keep this move (Enter)" : "Confirm (Enter)";
+    E.toolCancel.title = on ? "Put it back (Esc)" : "Cancel (Esc)";
+    const sp = E.confirm.querySelector("span"); if (sp) sp.textContent = on ? "Done" : "Confirm";
+  }
   cancelFeature() {
+    // …and Cancel puts it back where it was
+    if (this.draft && this.vp.gizmo?.isOpen) { closeKeypad(false); this.vp.gizmo.finishMove(false); return; }
     // the preview may have resized the part and the camera followed it: frame the restored model
     this.fitOnNextResult = true;
     closeKeypad(false);
@@ -1252,7 +1263,7 @@ export class App {
     t.append(h("span", { class: "tt-icon" }, icon(prim?.icon ?? def.icon, 20)), h("span", { class: "tt-name" }, prim?.label ?? def.label));
     if (!this.draftIsNew) t.append(h("span", { class: "tt-sub" }, f.name));
     t.title = `${prim?.label ?? def.label} — hold for help`;
-    this.el.confirm.querySelector("span")!.textContent = "Confirm";
+    this.el.confirm.querySelector("span")!.textContent = this.vp.gizmo?.isOpen ? "Done" : "Confirm";
     this.renderParams();
     this.renderSelections();
     this.renderBanner();
@@ -1381,7 +1392,7 @@ export class App {
     });
     if (st?.error && !waiting) { this.setBanner(st.error, "err"); return; }
     if (st?.warning) { this.setBanner(st.warning, "warn"); return; }
-    if (this.vp.gizmo?.isOpen) { this.setBanner("Drag the arrows to move it · tap ✕ when done", "info"); return; }
+    if (this.vp.gizmo?.isOpen) { this.setBanner("Moving: drag the arrows (tap the middle to turn it) · Confirm keeps it, ✕ puts it back", "info"); return; }
     const fld = picks.find((x) => x.key === this.activePick);
     if (fld) {
       const n = this.pickCount(fld);
