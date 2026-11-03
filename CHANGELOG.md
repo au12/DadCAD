@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- **Section view through holes, posts and threads** — a cut straight through a hole's or post's axis, or through the middle of a symmetric part (where the slider starts), could fill in the whole outline, hollow inside and all; and a cut along a thread could leave a wedge sticking out of it. The cut faces now come out right wherever the plane sits, and the cut area with them.
+
+### Changed
+- **A tidier README** — features grouped and ordered from what everyone uses first to the specialist tools, each group with its own screenshots of real parts (a Raspberry Pi case, a shelf bracket, an M10 bolt and nut, gears and a hinge), made by one script, `scripts/screenshots.mjs`.
+
 ## v0.6.0 — 2026-11-03
 
 ### Added

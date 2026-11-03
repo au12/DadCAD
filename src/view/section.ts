@@ -12,18 +12,32 @@ export function sliceMesh(m: BodyMesh, n: Vec3, d: number): SectionCap | null {
   const v = new THREE.Vector3().crossVectors(N, u);
   const P = m.vertices, T = m.triangles;
   const dist = new Float64Array(P.length / 3);
-  for (let i = 0; i < dist.length; i++) {
-    let s = P[i * 3] * N.x + P[i * 3 + 1] * N.y + P[i * 3 + 2] * N.z - d;
-    if (Math.abs(s) < 1e-9) s = 1e-9;
-    dist[i] = s;
+  // A plane through mesh vertices (through a hole's axis, or the middle of a symmetric part — where the slider starts)
+  // cuts edges right at their ends, and the cut can't be chained into loops reliably: slide it off them by a hair
+  // (well under a micron, nothing you'd see or measure).
+  const [lo, hi] = m.bbox, size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+  const near = size * 1e-7;
+  let dd = d;
+  for (let k = 0; k < 6; k++) {
+    let clear = true;
+    for (let i = 0; i < dist.length; i++) {
+      const s = P[i * 3] * N.x + P[i * 3 + 1] * N.y + P[i * 3 + 2] * N.z - dd;
+      dist[i] = s;
+      if (Math.abs(s) < near) clear = false;
+    }
+    if (clear) break;
+    dd = d + size * 1e-6 * (k % 2 ? -(k + 1) : k + 1) / 2;
   }
+  for (let i = 0; i < dist.length; i++) if (Math.abs(dist[i]) < 1e-12) dist[i] = 1e-12;
   // collect segments in plane coordinates
   const q = 1e4; // quantize to 0.1 µm
   const key = (x: number, y: number) => `${Math.round(x * q)},${Math.round(y * q)}`;
   const pts = new Map<string, [number, number]>();
   const adj = new Map<string, string[]>();
   const tmp = new THREE.Vector3();
-  const cut = (a: number, b: number): [number, number] => {
+  const cut = (a0: number, b0: number): [number, number] => {
+    // always from the side above the plane, so the two triangles on an edge find exactly the same point
+    const [a, b] = dist[a0] > 0 ? [a0, b0] : [b0, a0];
     const t = dist[a] / (dist[a] - dist[b]);
     tmp.set(P[a * 3] + (P[b * 3] - P[a * 3]) * t, P[a * 3 + 1] + (P[b * 3 + 1] - P[a * 3 + 1]) * t, P[a * 3 + 2] + (P[b * 3 + 2] - P[a * 3 + 2]) * t);
     return [tmp.dot(u), tmp.dot(v)];
@@ -46,26 +60,46 @@ export function sliceMesh(m: BodyMesh, n: Vec3, d: number): SectionCap | null {
     segs++;
   }
   if (!segs) return null;
-  // chain into loops
-  const loops: [number, number][][] = [];
+  // chain into lines: open ends first (where the mesh has a crack), then what's left are closed loops
   const used = new Set<string>();
   const ek = (a: string, b: string) => (a < b ? a + "|" + b : b + "|" + a);
-  for (const [start, nbrs] of adj) {
-    for (const first of nbrs) {
-      if (used.has(ek(start, first))) continue;
-      const loop: [number, number][] = [pts.get(start)!];
-      let prev = start, cur = first;
-      used.add(ek(start, first));
-      let guard = 0;
-      while (cur !== start && guard++ < 1e6) {
-        loop.push(pts.get(cur)!);
-        const next = (adj.get(cur) ?? []).find((x) => x !== prev && !used.has(ek(cur, x)));
-        if (!next) break;
-        used.add(ek(cur, next));
-        prev = cur; cur = next;
-      }
-      if (loop.length >= 3) loops.push(loop);
+  const walk = (start: string, first: string): { pts: [number, number][]; closed: boolean } => {
+    const line: [number, number][] = [pts.get(start)!];
+    let prev = start, cur = first;
+    used.add(ek(start, first));
+    let guard = 0;
+    while (cur !== start && guard++ < 1e6) {
+      line.push(pts.get(cur)!);
+      const next = (adj.get(cur) ?? []).find((x) => x !== prev && !used.has(ek(cur, x))) ?? (adj.get(cur) ?? []).find((x) => !used.has(ek(cur, x)));
+      if (!next) return { pts: line, closed: false };
+      used.add(ek(cur, next));
+      prev = cur; cur = next;
     }
+    return { pts: line, closed: cur === start };
+  };
+  const loops: [number, number][][] = [];
+  const open: [number, number][][] = [];
+  const take = (r: { pts: [number, number][]; closed: boolean }) => { if (r.closed) { if (r.pts.length >= 3) loops.push(r.pts); } else if (r.pts.length >= 2) open.push(r.pts); };
+  for (const [start, nbrs] of adj) if (nbrs.length % 2) for (const first of nbrs) if (!used.has(ek(start, first))) take(walk(start, first));
+  for (const [start, nbrs] of adj) for (const first of nbrs) if (!used.has(ek(start, first))) take(walk(start, first));
+  // a cracked mesh leaves lines that end a hair from where another begins: join them end to end, nearest first,
+  // instead of closing each one with a straight line across the section
+  const d2 = (p: [number, number], q: [number, number]) => (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2;
+  while (open.length) {
+    const line = open.pop()!;
+    for (;;) {
+      const end = line[line.length - 1];
+      let best = d2(end, line[0]), bi = -1, rev = false;
+      open.forEach((o, i) => {
+        const a = d2(end, o[0]), b = d2(end, o[o.length - 1]);
+        if (a < best) { best = a; bi = i; rev = false; }
+        if (b < best) { best = b; bi = i; rev = true; }
+      });
+      if (bi < 0) break; // its own start is nearest: it closes
+      const o = open.splice(bi, 1)[0];
+      line.push(...(rev ? o.reverse() : o));
+    }
+    if (line.length >= 3) loops.push(line);
   }
   if (!loops.length) return null;
   // nest by containment (even-odd)

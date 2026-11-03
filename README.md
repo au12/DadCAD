@@ -8,40 +8,13 @@ Toddler in your arms, no problem DadCAD works on your phone. Phones dead? Any la
 Self-hosted · Caches for full offline use · Phone, tablet and desktop · So easy, even your dad could use it</p>
 
 <p align="center">
-  <img src="docs/screenshots/desktop-model.png" width="100%" alt="DadCAD on desktop: a filleted, shelled parts bin with engraved text, an M16 bolt and a tapped nut, with the feature timeline along the bottom">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/mobile-model.png" width="24%" alt="DadCAD on a phone: model view with the selection action bar">
-  <img src="docs/screenshots/mobile-sketch.png" width="24%" alt="DadCAD on a phone: sketching a rectangle, with the tool's name in the top bar and its width and height at the top of the view">
-  <img src="docs/screenshots/mobile-extrude.png" width="24%" alt="DadCAD on a phone: Extrude open, its name in the top bar with Parameters and Confirm, and the distance on a tag by the drag arrow">
-  <img src="docs/screenshots/mobile-model-dark.png" width="24%" alt="DadCAD on a phone in dark mode">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/mobile-move.png" width="24%" alt="Move on a phone: a dot at the part's middle with X, Y and Z arrows, each with its value in a tag">
-  <img src="docs/screenshots/mobile-rotate.png" width="24%" alt="Rotate on a phone: the arrows give way to one curved arrow lying in the turning plane, the dot becomes a red X back to the arrows, with buttons to pick the axis">
-  <img src="docs/screenshots/mobile-keypad.png" width="24%" alt="The number keypad on a phone: tapping Push/Pull's value opens DadCAD's own keypad along the bottom, with units, sums and a big check key">
-  <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, enter the radius, see the preview">
+  <img src="docs/screenshots/hero-desktop.png" width="100%" alt="DadCAD on desktop: a Raspberry Pi case with screw posts, USB-C, HDMI and LED openings, and a vented lid with countersunk screw holes and an engraved label, with its 18-step timeline along the bottom">
 </p>
 <p align="center">
-  <img src="docs/screenshots/desktop-tool.png" width="100%" alt="A tool on desktop: placing a cylinder on a plate, with its sizes on the model, the move dot at its middle and Parameters in a card on the right">
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/desktop-print-check.png" width="49%" alt="Print check: a T-shaped bracket with the overhangs under its arms shaded red, and the best orientations listed">
-  <img src="docs/screenshots/desktop-generators.png" width="49%" alt="Generators: a print-in-place hinge, a diamond-knurled knob, a herringbone gear and a snap-fit hook">
-</p>
-<p align="center">
-  <img src="docs/screenshots/desktop-drag-arrows.png" width="100%" alt="Drag arrows: pulling the arrow at the bottom of an extrude cut deepens the pocket, with the depth on a tag by the arrow">
-</p>
-<p align="center">
-  <img src="docs/screenshots/desktop-tutorial.png" width="74%" alt="A tutorial on desktop: the card asks for the four upright corner edges of a mounting plate, with numbered spots on the edges still to pick">
-  <img src="docs/screenshots/mobile-tutorial.png" width="24%" alt="A tutorial on a phone: numbered spots show where to tap to draw a centred rectangle">
-</p>
-<p align="center">
-  <img src="docs/screenshots/desktop-make-a.png" width="74%" alt="Templates: a project enclosure with screw posts and a screw-down lid, with its sizes ready to change in the side panel">
-  <img src="docs/screenshots/mobile-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
+  <img src="docs/screenshots/phone-model.png" width="24%" alt="On a phone: tap an edge of the Pi case and the action bar offers Fillet and Chamfer">
+  <img src="docs/screenshots/phone-sketch.png" width="24%" alt="On a phone: sketching an Ethernet port on the case's front wall, its width and height ready to type at the top">
+  <img src="docs/screenshots/phone-extrude.png" width="24%" alt="On a phone: the port extruded as a cut through the wall, with its depth on a tag by the drag arrow">
+  <img src="docs/screenshots/phone-dark.png" width="24%" alt="On a phone in dark mode: the Pi case and its lid">
 </p>
 
 ---
@@ -53,10 +26,10 @@ Free time shrinks fast once kids show up. The part you need is usually simple �
 DadCAD is the opposite:
 
 - **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
-- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or tap **Templates** for a ready-made box with lid, enclosure, spacer, bracket, wall hook, knob or cable clip and just change its sizes.
-- **Grab it and pull.** Every size has a blue arrow on the model while you edit — drag it to resize live, let go and the box for that value is ready for an exact number.
+- **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or start from a template — a box with lid, an enclosure, a bracket, a wall hook, a knob — and just change its sizes.
+- **Grab it and pull.** Every size has an arrow on the model while you edit — drag it to resize live, or tap its value to type an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named variables (`wall = 2.4`, then type `wall*2` into any size).
-- **Powerful where it counts for printing.** Fillets, chamfers, shells, push/pull, drafts, sweeps and lofts, real ISO / UNC / UNF threads with print clearance, knurling, gears, print-in-place hinges, snap-fits, holes with counterbores/countersinks, text emboss/engrave, patterns, mirror, split, booleans — and a print check that shows overhangs and picks the best way up.
+- **Made for printing.** Fillets, chamfers, shells, holes for heat-set inserts and nut traps, real threads with print clearance, gears, print-in-place hinges, snap-fits — and a print check that shows overhangs, fixes them and picks the best way up.
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.
 - **Works offline.** After the first visit everything — including the 22 MB OpenCascade geometry kernel — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
 
@@ -66,114 +39,150 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ## Features
 
-### Sketching (built for thumbs first)
-- **Drawing tools:** line (chained), 2-corner rectangle, center rectangle, circle, 3-point arc, spline (a smooth curve through the points you tap — open or closed), polygon (any number of sides), slot, point, dimension, trim, construction geometry.
-- **Trace a photo:** take a picture of the part (on a phone, right from the sketch) and it lies under the sketch. Set its real size with two points on a ruler, or lay the part on a sheet of paper and tap the four corners — DadCAD straightens the camera angle and sets the scale in one go. A magnifier follows your finger so every point lands exactly. Then trace over it with lines, arcs and splines.
-- **Editing tools:**
-  - **Trim** — tap a piece of a line, arc, circle or spline to cut it back to the nearest crossings. Trimmed splines stay exactly on the original curve, and cut ends stay on the lines that cut them when you reshape it.
-  - **Fillet** — tap a corner where two lines meet, type the radius (preview shows as you type). Tangency and the radius dimension are added for you.
-  - **Offset** — tap any line, arc, circle or spline and the whole connected outline is offset (outward for closed shapes, *Flip side* for the other way). Lines stay parallel, arcs concentric, smooth joints stay tangent; splines get a close-fitting parallel copy.
-  - **Mirror** — tap shapes (taps pick whole outlines), then the line or axis to mirror across. Copies are tied with symmetry constraints, so they follow the originals.
-  - **Pattern** — repeat shapes in a row (count, spacing, angle) or around a centre you tap (count, total angle). Copies keep the originals' shape relations.
-  - **Project** — tap a model edge, or a face to bring in its whole outline, as fixed purple reference geometry you can snap to, dimension from and extrude.
-- **Precise placement:** press to drop the start point and keep your finger down to slide it around — a live X/Y readout shows exactly where it lands (with snapping) until you let go.
-- **Configurable snapping (Settings → Snapping):** one switch turns it all on or off, and you pick exactly what to snap to: endpoints, centres, midpoints, lines & curves, origin, axes, horizontal/vertical, and the grid (auto step that follows zoom, or a fixed 0.1 / 0.5 / 1 / 5 / 10 mm or 1/64–1/4" step). The same grid steps the drag arrows and places holes, text and shapes on faces. Remembered on each device.
-- **Auto-constraints while you draw:** shared points, horizontal/vertical, midpoint and on-curve constraints are added for you.
-- **Size it as you go:** after the last tap the shape waits for you — the size box at the top is already selected (the phone keyboard pops up) so you can type the exact numbers. The preview updates as you type; **Enter** or **✓** finishes the shape with those dimensions locked in, **Esc**/Cancel throws it away. Don't care about exact sizes? Just tap where the next shape starts — the pending one is kept as drawn.
-- **Constraints:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock. Select geometry and the applicable constraints appear as buttons.
-- **Dimensions:** length, horizontal / vertical / aligned distance, point-to-line, radius, diameter, angle. Tap a dimension to edit it. Values can be expressions and variables (`len/4`, `3/8in`, `bolt_d + 0.4`).
-- **Real constraint solver:** FreeCAD's *planegcs* compiled to WebAssembly. Drag points and everything that's constrained follows.
-- **Profiles detected automatically:** overlapping shapes, crossing lines and nested holes become separate tappable regions. A circle inside a rectangle is a hole by default.
-- **Sketch on any flat face** or on the origin planes. A sketch on a face moves with that face when an earlier step changes.
-- **Projected edges stay linked:** project a model edge or face into a sketch and it follows when the model changes — and so does everything you've tied to it. If its source disappears, the edges turn dashed red and keep their last position until you unlink or re-project.
+[On your phone](#on-your-phone-and-everything-else) · [Start in seconds](#start-in-seconds) · [Sketch](#sketch) · [Model](#model) · [Parametric](#change-anything-later) · [Print](#ready-for-the-printer) · [Threads & mechanisms](#threads-gears-hinges-and-more) · [Inspect](#inspect) · [Import meshes](#meshes-become-editable-parts) · [Bodies](#bodies-and-simple-assemblies) · [Files & sharing](#files-saving-and-sharing)
 
-### Modeling
-| Create | Modify | Inspect |
-|---|---|---|
-| Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet: edges, **every edge of a face, or a whole body in one pick** | Measure (distance, diameters, lengths, areas, angles) |
-| Revolve (sketch axes or any sketch line) | Chamfer (same picks as Fillet) | Section view (live slider, cut area, caps hatched in each body's colour) |
-| **Sweep** a closed profile (holes included) along a path sketch (lines, arcs, splines) or along edges of the part | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
-| **Loft** between shapes in two or more sketches (smooth or ruled) | **Draft** walls a few degrees (base or top keeps its size) | Overlap check between bodies (interference) |
-| Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print Check**: overhang shading, bed contact, best orientation, lay flat |
-| | **Teardrop** sideways holes (pointed or flat-topped roof) | **Avoid supports**: every spot that would need support, with a fix for each |
-| | | **Print-in-place gaps**: bodies closer than a chosen gap, faces to open up |
-| Hole: simple / counterbore / countersink / **heat-set insert** / **nut trap**, depth or through, **tapped**, **fit** (press · snug · sliding · loose) | **Knurl** knobs and thumb screws (diamond or straight) | |
-| **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Move / rotate / copy | |
-| **Gear**: involute spur, helical or herringbone, with bore and print backlash | Linear & grid pattern, circular pattern | |
-| **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
-| **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
-| Text emboss / engrave: multi-line, any flat face **or wrapped round a cylinder** (outside, or inside a bore), letter height = cap height | **Split Body** by a plane (print big parts in pieces) | |
-| Import STEP, or **STL / 3MF / OBJ rebuilt into an editable solid** | Delete body (non-destructive, it's in the timeline) | |
-| | **Split Face** along a sketch's lines (then push/pull just that area) | |
-
-### Threads that actually screw together
-- Pick a round face and DadCAD works out whether it's a **shaft (external thread) or a hole (internal thread)** and **suggests the size** from the diameter (a Ø10 shaft → M10×1.5; a Ø6.65 hole → internal M8×1.25). Holes are re-cut to the thread's major diameter so a real bolt screws in.
-- Full ISO metric coarse + fine table, UNC and UNF from #2 up to 1½", or any custom major diameter/pitch.
-- **Print clearance** (default 0.15 mm per side) shrinks external threads and grows internal ones so printed parts thread together. Bump it to 0.2–0.25 mm for a looser FDM fit; drop it to 0.05–0.1 for resin.
-- Threads are true B-rep geometry (an exact twisted extrusion of the ISO 68-1 / UTS basic profile), so they survive booleans and export to STEP.
-- **Quick to model with, for real:** threads are glued into the shaft and meshed directly, results are kept between sessions, and undo / redo reuse what was already built — so threaded and knurled parts stay responsive, even on a phone. For the very lightest view there's also *Settings → Threads & knurling in the view → Quick look*, which draws them as lines on a plain surface (exports always get the real thing).
-- Tapped holes in the **Hole** tool, left-hand threads, partial-length threads with a start offset.
-
-> Tip: for heat-set inserts pick **Hole → Insert** and the size (M2–M6): the hole is sized for standard CNC Kitchen / ruthex inserts, flat-bottomed and a millimetre deeper than the insert. **Nut trap** sinks a hex pocket for an ISO nut over its bolt hole. For self-tapping screws, use a plain hole at the size shown in the Hole panel's note.
-
-### Ready for the printer
-- **Print check** (Inspect → Print check, or `P`): surfaces that would need support are shaded amber→red, faces sitting on the bed teal. Set the steepest overhang your printer handles (30–75°) and read off overhang area, bed contact, height and footprint, plus a brim hint when the first layer is small.
-- **Avoid supports** (Inspect → Avoid supports, or from Print check) lists every spot that would need support as the part sits, each with its fix: sideways holes get a **teardrop** roof, a ledge sticking out from a wall is **filled underneath at 45°**, and the bottom outline gets a small **elephant's-foot chamfer**. Apply them one at a time or all at once — each goes into the timeline as an ordinary step. Bridges up to 10 mm are left alone; curved undersides point you to the orientation tools.
-- **Print-in-place gaps** (Inspect): for hinges, chains and anything printed already assembled — pick the smallest gap your printer manages (0.2–0.6 mm) and every pair of bodies closer than that is listed, with the faces to open up painted red (the bodies turn see-through so the inside faces show). Pair it with **Hole → Fit** (press / snug / sliding / loose), which adds the right room to a hole for what goes in it.
-- **Find best orientation** ranks the ways up by least support, then most bed contact, then lowest height. **Lay flat on a face** turns a body so the face you tap sits on the bed. Either one becomes a *Print orientation* step in the timeline — undo it or edit the angle any time — and sets the part exactly on Z = 0.
-- **Gears** mesh when they share a module: the panel shows pitch and outside diameter and the centre distance rule. Herringbone and helical teeth print quieter and stronger.
-- **Hinges** print flat and already assembled: leaf A carries the pin, leaf B's knuckles ride on it with your clearance (0.3–0.4 mm frees up on most printers).
-- **Snap-fits** tell you how far the beam bends going in and whether that's OK for the part's material (PLA ≈ 2 %, PETG ≈ 4 %, ABS/ASA ≈ 5 %, nylon ≈ 8 %).
-- **Knurling** at 1.2–2 mm pitch and 0.4–0.6 mm depth prints crisply with a 0.4 mm nozzle. Diamond knurls are exact pyramids, so they export cleanly to STEP — they take a few seconds to compute.
-
-### Parametric everything
-- **Timeline** along the bottom: tap any step to edit it, long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert new features earlier. Tap a dot between two steps (or drag the marigold slider) to step back through your history; while it's rolled back, undo and redo become **◀ ▶** (or press ← →) to step the slider one place at a time, and the small **⏭ button** at the timeline's right end brings every step back in one tap.
-- **Variables** (Settings → Variables): give a size a name once (`wall`, `bolt_d`, `len`), then type that name into any size box or sketch dimension instead of a number. Change the variable and every size that uses it follows.
-- **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`. Bare numbers are in the part's units.
-- **Undo / redo** for everything — big buttons at the bottom left of the view, or Ctrl/Cmd+Z, Ctrl/Cmd+Y. On a part you've just opened, Undo takes steps off the end of the timeline (and Redo puts them back).
-
-### Simple assemblies
-- Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & Sketches panel) and show/hide them together.
-- **See-through bodies**: make any body see-through (its menu, or the button beside it in Bodies & Sketches) to look at what's inside or behind it, or press `X` for **X-ray** of everything. Taps go through a see-through body to what's inside.
-- Move/rotate/copy bodies, pattern and mirror them, check for **overlaps** between parts before you print. Where two bodies share a face, it's drawn in **zebra stripes** of both colours so you can see where each one ends.
-- **3MF export keeps every body as its own object** (with its colour), so your slicer gets a ready-to-arrange multi-part plate.
-
-### Files
-- **Export:** 3MF (best for slicers), STL (binary), STEP (exact geometry for Fusion/FreeCAD/Onshape/SolidWorks), and `.dadcad` (the full editable project). Mesh quality: draft / normal / fine.
-- **Import:** STEP/STP (exact B-rep), STL / 3MF / OBJ meshes (rebuilt into editable solids — see below; each 3MF object becomes its own body), and `.dadcad` projects. **Your parts → Open STL / 3MF / OBJ / STEP…** opens a file as a new part; *Create → Import* adds it to the part you're in.
-
-### Meshes become editable parts
-Import an STL, 3MF or OBJ — a part someone shared, an old print, a download — and DadCAD **reverse-engineers it into a real solid** on the way in. There's nothing to set: you see its progress, then what came of it.
+### On your phone (and everything else)
 
 <p align="center">
-  <img src="docs/screenshots/desktop-mesh-import.png" width="72%" alt="Importing an STL on desktop: the bracket rebuilt as a solid, with a summary of 8 faces, 3 fillets, 1 chamfer and 3 holes, which are now steps on the timeline">
-  <img src="docs/screenshots/mobile-mesh-import.png" width="24%" alt="Importing a downloaded printer part on a phone: rebuilt as an editable solid with its fillet, chamfers and countersunk holes as steps">
+  <img src="docs/screenshots/phone-keypad.png" width="24%" alt="DadCAD's own keypad on a phone: typing the cut's depth, with units, sums and the part's variables as keys">
+  <img src="docs/screenshots/phone-move.png" width="24%" alt="Move on a phone: a dot at the bracket's middle with X, Y and Z arrows, each with its value in a tag; the dot turns it">
+  <img src="docs/screenshots/phone-sketch-fillet.png" width="24%" alt="Rounding a sketch corner on a phone: tap the corner, the radius is ready to type, the preview follows">
+  <img src="docs/screenshots/phone-tutorial.png" width="24%" alt="A tutorial on a phone: numbered spots show where to tap to draw a centred rectangle">
 </p>
-- **Real faces, not triangles.** The flat, round, conical, ball and doughnut-shaped faces are found in the mesh and rebuilt exactly, so you can tap a face to push/pull it, sketch on it, drill it or measure it.
-- **Fillets, chamfers, holes and threads come back as steps.** Rounded and bevelled edges are taken off the solid and put back as *Fillet* and *Chamfer* steps (one per size); plain, counterbored and countersunk holes — through, flat-bottomed or drill-pointed — become *Hole* steps (identical holes on one face share a step); threads become *Thread* steps, matched to the closest standard size (ISO coarse/fine, UNC, UNF) with the print clearance they were made with — just as if made with the Thread tool. Tap one to change its size, or delete it to take it off.
-- **It always matches the mesh.** Before anything goes into your timeline, DadCAD puts the steps back on with its own engine and checks the result against the mesh's volume. Anything that wouldn't go back on cleanly stays part of the solid instead.
-- **Small repairs on the way:** gaps in the mesh are closed, flipped triangles turned round, paper-thin leftovers dropped, and hollow insides kept as cavities.
-- **Sculpted or scanned shapes stay meshes** (there's nothing flat or round to find); so do meshes that are mostly fine freeform detail. You can still move, cut, combine and print them. **Keep as mesh instead** on the summary does the same for any import.
-- Exported from CAD works best: the vertices of a CAD export sit exactly on the real surfaces, coarse or fine. The recognition engine is a TypeScript port of [Unfacet](https://github.com/au12/unfacet), extended with the feature recognition, and runs on your device, offline.
-- **Thumbnails:** every part gets a clean ¾-view product shot in the parts grid, refreshed as you work, and exported 3MF files carry it too, so slicers and file browsers show what's inside.
-- **Storage:** every part autosaves to the device (IndexedDB) and syncs to the server in the background. The cloud icon in the top bar shows the status — tap it to save right now.
 
-### Share a part
-- **File → Share link** makes a link anyone can open — on a phone, without an account or your password. They get a view-only DadCAD: orbit, measure, section, print check, download STL/3MF/STEP, or **Copy to my parts** to edit their own copy. They can't change yours.
-- The link always shows your **latest saved version**. **Stop sharing** turns it off for good; deleting the part does too.
-- Needs your DadCAD server (links are stored in `/data/shares.json`).
+- **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
+- **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*.
+- **Sizes live on the model.** Every size in a tool has an arrow with its value in a tag: drag the arrow, or tap the tag to key in a number. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
+- **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. With a real keyboard, just type.
+- **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
+- **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
+- **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Mass & Size, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
 
-### Made for real life
-- **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press a body for its menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
-- **Large, legible controls** (Atkinson Hyperlegible, built for low-vision readability) and big tap targets.
-- **Light and dark themes** that follow your device, and **four sizes for buttons and text** (Settings → Size of buttons & text: Compact, Normal, Large, Extra large) — the 3D view stays as it is.
-- **Command search**: press `S` (or Ctrl/⌘+K, or `/` anywhere), or tap the magnifier at the top right, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting is there, with its menu path and shortcut; Enter runs the top one.
-- **View cube**, fit-all, perspective/orthographic camera.
-- **Selection-aware action bar**: tap a flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; tap a round face → *Thread / Knurl / Text / Teardrop*; tap edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*.
-- **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, See-through, Round all edges, Bevel all edges, Rename, Mass & Size, Delete*.
-- **Sketch menu**: long-press a sketch's shape or line in the view, or right-click it on desktop → *Edit sketch, Extrude, Revolve, Hide, Rename, Delete sketch*. Or pick it and press `Delete`.
+### Start in seconds
+
+<p align="center">
+  <img src="docs/screenshots/desk-templates.png" width="49%" alt="Templates: box with lid, project enclosure, spacer, L-bracket, wall hook, knob and cable clip">
+  <img src="docs/screenshots/desk-tutorial.png" width="49%" alt="A tutorial on desktop: the card asks for the four upright corner edges of a mounting plate, with numbered spots on the edges still to pick">
+</p>
+
+- **Templates:** a box with a press-on lid, a project enclosure with screw posts and a screw-down lid, a spacer, an L-bracket, a wall hook, a knob for a D-shaft and a cable clip. Pick one, change a few sizes in its panel, and everything else follows — they're ordinary steps you can keep editing.
+- **Tutorials for people who've never used CAD:** three guided walk-throughs each make a real, printable part — **Basics** (a keyring tag, ~5 min), **Basics + intermediate** (a mounting plate, ~12 min) and **Everything** (a desk organiser, ~20 min). A ring points at the button to tap, numbered spots show where to tap on the model, it checks your work as you go, and **Do it for me** does any step for you.
+
+### Sketch
+
+<p align="center">
+  <img src="docs/screenshots/desk-sketch.png" width="74%" alt="Sketching a shelf bracket's profile: lines with horizontal and vertical constraints, lengths driven by the variable t, and an angle">
+  <img src="docs/screenshots/phone-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
+</p>
+
+- **Built for thumbs:** line (chained), rectangle (2-corner or centred), circle, 3-point arc, spline, polygon, slot, point, dimension and construction geometry. Press to drop a point and slide your finger to fine-tune it, with a live X/Y readout.
+- **Size it as you go:** after the last tap the size box is ready — type the numbers (the preview follows) and ✓, or just tap where the next shape starts.
+- **Edit like you'd expect:** *Trim* back to the nearest crossings, *Fillet* a corner (tangency and radius added for you), *Offset* a whole outline, *Mirror* (copies stay tied to the originals), *Pattern* in a row or round a centre, and *Project* model edges or a face's outline as linked reference geometry that follows the model.
+- **Real constraints and dimensions:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock; lengths, distances, radius, diameter and angle. Shared points and horizontal/vertical are added while you draw. Solved by FreeCAD's *planegcs*, so dragging moves everything that's tied to it.
+- **Trace a photo:** take a picture of the part on a sheet of paper, tap the paper's corners, and DadCAD straightens the photo and sets its scale in one go (or set the scale with two points on a ruler). A magnifier follows your finger.
+- **Profiles found for you:** overlapping shapes and crossing lines become separate tappable regions, and a circle inside a rectangle is a hole.
+- **Sketch on any flat face** or an origin plane. A sketch on a face moves with that face when an earlier step changes it.
+- **Snapping you control** (Settings → Snapping): endpoints, centres, midpoints, curves, origin, axes, horizontal/vertical and a grid (auto or a fixed step).
+
+### Model
+
+<p align="center">
+  <img src="docs/screenshots/desk-fillet.png" width="49%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, the radius on a tag by its arrow and in the panel">
+  <img src="docs/screenshots/desk-hole.png" width="49%" alt="The Hole tool on the bracket's wall leg: two countersunk screw holes, with simple, counterbore, countersink, insert and nut-trap options">
+</p>
+
+The tools, roughly in the order you'll reach for them:
+
+- **Extrude** a sketch: one side, both sides or symmetric; as a new body, joined, cut or intersected.
+- **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
+- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose).
+- **Push/Pull** a flat face in or out; **Shell** a solid open; **Add shape**: box, cylinder, tube, sphere, cone, torus, prism or wedge.
+- **Text:** emboss or engrave, multi-line, on any flat face or **wrapped round a cylinder**.
+- **Move / rotate / copy**, **Pattern** (row, grid or circle) and **Mirror** bodies.
+- **Revolve** around a sketch line or axis; **Sweep** a profile along a path or edges; **Loft** between sketches.
+- **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces, and **Split Face** along a sketch to push/pull just part of it.
+- **Draft** walls a few degrees; **Teardrop** sideways holes; **Delete body** (it's a step, so it can come back).
+
+### Change anything later
+
+- **Timeline** along the bottom: tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
+- **Variables** (Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
+- **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`.
+- **Undo / redo** for everything — the big buttons at the bottom left of the view, or Ctrl/⌘+Z and Ctrl/⌘+Y.
+
+### Ready for the printer
+
+<p align="center">
+  <img src="docs/screenshots/desk-print-check.png" width="49%" alt="Print check on the shelf bracket: overhangs shaded amber to red, the face on the bed in teal, with overhang area, bed contact and the best orientations listed">
+  <img src="docs/screenshots/desk-avoid-supports.png" width="49%" alt="Avoid supports on the bracket: every spot that would need support listed with its fix, like a teardrop for a sideways hole">
+</p>
+
+- **Export 3MF** (best for slicers — every body its own object, with its colour), **STL** or **STEP**; draft, normal or fine.
+- **Print check** (`P`): overhangs shaded amber → red, faces on the bed in teal, for the steepest overhang your printer manages; overhang area, bed contact, height and a brim hint.
+- **Avoid supports** lists every spot that would need support, each with its fix: a **teardrop** roof for a sideways hole, a **45° fill** under a ledge, an **elephant's-foot chamfer** round the bottom. Apply one or all; each is an ordinary step.
+- **Best orientation** ranks the ways up (least support, then most bed contact, then lowest height), and **Lay flat on a face** turns a part onto the face you tap.
+- **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
+- **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
+
+### Threads, gears, hinges and more
+
+<p align="center">
+  <img src="docs/screenshots/desk-thread.png" width="49%" alt="Editing the thread on an M10 bolt with a washer and nut: the standard, size and print clearance in the panel">
+  <img src="docs/screenshots/desk-mechanisms.png" width="49%" alt="A meshing herringbone gear pair, a print-in-place hinge and a knurled thumb wheel with a tapped M6 hole">
+</p>
+
+- **Threads that actually screw together.** Pick a round face and DadCAD works out whether it's a shaft or a hole and suggests the size from its diameter (a Ø10 shaft → M10×1.5; a Ø6.65 hole → internal M8×1.25). Full ISO metric coarse and fine, UNC and UNF from #2 to 1½", or any custom size; left-hand and partial-length too.
+- **Print clearance** (0.15 mm per side by default) shrinks external threads and grows internal ones so printed parts thread together — 0.2–0.25 mm for a looser FDM fit, 0.05–0.1 for resin. Threads are real geometry (the ISO 68-1 / UTS profile), so they survive booleans and export to STEP.
+- **Quick to work with:** real threads and knurls are kept between sessions and reused by undo / redo, so threaded parts stay responsive, even on a phone. For the lightest view, *Settings → Threads & knurling in the view → Quick look* draws them as lines (exports always get the real thing).
+- **Gears:** involute spur, helical or herringbone, with bore and backlash; gears with the same module mesh, and the panel gives the centre distance.
+- **Hinges** that print flat and already assembled, with countersunk screw holes.
+- **Snap-fits** that tell you whether the hook bends too far for your material (PLA ≈ 2 %, PETG ≈ 4 %, ABS/ASA ≈ 5 %, nylon ≈ 8 %).
+- **Knurling** for knobs and thumb screws, diamond or straight.
+
+> Tip: for heat-set inserts pick **Hole → Insert** and the size (M2–M6): the hole is sized for standard CNC Kitchen / ruthex inserts, flat-bottomed and a millimetre deeper than the insert. **Nut trap** sinks a hex pocket for an ISO nut over its bolt hole.
+
+### Inspect
+
+<p align="center">
+  <img src="docs/screenshots/desk-section.png" width="74%" alt="A section through the M10 bolt, washer and nut: the cut faces hatched in each body's colour, showing the threads engaged">
+</p>
+
+- **Measure** distances, diameters, lengths, areas and angles.
+- **Section view** with a live slider; the cut faces are hatched in each body's colour.
+- **Mass & Size:** volume, area, bounding box, centre of mass and **print weight** by material.
+- **Overlaps** between bodies; **see-through** bodies and **X-ray** (`X`) to look inside.
+
+### Meshes become editable parts
+
+<p align="center">
+  <img src="docs/screenshots/desk-mesh-import.png" width="74%" alt="Importing the shelf bracket as an STL on desktop: rebuilt as a solid, with its fillets and countersunk holes as steps on the timeline">
+  <img src="docs/screenshots/phone-mesh-import.png" width="24%" alt="Importing the Pi case as an STL on a phone: rebuilt as an editable solid, its rounded corners and screw-post holes found as steps">
+</p>
+
+Import an STL, 3MF or OBJ — a part someone shared, an old print, a download — and DadCAD **reverse-engineers it into a real solid** on the way in. There's nothing to set: you see its progress, then what came of it.
+
+- **Real faces, not triangles.** Flat, round, conical, ball and doughnut-shaped faces are found and rebuilt exactly, so you can push/pull, sketch on, drill and measure them.
+- **Fillets, chamfers, holes and threads come back as steps.** Change their size, or delete them to take them off. Threads are matched to the closest standard size (ISO coarse/fine, UNC, UNF) with the print clearance they were made with — as if made with the Thread tool.
+- **It always matches the mesh.** DadCAD puts the steps back on with its own engine and checks the result against the mesh's volume before anything goes into your timeline; anything that wouldn't go back on cleanly stays part of the solid.
+- **Small repairs on the way:** gaps closed, flipped triangles turned round, paper-thin leftovers dropped, hollow insides kept as cavities.
+- **Sculpted or scanned shapes stay meshes** — there's nothing flat or round to find — and you can still move, cut, combine and print them. **Keep as mesh instead** does the same for any import.
+- Exports from CAD work best. The recognition engine is a TypeScript port of [Unfacet](https://github.com/au12/unfacet), extended with feature recognition, and it runs on your device, offline.
+
+### Bodies and simple assemblies
+
+- Every solid is a **body** with its own name and colour; group bodies into **components** and show or hide them together.
+- Where two bodies share a face it's drawn in **zebra stripes** of both colours, so you can see where each one ends.
+- **3MF export keeps every body as its own object** (with its colour): your slicer gets a ready-to-arrange multi-part plate.
+
+### Files, saving and sharing
+
+- **Autosaves** to the device and syncs to your server in the background; the cloud icon shows the status (tap it to save now).
+- **Import** STEP (exact), STL / 3MF / OBJ (rebuilt, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part.
+- **Thumbnails:** every part gets a clean ¾-view picture in the parts grid, and exported 3MF files carry it, so slicers and file browsers show what's inside.
+- **Share link** (File → Share link): anyone can open the part on a phone, without an account — orbit, measure, section, print check, download STL / 3MF / STEP, or **Copy to my parts**. They can't change yours; it shows your latest saved version, and **Stop sharing** turns it off.
 
 ---
+
 
 ## Install
 
@@ -238,9 +247,6 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 ---
 
 ## Using DadCAD
-
-### Never used CAD? Take a tutorial
-Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). Three guided walk-throughs each make one real, printable part from scratch — **Basics** (a keyring tag, ~5 min), **Basics + intermediate** (a mounting plate, ~12 min) and **Everything** (a desk organiser, ~20 min). A card says what to do, a ring points at the button to tap and numbered spots show where to tap on the model. It checks your work as you go, tells you how to fix anything that's gone a different way, and **Do it for me** does any step for you.
 
 ### Your first part in 60 seconds
 1. Tap **Sketch** and tap the floor plane (or any flat face).
@@ -329,7 +335,7 @@ npm run build        # type-check, bundle, pre-compress into dist/
 npm start            # serve dist/ + API on :3000
 ```
 
-Screenshots in this README are generated by `node scripts/screenshots.mjs` (needs `npx playwright install chromium` and a running server).
+The screenshots in this README are made by `node scripts/screenshots.mjs`, which builds the parts shown (the Pi case, the shelf bracket, the bolt and nut, the gears; the imported meshes are those parts exported as STLs) in a running DadCAD and photographs them — `npx playwright install chromium` first, and add a comma-separated list of shot groups to redo just those.
 
 **Repo layout**
 
