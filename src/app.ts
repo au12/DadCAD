@@ -186,10 +186,30 @@ export class App {
   private snap(d: CadDoc = this.doc) { return JSON.stringify(d, (k, v) => (k === "assets" ? undefined : v)); }
   undo() {
     if (this.mode === "feature") { this.cancelFeature(); return; }
-    const prev = this.undoStack.pop(); if (!prev) return;
+    const prev = this.undoStack.pop();
+    if (!prev) { this.undoFromTimeline(); return; }
     this.redoStack.push(this.snap());
     this.restore(prev);
   }
+  /**
+   * Nothing in this visit's history (the part was just opened, or the page reloaded): undo takes the last step
+   * off the timeline instead, and Redo puts it back — the timeline is the part's history either way.
+   */
+  private timelineUndoable() { return this.mode === "model" && !this.readOnly && this.doc.features.length > 0; }
+  private undoFromTimeline() {
+    if (!this.timelineUndoable()) return;
+    const fs = this.doc.features, f = fs[fs.length - 1];
+    this.redoStack.push(this.snap());
+    fs.pop();
+    if (this.doc.rollback != null && this.doc.rollback >= fs.length) this.doc.rollback = null;
+    this.doc.modified = Date.now();
+    this.lastSnapshot = this.snap();
+    this.selection = [];
+    this.scheduleSave(); this.renderTop();
+    this.rebuild();
+    this.toast(`Undid “${f.name}” — Redo brings it back`);
+  }
+  private canUndo() { return this.undoStack.length > 0 || this.mode === "feature" || this.timelineUndoable(); }
   redo() {
     const next = this.redoStack.pop(); if (!next) return;
     this.undoStack.push(this.snap());
@@ -2442,7 +2462,7 @@ export class App {
     const E = this.el;
     (E.title as HTMLInputElement).readOnly = this.readOnly;
     if (document.activeElement !== E.title) (E.title as HTMLInputElement).value = this.doc.name;
-    E.undo.toggleAttribute("disabled", !this.undoStack.length && this.mode !== "feature");
+    E.undo.toggleAttribute("disabled", !this.canUndo());
     E.redo.toggleAttribute("disabled", !this.redoStack.length);
     E.finish.style.display = this.mode === "sketch" ? "" : "none";
     document.title = `${this.doc.name} · DadCAD`;
@@ -2595,7 +2615,7 @@ export class App {
     }
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
-    hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.undoStack.length > 0);
+    hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.canUndo());
     hist("Redo", "Ctrl+Y", "redo", () => this.redo(), this.redoStack.length > 0);
     const set = (label: string, icn: string, words: string, run: () => void) => out.push({ label, path: "Settings", icon: icn, words, run });
     set("Settings", "settings", "preferences options snapping grid units theme size bigger larger text zoom ui scale", () => this.settingsDialog());
