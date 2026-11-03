@@ -16,8 +16,6 @@ import type { Viewport } from "./viewport";
 const SVGNS = "http://www.w3.org/2000/svg";
 /** screen pixels: where an arrow starts (from the dot), how long it is, the turning ring's radius */
 const START = 24, LEN = 40, RING = 66, DOT = 17;
-/** how squarely the turning axis must face you for the ring to lie in its plane (else it's drawn flat on screen) */
-const EDGE = 0.22;
 /** how much of an arrow must show (its length on screen over its full length) to be drawn at all, and fully */
 const SEEN_MIN = 0.2, SEEN_FULL = 0.72;
 type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
@@ -50,7 +48,8 @@ interface Drag {
   startHit?: THREE.Vector3;  // free: where the ray met the plane at the start
   a0: number; last: number; turned: number; // turning: angles (degrees: in the turning plane, or on screen when edge-on)
   frame?: Frame;        // turning: the plane, as it lay when the drag started
-  edge?: boolean;       // turning, seen edge-on: drag along the curve drawn on screen instead
+  edge?: boolean;       // turning, seen edge-on: drag along the line the ring makes on screen instead
+  tdir?: [number, number]; // …which way along it is a positive turn
 }
 
 export class GizmoLayer {
@@ -65,6 +64,7 @@ export class GizmoLayer {
   private openVals: Record<string, number> | null = null;
   /** the turning ring is drawn flat on screen (seen nearly edge-on) — with a little hysteresis so it doesn't flicker */
   private ringFlat = false;
+  private ringMid = 0;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     ringGhost: SVGPathElement; spindle: SVGGElement; spindleNeg: SVGPathElement; spindlePos: SVGPathElement; spindleEnd: SVGCircleElement; spindleOn: SVGGElement;
@@ -349,42 +349,32 @@ export class GizmoLayer {
     if (this.turning && g.rotate) {
       const d = this.drag?.kind === "turn" ? this.drag : null;
       const fr = d?.frame ?? this.frame(g, center);
-      // how squarely the turning plane faces you: 1 = draw it lying in that plane, 0 = seen edge-on, where that
-      // would be a line, so a curve on screen instead; in between the two blend, so it never jumps as you orbit
-      const lie = smooth(EDGE - 0.1, EDGE + 0.28, Math.abs(fr.facing));
-      this.ringFlat = lie < 0.5;
-      let pts: [number, number][];
-      let both = true;
-      const at = (a: number): [number, number] => { const p = this.vp.worldToScreen(this.onRing(fr, center, a).toArray() as Vec3); return [p[0], p[1]]; };
-      const flatCurve = () => sample(-125, -55, (a) => [cx + Math.cos(rad(a)) * RING, cy + Math.sin(rad(a)) * RING]);
-      if (d && d.edge) pts = flatCurve();
-      else if (d && d.moved) { pts = sample(d.a0, d.a0 + Math.max(-350, Math.min(350, d.turned)), at); both = false; }
-      else {
-        // centred on the ring's highest point on screen, where it's easiest to see and reach (worked out exactly,
-        // so the arrow glides round as the view turns rather than hopping)
-        const top = this.topAngle(fr, center);
-        let ring = sample(top - 45, top + 45, at);
-        if (ring[0][0] > ring[ring.length - 1][0]) ring = ring.reverse(); // left to right, like the flat curve
-        if (lie >= 1 || d) pts = ring;
-        else {
-          const flat = flatCurve();
-          const k = (i: number) => Math.round((i * (flat.length - 1)) / (ring.length - 1));
-          pts = ring.map((p, i) => [flat[k(i)][0] + (p[0] - flat[k(i)][0]) * lie, flat[k(i)][1] + (p[1] - flat[k(i)][1]) * lie]);
-        }
-      }
+      // seen nearly edge-on the plane is a line on screen: a drag then slides along that line rather than round it
+      this.ringFlat = Math.abs(fr.facing) < 0.12;
+      const mpp = this.mmPerPx(center);
+      const at = (a: number, r = fr.R): [number, number] => { const p = this.vp.worldToScreen(this.onRing(fr, center, a, r).toArray() as Vec3); return [p[0], p[1]]; };
+      // the arrow lies flat in the turning plane on the very circle drawn dashed below, so it turns exactly as it shows.
+      // While waiting it's centred where it reads best: the ring's top on screen, sliding toward its nearest point as
+      // the plane turns edge-on (so it never folds back on itself); while dragging it runs from where you grabbed it
+      const mid = this.showAngle(fr);
+      this.ringMid = mid;
+      let a0: number, a1: number, both = true;
+      if (d && d.moved) { a0 = d.a0; a1 = d.a0 + Math.max(-350, Math.min(350, d.turned)); both = false; }
+      else { a0 = mid - 48; a1 = mid + 48; }
+      const shape = ringArrow(a0, a1, both, fr.R, mpp, at);
+      const pts = sample(a0, a1, (a) => at(a));
       // coloured for the axis it turns about (X red, Y green, Z blue; anything else purple)
       const col = turnColor(g.rotate.axis, g.rotate.axisValue);
       E.ring.style.setProperty("--rc", col);
       E.spindle.style.setProperty("--rc", col);
       E.turnPill.style.setProperty("--c", col);
-      // the whole circle it turns along, faintly, lying in its plane — so the turn reads in 3D (it fades as the
-      // plane turns edge-on, where the arrow is drawn flat on the screen instead)
-      E.ringGhost.setAttribute("d", d && d.edge ? "" : polyline(sample(0, 360, at)) + "Z");
-      E.ringGhost.style.opacity = (0.6 * lie).toFixed(3);
+      // the whole circle it turns along, faintly, lying in its plane — the arrow rides on it
+      E.ringGhost.setAttribute("d", polyline(sample(0, 360, (a) => at(a))) + "Z");
+      E.ringGhost.style.opacity = "0.6";
       // the axis itself, through the middle: foreshortened as it really runs, its + end marked, dashed behind;
       // pointing straight at you (or away), it shows as a dashed ring round the dot instead
       {
-        const n = fr.n, L = 46 * this.mmPerPx(center);
+        const n = fr.n, L = 46 * mpp;
         const P = (k: number) => this.vp.worldToScreen(center.clone().addScaledVector(n, k * L).toArray() as Vec3);
         const a1 = P(1), a0 = P(-1);
         const seen = Math.hypot(a1[0] - cx, a1[1] - cy) / 46;
@@ -396,10 +386,10 @@ export class GizmoLayer {
         E.spindleOn.style.opacity = (1 - end).toFixed(3);
         E.spindleOn.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)})`);
       }
-      const { body, heads } = polyArrow(pts, both);
-      E.ringBack.setAttribute("d", body);
-      E.ringLine.setAttribute("d", body);
-      E.ringPath.setAttribute("d", heads);
+      const outline = polyline(shape) + "Z";
+      E.ringBack.setAttribute("d", outline);
+      E.ringLine.setAttribute("d", outline);
+      E.ringPath.setAttribute("d", "");
       E.ringHit.setAttribute("d", polyline(pts));
       const shown = d ? d.vals[g.rotate.key] ?? g.rotate.value : g.rotate.value;
       const ed = this.editing?.key === g.rotate.key ? this.editing : null;
@@ -408,8 +398,13 @@ export class GizmoLayer {
       E.turnPill.classList.toggle("editing", !!ed);
       // its value: just outside the arrow's tip (or its middle, while waiting)
       const tip = d && d.moved ? pts[pts.length - 1] : pts[Math.floor(pts.length / 2)];
-      let ox = tip[0] - cx, oy = tip[1] - cy; const ol = Math.hypot(ox, oy) || 1; ox /= ol; oy /= ol;
-      placePill(E.turnPill, tip[0] + ox * 30, tip[1] + oy * 30, 2);
+      let ox = tip[0] - cx, oy = tip[1] - cy; const ol = Math.hypot(ox, oy);
+      if (ol < 12) { ox = 0; oy = -1; } else { ox /= ol; oy /= ol; } // edge-on its middle sits over the dot: go above
+      // far enough out that it clears the arrow (its heads included), however the ring is foreshortened
+      let out = 0; for (const q of shape) out = Math.max(out, (q[0] - tip[0]) * ox + (q[1] - tip[1]) * oy);
+      // …and the dot in the middle
+      const gap = Math.max(out + 8 + Math.abs(ox) * 24 + Math.abs(oy) * 13, 48 - ((tip[0] - cx) * ox + (tip[1] - cy) * oy));
+      placePill(E.turnPill, tip[0] + ox * gap, tip[1] + oy * gap, 2);
     }
   }
   /** the plane the thing turns in, as seen now: its normal, two directions in it, and a ring radius ~RING px across */
@@ -424,16 +419,22 @@ export class GizmoLayer {
     const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
     return { n, u, v, R: RING * this.mmPerPx(center), facing: n.dot(toCam) };
   }
-  /** the angle round the ring whose point is highest on screen */
-  private topAngle(f: Frame, c: THREE.Vector3): number {
-    const C = this.vp.worldToScreen(c.toArray() as Vec3);
-    const U = this.vp.worldToScreen(c.clone().addScaledVector(f.u, f.R).toArray() as Vec3);
-    const V = this.vp.worldToScreen(c.clone().addScaledVector(f.v, f.R).toArray() as Vec3);
-    return (Math.atan2(-(V[1] - C[1]), -(U[1] - C[1])) * 180) / Math.PI;
+  /** where round the ring to centre the waiting arrow: its highest point on screen when the plane faces you,
+   *  easing toward its nearest point as the plane turns edge-on (where "highest" would sit at one end of a line) */
+  private showAngle(f: Frame): number {
+    const cam = this.vp.camera;
+    const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+    const back = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 2);
+    // up and toward-you, each as it lies in the plane: the top is up's way round. Only when the plane is edge-on
+    // *and* stands upright on screen is the top the end of a line (a two-headed arrow there would fold back on
+    // itself), so only then does toward-you win enough to bring it round toward the middle
+    const uu = up.dot(f.u), uv = up.dot(f.v), bu = back.dot(f.u), bv = back.dot(f.v);
+    const w = 1.25 * (uu * uu + uv * uv) * (bu * bu + bv * bv);
+    return (Math.atan2(uv + w * bv, uu + w * bu) * 180) / Math.PI;
   }
-  private onRing(f: Frame, c: THREE.Vector3, deg: number) {
+  private onRing(f: Frame, c: THREE.Vector3, deg: number, r = f.R) {
     const t = rad(deg);
-    return c.clone().addScaledVector(f.u, Math.cos(t) * f.R).addScaledVector(f.v, Math.sin(t) * f.R);
+    return c.clone().addScaledVector(f.u, Math.cos(t) * r).addScaledVector(f.v, Math.sin(t) * r);
   }
   /** where the pointer's line of sight crosses the turning plane, as an angle round the ring (null: no good crossing) */
   private ringAngle(f: Frame, c: THREE.Vector3, e: PointerEvent): number | null {
@@ -461,9 +462,16 @@ export class GizmoLayer {
       const c = v3(base.center);
       d.frame = this.frame(base, c);
       d.edge = this.ringFlat;
-      const a = d.edge ? 0 : this.ringAngle(d.frame, c, e);
-      if (a == null) d.edge = true;
-      d.a0 = a ?? 0; d.last = d.a0;
+      const a = d.edge ? null : this.ringAngle(d.frame, c, e);
+      if (a == null) {
+        // edge-on: drag along the line the ring makes on screen, which way the arrow runs there being a positive turn
+        d.edge = true;
+        const f = d.frame, m = this.ringMid;
+        const P = (k: number) => this.vp.worldToScreen(this.onRing(f, c, m + k).toArray() as Vec3);
+        const p1 = P(2), p0 = P(-2); const tl = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+        d.tdir = tl > 0.5 ? [(p1[0] - p0[0]) / tl, (p1[1] - p0[1]) / tl] : [1, 0];
+      }
+      d.a0 = a ?? this.ringMid; d.last = d.a0;
     }
     this.drag = d;
     this.vp.requestRender();
@@ -491,9 +499,12 @@ export class GizmoLayer {
       for (const i of g.free) { const ax = g.axes[i]; d.vals[ax.key] = this.snap(ax.value + delta.dot(v3(ax.dir)), false, mpp, fine); }
     } else if (d.kind === "turn" && g.rotate) {
       let raw: number;
-      // edge-on: the curve over the dot is dragged along (sideways, as it's drawn); clockwise on screen is a
-      // negative turn when the axis points at you, positive when it points away
-      if (d.edge || !d.frame) raw = g.rotate.value - (e.clientX - d.sx) * 0.5 * (d.frame && d.frame.facing < 0 ? -1 : 1);
+      // edge-on: slid along the line the ring makes on screen, half a degree a pixel
+      if (d.edge || !d.frame) {
+        const t = d.tdir ?? [1, 0];
+        d.turned = ((e.clientX - d.sx) * t[0] + (e.clientY - d.sy) * t[1]) * 0.5;
+        raw = g.rotate.value + d.turned;
+      }
       else {
         // follow the finger round the ring in the turning plane itself (so it can't flip as the view changes)
         const a = this.ringAngle(d.frame, center, e);
@@ -573,33 +584,22 @@ function sample(a0: number, a1: number, at: (a: number) => [number, number]): [n
   return Array.from({ length: n + 1 }, (_, i) => at(a0 + ((a1 - a0) * i) / n));
 }
 function polyline(pts: [number, number][]) { return pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(""); }
-/** a polyline cut back by `len` px from its end (or start), and the point / direction where it was cut */
-function trim(pts: [number, number][], len: number, fromStart: boolean) {
-  const P = fromStart ? [...pts].reverse() : pts;
-  let left = len;
-  for (let i = P.length - 1; i > 0; i--) {
-    const [x1, y1] = P[i], [x0, y0] = P[i - 1];
-    const seg = Math.hypot(x1 - x0, y1 - y0);
-    if (seg >= left) {
-      const t = (seg - left) / (seg || 1);
-      const cut: [number, number] = [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
-      const rest = [...P.slice(0, i), cut];
-      return { rest: fromStart ? rest.reverse() : rest, cut, tip: P[P.length - 1] };
-    }
-    left -= seg;
-  }
-  return { rest: [P[0]], cut: P[0], tip: P[P.length - 1] };
-}
-/** a curved arrow along a polyline on screen: its band (stroked) and its head(s) (filled) */
-function polyArrow(pts: [number, number][], both: boolean) {
-  const HL = 16, HW = 12;
-  const head = (cut: [number, number], tip: [number, number]) => {
-    let dx = tip[0] - cut[0], dy = tip[1] - cut[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
-    const px = -dy * HW, py = dx * HW;
-    return `M${(cut[0] + px).toFixed(1)},${(cut[1] + py).toFixed(1)}L${tip[0].toFixed(1)},${tip[1].toFixed(1)}L${(cut[0] - px).toFixed(1)},${(cut[1] - py).toFixed(1)}Z`;
-  };
-  const end = trim(pts, HL, false);
-  let body = end.rest, heads = head(end.cut, end.tip);
-  if (both && body.length > 1) { const st = trim(body, HL, true); body = st.rest; heads += head(st.cut, st.tip); }
-  return { body: polyline(body), heads };
+/** a curved arrow lying in the turning plane, as one outline on screen: a band round the ring from a0 to a1
+ *  (degrees) with a head at a1 (and at a0 too when `both`), all laid out in the plane and then projected, so it
+ *  foreshortens exactly as the ring does */
+function ringArrow(a0: number, a1: number, both: boolean, R: number, mpp: number, at: (a: number, r: number) => [number, number]) {
+  const deg = (px: number) => ((px * mpp) / R) * (180 / Math.PI);
+  const HL = deg(17), bw = 3 * mpp, hw = 10 * mpp;
+  const s = a1 >= a0 ? 1 : -1;
+  // too short to show a head and a band: show a short one the way it's going
+  const need = HL * (both ? 2 : 1) + deg(10);
+  if (Math.abs(a1 - a0) < need) a1 = a0 + s * need;
+  const b0 = both ? a0 + s * HL : a0, b1 = a1 - s * HL;
+  const P: [number, number][] = [];
+  if (both) P.push(at(a0, R), at(b0, R + hw));
+  P.push(...sample(b0, b1, (a) => at(a, R + bw)));
+  P.push(at(b1, R + hw), at(a1, R), at(b1, R - hw));
+  P.push(...sample(b1, b0, (a) => at(a, R - bw)));
+  if (both) P.push(at(b0, R - hw));
+  return P;
 }

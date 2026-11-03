@@ -907,8 +907,8 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 /* turning: only the curved arrow itself is grabbed, so a drag anywhere else still turns the view */
 .gz-ring-hit { fill: none; stroke: transparent; stroke-width: 44; stroke-linecap: round; stroke-linejoin: round; pointer-events: stroke; }
 .gz-ring { cursor: grab; }
-.gz-ring-back { fill: none; stroke: #fff; stroke-width: 13; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); pointer-events: none; }
-.gz-ring-line { fill: none; stroke: var(--rc, #2d8ee0); stroke-width: 8.5; stroke-linejoin: round; pointer-events: none; }
+.gz-ring-back { fill: #fff; stroke: #fff; stroke-width: 6; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); pointer-events: none; }
+.gz-ring-line { fill: var(--rc, #2d8ee0); stroke: var(--rc, #2d8ee0); stroke-width: 2.4; stroke-linejoin: round; pointer-events: none; }
 .gz-ring-arrow { fill: var(--rc, #2d8ee0); stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; pointer-events: none; }
 /* turning: the whole circle it turns along, faintly, in its plane; and the axis it turns about through the middle */
 .gz-ring-ghost { fill: none; stroke: var(--rc, #2d8ee0); stroke-width: 2; stroke-dasharray: 5 5; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.9)); transition: opacity .3s; }
