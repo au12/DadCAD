@@ -59,9 +59,9 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, realDetail: false };
-  /** threads and knurling: drawn on plain surfaces in the view (quick), or built for real (the setting) */
-  private get detail(): "full" | "preview" { return this.settings.realDetail ? "full" : "preview"; }
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false };
+  /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
+  private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
   private sketchDisplays: THREE.Object3D[] = [];
   private openTray: string | null = null;
@@ -2036,8 +2036,8 @@ export class App {
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Threads & knurling in the view"),
-          seg([["preview", "Quick look"], ["full", "Real geometry"]], s.realDetail ? "full" : "preview", (v) => { s.realDetail = v === "full"; this.saveSettings(); this.rebuild(); }),
-          h("p", { class: "note" }, "Quick look draws them as lines on a plain surface so the part stays fast to work on, especially on a phone. Real geometry builds them in the view too (it can take several seconds each time they change). Exports always get the real thing.")),
+          seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); }),
+          h("p", { class: "note" }, "Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface instead, for the very lightest view on an older phone; exports always get the real thing.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
         h("h3", { class: "settings-head" }, "Snapping"),
         h("p", { class: "note" }, "Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes."),

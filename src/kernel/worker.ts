@@ -8,10 +8,11 @@ import * as R from "replicad";
 import { Engine, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
 import { setTextFont } from "./text";
+import { idbShapeStore } from "./shapestore";
 
 // two engines: the quick-look one for the view (threads and knurls drawn on plain surfaces), and the full one that
 // builds them for real — for exports, or for the view when the "real threads" setting is on. Each keeps its own cache.
-const quick = new Engine("preview"), full = new Engine("full");
+const quick = new Engine("preview"), full = new Engine("full", idbShapeStore());
 /** the engine whose result is on screen (picks, measures and projections must use the same shapes) */
 let engine = quick;
 let lastDoc: any = null;
@@ -61,7 +62,10 @@ self.onmessage = async (ev: MessageEvent) => {
         lastDoc = args.doc;
         const r = await engine.evaluate(args.doc);
         const bodies = cloneBodies(r.bodies);
-        return reply({ ...r, bodies }, transferables(bodies));
+        reply({ ...r, bodies }, transferables(bodies));
+        // now that the view has it: keep the slow results for next time
+        setTimeout(() => { engine.flushSaves().catch(() => {}); }, 30);
+        return;
       }
       case "faceInfo": return reply(engine.faceInfo(args.body, args.index));
       case "edgeInfo": return reply(engine.edgeInfo(args.body, args.index));

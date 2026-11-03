@@ -42,21 +42,74 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
   const q = L / nZ;
   const at = (i: number, j: number, rr: number): P3 => { const th = (i * pA) / 2; return [rr * Math.cos(th), rr * Math.sin(th), (j * q) / 2]; };
   const rad = (i: number, j: number) => ((i + j) % 2 === 0 ? r : r - depth); // apex / valley lattice
-  const faces: R.Face[] = [];
+  const polys: P3[][] = [];
   const I = 2 * nA, J = 2 * nZ;
   for (let i = 0; i < I; i++) for (let j = 0; j < J; j++) {
     const p00 = at(i, j, rad(i, j)), p10 = at(i + 1, j, rad(i + 1, j)), p01 = at(i, j + 1, rad(i, j + 1)), p11 = at(i + 1, j + 1, rad(i + 1, j + 1));
     // every lattice cell holds two pyramid facets, split along the diagonal that joins its two valley points
-    if ((i + j) % 2 === 0) faces.push(R.makePolygon([p00, p10, p01]), R.makePolygon([p10, p11, p01]));
-    else faces.push(R.makePolygon([p00, p10, p11]), R.makePolygon([p00, p11, p01]));
+    if ((i + j) % 2 === 0) polys.push([p00, p10, p01], [p10, p11, p01]);
+    else polys.push([p00, p10, p11], [p00, p11, p01]);
   }
   for (const j of [0, J]) for (let i = 0; i < I; i++) {
     const k = i + 1;
-    const quad: P3[] = [at(i, j, rad(i, j)), at(k, j, rad(k, j)), at(k, j, rin), at(i, j, rin)];
-    faces.push(R.makePolygon(j === 0 ? quad : [...quad].reverse()));
+    polys.push([at(i, j, rad(i, j)), at(k, j, rad(k, j)), at(k, j, rin), at(i, j, rin)]);
   }
-  for (let i = 0; i < I; i++) { const k = i + 1; faces.push(R.makePolygon([at(i, 0, rin), at(i, J, rin), at(k, J, rin), at(k, 0, rin)])); }
-  return R.makeSolid(faces) as Shape;
+  for (let i = 0; i < I; i++) { const k = i + 1; polys.push([at(i, 0, rin), at(i, J, rin), at(k, J, rin), at(k, 0, rin)]); }
+  // which way is out: down / up at the ends, in at the bore, away from the axis on the facets
+  const out = (p: P3[]): P3 => {
+    if (p.every((q) => Math.abs(q[2] - p[0][2]) < 1e-9)) return [0, 0, p[0][2] < L / 2 ? -1 : 1];
+    const cx = p.reduce((a, q) => a + q[0], 0) / p.length, cy = p.reduce((a, q) => a + q[1], 0) / p.length;
+    return p.every((q) => Math.abs(Math.hypot(q[0], q[1]) - rin) < 1e-6) ? [-cx, -cy, 0] : [cx, cy, 0];
+  };
+  try { return polyhedron(polys, out); } catch { return R.makeSolid(polys.map((p) => R.makePolygon(p))) as Shape; }
+}
+
+/**
+ * A closed solid from flat polygons that meet edge to edge: vertices and edges are shared from the start and every
+ * face is turned to face `outward`, so it goes straight into one shell — no sewing, which takes seconds when there
+ * are thousands of facets (a diamond knurl).
+ */
+function polyhedron(polys: P3[][], outward: (p: P3[]) => P3): Shape {
+  const oc: any = R.getOC();
+  const key = (p: P3) => `${Math.round(p[0] * 1e6) + 0},${Math.round(p[1] * 1e6) + 0},${Math.round(p[2] * 1e6) + 0}`;
+  const verts = new Map<string, any>();
+  const V = (p: P3) => { const k = key(p); let v = verts.get(k); if (!v) { const g = new oc.gp_Pnt(p[0], p[1], p[2]); const mv = new oc.BRepBuilderAPI_MakeVertex(g); v = mv.Vertex(); mv.delete(); g.delete(); verts.set(k, v); } return v; };
+  const edges = new Map<string, { e: any; from: string }>();
+  const E = (a: P3, b: P3) => {
+    const ka = key(a), kb = key(b), k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+    let e = edges.get(k);
+    if (!e) { const me = new oc.BRepBuilderAPI_MakeEdge(V(a), V(b)); e = { e: me.Edge(), from: ka }; me.delete(); edges.set(k, e); }
+    return e.from === ka ? e.e : oc.TopoDS.Edge(e.e.Reversed());
+  };
+  const builder = new oc.TopoDS_Builder();
+  const shell = new oc.TopoDS_Shell();
+  builder.MakeShell(shell);
+  for (const p0 of polys) {
+    // wind it so its normal (right hand) points outward
+    const u = [p0[1][0] - p0[0][0], p0[1][1] - p0[0][1], p0[1][2] - p0[0][2]], v = [p0[2][0] - p0[0][0], p0[2][1] - p0[0][1], p0[2][2] - p0[0][2]];
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const o = outward(p0);
+    const p = n[0] * o[0] + n[1] * o[1] + n[2] * o[2] < 0 ? [...p0].reverse() : p0;
+    const mw = new oc.BRepBuilderAPI_MakeWire();
+    for (let i = 0; i < p.length; i++) mw.Add(E(p[i], p[(i + 1) % p.length]));
+    const mf = new oc.BRepBuilderAPI_MakeFace(mw.Wire(), true);
+    let f = mf.Face();
+    mw.delete(); mf.delete();
+    // the plane found for the wire may face either way: turn the face to match the winding
+    const ad = new oc.BRepAdaptor_Surface(f, true);
+    const ax = ad.Plane().Axis().Direction();
+    let d = ax.X() * o[0] + ax.Y() * o[1] + ax.Z() * o[2];
+    ad.delete();
+    if (f.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED) d = -d;
+    if (d < 0) f = oc.TopoDS.Face(f.Reversed());
+    builder.Add(shell, f);
+  }
+  const solid = new oc.TopoDS_Solid();
+  builder.MakeSolid(solid);
+  builder.Add(solid, shell);
+  const out = R.cast(solid) as Shape;
+  if (!(R.measureVolume(out) > 0)) throw new Error("polyhedron came out inside out");
+  return out;
 }
 
 // ---------------------------------------------------------------- gears

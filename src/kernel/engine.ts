@@ -6,6 +6,8 @@ import { evaluate, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
 import { solveSketch, solverReady } from "../core/solver";
 import { findThread, minorDiameter, fundamentalH } from "../core/threads";
+import { installFastTopology } from "./fasttopo";
+installFastTopology(); // shape.faces / shape.edges in linear time (see fasttopo.ts)
 import type {
   BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
@@ -250,13 +252,52 @@ export function threadedSolid(d: ThreadDims, len: number, radialOffset: number, 
 const meshCache = new WeakMap<object, BodyMesh>();
 interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature }
 
+/**
+ * A feature's result as stored between sessions: the bodies it added or changed (as BRep text), the ones it removed,
+ * and its status — enough to step from the state before it to the state after it without building anything.
+ */
+export interface Snapshot {
+  status: FeatureStatus;
+  changed: { id: string; brep: string; threaded?: boolean; source: string; imprints?: string[] }[];
+  removed: string[];
+  localBox?: [Vec3, Vec3];
+}
+/** where snapshots live between sessions (IndexedDB in the browser) */
+export interface ShapeStore {
+  get(key: string): Promise<Snapshot | null>;
+  put(key: string, snap: Snapshot): Promise<void>;
+}
+/** features that took longer than this to build are kept between sessions */
+const STORE_MS = 120;
+/** recent results kept in memory, so undo / redo and flipping a value back are instant */
+const RECENT = 150;
+
 function hashStr(s: string, h = 2166136261): string {
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36);
 }
+/** a second, unrelated hash: with hashStr it makes a 64-bit key, so results kept between sessions never mix up */
+function hash2(s: string, h = 0x9e3779b9): string {
+  for (let i = 0; i < s.length; i++) { h = Math.imul(h ^ s.charCodeAt(i), 0x5bd1e995); h ^= h >>> 15; }
+  return (h >>> 0).toString(36);
+}
 
 export class Engine {
-  constructor(public detail: Detail = "full") {}
+  constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
+  private recent = new Map<string, CacheEntry>();
+  /** results built this time that are worth keeping between sessions (saved after the reply, by flushSaves) */
+  private toSave: { key: string; snap: () => Snapshot }[] = [];
+  private remember(e: CacheEntry) {
+    this.recent.set(e.key, e);
+    while (this.recent.size > RECENT) this.recent.delete(this.recent.keys().next().value!);
+  }
+  /** write out the slow results of the last evaluation (call when idle) */
+  async flushSaves() {
+    const jobs = this.toSave; this.toSave = [];
+    for (const j of jobs) {
+      try { await this.store?.put(j.key, j.snap()); } catch (e) { console.warn("couldn't keep a result", e); }
+    }
+  }
   /** the last evaluation drew some detail as quick-look lines (so an export has to build it for real) */
   get hasCosmetic() { for (const b of this.state.values()) if (b.cosmetic?.length) return true; return false; }
   chain: CacheEntry[] = [];
@@ -272,7 +313,7 @@ export class Engine {
     const ctx = (this.ctx = ctxOf(doc));
     const feats = activeFeatures(doc);
     const base = hashStr(JSON.stringify({ u: doc.units, p: doc.params }));
-    let key = base;
+    let key = base, key2 = hash2(base);
     let state: State = new Map();
     const status: FeatureStatus[] = [];
     const sketches = new Map<string, SketchFeature>();
@@ -282,15 +323,40 @@ export class Engine {
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
       // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
-      key = hashStr(JSON.stringify(f, (k, v) => (k === "underlay" ? undefined : v)), parseInt(key, 36));
+      const json = JSON.stringify(f, (k, v) => (k === "underlay" ? undefined : v));
+      key = hashStr(json, parseInt(key, 36)); key2 = hash2(json, parseInt(key2, 36));
+      const long = `${key}.${key2}`;
       const cached = this.chain[i];
-      if (reuse && cached && cached.key === key) {
+      if (reuse && cached && cached.key === long) {
         state = cached.state; status.push(cached.status);
         if (cached.sketch) sketches.set(f.id, cached.sketch);
         newChain.push(cached);
         continue;
       }
       reuse = false;
+      // built recently (undo, redo, a value changed and changed back): the same result, at once
+      const hit = this.recent.get(long);
+      if (hit) {
+        this.recent.delete(long); this.recent.set(long, hit);
+        state = hit.state; status.push(hit.status);
+        if (hit.sketch) sketches.set(f.id, hit.sketch);
+        newChain.push(hit);
+        continue;
+      }
+      // built in an earlier session: read it back rather than building it again
+      if (this.store && f.type !== "sketch" && !f.suppressed && f.type !== "import") {
+        try {
+          const snap = await this.store.get(long);
+          if (snap) {
+            state = applySnapshot(state, snap);
+            if (snap.localBox) this.localBox.set(f.id, snap.localBox);
+            const entry: CacheEntry = { key: long, state, status: { ...snap.status } };
+            status.push(entry.status); newChain.push(entry); this.remember(entry);
+            continue;
+          }
+        } catch (e) { console.warn("stored result unreadable — building it", e); }
+      }
+      const prev = state;
       const ts = performance.now();
       const st: FeatureStatus = { id: f.id, ms: 0 };
       let sketchCopy: SketchFeature | undefined;
@@ -348,7 +414,14 @@ export class Engine {
       }
       st.ms = Math.round(performance.now() - ts);
       status.push(st);
-      newChain.push({ key, state, status: st, sketch: sketchCopy });
+      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy };
+      newChain.push(entry);
+      this.remember(entry);
+      // slow to build: keep it for next time (written after the reply, so it never holds anything up)
+      if (this.store && f.type !== "sketch" && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
+        const after = state, box = this.localBox.get(f.id);
+        this.toSave.push({ key: long, snap: () => makeSnapshot(prev, after, st, box) });
+      }
     }
     this.chain = newChain;
     this.state = state;
@@ -668,8 +741,17 @@ export class Engine {
         }
         if (!internal) {
           const thr = frame(threadedSolid(dims, len, -Math.max(0, clr), f.spec.leftHand));
-          const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(Math.max(0.05, dims.minor / 2 - 0.5))).sketchOnPlane("XY").extrude(len) as Shape);
-          res = b.shape.cut(ring).fuse(thr) as Shape;
+          // usually the shaft is solid right through: then take the whole slice out and glue the threaded rod into
+          // the gap — only flat end faces meet, which is several times quicker than fusing it over a core
+          const coreR = Math.max(0.05, dims.minor / 2 - 0.5);
+          const core = frame(R.makeCylinder(coreR, len) as Shape);
+          let solidCore = false;
+          try { const vc = Math.PI * coreR * coreR * len; solidCore = Math.abs(R.measureVolume(b.shape.intersect(core) as Shape) - vc) < vc * 1e-4; } catch { /* the slower way */ }
+          if (solidCore) res = b.shape.cut(frame(R.makeCylinder(radius + 2, len) as Shape)).fuse(thr, { optimisation: "commonFace" }) as Shape;
+          else {
+            const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(coreR)).sketchOnPlane("XY").extrude(len) as Shape);
+            res = b.shape.cut(ring).fuse(thr) as Shape;
+          }
         } else {
           const fill = frame(R.makeCylinder(radius + 0.002, len) as Shape);
           const voidS = frame(threadedSolid(dims, len, Math.max(0, clr), f.spec.leftHand));
@@ -1553,15 +1635,18 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
   let tol = Math.min(0.5, Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
   let ang = quality === "fine" ? 0.15 : quality === "normal" ? 0.25 : 0.35;
   if (b.threaded) { tol = Math.max(tol, quality === "fine" ? 0.03 : quality === "normal" ? 0.06 : 0.12); ang = Math.max(ang, quality === "fine" ? 0.3 : quality === "normal" ? 0.45 : 0.5); }
-  const m = b.shape.mesh({ tolerance: tol, angularTolerance: ang });
+  // for the view, big untrimmed spline faces (a thread's flank) are sampled on a grid instead: the general mesher
+  // takes seconds on them; exports keep the mesher's watertight result
+  const m = (withEdges ? meshWithGrids(b.shape, tol, ang) : null) ?? b.shape.mesh({ tolerance: tol, angularTolerance: ang });
   const faceGroups = new Int32Array(m.faceGroups.length * 2);
   m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
   let edges = new Float32Array(0), edgeGroups = new Int32Array(0);
   if (withEdges) {
-    const em = b.shape.meshEdges({ tolerance: tol, angularTolerance: ang });
+    const fast = meshEdgesFast(b.shape, tol, ang);
+    const em = fast ?? b.shape.meshEdges({ tolerance: tol, angularTolerance: ang });
     // seams and smooth joins aren't edges you'd see on the real part: leave them out (their groups stay, empty, so
     // edge numbers still line up with the shape's)
-    const quiet = b.threaded ? [] : quietEdges(b.shape);
+    const quiet = b.threaded ? fast?.seams ?? [] : quietEdges(b.shape);
     const keep: number[] = [];
     edgeGroups = new Int32Array(em.edgeGroups.length * 2);
     em.edgeGroups.forEach((g, i) => {
@@ -1580,6 +1665,168 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
 }
 
 export { yDir };
+
+// ---------------------------------------------------------------- results kept between sessions
+function makeSnapshot(before: State, after: State, st: FeatureStatus, localBox?: [Vec3, Vec3]): Snapshot {
+  const changed: Snapshot["changed"] = [];
+  for (const [id, b] of after) {
+    const was = before.get(id);
+    if (was && was.shape === b.shape && was.threaded === b.threaded && was.imprints === b.imprints && was.source === b.source) continue;
+    changed.push({ id, brep: b.shape.serialize(), threaded: b.threaded, source: b.source, imprints: b.imprints?.map((x) => x.serialize()) });
+  }
+  const removed = [...before.keys()].filter((id) => !after.has(id));
+  return { status: { ...st }, changed, removed, localBox };
+}
+function applySnapshot(before: State, snap: Snapshot): State {
+  const out = new Map(before);
+  for (const id of snap.removed) out.delete(id);
+  for (const c of snap.changed) {
+    out.set(c.id, { shape: R.deserializeShape(c.brep) as unknown as Shape, threaded: c.threaded, source: c.source, imprints: c.imprints?.map((x) => R.deserializeShape(x) as unknown as Shape) });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- fast display meshes for big spline faces
+type RawMesh = { vertices: ArrayLike<number>; normals: ArrayLike<number>; triangles: ArrayLike<number>; faceGroups: { start: number; count: number; faceId?: number }[] };
+/** this face covers its whole spline surface (bounded only by lines of constant u or v), and is big enough to bother */
+function gridable(face: R.Face, oc: any): { ad: any; u0: number; u1: number; v0: number; v1: number; nu: number; nv: number } | null {
+  if (face.geomType !== "BSPLINE_SURFACE") return null;
+  const ad = new oc.BRepAdaptor_Surface(face.wrapped, true);
+  try {
+    const nU = ad.NbUPoles(), nV = ad.NbVPoles();
+    if (nU * nV < 3000) { ad.delete(); return null; }
+    const { uMin: u0, uMax: u1, vMin: v0, vMax: v1 } = (face as any).UVBounds as { uMin: number; uMax: number; vMin: number; vMax: number };
+    const tu = Math.max(1e-7, (u1 - u0) * 1e-6), tv = Math.max(1e-7, (v1 - v0) * 1e-6);
+    // one boundary, and every edge of it runs along u or along v
+    if (face.wires?.length !== 1) { ad.delete(); return null; }
+    for (const e of face.edges) {
+      const c = new oc.BRepAdaptor_Curve2d(e.wrapped, face.wrapped);
+      try {
+        const a = c.FirstParameter(), z = c.LastParameter();
+        const ps = [0, 0.31, 0.67, 1].map((t) => c.Value(a + (z - a) * t));
+        const sameU = ps.every((q: any) => Math.abs(q.X() - ps[0].X()) < tu), sameV = ps.every((q: any) => Math.abs(q.Y() - ps[0].Y()) < tv);
+        if (!sameU && !sameV) { ad.delete(); return null; }
+      } finally { c.delete(); }
+    }
+    const nu = Math.min(600, Math.max(16, ad.UDegree() === 1 ? nU : nU * 2));
+    const nv = Math.min(1200, Math.max(16, nV * 2));
+    return { ad, u0, u1, v0, v1, nu, nv };
+  } catch { try { ad.delete(); } catch { /* */ } return null; }
+}
+/**
+ * Edges as line segments, like shape.meshEdges — except long, many-poled spline edges (a thread's seam and end
+ * profiles), which the general discretiser takes seconds over: those are sampled evenly instead. Also says which
+ * of them are seams (closed on a face), which aren't lines you'd see on the part.
+ */
+function meshEdgesFast(shape: Shape, tol: number, ang: number): { lines: number[]; edgeGroups: { start: number; count: number }[]; seams: boolean[] } | null {
+  const oc: any = R.getOC();
+  let edges: R.Edge[];
+  try { edges = shape.edges; } catch { return null; }
+  if (edges.length > 3000) return null;
+  const heavy = new Map<number, any>();
+  edges.forEach((e, i) => {
+    const t = e.geomType;
+    if (t !== "BSPLINE_CURVE" && t !== "BEZIER_CURVE" && t !== "OTHER_CURVE") return;
+    const c = new oc.BRepAdaptor_Curve(e.wrapped);
+    let n = 0;
+    try { n = t === "OTHER_CURVE" ? 400 : c.NbPoles(); } catch { n = 400; }
+    if (n >= 60) heavy.set(i, c); else c.delete();
+  });
+  if (!heavy.size) return null;
+  const rest = edges.filter((_, i) => !heavy.has(i));
+  // (makeCompound takes its inputs over: give it copies, the edges are still needed here)
+  const base = rest.length ? (R.makeCompound(rest.map((e) => e.clone()) as any) as unknown as Shape).meshEdges({ tolerance: tol, angularTolerance: ang }) : { lines: [], edgeGroups: [] };
+  // seams: an edge that bounds the same face on both sides
+  const faces = shape.faces.filter((f) => f.geomType !== "PLANE");
+  const lines: number[] = [], edgeGroups: { start: number; count: number }[] = [], seams: boolean[] = [];
+  const pt = new oc.gp_Pnt();
+  let k = 0;
+  edges.forEach((e, i) => {
+    const c = heavy.get(i);
+    const start = lines.length / 3;
+    if (!c) {
+      const g = base.edgeGroups[k++];
+      if (g) for (let j = g.start * 3; j < (g.start + g.count) * 3; j++) lines.push(base.lines[j]);
+      edgeGroups.push({ start, count: lines.length / 3 - start });
+      // the seam of a round face (a plain cylinder beside a thread) isn't a line on the part either
+      let seam = false;
+      if (edges.length * faces.length < 200000) for (const f of faces) { try { if (oc.BRep_Tool.IsClosed(e.wrapped, f.wrapped)) { seam = true; break; } } catch { /* */ } }
+      seams.push(seam);
+      return;
+    }
+    const a = c.FirstParameter(), z = c.LastParameter();
+    let np = 200; try { np = c.NbPoles(); } catch { /* OTHER_CURVE */ }
+    const n = Math.min(4000, Math.max(24, np * 3));
+    let prev: number[] | null = null;
+    for (let s = 0; s <= n; s++) {
+      c.D0(a + ((z - a) * s) / n, pt);
+      const p = [pt.X(), pt.Y(), pt.Z()];
+      if (prev) lines.push(prev[0], prev[1], prev[2], p[0], p[1], p[2]);
+      prev = p;
+    }
+    c.delete();
+    edgeGroups.push({ start, count: lines.length / 3 - start });
+    let seam = false;
+    for (const f of faces) { try { if (oc.BRep_Tool.IsClosed(e.wrapped, f.wrapped)) { seam = true; break; } } catch { /* */ } }
+    seams.push(seam);
+  });
+  pt.delete?.();
+  return { lines, edgeGroups, seams };
+}
+/** mesh a shape with the general mesher, except big untrimmed spline faces, which are sampled on a grid */
+function meshWithGrids(shape: Shape, tol: number, ang: number): RawMesh | null {
+  const oc: any = R.getOC();
+  let faces: R.Face[];
+  try { faces = shape.faces; } catch { return null; }
+  const grids = new Map<number, NonNullable<ReturnType<typeof gridable>>>();
+  faces.forEach((f, i) => { if (faces.length < 2000) { const g = gridable(f, oc); if (g) grids.set(i, g); } });
+  if (!grids.size) return null;
+  const rest = faces.filter((_, i) => !grids.has(i));
+  const base = rest.length ? (R.makeCompound(rest.map((f) => f.clone()) as any) as unknown as Shape).mesh({ tolerance: tol, angularTolerance: ang }) : { vertices: [], normals: [], triangles: [], faceGroups: [] };
+  const vertices: number[] = Array.from(base.vertices), normals: number[] = Array.from(base.normals), triangles: number[] = [];
+  const faceGroups: { start: number; count: number }[] = [];
+  let k = 0; // which of the general mesher's faces is next
+  const pt = new oc.gp_Pnt();
+  faces.forEach((f, i) => {
+    const g = grids.get(i);
+    const start = triangles.length;
+    if (!g) {
+      const fg = base.faceGroups[k++];
+      if (fg) for (let t = fg.start; t < fg.start + fg.count; t++) triangles.push(base.triangles[t]);
+      faceGroups.push({ start, count: triangles.length - start });
+      return;
+    }
+    const { ad, u0, u1, v0, v1, nu, nv } = g;
+    const off = vertices.length / 3;
+    const P: number[] = new Array((nu + 1) * (nv + 1) * 3);
+    for (let a = 0; a <= nu; a++) for (let c = 0; c <= nv; c++) {
+      ad.D0(u0 + ((u1 - u0) * a) / nu, v0 + ((v1 - v0) * c) / nv, pt);
+      const o = (a * (nv + 1) + c) * 3;
+      P[o] = pt.X(); P[o + 1] = pt.Y(); P[o + 2] = pt.Z();
+    }
+    ad.delete();
+    const rev = (f as any).orientation === "backward" || f.wrapped.Orientation?.() === oc.TopAbs_Orientation.TopAbs_REVERSED;
+    const at = (a: number, c: number) => (a * (nv + 1) + c) * 3;
+    for (let a = 0; a <= nu; a++) for (let c = 0; c <= nv; c++) {
+      // normal from the neighbouring samples (one-sided at the edges)
+      const ap = at(Math.min(nu, a + 1), c), am = at(Math.max(0, a - 1), c), cp = at(a, Math.min(nv, c + 1)), cm = at(a, Math.max(0, c - 1));
+      const du = [P[ap] - P[am], P[ap + 1] - P[am + 1], P[ap + 2] - P[am + 2]], dv = [P[cp] - P[cm], P[cp + 1] - P[cm + 1], P[cp + 2] - P[cm + 2]];
+      let nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+      const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+      if (rev) { nx = -nx; ny = -ny; nz = -nz; }
+      const o = at(a, c);
+      vertices.push(P[o], P[o + 1], P[o + 2]); normals.push(nx, ny, nz);
+    }
+    const id = (a: number, c: number) => off + a * (nv + 1) + c;
+    for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) {
+      const p00 = id(a, c), p10 = id(a + 1, c), p01 = id(a, c + 1), p11 = id(a + 1, c + 1);
+      if (rev) triangles.push(p00, p01, p10, p10, p01, p11); else triangles.push(p00, p10, p01, p10, p11, p01);
+    }
+    faceGroups.push({ start, count: triangles.length - start });
+  });
+  pt.delete?.();
+  return { vertices, normals, triangles, faceGroups };
+}
 
 // ---------------------------------------------------------------- quick-look threads and knurls
 /** the crest and root radii of a thread (radialOffset as in threadedSolid) */

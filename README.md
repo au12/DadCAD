@@ -109,7 +109,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - Full ISO metric coarse + fine table, UNC and UNF from #2 up to 1½", or any custom major diameter/pitch.
 - **Print clearance** (default 0.15 mm per side) shrinks external threads and grows internal ones so printed parts thread together. Bump it to 0.2–0.25 mm for a looser FDM fit; drop it to 0.05–0.1 for resin.
 - Threads are true B-rep geometry (an exact twisted extrusion of the ISO 68-1 / UTS basic profile), so they survive booleans and export to STEP.
-- **Quick to model with:** in the view, threads and knurling are drawn as lines on a plain surface (a thread's helix, a knurl's crosshatch), so they cost next to nothing while you work — even on a phone. They're built in full when you export STL, 3MF or STEP. Prefer to see them for real? *Settings → Threads & knurling in the view → Real geometry*.
+- **Quick to model with, for real:** threads are glued into the shaft and meshed directly, results are kept between sessions, and undo / redo reuse what was already built — so threaded and knurled parts stay responsive, even on a phone. For the very lightest view there's also *Settings → Threads & knurling in the view → Quick look*, which draws them as lines on a plain surface (exports always get the real thing).
 - Tapped holes in the **Hole** tool, left-hand threads, partial-length threads with a start offset.
 
 > Tip: for heat-set inserts or self-tapping screws, use a plain hole at the size shown in the Hole panel's note instead of a modeled thread.

@@ -3,7 +3,9 @@
 ## Unreleased
 
 ### Changed
-- **Threads and knurling are quick to work with** — in the view they're now drawn as lines on a plain surface (a thread's helix, a knurl's crosshatch) instead of being built in full, so adding or changing one, and everything after it, stays fast: a 30 mm M8 thread went from about 9.5 s to under 0.1 s on a desktop, and a diamond knurl from about 40 s, with phones gaining even more. Tapped holes get the same treatment. Exports (STL, 3MF and STEP) always build them for real — DadCAD says so while it works, and warns if a later step doesn't work with the full-detail version. To see the real geometry while you model, set **Settings → Threads & knurling in the view → Real geometry**.
+- **Much faster real geometry** — threads, knurling, gears and other detailed parts are built for real and still come in quickly: a 30 mm M8 thread now takes under 1 s instead of about 11 s (desktop), a diamond knurl about 3 s instead of about 40 s, and parts with many faces (gears, knurls, imported parts) skip a slow face-and-edge lookup that used to dominate. Threaded bolts glue the thread in rather than fusing it over the core, big spline faces like a thread's flank are meshed directly, and knurls are built facet by facet without stitching.
+- **Undo, redo and reopening are near instant** — results are kept in memory, so undo, redo or changing a value back doesn't rebuild anything, and slow results are kept on the device between sessions, so reopening a part with threads or knurls reads them back in a fraction of a second instead of building them again.
+- **Quick-look threads are now an option** — *Settings → Threads & knurling in the view → Quick look* draws threads and knurls as lines on a plain surface for the very lightest view; it's off by default, and exports always get the real geometry.
 - **Undo and redo moved to the bottom left of the view** — floating there like Bodies & Sketches at the top left, within easy reach of a thumb, and lifted clear of the sketch tools, the action bar and Parameters when they're along the bottom. The top bar has more room for the part's name and the tool's name and Confirm.
 
 ### Added
