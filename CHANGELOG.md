@@ -1,17 +1,17 @@
 # Changelog
 
-## Unreleased
+## v0.5.1 — 2026-11-03
 
 ### Added
 - **Jump to the end of the timeline** — while the timeline is rolled back, a small marigold button at the timeline's right end (two arrows running into a bar) brings every step back in one tap.
 - **Dots between timeline steps** — tap the dot between two steps to roll back to there, instead of aiming for the slider or the narrow gap.
 
 ### Changed
-- **Timeline icons in dark mode** — the step icons are a marigold tile with a dark icon, like the step buttons.
+- **A clearer, more polished timeline** — it's labelled *Timeline* just above the steps (with how many there are, or "Rolled back · 2 of 4 steps"), sits on its own tinted strip, and its steps are cards (an icon tile and the step's name) joined by a line, so it no longer looks like the action bar that pops up over the view. Steps past the slider are dashed outlines, steps with a problem are tinted red or amber, the step being edited has a marigold ring, and the slider is a marigold handle on a bar. Rolled back, the timeline scrolls to keep the slider in view.
 - **Timeline status tag** — the step count ("4 steps") and "Rolled back · 2 of 4 steps" are a small tag in the timeline's own colours: a pale marigold tag in light mode (solid marigold when rolled back), a dark marigold-tinted one in dark mode (solid marigold when rolled back).
+- **Timeline icons in dark mode** — the step icons are a marigold tile with a dark icon, like the step buttons.
 - **Undo and redo step through a rolled-back timeline** — while the timeline is rolled back, the undo and redo buttons turn into ◀ and ▶ arrows that move the slider one step left or right, in the same marigold as the jump-to-end button (Ctrl/⌘+Z and Ctrl/⌘+Y, and the ← → arrow keys, do the same). Back at the end of the timeline they're undo and redo again. Moving the slider is no longer an undo step of its own, so undo after coming back to the end undoes your last real change.
 - **Undo works on a part you've just opened** — after reopening a part (or coming back to a page the browser had put to sleep), there's no history from before, so Undo used to be greyed out. Now Undo takes the last step off the timeline, one at a time, and Redo puts them back.
-- **A clearer, more polished timeline** — it's labelled *Timeline* just above the steps (with how many there are, or "Rolled back · 2 of 4 steps"), sits on its own tinted strip, and its steps are cards (an icon tile and the step's name) joined by a line, so it no longer looks like the action bar that pops up over the view. Steps past the slider are dashed outlines, steps with a problem are tinted red or amber, the step being edited has a marigold ring, and the slider is a marigold handle on a bar. Rolled back, the timeline scrolls to keep the slider in view.
 
 ### Fixed
 - **Fit and Home buttons at Compact size** — at the Compact size of buttons & text they slid up under the view cube; they now sit just below it, centred, at every size.
