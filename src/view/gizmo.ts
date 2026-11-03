@@ -18,7 +18,7 @@ const START = 24, LEN = 40, RING = 66, DOT = 17;
 /** how squarely the turning axis must face you for the ring to lie in its plane (else it's drawn flat on screen) */
 const EDGE = 0.22;
 /** how much of an arrow must show (its length on screen over its full length) to be drawn at all, and fully */
-const SEEN_MIN = 0.26, SEEN_FULL = 0.5;
+const SEEN_MIN = 0.2, SEEN_FULL = 0.72;
 type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
 const COLORS: Record<string, string> = { X: "#e5554c", Y: "#45a85a", Z: "#2d8ee0" };
 const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
@@ -235,30 +235,41 @@ export class GizmoLayer {
       return;
     }
     // the arrows: each lies along its axis as it really runs in space — foreshortened as the axis turns towards or
-    // away from you (so a short arrow means "mostly in or out of the screen"), shaded darker when it points away.
-    // Nearly end-on it can't be dragged along usefully: it fades, then bows out.
+    // away from you (so a short arrow means "mostly in or out of the screen"), shaded darker the more it points away.
+    // Nearly end-on it can't be dragged along usefully, so it fades out; and of two arrows that look like one
+    // direction from here (one mostly end-on), the more end-on one fades away. Everything here changes gradually
+    // with the view (and eases in CSS), so nothing pops in or out while orbiting.
     let sx = 0, sy = 0;
-    // two arrows that look like one direction from here (one of them mostly end-on) would read as the same way:
-    // the more end-on one steps aside
-    const crowded = new Set<number>();
-    dirs.forEach((d, i) => dirs.forEach((e, j) => {
-      if (i === j || !g.axes[i] || !g.axes[j] || d.seen >= e.seen || d.seen >= 0.62) return;
-      if (d.ux * e.ux + d.uy * e.uy > Math.cos(rad(24))) crowded.add(i);
-    }));
-    if (this.drag?.kind === "axis") crowded.delete(this.drag.i);
+    const fade = dirs.map((d, i) => {
+      if (!g.axes[i]) return 0;
+      let f = smooth(SEEN_MIN, SEEN_FULL, d.seen);
+      dirs.forEach((e, j) => {
+        if (i === j || !g.axes[j]) return;
+        const overlap = smooth(Math.cos(rad(38)), Math.cos(rad(22)), d.ux * e.ux + d.uy * e.uy); // 1 = lying on it
+        const endOn = 1 - smooth(0.5, 0.66, d.seen);                                        // 1 = mostly end-on
+        const lesser = smooth(0, 0.18, e.seen - d.seen);                                    // 1 = clearly the shorter one
+        f *= 1 - overlap * endOn * lesser;
+      });
+      return this.drag?.kind === "axis" && this.drag.i === i ? Math.max(f, 1) : f;
+    });
     E.arrows.forEach((a, i) => {
       const ax = g.axes[i], d = dirs[i];
-      if (!ax || this.turning || d.seen < SEEN_MIN || crowded.has(i)) { a.style.display = "none"; return; }
+      if (!ax || this.turning) { a.style.display = "none"; return; }
       a.style.display = "";
+      const op = fade[i];
+      a.style.opacity = op.toFixed(3);
+      a.style.pointerEvents = op < 0.35 ? "none" : "";
       a.classList.toggle("active", this.drag?.kind === "axis" && this.drag.i === i);
-      a.classList.toggle("away", d.toward < -0.25);
+      // darker the more it points away (0 side-on … 1 straight away)
+      const away = smooth(-0.05, -0.75, d.toward);
+      a.style.setProperty("--dim", (1 - 0.3 * away).toFixed(3));
+      a.style.setProperty("--sat", (1 - 0.18 * away).toFixed(3));
       const ang = (Math.atan2(d.uy, d.ux) * 180) / Math.PI;
       a.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${ang.toFixed(1)})`);
       const len = Math.max(10, Math.min(LEN * 1.35, d.len));
       (a.querySelector(".gz-shape") as SVGPathElement).setAttribute("d", ARROW(START, len));
       (a.querySelector(".gz-hit") as SVGCircleElement).setAttribute("cx", String(START + Math.max(len, 24) / 2 + 2));
-      a.style.opacity = d.seen < SEEN_FULL ? String(0.35 + ((d.seen - SEEN_MIN) / (SEEN_FULL - SEEN_MIN)) * 0.65) : "1";
-      sx += d.ux; sy += d.uy;
+      if (op > 0.35) { sx += d.ux; sy += d.uy; }
       // its value, just past the tip
       const p = E.pills[i];
       const ed = this.editing?.key === ax.key ? this.editing : null;
@@ -269,15 +280,20 @@ export class GizmoLayer {
       if (p.dataset.key !== ax.key) p.dataset.key = ax.key;
       p.style.setProperty("--c", COLORS[ax.label]);
       const tw = p.offsetWidth || 60, th = p.offsetHeight || 30;
-      const r = START + Math.max(10, Math.min(LEN * 1.35, d.len)) + 10 + Math.abs(d.ux) * tw / 2 + Math.abs(d.uy) * th / 2;
+      const r = START + len + 10 + Math.abs(d.ux) * tw / 2 + Math.abs(d.uy) * th / 2;
       placePill(p, cx + d.ux * r, cy + d.uy * r, ed ? 3 : 2);
     });
-    // a value tag for an arrow that's mostly end-on would sit over the others: it shows only while that arrow is
-    // being dragged or its value typed (its value is always in Parameters too)
+    // a value tag for an arrow that's fading (mostly end-on, or lying over another) would sit over the others: it
+    // fades with it, sooner, and comes back while that arrow is dragged or its value typed (it's in Parameters too)
     E.pills.forEach((p, i) => {
-      const ax = g.axes[i], d = dirs[i];
-      const busy = !!ax && ((this.drag?.kind === "axis" && this.drag.i === i) || this.editing?.key === ax.key);
-      p.style.display = !ax || this.turning || d.seen < SEEN_MIN || crowded.has(i) || (d.seen < SEEN_FULL && !busy) ? "none" : "";
+      const ax = g.axes[i];
+      if (!ax || this.turning) { p.style.display = "none"; return; }
+      p.style.display = "";
+      const busy = (this.drag?.kind === "axis" && this.drag.i === i) || this.editing?.key === ax.key;
+      const op = busy ? 1 : smooth(0.6, 0.95, fade[i]);
+      p.style.opacity = op.toFixed(3);
+      p.style.pointerEvents = op < 0.5 ? "none" : "";
+      p.dataset.faded = op < 0.5 ? "1" : "";
     });
     // the turn button sits on the side away from the arrows
     let bx = -sx, by = -sy; const bl = Math.hypot(bx, by);
@@ -458,6 +474,8 @@ function ARROW(s: number, l: number) {
   return b > s + 0.5 ? `M${s},${-sw}L${b},${-sw}L${b},${-hw}L${e},0L${b},${hw}L${b},${sw}L${s},${sw}Z` : `M${s},${-hw}L${e},0L${s},${hw}Z`;
 }
 const rad = (d: number) => (d * Math.PI) / 180;
+/** 0 below a, 1 above b, an S-curve between (b may be below a: then it runs the other way) */
+function smooth(a: number, b: number, x: number) { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 /** points along a curve from angle a0 to a1 (degrees), a few degrees apart */
 function sample(a0: number, a1: number, at: (a: number) => [number, number]): [number, number][] {
   const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) / 3));

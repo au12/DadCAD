@@ -20,7 +20,7 @@ export function layoutPills(root: HTMLElement): void {
   const items: { e: HTMLElement; x: number; y: number; w: number; h: number; pri: number }[] = [];
   for (const e of els) {
     const w = want.get(e);
-    if (!w || e.style.display === "none" || e.style.visibility === "hidden") continue;
+    if (!w || e.style.display === "none" || e.style.visibility === "hidden" || e.dataset.faded === "1") continue;
     items.push({ e, x: w.x, y: w.y, w: e.offsetWidth || 56, h: e.offsetHeight || 28, pri: w.pri });
   }
   if (!items.length) return;
