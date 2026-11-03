@@ -150,6 +150,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **View cube**, fit-all, perspective/orthographic camera.
 - **Selection-aware action bar**: tap a flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; tap a round face → *Thread / Knurl*; tap edges → *Fillet / Chamfer*; faces → *Shell / Draft*.
 - **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, Rename, Mass & Size, Delete*.
+- **Sketch menu**: long-press a sketch's shape or line in the view, or right-click it on desktop → *Edit sketch, Extrude, Revolve, Hide, Rename, Delete sketch*. Or pick it and press `Delete`.
 
 ---
 
@@ -245,10 +246,11 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Zoom | pinch | wheel (zooms to cursor), trackpad pinch |
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
+| Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |
 | Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit |
 
-**Model mode:** `S` sketch · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete selected bodies · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
+**Model mode:** `S` sketch · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete what's selected (bodies, or the sketches of selected shapes and lines) · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
 **Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 

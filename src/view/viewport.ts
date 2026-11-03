@@ -18,7 +18,9 @@ export type Pick =
   | { kind: "edge"; body: string; index: number; point: Vec3 }
   | { kind: "body"; body: string; point: Vec3 }
   | { kind: "stdPlane"; name: "XY" | "XZ" | "YZ"; point: Vec3 }
-  | { kind: "profile"; sketch: string; seed: V2; point: Vec3 };
+  | { kind: "profile"; sketch: string; seed: V2; point: Vec3 }
+  /** a sketch as a whole (one of its lines or curves was picked, not a shape it encloses) */
+  | { kind: "sketch"; sketch: string; point: Vec3 };
 
 export interface InputHandler {
   /** return true to consume the gesture */
@@ -496,7 +498,7 @@ export class Viewport {
   }
   setHover(p: Pick | null) {
     if (this.hoverObj) { this.overlayGroup.remove(this.hoverObj); disposeObj(this.hoverObj); this.hoverObj = null; }
-    if (p && p.kind !== "profile") { this.hoverObj = this.highlightObj(p, C.hover); if (this.hoverObj) this.overlayGroup.add(this.hoverObj); }
+    if (p && p.kind !== "profile" && p.kind !== "sketch") { this.hoverObj = this.highlightObj(p, C.hover); if (this.hoverObj) this.overlayGroup.add(this.hoverObj); }
     this.requestRender();
   }
   setSelection(picks: Pick[]) {

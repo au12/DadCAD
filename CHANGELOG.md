@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Delete a sketch from the model** — tap or click a sketch's shape (or, now, any of its lines and curves — handy for sketches without a closed shape, like a sweep path) and press Delete or Backspace to delete the whole sketch. If a later step is built from it, DadCAD says which and asks first, offering to hide it instead; Undo brings it back either way. Picking a line selects the whole sketch, lights its lines up, and offers Edit sketch, Hide and Delete in the action bar.
+- **Sketch menu** — right-click a sketch's shape or line (long-press on a phone or tablet) for **Edit sketch**, **Extrude** / **Revolve** (that shape, or all of the sketch's shapes from a line), **Hide**, **Rename** and **Delete sketch**.
+
 ## v0.4.0 — 2026-11-02
 
 ### Added

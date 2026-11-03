@@ -1786,8 +1786,9 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
     m.resolution.set(...opts.resolution);
     const l = new LineSegments2(lg, m); l.raycast = () => {}; l.renderOrder = 5; return l;
   };
-  if (segs.length) g.add(mk(segs, opts.dark ? 0xe8edf0 : 0x1f2933, 1.8));
-  if (cons.length) g.add(mk(cons, 0x6f8291, 1, 0.5));
+  // (tagged so the model can light a whole sketch up when it's picked or under the pointer)
+  if (segs.length) { const l = mk(segs, opts.dark ? 0xe8edf0 : 0x1f2933, 1.8); l.userData = { lines: true, color: opts.dark ? 0xe8edf0 : 0x1f2933, width: 1.8 }; g.add(l); }
+  if (cons.length) { const l = mk(cons, 0x6f8291, 1, 0.5); l.userData = { lines: true, color: 0x6f8291, width: 1 }; g.add(l); }
   if (opts.showFills) {
     const regions = findRegions(sk);
     for (const r of regions) {

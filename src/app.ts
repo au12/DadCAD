@@ -10,7 +10,8 @@ import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type FaceInfo } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
-import { buildSketchDisplay, DEFAULT_SNAP, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
+import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
+import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
@@ -90,7 +91,7 @@ export class App {
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
     this.vp.regionPicker = (ray) => (this.mode === "model" ? this.pickProfile(ray) : null);
-    this.vp.onHover = (p) => this.hoverRegion(p?.kind === "profile" ? p : null);
+    this.vp.onHover = (p) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); };
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
@@ -492,10 +493,87 @@ export class App {
     this.renderContext();
   }
   private onLongPress(p: Pick | null, e?: PointerEvent) {
-    if (this.mode !== "model" || !p || !("body" in p)) return;
+    if (this.mode !== "model" || !p) return;
+    const isSketch = p.kind === "profile" || p.kind === "sketch";
+    if (!isSketch && !("body" in p)) return;
     if (e?.pointerType !== "mouse") navigator.vibrate?.(15);
     const x = e?.clientX ?? innerWidth / 2, y = e?.clientY ?? innerHeight / 2;
-    this.bodyMenu((p as any).body, new DOMRect(x, y, 0, 0));
+    if (isSketch) this.sketchMenu(p, new DOMRect(x, y, 0, 0));
+    else this.bodyMenu((p as any).body, new DOMRect(x, y, 0, 0));
+  }
+  /** context menu for a sketch (a shape in it, or one of its lines): highlights what was picked while open */
+  sketchMenu(p: Extract<Pick, { kind: "profile" | "sketch" }>, at: DOMRect) {
+    const sk = this.feature(p.sketch) as SketchFeature | undefined;
+    if (!sk || sk.type !== "sketch") return;
+    this.selection = [p];
+    this.updateSelectionHighlight(); this.renderContext();
+    const run = (fn: () => void) => () => { this.closePopMenu(false); this.closeBrowser(); fn(); };
+    const hide = menuItem("eyeOff", "Hide", run(() => this.setSketchVisible(sk, false)));
+    if (this.readOnly) { this.popMenu(sk.name, at, [hide], () => this.clearSelection()); return; }
+    const shape = p.kind === "profile";
+    const hasShapes = !shape && this.sketchDisplays.some((g) => g.userData.sketch === sk.id && g.children.some((o) => o.userData.region));
+    // a line picked in a sketch with closed shapes: offer them all
+    const allShapes = () => {
+      this.selection = this.sketchDisplays.filter((g) => g.userData.sketch === sk.id).flatMap((g) => g.children.filter((o) => o.userData.region))
+        .map((o) => ({ kind: "profile" as const, sketch: sk.id, seed: o.userData.region.seed as V2, point: p.point }));
+    };
+    this.popMenu(sk.name, at, [
+      menuItem("sketch", "Edit sketch", run(() => { this.selection = []; this.editFeature(sk); })),
+      shape || hasShapes ? menuItem("extrude", shape ? "Extrude this shape" : "Extrude all shapes", run(() => { if (!shape) allShapes(); this.startFeature("extrude"); })) : null,
+      shape || hasShapes ? menuItem("revolve", shape ? "Revolve this shape" : "Revolve all shapes", run(() => { if (!shape) allShapes(); this.startFeature("revolve"); })) : null,
+      hide,
+      menuItem("edit", "Rename", run(() => { this.clearSelection(); this.renameFeature(sk); })),
+      menuItem("trash", "Delete sketch", run(() => this.deleteSketches([sk.id])), true),
+    ], () => this.clearSelection());
+  }
+  setSketchVisible(sk: SketchFeature, on: boolean) {
+    sk.visible = on;
+    this.selection = this.selection.filter((s) => !((s.kind === "profile" || s.kind === "sketch") && s.sketch === sk.id));
+    this.commit("Sketch visibility", false);
+    this.renderSketchDisplays(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser();
+  }
+  renameFeature(f: Feature) {
+    const inp = h("input", { class: "input", value: f.name }) as HTMLInputElement;
+    const go = () => { f.name = inp.value.trim() || f.name; this.commit("Rename"); this.closeModal(); };
+    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+    this.modal("Rename", h("div", null, inp, h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: go }, "Rename"))));
+    setTimeout(() => readyInput(inp), 50);
+  }
+  /**
+   * Delete whole sketches (from the model, or the Delete key). If a later step is built from one, say which and
+   * ask first: those steps would stop working.
+   */
+  deleteSketches(ids: string[], alsoBodies: string[] = []) {
+    const sks = ids.map((id) => this.feature(id)).filter((f): f is SketchFeature => !!f && f.type === "sketch");
+    if (!sks.length && !alsoBodies.length) return;
+    const go = () => {
+      for (const sk of sks) {
+        const i = this.doc.features.indexOf(sk); if (i < 0) continue;
+        this.doc.features.splice(i, 1);
+        if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+      }
+      this.selection = this.selection.filter((s) => !((s.kind === "profile" || s.kind === "sketch") && ids.includes(s.sketch)));
+      if (alsoBodies.length) { this.deleteSelectionBodies(); return; } // one commit, with the bodies
+      this.commit(sks.length > 1 ? `Delete ${sks.length} sketches` : `Delete ${sks[0].name}`);
+      this.updateSelectionHighlight(); this.renderContext();
+      this.toast(sks.length > 1 ? `Deleted ${sks.length} sketches — Undo brings them back` : `Deleted ${sks[0].name} — Undo brings it back`);
+    };
+    const users = this.doc.features.filter((f) => !sks.includes(f as SketchFeature) && sketchesUsedBy(f).some((s) => ids.includes(s)));
+    if (!users.length) { go(); return; }
+    const names = users.map((f) => f.name).join(", ");
+    const what = sks.length > 1 ? "these sketches" : sks[0].name;
+    this.modal(`Delete ${what}?`, h("div", null,
+      h("p", null, `${names} ${users.length > 1 ? "are" : "is"} built from ${what}, and will stop working without it. You can hide it instead, or Undo afterwards.`),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn ghost", onclick: () => this.closeModal() }, "Cancel"),
+        sks.length === 1 ? h("button", { class: "btn", onclick: () => { this.closeModal(); this.setSketchVisible(sks[0], false); } }, "Hide it") : null,
+        h("button", { class: "btn danger", onclick: () => { this.closeModal(); go(); } }, "Delete"))));
+  }
+  /** the Delete key: picked bodies, and the sketches picked shapes or lines belong to */
+  deleteSelection() {
+    const sketches = [...new Set(this.selection.filter((p) => p.kind === "profile" || p.kind === "sketch").map((p) => (p as any).sketch as string))];
+    if (sketches.length) this.deleteSketches(sketches, this.selectedBodies());
+    else this.deleteSelectionBodies();
   }
   /** context menu for one body: highlights it while open; dismissing clears the selection */
   bodyMenu(id: string, at: DOMRect) {
@@ -557,8 +635,8 @@ export class App {
     const ids = new Set(this.bodyIds());
     this.selection = this.selection.filter((p) => !("body" in p) || ids.has((p as any).body));
     // …and for sketch shapes that are no longer on screen (hidden, used up, or redrawn without that region)
-    if (this.mode === "model") this.selection = this.selection.filter((p) => p.kind !== "profile" || !!this.regionMesh(p));
-    this.vp.setSelection(this.selection.filter((p) => p.kind !== "profile"));
+    if (this.mode === "model") this.selection = this.selection.filter((p) => (p.kind !== "profile" || !!this.regionMesh(p)) && (p.kind !== "sketch" || this.sketchDisplays.some((g) => g.userData.sketch === p.sketch)));
+    this.vp.setSelection(this.selection.filter((p) => p.kind !== "profile" && p.kind !== "sketch"));
     this.paintRegions();
   }
 
@@ -604,7 +682,7 @@ export class App {
     const map: Record<string, () => void> = {
       s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
-      delete: () => this.deleteSelectionBodies(), backspace: () => this.deleteSelectionBodies(),
+      delete: () => this.deleteSelection(), backspace: () => this.deleteSelection(),
       "0": () => this.vp.home(), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
     if (e.shiftKey && k === "f") { this.vp.fit(); return; }
@@ -1308,6 +1386,12 @@ export class App {
     }
     return best;
   }
+  private hoveredSketch: string | null = null;
+  private hoverSketch(id: string | null) {
+    if (id === this.hoveredSketch) return;
+    this.hoveredSketch = id;
+    this.paintRegions();
+  }
   private hoveredRegion: THREE.Mesh | null = null;
   private hoverRegion(p: Extract<Pick, { kind: "profile" }> | null) {
     const m = p ? this.regionMesh(p) : null;
@@ -1321,7 +1405,19 @@ export class App {
    * one when selected. (While a feature is picking profiles, buildSketchDisplay's own colours stand.)
    */
   private paintRegions() {
-    if (this.mode !== "model") { if (this.hoveredRegion) { this.hoveredRegion = null; this.vp.el.style.cursor = ""; } return; }
+    if (this.mode !== "model") { if (this.hoveredRegion || this.hoveredSketch) { this.hoveredRegion = null; this.hoveredSketch = null; this.vp.el.style.cursor = ""; } return; }
+    // a whole sketch picked (or under the pointer): its lines light up
+    const selSk = new Set(this.selection.filter((p) => p.kind === "sketch").map((p) => (p as any).sketch as string));
+    for (const g of this.sketchDisplays) {
+      const on = selSk.has(g.userData.sketch), hv = this.hoveredSketch === g.userData.sketch;
+      for (const o of g.children) {
+        if (!o.userData.lines) continue;
+        const m = (o as any).material as { color: THREE.Color; linewidth: number; opacity: number };
+        m.color.set(on || hv ? 0xe0a020 : o.userData.color);
+        m.linewidth = on ? o.userData.width + 2.2 : hv ? o.userData.width + 1.2 : o.userData.width;
+      }
+    }
+    if (!this.hoveredRegion) this.vp.el.style.cursor = this.hoveredSketch ? "pointer" : "";
     const sel = new Set(this.selection.filter((p) => p.kind === "profile").map((p) => this.regionMesh(p as any)).filter(Boolean));
     if (this.hoveredRegion && !this.sketchDisplays.some((g) => g.children.includes(this.hoveredRegion!))) this.hoveredRegion = null;
     const dark = document.documentElement.dataset.theme === "dark";
@@ -1335,12 +1431,40 @@ export class App {
     }
     this.vp.requestRender();
   }
+  /** a line or curve of a sketch on screen, near where the ray lands on its plane: the sketch as a whole */
+  private pickSketchLine(ray: THREE.Ray): Pick | null {
+    let best: { d: number; sketch: string; point: THREE.Vector3 } | null = null;
+    for (const g of this.sketchDisplays) {
+      const sk = this.feature(g.userData.sketch) as SketchFeature | undefined;
+      if (!sk || sk.type !== "sketch") continue;
+      const n = new THREE.Vector3(...sk.plane.normal);
+      const facing = Math.abs(ray.direction.dot(n));
+      if (facing < 0.06) continue; // seen edge-on
+      const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3(...sk.plane.origin)), new THREE.Vector3());
+      if (!hit || !this.vp.isVisible(hit)) continue;
+      // ~12 px on screen, at that distance, a little more when the plane is seen at a slant
+      const px = this.vp.pixelSize() * (this.vp.camera.position.distanceTo(hit) / Math.max(1e-6, this.vp.distance));
+      const tol = (12 * px) / Math.max(0.35, facing);
+      const [lx, ly] = toLocal(sk.plane, hit.toArray() as Vec3);
+      for (const e of sk.entities) {
+        if (isSystem(e.id) || e.kind === "point") continue;
+        const s = segsOf(sk, e);
+        for (let i = 0; i + 5 < s.length; i += 6) {
+          const ax = s[i], ay = s[i + 1], bx = s[i + 3], by = s[i + 4];
+          const vx = bx - ax, vy = by - ay, t = Math.max(0, Math.min(1, ((lx - ax) * vx + (ly - ay) * vy) / (vx * vx + vy * vy || 1e-12)));
+          const d = Math.hypot(lx - ax - vx * t, ly - ay - vy * t);
+          if (d < tol && (!best || d / tol < best.d)) best = { d: d / tol, sketch: sk.id, point: hit.clone() };
+        }
+      }
+    }
+    return best ? { kind: "sketch", sketch: best.sketch, point: best.point.toArray() as Vec3 } : null;
+  }
   private pickProfile(ray: THREE.Ray): Pick | null {
     const rc = new THREE.Raycaster(); rc.ray.copy(ray);
     const meshes: THREE.Object3D[] = [];
     for (const g of this.sketchDisplays) { g.updateMatrixWorld(true); g.traverse((o) => { if ((o as any).isMesh && o.userData.region) meshes.push(o); }); }
     const hit = rc.intersectObjects(meshes, false).find((hh) => this.vp.isVisible(hh.point));
-    if (!hit) return null;
+    if (!hit) return this.mode === "model" ? this.pickSketchLine(ray) : null;
     const sk = this.feature(hit.object.userData.sketch) as SketchFeature;
     const loc = toLocal(sk.plane, hit.point.toArray() as Vec3);
     // in the model, a pick names its region (by the region's own inside point), so picks of one region match
@@ -1351,7 +1475,7 @@ export class App {
   // ---------------------------------------------------------------- measure / inspect
   enterMeasure() {
     this.setMode("measure");
-    this.measurePicks = this.selection.slice(0, 2);
+    this.measurePicks = this.selection.filter((p) => p.kind !== "sketch").slice(0, 2);
     this.vp.filter = "any";
     this.el.panel.classList.add("open");
     requestAnimationFrame(() => this.updateInsets());
@@ -2361,6 +2485,13 @@ export class App {
       const edges = sel.filter((p) => p.kind === "edge");
       const bodies = sel.filter((p) => p.kind === "body");
       const shapes = sel.filter((p) => p.kind === "profile") as Extract<Pick, { kind: "profile" }>[];
+      const wholeSketches = sel.filter((p) => p.kind === "sketch") as Extract<Pick, { kind: "sketch" }>[];
+      if (wholeSketches.length && !this.readOnly) {
+        const sk = this.feature(wholeSketches[0].sketch) as SketchFeature | undefined;
+        if (sk && wholeSketches.length === 1) acts.push({ label: "Edit sketch", icon: "sketch", primary: true, run: () => { this.selection = []; this.editFeature(sk); } });
+        acts.push({ label: "Hide", icon: "eyeOff", run: () => { for (const p of wholeSketches) { const f = this.feature(p.sketch) as SketchFeature | undefined; if (f) f.visible = false; } this.selection = this.selection.filter((p) => p.kind !== "sketch"); this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser(); } });
+        acts.push({ label: "Delete", icon: "trash", run: () => this.deleteSelection() });
+      }
       if (shapes.length) {
         const sk = this.feature(shapes[0].sketch) as SketchFeature | undefined;
         acts.push({ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") });
@@ -2597,12 +2728,14 @@ function samePick(a: Pick, b: Pick) {
   if (a.kind === "face" || a.kind === "edge") return a.body === (b as any).body && a.index === (b as any).index;
   if (a.kind === "body") return a.body === (b as any).body;
   if (a.kind === "stdPlane") return a.name === (b as any).name;
+  if (a.kind === "sketch") return a.sketch === (b as any).sketch;
   return false;
 }
 function describeSelection(sel: Pick[]) {
   const c = { face: 0, edge: 0, body: 0 } as Record<string, number>;
   for (const p of sel) c[p.kind] = (c[p.kind] ?? 0) + 1;
   const word: Record<string, string> = { profile: "shape" };
+  if (sel.some((p) => p.kind === "sketch")) return sel.length === 1 ? "Sketch" : `${sel.length} picked`;
   return Object.entries(c).filter(([, n]) => n).map(([k, n]) => `${n} ${word[k] ?? k}${n > 1 ? "s" : ""}`).join(", ");
 }
 const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
