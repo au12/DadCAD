@@ -1,7 +1,8 @@
 // Main-thread side of the kernel worker: promise RPC + "latest wins" evaluation queue.
 import type { CadDoc, PlaneDef, ProjLink, Vec3 } from "../core/types";
 import type { ProjPrim } from "../sketcher/ops";
-import type { BodyMesh, EvalResult, MeasureRef } from "./engine";
+import type { BodyMesh, EvalResult, MeasureRef, PrintIssue } from "./engine";
+export type { PrintIssue } from "./engine";
 
 type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
 
@@ -66,6 +67,7 @@ export class Kernel {
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
   measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
+  printIssues(ids: string[], maxAngle: number) { return this.call<PrintIssue[]>("printIssues", { ids, maxAngle }); }
   clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
   prepareExport() { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[] }>("prepareExport", {}); }

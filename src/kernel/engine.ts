@@ -730,6 +730,39 @@ export class Engine {
         if (!tool) throw new Error("Place at least one hole");
         return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims && !quick, helices.length ? helices : undefined);
       }
+      case "teardrop": {
+        if (!f.faces.length) throw new Error("Pick a round hole that lies on its side");
+        const beta = (Math.max(30, Math.min(70, A(f.angle || "45"))) * Math.PI) / 180;
+        const th = Math.PI / 2 - beta; // where the roof leaves the circle, measured up from the side
+        const byBody = new Map<string, Shape[]>();
+        for (const ref of f.faces) {
+          const b = this.body(state, ref.body);
+          const face = nearestFace(b.shape, ref.p);
+          if (!face || face.geomType !== "CYLINDRE" || !cylinderIsInternal(face)) throw new Error("A teardrop goes on the round wall of a hole");
+          const cyl = (face as any)._geomAdaptor().Cylinder(), ax = cyl.Axis();
+          const loc: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+          const a = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()] as Vec3), r = cyl.Radius() as number;
+          const upIn = sub(f.up, scale(a, dot(f.up, a)));
+          if (Math.hypot(...upIn) < 0.25) throw new Error("That hole stands upright — it prints fine without a teardrop");
+          const up = norm(upIn), side = cross(a, up);
+          const { vMin, vMax } = (face as any).UVBounds as { vMin: number; vMax: number };
+          const at = (x: number, y: number, v: number): Vec3 => add(add(add(loc, scale(side, x)), scale(up, y)), scale(a, v));
+          const tx = r * Math.cos(th), ty = r * Math.sin(th);
+          const pts: [number, number][] = f.flat
+            ? [[0, 0], [tx, ty], [(r - r * Math.sin(th)) / Math.cos(th), r], [-(r - r * Math.sin(th)) / Math.cos(th), r], [-tx, ty]]
+            : [[0, 0], [tx, ty], [0, r / Math.sin(th)], [-tx, ty]];
+          const base = R.makePolygon(pts.map(([x, y]) => at(x, y, vMin)) as any);
+          const roof = R.basicFaceExtrusion(base, new R.Vector(scale(a, vMax - vMin))) as Shape;
+          const l = byBody.get(ref.body) ?? []; l.push(roof); byBody.set(ref.body, l);
+        }
+        for (const [bid, tools] of byBody) {
+          const b = this.body(state, bid);
+          const res = multiBoolean("cut", b.shape, tools);
+          if (isEmpty(res)) throw new Error("The teardrop took the whole part away");
+          state.set(bid, { ...b, shape: res });
+        }
+        return state;
+      }
       case "thread": {
         if (!f.face) throw new Error("Pick a cylindrical face (shaft or hole)");
         const b = this.body(state, f.face.body);
@@ -1372,6 +1405,122 @@ export class Engine {
     return out.sort((x, y) => x.distance - y.distance);
   }
 
+  /**
+   * What would need support when printed as it stands (Z up, on the lowest point of what's shown), with a fix for
+   * each where there's a good one: sideways holes → a teardrop roof; a ledge sticking out from a wall → filled
+   * underneath at 45° (a chamfer on the inside corner); the bottom outline → a small chamfer against the first
+   * layer's flare (elephant's foot). Bridges short enough to print across are left alone. Curved undersides
+   * have no local fix — turning the part is the answer, so they point to the orientation tools.
+   */
+  printIssues(ids: string[], maxAngle: number, bridge = 10): PrintIssue[] {
+    const out: PrintIssue[] = [];
+    const bodies = ids.map((id) => [id, this.state.get(id)] as const).filter((x) => !!x[1]) as [string, BodyState][];
+    if (!bodies.length) return out;
+    const bed = Math.min(...bodies.map(([, b]) => bboxOf(b.shape)[0][2]));
+    const sinMax = Math.sin((maxAngle * Math.PI) / 180);
+    const dss = new (R.getOC() as any).BRepExtrema_DistShapeShape();
+    const dist = (a: R.AnyShape, b: R.AnyShape) => { try { dss.LoadS1(a.wrapped); dss.LoadS2(b.wrapped); dss.Perform(); return dss.IsDone() ? (dss.Value() as number) : Infinity; } catch { return Infinity; } };
+    const area = (f: R.Face) => { try { return R.measureArea(f); } catch { return 0; } };
+    try {
+      for (const [id, b] of bodies) {
+        const faces = b.shape.faces;
+        // which faces meet along each edge
+        const around = new Map<number, { e: R.Edge; faces: number[] }[]>();
+        const rec = (e: R.Edge) => { const h = e.hashCode, l = around.get(h) ?? []; let r = l.find((x) => x.e.isSame(e)); if (!r) { r = { e, faces: [] }; l.push(r); around.set(h, l); } return r; };
+        faces.forEach((f, i) => { for (const e of f.edges) { const r = rec(e); if (!r.faces.includes(i)) r.faces.push(i); } });
+        const other = (e: R.Edge, i: number) => rec(e).faces.find((j) => j !== i);
+        let foot: { i: number; a: number } | null = null;
+        const curved: number[] = [], rounded: number[] = [];
+        let curvedArea = 0, roundedArea = 0;
+        faces.forEach((f, i) => {
+          const bb = bboxOf(f), above = bb[0][2] - bed > 0.05, t = f.geomType;
+          const c = f.center.toTuple() as Vec3;
+          if (t === "PLANE") {
+            const n = faceNormal(f, c);
+            if (n[2] < -0.985 && !above) { const a = area(f); if (!foot || a > foot.a) foot = { i, a }; return; }
+            if (!(-n[2] > sinMax + 1e-6) || !above) return;
+            const a = area(f); if (a < 1) return;
+            // a strip this narrow prints fine (printers reach out half a millimetre or so on their own)
+            if (Math.abs(n[2]) > 0.9 && Math.min(bb[1][0] - bb[0][0], bb[1][1] - bb[0][1]) < 0.6) return;
+            // the walls it hangs from: steep faces meeting it along an inside corner
+            const walls: R.Edge[] = [];
+            for (const e of f.edges) {
+              const j = other(e, i); if (j == null) continue;
+              const m = e.pointAt(0.5).toTuple() as Vec3;
+              let ng: Vec3; try { ng = faceNormal(faces[j], m); } catch { continue; }
+              if (Math.abs(ng[2]) < 0.6 && dot(ng, sub(c, m)) > 1e-6) walls.push(e);
+            }
+            // walls on opposite sides of its outline: a bridge, which prints across if it isn't too long
+            let span = Infinity;
+            try {
+              const ow = f.clone().outerWire(), outer = walls.filter((e) => ow.edges.some((x) => x.isSame(e)) && e.geomType === "LINE");
+              for (let x = 0; x < outer.length; x++) for (let y = x + 1; y < outer.length; y++) {
+                const d1 = norm(sub(outer[x].endPoint.toTuple() as Vec3, outer[x].startPoint.toTuple() as Vec3)), d2 = norm(sub(outer[y].endPoint.toTuple() as Vec3, outer[y].startPoint.toTuple() as Vec3));
+                if (Math.abs(dot(d1, d2)) < 0.97) continue;
+                const d = dist(outer[x], outer[y]); if (d > 0.5) span = Math.min(span, d);
+              }
+            } catch { /* */ }
+            if (span < Infinity) {
+              if (span <= bridge) return;
+              out.push({ kind: "bridge", body: id, faces: [i], point: c, size: span, area: a });
+              return;
+            }
+            if (!walls.length) { out.push({ kind: "ceiling", body: id, faces: [i], point: c, size: Math.sqrt(a), area: a }); return; }
+            // a ledge: how far it reaches out from its walls (the farthest corner from the nearest wall)
+            let reach = 0;
+            for (const e of f.edges) for (const p of [e.startPoint.toTuple() as Vec3, e.endPoint.toTuple() as Vec3]) {
+              const v = R.makeVertex(p);
+              try { reach = Math.max(reach, Math.min(...walls.map((w) => dist(v, w)))); } finally { v.delete(); }
+            }
+            if (reach <= 0.6) return; // a lip this small prints fine
+            // (a hair short of the edge: a chamfer the whole width of the face would swallow it and fail)
+            const L = Math.max(0.5, Math.floor((reach - 0.1) * 10) / 10);
+            out.push({ kind: "ledge", body: id, faces: [i], point: c, size: L, area: a,
+              fix: { kind: "fill", edges: walls.map((e) => ({ body: id, p: e.pointAt(0.5).toTuple() as Vec3 })), distance: L } });
+            return;
+          }
+          if (t === "CYLINDRE") {
+            const cyl = (f as any)._geomAdaptor().Cylinder(), ax = cyl.Axis();
+            const a: Vec3 = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()]), r = cyl.Radius() as number;
+            if (Math.abs(a[2]) > 0.26) return; // upright, or near enough
+            const loc: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+            const { vMin, vMax } = (f as any).UVBounds as { vMin: number; vMax: number };
+            const mid = add(loc, scale(a, (vMin + vMax) / 2));
+            if (cylinderIsInternal(f)) {
+              // a sideways hole whose top is still round (not given a roof yet)
+              if (r < 1 || bb[1][2] < mid[2] + 0.9 * r) return;
+              const up = norm(sub([0, 0, 1], scale(a, a[2])));
+              out.push({ kind: "hole", body: id, faces: [i], point: add(mid, scale(up, r)), size: 2 * r, area: area(f) / 2,
+                fix: { kind: "teardrop", face: { body: id, p: add(mid, scale(up, r)) } } });
+              return;
+            }
+            // round outside, lying on its side: its underside overhangs
+            if (bb[0][2] - bed < r + 0.05 && r <= 6 && above) { rounded.push(i); roundedArea += area(f) / 2; }
+            else if (above || bb[1][2] - bed > 2 * r - 0.1) { curved.push(i); curvedArea += area(f) / 2; }
+            return;
+          }
+          // anything else curved that faces down where it is
+          if (!above) return;
+          let n: Vec3; try { n = faceNormal(f, c); } catch { return; }
+          if (-n[2] > sinMax + 1e-6) { curved.push(i); curvedArea += area(f); }
+        });
+        if (rounded.length) out.push({ kind: "roundEdge", body: id, faces: rounded, point: faces[rounded[0]].center.toTuple() as Vec3, size: 0, area: roundedArea });
+        if (curved.length) out.push({ kind: "curved", body: id, faces: curved, point: faces[curved[0]].center.toTuple() as Vec3, size: 0, area: curvedArea, fix: { kind: "orient" } });
+        const ft = foot as { i: number; a: number } | null;
+        if (ft && ft.a > 20) {
+          // already bevelled along the bottom? (the faces round it lean outwards-down)
+          const bf = faces[ft.i];
+          const bevelled = bf.edges.every((e) => { const j = other(e, ft.i); if (j == null) return false; try { const n = faceNormal(faces[j], e.pointAt(0.5).toTuple() as Vec3); return n[2] < -0.3 && n[2] > -0.95; } catch { return false; } });
+          if (!bevelled) {
+            const c = bf.center.toTuple() as Vec3;
+            out.push({ kind: "foot", body: id, faces: [ft.i], point: c, size: 0.4, area: ft.a, fix: { kind: "foot", face: { body: id, p: c, n: [0, 0, -1] }, distance: 0.4 } });
+          }
+        }
+      }
+    } finally { dss.delete(); }
+    return out;
+  }
+
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine") {
     return ids.filter((id) => this.state.has(id)).map((id) => meshBody(id, this.state.get(id)!, quality, false));
   }
@@ -1381,6 +1530,18 @@ export class Engine {
     if (!shapes.length) throw new Error("Nothing to export");
     return R.exportSTEP(shapes as any);
   }
+}
+
+/** something that would need support when printed, and how to fix it (see Engine.printIssues) */
+export interface PrintIssue {
+  kind: "hole" | "ledge" | "bridge" | "ceiling" | "curved" | "roundEdge" | "foot";
+  body: string;
+  faces: number[];
+  point: Vec3;
+  /** hole Ø, how far a ledge reaches, a bridge's span; the chamfer for a foot */
+  size: number;
+  area: number;
+  fix?: { kind: "teardrop"; face: FaceRef } | { kind: "fill"; edges: EdgeRef[]; distance: number } | { kind: "foot"; face: FaceRef; distance: number } | { kind: "orient" };
 }
 
 export type MeasureRef =

@@ -7,7 +7,7 @@ import {
   type BodyMeta, type CadDoc, type EdgeRef, type FaceRef, type Feature, type FeatureType, type PlaneDef, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
-import { Kernel, type Clearance, type FaceInfo } from "./kernel/client";
+import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
@@ -25,7 +25,7 @@ import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -307,6 +307,7 @@ export class App {
     this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : []);
     if (!this.vp.gizmo?.dragging) this.vp.gizmo?.set(this.mode === "feature" && this.draft ? res.gizmo ?? null : null);
     if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
+    if (this.mode === "supports") void this.runSupports();
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
   }
@@ -688,7 +689,7 @@ export class App {
         return;
       }
       if (this.mode === "print" && this.printState.picking) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
-      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
+      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
     }
@@ -720,6 +721,9 @@ export class App {
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
+    if (m === "supports") {
+      const st = this.supState; st.run++; st.label?.remove(); st.label = null; this.vp.setMarks([]); this.vp.setOverhang(null);
+    }
     if (m === "clearance") {
       this.clearState.run++; this.clearState.label?.remove(); this.clearState.label = null; this.vp.setMarks([]);
       if (this.clearState.xrayed) { this.clearState.xrayed = false; this.setXray(false, true); }
@@ -741,7 +745,7 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports") this.rebuild();
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
@@ -1835,6 +1839,7 @@ export class App {
           same ? h("span", { class: "sub" }, "already") : h("button", { class: "chip", onclick: () => this.addOrient(targets, sg.down, `Print orientation: ${sg.label}`) }, "Use"));
       })) : "",
       h("p", { class: "note" }, "Orientation changes go into the timeline as a Print orientation step — undo or edit them any time."),
+      this.readOnly ? "" : h("button", { class: "chip", onclick: () => this.enterSupports() }, icon("supports", 18), "Avoid supports…"),
     );
   }
   private togglePrintPick() {
@@ -1859,6 +1864,110 @@ export class App {
     this.printState.suggestions = null;
     this.commit(name);
     this.toast(rot.angle > 0.01 ? `Turned ${trimNum(rot.angle, 1)}° and set on the bed — undo if you change your mind` : "Set on the bed");
+  }
+
+  // ---------------------------------------------------------------- avoid supports
+  // Each spot that would need support, with the fix that suits it — applied one at a time or all at once, each as
+  // an ordinary step in the timeline (so undo, edit or delete it like any other).
+  private supState: { issues: PrintIssue[] | null; focus: number | null; label: { remove(): void } | null; run: number; pending: string[] } = { issues: null, focus: null, label: null, run: 0, pending: [] };
+  enterSupports() {
+    if (this.viewOnly()) return;
+    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet"); return; }
+    this.setMode("supports");
+    this.vp.filter = "none";
+    this.el.panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+    this.vp.setOverhang(this.printState.maxAngle);
+    const st = this.supState; st.focus = null; st.pending = [];
+    void this.runSupports();
+  }
+  private async runSupports() {
+    const st = this.supState, run = ++st.run;
+    // fixes just added that didn't work: take them back out and say so
+    if (st.pending.length) {
+      const bad = st.pending.filter((id) => this.status.get(id)?.error);
+      st.pending = [];
+      if (bad.length) {
+        this.doc.features = this.doc.features.filter((f) => !bad.includes(f.id));
+        this.toast(bad.length === 1 ? "That fix didn't work on this shape — left it out" : `${bad.length} fixes didn't work on this shape — left them out`, "warn");
+        this.commit("Undo failed fixes");
+        return;
+      }
+    }
+    st.issues = null; this.renderSupports();
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    let res: PrintIssue[] = [];
+    try { res = await this.kernel.printIssues(ids, this.printState.maxAngle); } catch (e: any) { if (run === st.run) this.toast("Couldn't check the part: " + (e?.message ?? e), "error"); }
+    if (run !== st.run || this.mode !== "supports") return;
+    // the ones with a fix first, then by size
+    st.issues = res.sort((a, b) => Number(!!b.fix && b.fix.kind !== "orient") - Number(!!a.fix && a.fix.kind !== "orient") || b.area - a.area);
+    if (st.focus != null && st.focus >= res.length) st.focus = null;
+    this.markSupports();
+    this.renderSupports();
+  }
+  private markSupports() {
+    const st = this.supState;
+    st.label?.remove(); st.label = null;
+    const it = st.focus != null ? st.issues?.[st.focus] : null;
+    this.vp.setMarks(it ? it.faces.map((i) => ({ pick: { kind: "face", body: it.body, index: i, point: it.point } as Pick, color: "#2d8ee0", strong: true })) : []);
+  }
+  private supportText(it: PrintIssue): { title: string; text: string; action?: string } {
+    const u = this.doc.units;
+    switch (it.kind) {
+      case "hole": return { title: `Sideways hole Ø${fmt(it.size, u)}`, text: "Its top sags without support inside. A teardrop gives it a pointed 45° roof that prints on its own.", action: "Make teardrop" };
+      case "ledge": return { title: `Ledge sticking out ${fmt(it.size, u)}`, text: "Nothing under it to build on. Filling underneath at 45° lets it grow out of the wall below.", action: "Fill at 45°" };
+      case "bridge": return { title: `Long bridge, ${fmt(it.size, u)} across`, text: "Printers bridge about 10 mm cleanly; longer droops. Narrow the gap, add a pillar under the middle, or turn the part." };
+      case "ceiling": return { title: "Flat overhang", text: "A flat face over thin air. Turn the part so it faces up or sits on the bed, or slope it at 45°.", action: "Turn the part…" };
+      case "curved": return { title: "Curved underside", text: "Round faces underneath droop where they face down. Turn the part so they face up or sideways.", action: "Turn the part…" };
+      case "roundEdge": return { title: "Rounded bottom edges", text: "The lower half of a round near the bed overhangs. A chamfer there prints cleaner — edit the fillet, or chamfer instead." };
+      case "foot": return { title: "First-layer flare", text: `The first layers squash out a little ("elephant's foot"). A ${fmt(it.size, u)} chamfer round the bottom keeps the edge true and makes it easy to lift off the bed.`, action: "Chamfer bottom" };
+    }
+  }
+  /** the step a fix adds to the timeline */
+  private supportFix(it: PrintIssue): Feature | null {
+    const fx = it.fix; if (!fx) return null;
+    const n = (t: string) => `${t} ${this.doc.features.filter((x) => FEATURE_LABEL[x.type] === t).length + 1}`;
+    if (fx.kind === "teardrop") return { id: uid("f"), name: n("Teardrop"), type: "teardrop", faces: [fx.face], up: [0, 0, 1], angle: "45" } as Feature;
+    if (fx.kind === "fill") return { id: uid("f"), name: "Fill under ledge", type: "chamfer", edges: fx.edges, faces: [], bodies: [], pickMode: "edges", distance: `${fx.distance}mm` } as Feature;
+    if (fx.kind === "foot") return { id: uid("f"), name: "Elephant's foot chamfer", type: "chamfer", edges: [], faces: [fx.face], bodies: [], pickMode: "faces", distance: `${fx.distance}mm` } as Feature;
+    return null;
+  }
+  private applySupportFixes(list: PrintIssue[]) {
+    const fs = list.map((it) => this.supportFix(it)).filter(Boolean) as Feature[];
+    if (!fs.length) return;
+    // teardrops for several holes go in as one step
+    const tds = fs.filter((f) => f.type === "teardrop") as any[];
+    const steps = tds.length > 1 ? [{ ...tds[0], faces: tds.flatMap((t) => t.faces) }, ...fs.filter((f) => f.type !== "teardrop")] : fs;
+    let at = this.doc.rollback ?? this.doc.features.length;
+    for (const f of steps) { this.doc.features.splice(at++, 0, f); if (this.doc.rollback != null) this.doc.rollback++; }
+    this.supState.pending = steps.map((f) => f.id);
+    this.supState.focus = null;
+    this.commit(steps.length === 1 ? steps[0].name : `${steps.length} print fixes`);
+    this.toast(steps.length === 1 ? `Added ${steps[0].name} to the timeline` : `Added ${steps.length} fixes to the timeline — undo takes them all back`);
+  }
+  private renderSupports() {
+    if (this.mode !== "supports") return;
+    const st = this.supState, panel = this.el.panel;
+    clear(panel);
+    panel.append(
+      h("header", { class: "panel-head" }, icon("supports", 20), h("h2", null, "Avoid supports"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("p", { class: "note" }, "Places that would need support printed the way the part sits now (Z up). Pick the fixes you want — each goes into the timeline, so it can be undone or changed later."));
+    if (!st.issues) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Checking the part…")); return; }
+    const issues = st.issues;
+    if (!issues.length) { panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, "Nothing here needs support — it should print as it is."))); return; }
+    const fixable = issues.filter((i) => i.fix && i.fix.kind !== "orient");
+    panel.append(h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, `${issues.length} thing${issues.length === 1 ? "" : "s"} to look at${fixable.length ? ` · ${fixable.length} with a fix` : ""}`)));
+    if (fixable.length > 1) panel.append(h("button", { class: "btn primary", onclick: () => this.applySupportFixes(fixable) }, icon("magic", 18), `Apply all ${fixable.length} fixes`));
+    panel.append(h("div", { class: "suggestions" }, ...issues.map((it, i) => {
+      const t = this.supportText(it), on = st.focus === i;
+      const act = it.fix?.kind === "orient"
+        ? h("button", { class: "chip", onclick: (e: Event) => { e.stopPropagation(); this.enterPrint(); } }, t.action ?? "Turn")
+        : it.fix ? h("button", { class: "chip primary", onclick: (e: Event) => { e.stopPropagation(); this.applySupportFixes([it]); } }, t.action ?? "Fix") : null;
+      return h("div", { class: "suggestion sup" + (on ? " on" : ""), role: "button", tabindex: "0",
+        onclick: () => { st.focus = on ? null : i; this.markSupports(); this.renderSupports(); if (!on) this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, it.point, Math.min(this.vp.distance, 90)); } },
+        h("div", null, h("strong", null, t.title), h("span", { class: "sub" }, `${this.bodyName(it.body)} — ${t.text}`)), act);
+    })));
+    panel.append(h("p", { class: "note sm" }, `Overhangs steeper than ${this.printState.maxAngle}° from upright count (set in Print Check). Bridges up to 10 mm are fine and aren't listed.`));
   }
 
   // ---------------------------------------------------------------- body actions
@@ -2354,6 +2463,7 @@ export class App {
       { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
       ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
       { label: "Print-in-place gaps", icon: "clearance", run: () => this.enterClearance() },
+      ...(full ? [{ label: "Avoid supports", icon: "supports", run: () => this.enterSupports() }] : []),
       { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
     ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
@@ -2410,6 +2520,7 @@ export class App {
           { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
           { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
           { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
+          { label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") },
           { label: "Split Face", icon: "splitFace", run: () => this.startFeature("splitFace") },
         ] },
         { label: "Bodies", icon: "box", sub: [
@@ -2435,7 +2546,7 @@ export class App {
       Combine: "union join subtract boolean merge intersect", "Move / Copy": "translate rotate duplicate position", Pattern: "array repeat copies grid circular",
       Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
-      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", Export: "stl 3mf step save download print",
+      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
     };
@@ -2738,7 +2849,8 @@ export class App {
       }
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
-      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []));
+      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []),
+        ...(faces.every((f) => f.faceType === "CYLINDRE") ? [{ label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") }] : []));
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
         { label: "Round edges", icon: "fillet", run: () => this.startFeature("fillet") }, { label: "Bevel edges", icon: "chamfer", run: () => this.startFeature("chamfer") });

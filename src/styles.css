@@ -927,3 +927,11 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
   body[data-mode="clearance"] .viewcube { right: calc(384px * var(--ui)); }
   body[data-mode="clearance"] .view-btns { right: 400px; }
 }
+/* avoid supports */
+.suggestion.sup { cursor: pointer; align-items: center; }
+.suggestion.sup.on { box-shadow: inset 0 0 0 2px #2d8ee0; }
+.suggestion.sup .chip { flex-shrink: 0; }
+@media (min-width: 820px) {
+  body[data-mode="supports"] .viewcube { right: calc(384px * var(--ui)); }
+  body[data-mode="supports"] .view-btns { right: 400px; }
+}

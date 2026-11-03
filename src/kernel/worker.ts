@@ -74,6 +74,7 @@ self.onmessage = async (ev: MessageEvent) => {
       case "measure": return reply(engine.measure(args.a, args.b));
       case "interference": return reply(engine.interference(args.ids));
       case "clearance": return reply(engine.clearance(args.ids, args.gap));
+      case "printIssues": return reply(engine.printIssues(args.ids, args.maxAngle));
       case "prepareExport": {
         // build the full detail now (it can take a while) and say which steps came out differently
         const before = new Map(engine.chain.map((c) => [c.status.id, c.status]));

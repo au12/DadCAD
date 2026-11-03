@@ -293,6 +293,15 @@ export interface SweepFeature extends FeatureBase {
 }
 
 /** turn bodies for printing: rotate about their combined centre, then (optionally) sit them on the bed */
+/** a sideways round hole given a pointed (45°) roof, so it prints without support inside */
+export interface TeardropFeature extends FeatureBase {
+  type: "teardrop";
+  faces: FaceRef[];          // the holes' round walls
+  up: Vec3;                  // which way is up when printing (the roof points this way)
+  angle?: Expr;              // roof slope from the horizontal; 45° by default
+  flat?: boolean;            // cut the point off level with the top of the hole (a short bridge instead)
+}
+
 export interface OrientFeature extends FeatureBase {
   type: "orient";
   bodies: string[];
@@ -345,7 +354,7 @@ export type Feature =
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
-  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature;
+  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -407,7 +416,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop",
 };
 
 /** sketches a feature consumes (profiles, sweep paths, loft sections) */

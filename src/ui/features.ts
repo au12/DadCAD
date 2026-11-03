@@ -490,6 +490,17 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "note", text: (f, app) => snapNote(f, app) },
     ],
   },
+  teardrop: {
+    type: "teardrop", label: "Teardrop", icon: "teardrop",
+    help: "Give sideways round holes a pointed roof so they print without support inside. Tap the hole walls; the point faces up as the part sits now.",
+    create: (app) => ({ id: uid("f"), name: "", type: "teardrop", faces: app.selection.filter((p) => p.kind === "face" && p.faceType === "CYLINDRE").map((p: any) => ({ body: p.body, p: p.point, n: p.normal })), up: [0, 0, 1], angle: "45", flat: false } as Feature),
+    fields: () => [
+      { kind: "pick", key: "faces", label: "Holes", filter: "cylFace", multi: true, what: "sideways holes" },
+      { kind: "segment", key: "flat", label: "Roof", options: [{ value: false, label: "Pointed" }, { value: true, label: "Flat top" }] },
+      { kind: "expr", key: "angle", label: "Roof slope", unit: "angle" },
+      { kind: "note", text: (f) => f.flat ? "Flat top: the point is cut off level with the top of the hole — a short bridge, and the hole keeps its height." : "45° prints on almost any printer; steeper (50–60°) if yours struggles with overhangs." },
+    ],
+  },
   orient: {
     type: "orient", label: "Print orientation", icon: "orient",
     help: "Turns bodies for printing and sets them on the bed. Made by Print check (Inspect → Print check).",
