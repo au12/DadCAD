@@ -960,7 +960,10 @@ export class App {
     const f = def.create(this, opt);
     if (!f) return;
     f.name = `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
+    const round = type === "text" ? this.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") : undefined;
     this.openFeature(f, true);
+    // text started with a round face picked: wrap it round that face straight away
+    if (round && this.activePick === "plane") void this.onFeaturePick(round, null as any);
   }
   editFeature(f: Feature) {
     if (this.viewOnly()) return;
@@ -991,7 +994,7 @@ export class App {
     if (key === "points") filter = "planarFace";
     else if (fld?.kind === "pick") filter = fld.filter;
     this.vp.filter = filter;
-    this.vp.showPlanes(filter === "plane");
+    this.vp.showPlanes(filter === "plane" || filter === "surface");
     this.renderSketchDisplays();
     if (render) this.renderSheet();
   }
@@ -1155,8 +1158,21 @@ export class App {
     } else if (fld.filter === "body" && "body" in p) {
       this.togglePickValue(f, fld, (p as any).body);
       return;
-    } else if (fld.filter === "plane") {
+    } else if (fld.filter === "surface" && p.kind === "face" && p.faceType === "CYLINDRE" && f.type === "text") {
+      // round face: the text wraps round it, centred where it was tapped
+      const fi = await this.kernel.faceInfo(p.body, p.index);
+      if (this.draft !== f) return;
+      if (!fi?.axis || !fi.origin || !fi.radius) { this.toast("Couldn't read that round face — try a flat face", "warn"); return; }
+      const ax = fi.axis, rel = sub3(p.point, fi.origin), along = dot3(rel, ax);
+      const ref = sub3(rel, [ax[0] * along, ax[1] * along, ax[2] * along]);
+      const u = this.doc.units; const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, 2);
+      f.wrap = { origin: fi.origin, axis: ax, radius: fi.radius, ref: ref.map((v) => +v.toFixed(6)) as Vec3, inside: !!fi.internal };
+      f.offset = ["0", cv(this.snapOnFace(along))];
+      if (f.op === "new" && this.bodyIds().length) f.op = "cut";
+    } else if (fld.filter === "plane" || fld.filter === "surface") {
       const pl = this.planeFromPick(p);
+      if (!pl && fld.filter === "surface") { this.toast("Pick a flat or round face, or an origin plane", "warn"); return; }
+      if (f.type === "text") f.wrap = null;
       if (!pl) { this.toast("Pick a flat face or an origin plane", "warn"); return; }
       setPath(f, fld.key, pl);
       if (f.type === "primitive" || f.type === "text" || f.type === "gear" || f.type === "hinge" || f.type === "snapfit") {
@@ -1291,8 +1307,8 @@ export class App {
         summary = ids.length ? ids.map((id: string) => this.bodyName(id)).join(", ") : (fld.what.includes("optional") ? "None (optional)" : "None yet");
         items.push(h("div", { class: "chips" }, ...this.bodyIds().map((id) => h("button", { class: "chip" + (ids.includes(id) ? " on" : ""), onclick: () => this.togglePickValue(f, fld, id) },
           h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))));
-      } else if (fld.filter === "plane") {
-        summary = v ? (v.label === "face" ? "A face of the part" : v.label ?? "A plane") : "None yet";
+      } else if (fld.filter === "plane" || fld.filter === "surface") {
+        summary = f.wrap ? `A round face (⌀${fmt(f.wrap.radius * 2, this.doc.units)})` : v ? (v.label === "face" ? "A face of the part" : v.label ?? "A plane") : "None yet";
       } else if (Array.isArray(v)) {
         const what = fld.filter === "edge" ? "Edge" : "Face";
         summary = v.length ? `${v.length} ${what.toLowerCase()}${v.length === 1 ? "" : "s"}` : "None yet";
@@ -2717,7 +2733,7 @@ export class App {
       }
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
-      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") });
+      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []));
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") });
       // body actions live in the body context menu (bodiesMenu), never in this bar

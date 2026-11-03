@@ -11,7 +11,8 @@ import { layoutPills } from "./pills";
 import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
 
-export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "profile" | "cylFace";
+/** "surface": like "plane", but round (cylindrical) faces count too — for things that can wrap round them */
+export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "surface" | "profile" | "cylFace";
 
 export type Pick =
   | { kind: "face"; body: string; index: number; point: Vec3; normal: Vec3; faceType: string }
@@ -762,9 +763,9 @@ export class Viewport {
       // ignore hits on the clipped-away side
     }
     if (filter === "profile") return this.profilePicker?.(ray) ?? null;
-    if (filter === "plane" && this.planesGroup.visible) {
+    if ((filter === "plane" || filter === "surface") && this.planesGroup.visible) {
       const hits = rc.intersectObjects(this.planesGroup.children, false);
-      const faceHit = this.pickFace(rc, "planarFace");
+      const faceHit = this.pickFace(rc, filter === "surface" ? "surface" : "planarFace");
       const front = hits.filter((hh) => !faceHit || hh.distance < faceHit.dist && this.isVisible(hh.point));
       if (front.length) {
         // several translucent planes overlap on screen: prefer the one facing the camera clearly more squarely
@@ -799,12 +800,12 @@ export class Viewport {
       }
       if (filter === "edge") return null;
     }
-    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
+    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "surface" ? "surface" : filter === "cylFace" ? "cylFace" : "any");
     if (!fh) return null;
     if (filter === "body") { const p = fh.pick as any; return { kind: "body", body: p.body, point: p.point }; }
     return fh.pick;
   }
-  private pickFace(rc: THREE.Raycaster, which: "any" | "planarFace" | "cylFace"): { pick: Pick; dist: number } | null {
+  private pickFace(rc: THREE.Raycaster, which: "any" | "planarFace" | "cylFace" | "surface"): { pick: Pick; dist: number } | null {
     // see-through bodies let taps through to what's inside or behind them; only when nothing solid is under the
     // finger is a see-through body's own face picked (so with X-ray on for everything, faces still pick)
     const seen = (clear: boolean) => [...this.bodies.values()].filter((b) => b.group.visible && (b.solid.material as THREE.Material).transparent === clear).map((b) => b.solid);
@@ -820,6 +821,7 @@ export class Viewport {
       const ft = b.mesh.faceTypes[fi] ?? "";
       if (which === "planarFace" && ft !== "PLANE") return null;
       if (which === "cylFace" && ft !== "CYLINDRE") return null; // only the face you're looking at
+      if (which === "surface" && ft !== "PLANE" && ft !== "CYLINDRE") return null;
       const n = h.face?.normal?.clone() ?? new THREE.Vector3(0, 0, 1);
       if (n.dot(rc.ray.direction) > 0) n.negate();
       return { pick: { kind: "face", body: id, index: fi, point: h.point.toArray() as Vec3, normal: n.toArray() as Vec3, faceType: ft }, dist: h.distance };

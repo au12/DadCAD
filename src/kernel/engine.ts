@@ -16,7 +16,7 @@ import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir }
 import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
-import { capRatio, textSolid } from "./text";
+import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 
 type Shape = R.Shape3D;
@@ -887,6 +887,33 @@ export class Engine {
         const cut = f.op === "cut", join = f.op === "join";
         // engrave from a hair above the face down to the depth; emboss from a hair below so it fuses solidly
         const lift = cut ? 0.02 : join ? 0.02 : 0;
+        if (f.wrap) {
+          // round a cylinder: into the material for engraving (outwards on a bore's wall), out of it for embossing
+          const w = f.wrap, R0 = w.radius;
+          // [from, to] measured outwards from the surface (+ = away from the axis)
+          const span: [number, number] = !w.inside
+            ? (cut ? [-depth, lift] : join ? [-lift, depth] : [0, depth])
+            : (cut ? [-lift, depth] : join ? [-depth, lift] : [-depth, 0]);
+          const rLo = R0 + span[0], rHi = R0 + span[1];
+          if (!(rLo > 0)) throw new Error("That's deeper than the round face's radius");
+          const off = f.offset.map((x) => E(x || "0")) as [number, number];
+          const tw = wrappedTextSolids({ text: f.text, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, w, off, rLo, rHi);
+          const tools = tw.parts;
+          // (makeCompound consumes what it's given: hand it copies, the letters are still the boolean's tools)
+          const whole = (tools.length === 1 ? tools[0] : R.makeCompound(tools.map((t) => t.clone()))) as Shape;
+          if (f.op === "new" || f.op === "intersect") state = this.applyOp(state, f.id, whole, f.op, f.targets);
+          else {
+            const tg = this.autoTargets(state, whole, f.op, f.targets);
+            if (!tg.length) {
+              if (cut) throw new Error("Nothing to engrave — the text isn't on a body. Tap a face of the part to place it.");
+              state.set(f.id, { shape: whole, source: f.id });
+            } else if (cut) {
+              for (const t of tg) { const b0 = state.get(t)!; const res = multiBoolean("cut", b0.shape, tools); if (isEmpty(res)) state.delete(t); else state.set(t, { ...b0, shape: res }); }
+            } else { const b0 = state.get(tg[0])!; state.set(tg[0], { ...b0, shape: multiBoolean("fuse", b0.shape, tools) }); }
+          }
+          if (tw.missing.length) throw new Warning(`Left out characters the font doesn't have: ${tw.missing.join(" ")}`, state);
+          return state;
+        }
         const tr = textSolid({ text: f.text, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, depth + lift);
         let s = tr.solid;
         const z0 = cut ? -depth : join ? -lift : 0;
@@ -1655,7 +1682,9 @@ function meshesWhole(shape: Shape): boolean {
 function quietEdges(shape: Shape): boolean[] {
   const oc: any = R.getOC();
   const edges = shape.edges;
-  if (edges.length > 4000) return edges.map(() => false);
+  if (edges.length > 12000) return edges.map(() => false);
+  const facetMemo = new Map<R.Face, boolean>();
+  const facet = (f: R.Face) => { let v = facetMemo.get(f); if (v == null) { v = f.edges.length <= 4; facetMemo.set(f, v); } return v; };
   try { oc.BRepLib.EncodeRegularity(shape.wrapped, 1e-3); } catch { /* use what's recorded */ }
   const S = oc.GeomAbs_Shape;
   const smooth = [S.GeomAbs_C1, S.GeomAbs_G2, S.GeomAbs_C2, S.GeomAbs_C3, S.GeomAbs_CN];
@@ -1677,6 +1706,11 @@ function quietEdges(shape: Shape): boolean[] {
       const [f1, f2] = r.faces;
       // two faces left on one and the same surface after merging were split on purpose (Split Face): keep the line
       if (sameSurface(f1, f2)) return false;
+      // small flat facets meeting at a shallow angle (wrapped text, a faceted import): one surface to the eye
+      if (f1.geomType === "PLANE" && f2.geomType === "PLANE" && facet(f1) && facet(f2)) {
+        const n1 = faceNormal(f1), n2 = faceNormal(f2);
+        if (n1 && n2 && n1[0] * n2[0] + n1[1] * n2[1] + n1[2] * n2[2] > Math.cos((22 * Math.PI) / 180)) return true;
+      }
       const c = oc.BRep_Tool.Continuity(e.wrapped, f1.wrapped, f2.wrapped);
       if (smooth.includes(c)) return true;
       return c === S.GeomAbs_G1 && f1.geomType === f2.geomType && f1.geomType !== "PLANE";

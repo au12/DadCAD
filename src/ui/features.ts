@@ -313,7 +313,7 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   text: {
     type: "text", label: "Text", icon: "text",
-    help: "Emboss or engrave text — labels, names, version numbers. Tap a flat face to put it there; tap again to move it.",
+    help: "Emboss or engrave text — labels, names, version numbers. Tap a flat face to put it there, or a round one (a bottle, a knob, a pot) to wrap it round; tap again to move it.",
     create: (app) => {
       const sel = app.selectedPlane();
       return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
@@ -321,12 +321,13 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [
       { kind: "text", key: "text", label: "Text", multiline: true },
       { kind: "segment", key: "op", options: [{ value: "cut", label: "Engrave" }, { value: "join", label: "Emboss" }, { value: "new", label: "New body" }] },
-      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "surface", multi: false, what: "a flat or round face, or a plane" },
       { kind: "expr", key: "size", label: "Letter height", unit: "len", step: 0.5 },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", step: 0.2 },
       { kind: "segment", key: "align", label: "Align", options: [{ value: "left", label: "Left" }, { value: "center", label: "Centre" }, { value: "right", label: "Right" }] },
-      { kind: "vec", key: "offset", label: "Position X, Y", n: 2, unit: "len" },
-      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
+      { kind: "vec", key: "offset", label: "Position X, Y", n: 2, unit: "len", show: (f: any) => !f.wrap },
+      { kind: "vec", key: "offset", label: "Position: round (X), along (Y)", n: 2, unit: "len", show: (f: any) => !!f.wrap },
+      { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true, show: (f: any) => !f.wrap },
       { kind: "expr", key: "spacing", label: "Extra letter spacing", unit: "len", signed: true, step: 0.1 },
       { kind: "note", text: (f, app) => textNote(f, app) },
     ],
@@ -537,7 +538,8 @@ function textNote(f: any, app: App): string {
     if (f.op === "cut" && depth > size * 0.4) tips.push("Deep engraving on small letters can leave thin walls inside them.");
     if (f.op === "join" && depth < 0.4) tips.push("Embossing thinner than about 0.4 mm may only print as one or two layers.");
   } catch { /* */ }
-  if (f.plane?.label !== "face") tips.push("Tap a flat face of the part to put the text on it.");
+  if (f.wrap) tips.push("Wrapped round the face: X moves it round, Y along. Keep it within about a third of the way round so it reads at a glance.");
+  else if (f.plane?.label !== "face") tips.push("Tap a flat or round face of the part to put the text on it.");
   return tips.join(" ");
 }
 

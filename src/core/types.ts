@@ -241,6 +241,8 @@ export interface TextFeature extends FeatureBase {
   align: "left" | "center" | "right";
   spacing?: Expr;      // extra space between letters
   layout?: 2;          // 2 = size is the cap height and the text is centred on its position (older parts: em size, sitting on it)
+  /** wrapped round a cylinder instead of lying on `plane`: offset is then [distance round the surface, along the axis] */
+  wrap?: { origin: Vec3; axis: Vec3; radius: number; ref: Vec3; inside?: boolean } | null;
   op: BoolOp;
   targets: string[];
 }

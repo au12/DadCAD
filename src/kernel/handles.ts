@@ -144,6 +144,11 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
   const axesOf = (pl: PlaneDef) => { const x = norm(pl.xDir), n = norm(pl.normal); return { x, y: norm(cross(n, x)), n }; };
   switch (f.type) {
     case "primitive": case "gear": case "hinge": case "snapfit": case "text": {
+      if (f.type === "text" && f.wrap) {
+        // wrapped round a cylinder: X moves it round (along the surface), Y along the axis; no turning
+        const off = f.offset.map(E), W = wrapFrame(f.wrap, off[0]);
+        return { center: W.pt(off[1], f.wrap.radius), axes: [{ key: "offset.0", label: "X", dir: W.t, value: off[0] }, { key: "offset.1", label: "Y", dir: W.z, value: off[1] }], free: [0, 1] };
+      }
       const pl: PlaneDef = ff.plane; if (!pl) return null;
       const off = (ff.offset as string[]).map(E);
       const off3: Vec3 = [off[0] ?? 0, off[1] ?? 0, off[2] ?? 0];
@@ -433,6 +438,16 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     }
     case "text": {
       if (f.layout !== 2) break;
+      if (f.wrap) {
+        const size = E(f.size), depth = Math.abs(E(f.depth));
+        const lines = Math.max(1, f.text.replace(/\r/g, "").split("\n").length), k = 1 + 1.45 * (lines - 1);
+        const off = f.offset.map((x) => E(x || "0")), W = wrapFrame(f.wrap, off[0]), R0 = f.wrap.radius;
+        lin("size", size, W.pt(off[1] + (size * k) / 2, R0), W.z, k / 2, { min: 0.1 });
+        // engraving goes into the material: in from the outside, out into the wall of a bore
+        const into = (f.op === "cut") !== !!f.wrap.inside ? -1 : 1;
+        lin("depth", depth, W.pt(off[1], R0 + into * depth), scale(W.r, into), 1, { min: 0.05 });
+        break;
+      }
       const size = E(f.size), depth = Math.abs(E(f.depth));
       const lines = Math.max(1, f.text.replace(/\r/g, "").split("\n").length);
       const off = f.offset.map((x) => E(x || "0"));
@@ -490,4 +505,14 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     }
   }
   return out;
+}
+
+/** where wrapped text sits on its cylinder: the point `along` the axis at radius `r`, `round` (a distance measured
+ * on the surface) from its reference direction, with the directions round (t), outwards (r) and along (z) there */
+function wrapFrame(w: { origin: Vec3; axis: Vec3; radius: number; ref: Vec3; inside?: boolean }, round: number) {
+  const z = norm(w.axis), x = norm(sub(w.ref, scale(z, dot(w.ref, z)))), y = cross(z, x);
+  const th = ((w.inside ? -1 : 1) * round) / w.radius;
+  const r = add(scale(x, Math.cos(th)), scale(y, Math.sin(th)));
+  const t = scale(add(scale(x, -Math.sin(th)), scale(y, Math.cos(th))), w.inside ? -1 : 1);
+  return { r, t, z, pt: (along: number, rad: number) => add(add(w.origin, scale(r, rad)), scale(z, along)) };
 }

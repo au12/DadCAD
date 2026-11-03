@@ -69,7 +69,7 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
  * face is turned to face `outward`, so it goes straight into one shell — no sewing, which takes seconds when there
  * are thousands of facets (a diamond knurl).
  */
-function polyhedron(polys: P3[][], outward: (p: P3[]) => P3): Shape {
+export function polyhedron(polys: P3[][], outward: (p: P3[]) => P3): Shape {
   const oc: any = R.getOC();
   const key = (p: P3) => `${Math.round(p[0] * 1e6) + 0},${Math.round(p[1] * 1e6) + 0},${Math.round(p[2] * 1e6) + 0}`;
   const verts = new Map<string, any>();
