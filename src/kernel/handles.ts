@@ -49,6 +49,8 @@ export interface GizmoGeom {
   /** dragging the dot moves along these two axes (indexes into `axes`) */
   free?: [number, number];
   rotate?: { key: string; axis: Vec3; value: number; /** a field choosing the axis (Move): X / Y / Z */ axisKey?: string; axisValue?: string };
+  /** moving is what the tool is for (Move): the arrows are always out. Otherwise they wait behind the dot. */
+  primary?: boolean;
 }
 
 type Shape = R.Shape3D;
@@ -171,6 +173,7 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
         axes: [{ key: "translate.0", label: "X", dir: X, value: t[0] }, { key: "translate.1", label: "Y", dir: Y, value: t[1] }, { key: "translate.2", label: "Z", dir: Z, value: t[2] }],
         free: [0, 1],
         rotate: { key: "angle", axis: ax, value: ang, axisKey: "axis", axisValue: f.axis },
+        primary: true,
       };
     }
     case "hole": {

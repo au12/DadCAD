@@ -82,6 +82,8 @@ export class App {
       step: (angle, mmPerPx, fine) => this.snapStep(angle, mmPerPx, fine),
       edit: (key, angle, at) => this.editDraftValue(key, angle ? "angle" : "len", at, (t) => this.vp.gizmo?.setEditing(t == null ? null : key, t ?? "")),
       setAxis: (key, v) => { if (this.draft) { setPath(this.draft, key, v); this.draftChanged(true, 0); } },
+      // a tool's move arrows came out: its own arrows (and their values) step aside until they're put away
+      open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); },
     });
     this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : "len", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
     this.vp.onTap = (p, e) => this.onTap(p, e);
@@ -463,6 +465,7 @@ export class App {
 
   // ================================================================ input routing
   private onTap(p: Pick | null, e: PointerEvent) {
+    if (this.vp.gizmo?.ateTap(e)) return; // that tap just put the move arrows away
     if (this.mode === "pickPlane") {
       if (!p) return;
       const pl = this.planeFromPick(p);
@@ -1222,6 +1225,7 @@ export class App {
     });
     if (st?.error && !waiting) { this.setBanner(st.error, "err"); return; }
     if (st?.warning) { this.setBanner(st.warning, "warn"); return; }
+    if (this.vp.gizmo?.isOpen) { this.setBanner("Drag the arrows to move it · tap away when done", "info"); return; }
     const fld = picks.find((x) => x.key === this.activePick);
     if (fld) {
       const n = this.pickCount(fld);

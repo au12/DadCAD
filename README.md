@@ -25,7 +25,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, enter the radius, see the preview">
 </p>
 <p align="center">
-  <img src="docs/screenshots/desktop-tool.png" width="100%" alt="A tool on desktop: placing a cylinder on a plate, with its sizes and X / Y / Z position on the model and Parameters in a card on the right">
+  <img src="docs/screenshots/desktop-tool.png" width="100%" alt="A tool on desktop: placing a cylinder on a plate, with its sizes on the model, the move dot at its middle and Parameters in a card on the right">
 </p>
 
 <p align="center">
@@ -232,7 +232,7 @@ Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). 
 While a tool is open the top bar is its bar: the red **✕** cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button opens its Parameters and **Confirm** applies it. The banner under the bar says what to tap next, or what's wrong.
 
 - **Sizes are on the model.** Each arrow shows its value in a tag — drag the arrow, or tap the tag to key in a number.
-- **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the small turn button to rotate with one curved arrow instead.
+- **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the small turn button to rotate with one curved arrow instead. In Move the arrows are always out; in other tools only the dot (with a move icon) shows until you tap it, and tapping anywhere else puts the arrows away again.
 - **Picks** (edges, faces, bodies, shapes) are listed under the **Selections** button beside Bodies & Sketches, where you can remove or clear them.
 - **Numbers go in with DadCAD's keypad**, everywhere: sums (`40/2`), units (`3/8in`), brackets and your variables are keys. ✓ applies, ✕ puts the old value back, ⌨ swaps to the device keyboard. With a real keyboard, just type.
 
