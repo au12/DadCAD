@@ -11,21 +11,9 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.3.4, v0.4.0 under way (November 2026).
+Last updated: v0.4.0 (November 2026).
 
 ---
-
-## In progress — v0.4.0
-
-All five are built and waiting for the v0.4.0 release.
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Interactive tutorials for people new to CAD | Takes someone who's never used CAD to a finished, printable part — the biggest hurdle for new users | A **Tutorial** button on the "What are we making?" page offers three levels, each a guided walk-through of making one real part: **Basics**, **Basics + intermediate** and **Everything**. Steps point at the next button or field, wait for the user to do it, check the result, and can be done for you if you get stuck |
-| Spline paths for Sweep | Smooth handles, cable routes and pipes traced from a photo | Sweep only took lines, arcs and circles as its path |
-| Sweeps along model edges | Lips, gaskets and rails that follow an existing edge | Pick edges on the model as the path instead of a path sketch |
-| Trim and offset for splines | Splines couldn't be cut back or offset | Trim removed the whole curve; offset explained it wasn't supported |
-| Sketch planes that follow their face | A sketch on a face kept its original position if the face moved upstream | Linked projections follow the model; the sketch plane itself didn't |
 
 ## To fix
 
@@ -102,6 +90,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Shapr3D-style tool controls (tool name and Confirm in the top bar, Parameters, Selections, banner), move / rotate controls on the model, value tags, DadCAD's own number keypad everywhere; interactive tutorials; spline and model-edge sweeps; spline trim / offset; sketches that follow their face; no page zoom | v0.4.0 |
 | Split Face, Modify / File / Inspect menus in the touch layout, Variables in Settings | v0.3.4 |
 | Drag arrows in true perspective, always outside the part, red for negative; camera-lit shadows; smooth seamless round faces; click-to-jump timeline with fit all | v0.3.3 |
 | Create menu categories (desktop fly-outs), Templates, cancel sketch from the rail, arrow shadows and fading, 25 mm origin planes | v0.3.2 |

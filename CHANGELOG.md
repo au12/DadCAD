@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.0 — 2026-11-02
 
 ### Added
 - **Interactive tutorials** — a **Tutorial** button on the "What are we making?" page (and **File → Tutorials**) offers three guided walk-throughs, each making one real part from an empty start: **Basics** (a keyring tag: sketch, exact sizes, extrude, a hole, export — about 5 minutes), **Basics + intermediate** (a mounting plate: centred shapes, rounded corners, sketching on a face, a cut-through window, countersunk holes, then changing a size and watching the part update) and **Everything** (a desk organiser: a variable, a ready-made box, fillets, shell, engraved text, Print Check, a section view, then thickening every wall at once). A small card says what to do next; a pulsing ring points at the button or box to use, and numbered spots show where to tap on the model (turning the view to them if they're off screen or round the back). Each step checks the part itself rather than your clicks, so doing it a different way is fine, and Undo winds the tutorial back to match. If something goes a different way (the wrong plane, a size that's off, plain holes instead of countersunk) the card says how to put it right, and **Do it for me** does any step for you. Tuck the card away to a single line at any time; on a phone it shrinks by itself while a feature's panel is open. A tutorial starts its own new part (nothing of yours is touched), picks up where it was after a reload, and can be left at any time.
@@ -20,7 +20,7 @@
 - **Friendlier sketch prompts** — sketch fillet, offset and pattern, and a photo's scale, ask you to enter the value and tap ✓ rather than to press Enter.
 - **Finishing a sketch frames it** — back in 3D, the view now fits the part and the new sketch, so a sketch bigger than the starting view no longer runs off screen.
 - **Text and shapes start where you tapped** — opening Text or *Add shape* from a tapped face puts it at the tapped spot, rather than at the face's projection of the origin.
-- **No red warning before you've picked anything** — a new Fillet, Shell, Hole and the like no longer shows "Select at least one edge" (or similar) in red before you've had a chance to pick; the pick box already says what to tap.
+- **No red warning before you've picked anything** — a new Fillet, Shell, Hole and the like no longer shows "Select at least one edge" (or similar) in red before you've had a chance to pick; the banner says what to tap instead.
 
 ### Fixed
 - **The page no longer zooms** — pinching with two fingers (or a trackpad), double-tapping, Ctrl/⌘ + the mouse wheel over the menus and panels, and Ctrl/⌘ with + − 0 all used to zoom the whole page, buttons and all. Only the 3D view zooms now.
