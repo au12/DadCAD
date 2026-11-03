@@ -4,6 +4,7 @@
 
 ### Changed
 - **The rotate arrow lies on its circle in 3D** — the curved arrow (band and heads alike) is now laid out in the turning plane on the same dashed circle, and foreshortens with it exactly, so it shows which way the part will actually turn from any view. It no longer flattens into an on-screen curve as the plane turns edge-on; instead it slides from the circle's top toward its nearest point so it never folds back on itself. While you drag, it grows round that circle from where you grabbed it. Seen edge-on, it's dragged along the line the circle makes on screen, and its value tag keeps clear of the arrow and the dot.
+- **Calmer timeline icons in dark mode** — the marigold tiles behind each step's icon are toned down so they don't pull the eye.
 
 ## v0.5.2 — 2026-11-03
 

@@ -1011,5 +1011,6 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* rolled back: undo / redo are ◀ ▶ steps along the timeline, in the jump-to-end button's marigold */
 .icon-btn.hist.step:not(:disabled) { background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 .icon-btn.hist.step:not(:disabled):hover { background: var(--marigold); filter: brightness(1.06); }
-/* dark mode: the step icons wear the step buttons' colours — a marigold tile with a dark icon */
-:root[data-theme="dark"] .tl-item:not(.rolled):not(.err):not(.warn) .tl-icon { background: var(--marigold); color: var(--marigold-ink); }
+/* dark mode: the step icons wear the step buttons' colours — a marigold tile with a dark icon, toned down toward the
+   panel so a long timeline doesn't glare */
+:root[data-theme="dark"] .tl-item:not(.rolled):not(.err):not(.warn) .tl-icon { background: color-mix(in srgb, var(--marigold) 62%, var(--surface)); color: var(--marigold-ink); }
