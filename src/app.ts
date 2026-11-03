@@ -738,6 +738,7 @@ export class App {
     this.mode = "model";
     this.vp.filter = "any";
     document.body.dataset.mode = "model";
+    this.placeEndBtn();
     this.el.panel.classList.remove("open");
     this.el.sheet.classList.remove("open");
     this.updateInsets();
@@ -752,6 +753,7 @@ export class App {
     if (this.mode !== "model" && this.mode !== m) this.exitMode(false);
     this.mode = m;
     document.body.dataset.mode = m;
+    this.placeEndBtn();
     this.el.empty.classList.remove("on");
     this.closeTray();
     this.renderDock();
@@ -2339,6 +2341,20 @@ export class App {
         }
       }
       hb.style.setProperty("--hist-b", zpx(Math.round(lift)));
+      // …and the same for the jump-to-end button at the bottom right
+      const eb = this.el.endBtn as HTMLElement | undefined;
+      if (eb) {
+        const er = sr.right - 8, el = er - eb.offsetWidth * uiZoom() - 8;
+        let up = 0;
+        for (const sel of [".sketchbar.open .sk-tools", ".sketchbar.open .sk-context > *", ".stage > .context-bar.on", ".stage > .params-panel.open", ".stage > .panel.open", ".stage > .sheet.open"]) {
+          for (const x of document.querySelectorAll<HTMLElement>(sel)) {
+            const b = x.getBoundingClientRect();
+            if (b.width < 2 || b.height < 2 || b.right <= el || b.left >= er || b.top >= sr.bottom) continue;
+            up = Math.max(up, sr.bottom - b.top);
+          }
+        }
+        eb.style.setProperty("--end-b", zpx(Math.round(up)));
+      }
     };
     go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
   }
@@ -2388,6 +2404,8 @@ export class App {
       // command search, at the far right
       h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
     E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
+    // the timeline is rolled back: one tap brings every step back (bottom right, opposite undo / redo)
+    E.endBtn = h("button", { class: "icon-btn hist end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 28));
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
@@ -2407,9 +2425,8 @@ export class App {
     // a click between steps (anywhere on the bare timeline) snaps the end-of-timeline slider to that gap
     E.timeline.addEventListener("click", (e) => {
       if (e.target !== E.timeline || this.mode !== "model" || this.readOnly) return;
-      const its = [...E.timeline.querySelectorAll<HTMLElement>(".tl-item")];
-      if (!its.length) return;
-      const gaps = [...its.map((el) => el.getBoundingClientRect().left), its[its.length - 1].getBoundingClientRect().right];
+      const gaps = this.timelineGaps();
+      if (!gaps.length) return;
       let k = 0; gaps.forEach((gx, i) => { if (Math.abs(e.clientX - gx) < Math.abs(e.clientX - gaps[k])) k = i; });
       const n = this.doc.features.length;
       if (k !== (this.doc.rollback ?? n)) this.rollbackTo(k >= n ? null : k);
@@ -2426,7 +2443,7 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
         h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.endBtn, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
   }
@@ -2890,10 +2907,7 @@ export class App {
     // the marker element never moves in the DOM while dragging (that would drop the pointer capture):
     // it slides with a transform to the gap it's over, and the steps after that gap grey out
     let shift = 0;
-    const gaps = () => {
-      const its = items();
-      return its.length ? [...its.map((el) => el.getBoundingClientRect().left - 3), its[its.length - 1].getBoundingClientRect().right + 3] : [0];
-    };
+    const gaps = () => { const g = this.timelineGaps(); return g.length ? g : [0]; };
     const gapAt = (x: number) => { const g = gaps(); let best = 0; g.forEach((gx, i) => { if (Math.abs(x - gx) < Math.abs(x - g[best])) best = i; }); return best; };
     const place = (k: number) => {
       const r = m.getBoundingClientRect(), natural = r.left + r.width / 2 - shift;
@@ -2952,15 +2966,32 @@ export class App {
     });
     return m;
   }
+  /** screen x of each place the end-of-timeline slider can sit: before the first step, between steps, after the last */
+  private timelineGaps(): number[] {
+    const its = [...this.el.timeline.querySelectorAll<HTMLElement>(".tl-item")].map((el) => el.getBoundingClientRect());
+    if (!its.length) return [];
+    return [its[0].left - 9, ...its.slice(1).map((r, i) => (its[i].right + r.left) / 2), its[its.length - 1].right + 9];
+  }
   private renderTimeline() {
+    this.placeEndBtn();
     if (this.markerDrag) return;
     const tl = this.el.timeline; clear(tl);
     const fs = this.doc.features;
     this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
     const rb = this.doc.rollback ?? fs.length;
-    if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Your timeline is empty. Start with a sketch, or drop in a shape from Create.")); return; }
+    tl.append(h("span", { class: "tl-label", "aria-hidden": "true" }, "Timeline"));
+    if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Empty for now — start with a sketch, or drop in a shape from Create.")); return; }
+    const canRoll = this.mode === "model" && !this.readOnly;
+    // between steps: a dot to tap (the slider jumps there), or the slider itself where it sits
+    const gap = (k: number) => {
+      if (k === rb) return this.rollbackMarker();
+      const label = k >= fs.length ? "Show every step" : k === 0 ? "Roll back to before the first step" : `Roll back to after ${fs[k - 1].name}`;
+      return canRoll
+        ? h("button", { class: "tl-gap" + (k > rb ? " rolled" : ""), title: label, "aria-label": label, onclick: () => this.rollbackTo(k >= fs.length ? null : k) }, h("i"))
+        : h("span", { class: "tl-gap" + (k > rb ? " rolled" : ""), "aria-hidden": "true" }, h("i"));
+    };
     fs.forEach((f, i) => {
-      if (i === rb) tl.append(this.rollbackMarker());
+      tl.append(gap(i));
       const st = this.status.get(f.id);
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : def?.icon ?? "dot";
@@ -2969,7 +3000,7 @@ export class App {
         role: "listitem", title: `${f.name}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
         onclick: () => this.editFeature(f),
         oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.featureMenu(f, i); },
-      }, icon(ic, 20), h("span", null, f.name));
+      }, h("span", { class: "tl-icon" }, icon(ic, 18)), h("span", { class: "tl-name" }, f.name));
       let lt = 0;
       chip.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") lt = window.setTimeout(() => { this.featureMenu(f, i); lt = -1; }, 500); });
       chip.addEventListener("pointerup", (e) => { if (lt > 0) clearTimeout(lt); if (lt === -1) { e.preventDefault(); e.stopPropagation(); } });
@@ -2977,9 +3008,19 @@ export class App {
       chip.addEventListener("pointerleave", () => { if (lt > 0) clearTimeout(lt); });
       tl.append(chip);
     });
-    if (rb >= fs.length) tl.append(this.rollbackMarker());
-    // keep the end visible
-    requestAnimationFrame(() => { tl.scrollLeft = tl.scrollWidth; });
+    tl.append(gap(fs.length));
+    // keep the end visible (or, rolled back, the slider)
+    requestAnimationFrame(() => {
+      if (rb >= fs.length) { tl.scrollLeft = tl.scrollWidth; return; }
+      const m = tl.querySelector<HTMLElement>(".tl-marker"); if (!m) return;
+      const r = m.getBoundingClientRect(), t = tl.getBoundingClientRect();
+      if (r.left < t.left + 80 || r.right > t.right - 40) tl.scrollLeft += r.left - (t.left + t.width / 2);
+    });
+  }
+  /** the jump-to-end button shows while the timeline is rolled back (and nothing else is open) */
+  private placeEndBtn() {
+    const b = this.el.endBtn as HTMLElement | undefined; if (!b) return;
+    b.classList.toggle("on", this.doc.rollback != null && this.mode === "model" && !this.readOnly);
   }
   private featureMenu(f: Feature, i: number) {
     const st = this.status.get(f.id);

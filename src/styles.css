@@ -91,6 +91,11 @@ svg { flex: none; }
 .icon-btn.hist:hover { background: var(--surface); }
 .icon-btn.hist:active { transform: scale(0.94); }
 .icon-btn.hist:disabled { color: color-mix(in srgb, var(--fg) 35%, transparent); }
+/* the timeline is rolled back: jump to its end (bottom right, lifted like undo / redo) */
+.end-btn { position: absolute; right: 8px; bottom: calc(8px + var(--end-b, 0px)); z-index: 13; display: none; transition: bottom .2s; }
+.end-btn.on { display: inline-grid; animation: rise .18s ease-out; }
+.icon-btn.end-btn { background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.icon-btn.end-btn:hover { background: var(--marigold); filter: brightness(1.06); }
 /* touch-sized chrome buttons — same footprint as undo/redo */
 .icon-btn.big { width: 52px; height: 46px; border-radius: 14px; }
 .icon-btn.big:active { transform: scale(0.94); }
@@ -342,28 +347,64 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* ---------------------------------------------------------------- bottom: timeline, tray, dock */
 .bottom { position: relative; background: var(--bg); border-top: 1px solid var(--line); z-index: 25; }
+/* the timeline: a labelled track of steps, joined by a line with a dot between each pair (tap a dot to roll back
+   to there); the marigold slider sits in the gap where the model currently ends */
 .timeline {
-  height: var(--tl); display: flex; align-items: center; gap: 8px; padding: 0 8px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line);
+  --tl-bg: color-mix(in srgb, var(--paper-2) 55%, var(--bg));
+  height: var(--tl); display: flex; align-items: center; gap: 0; padding: 0 12px 0 0; overflow-x: auto; scrollbar-width: none;
+  background: var(--tl-bg); border-bottom: 1px solid var(--line); box-shadow: inset 0 1px 2px rgba(20, 30, 38, .05);
 }
-/* the bare timeline between steps is clickable: it moves the end-of-timeline slider there */
+:root[data-theme="dark"] .timeline { --tl-bg: color-mix(in srgb, #000 14%, var(--bg)); }
+/* the bare timeline between steps is clickable too: it moves the end-of-timeline slider there */
 body[data-mode="model"]:not([data-readonly]) .timeline:has(.tl-item) { cursor: pointer; }
 .timeline::-webkit-scrollbar { display: none; }
-.tl-item {
-  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px 0 8px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 700; white-space: nowrap; flex: none;
+.tl-label {
+  position: sticky; left: 0; z-index: 2; flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 12px 0 14px; margin-right: 4px;
+  background: var(--tl-bg); color: var(--muted); font: 800 10.5px/1 var(--font); letter-spacing: .1em; text-transform: uppercase; cursor: default;
 }
-.tl-item span { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
-.tl-item.rolled { opacity: 0.4; }
-.tl-item.supp { text-decoration: line-through; opacity: 0.55; }
-.tl-item.err { background: color-mix(in srgb, var(--red) 18%, var(--chip)); color: var(--red); }
-.tl-item.warn { background: color-mix(in srgb, var(--amber) 18%, var(--chip)); }
-.tl-item.editing { box-shadow: inset 0 0 0 2px var(--marigold); }
-/* end-of-timeline marker: a wide, invisible grab area around a thin marigold bar */
-.tl-marker { position: relative; width: 22px; height: 40px; flex: none; margin: 0 -6px; background: transparent; cursor: ew-resize; touch-action: none; border-radius: 6px; }
-.tl-marker::before { content: ""; position: absolute; left: 8px; top: 6px; bottom: 6px; width: 6px; border-radius: 3px; background: var(--marigold); transition: transform .1s, box-shadow .1s; }
-.tl-marker:hover::before, .tl-marker:focus-visible::before { box-shadow: 0 0 0 3px color-mix(in srgb, var(--marigold) 35%, transparent); }
-.tl-marker.dragging::before { transform: scaleX(1.35); box-shadow: 0 0 0 4px color-mix(in srgb, var(--marigold) 40%, transparent); }
-.tl-item.rolled { transition: opacity .12s; }
-.tl-empty { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tl-label::after { content: ""; position: absolute; top: 0; bottom: 0; right: -12px; width: 12px; background: linear-gradient(90deg, var(--tl-bg), transparent); pointer-events: none; }
+.tl-label::before { content: ""; position: absolute; right: 0; top: 11px; bottom: 11px; width: 1px; background: var(--line); }
+.tl-item {
+  display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 4px; flex: none; white-space: nowrap;
+  border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--fg);
+  font-size: 12.5px; font-weight: 700; box-shadow: 0 1px 2px rgba(20, 30, 38, .07);
+  transition: border-color .12s, box-shadow .12s, opacity .12s, background .12s;
+}
+.tl-item:hover { border-color: color-mix(in srgb, var(--fg) 28%, var(--line)); box-shadow: 0 2px 6px rgba(20, 30, 38, .1); }
+.tl-item:active { transform: translateY(1px); }
+.tl-icon { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; flex: none; background: color-mix(in srgb, var(--marigold) 24%, var(--surface)); color: var(--fg); }
+.tl-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+/* past the slider: still there, but not in the model */
+.tl-item.rolled { background: transparent; border-style: dashed; box-shadow: none; color: var(--muted); }
+.tl-item.rolled .tl-icon { background: var(--chip); color: var(--muted); }
+.tl-item.supp { opacity: .6; }
+.tl-item.supp .tl-name { text-decoration: line-through; }
+.tl-item.err { border-color: color-mix(in srgb, var(--red) 55%, var(--line)); background: color-mix(in srgb, var(--red) 8%, var(--surface)); color: var(--red); }
+.tl-item.err .tl-icon { background: color-mix(in srgb, var(--red) 18%, var(--surface)); color: var(--red); }
+.tl-item.warn { border-color: color-mix(in srgb, var(--amber) 55%, var(--line)); }
+.tl-item.warn .tl-icon { background: color-mix(in srgb, var(--amber) 22%, var(--surface)); }
+.tl-item.editing { border-color: var(--marigold); box-shadow: 0 0 0 2px color-mix(in srgb, var(--marigold) 45%, transparent); }
+/* between steps: the joining line, and a dot to tap */
+.tl-gap { position: relative; flex: none; width: 20px; height: 40px; display: grid; place-items: center; padding: 0; background: none; border: 0; }
+.tl-gap::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; background: color-mix(in srgb, var(--fg) 16%, transparent); }
+.tl-gap.rolled::before { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--fg) 18%, transparent) 0 3px, transparent 3px 6px); }
+.tl-gap i { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--tl-bg); box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--fg) 34%, transparent); transition: transform .12s, background .12s, box-shadow .12s; }
+button.tl-gap { cursor: pointer; touch-action: manipulation; }
+button.tl-gap:hover i, button.tl-gap:focus-visible i { transform: scale(1.6); background: var(--marigold); box-shadow: none; }
+button.tl-gap:focus-visible { outline: none; }
+button.tl-gap:active i { transform: scale(1.9); }
+@media (pointer: coarse) { .tl-gap { width: 26px; } }
+/* the end-of-timeline slider: a marigold handle on a thin bar, in its gap; drag it, or tap a dot */
+.tl-marker { position: relative; width: 24px; height: 40px; flex: none; background: transparent; cursor: ew-resize; touch-action: none; border-radius: 8px; }
+.tl-marker::before { content: ""; position: absolute; left: 50%; top: 4px; bottom: 4px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--marigold); }
+.tl-marker::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 12px; height: 22px; margin: -11px 0 0 -6px; border-radius: 6px; background: var(--marigold);
+  box-shadow: 0 0 0 2px var(--tl-bg), 0 1px 3px rgba(0, 0, 0, .25); transition: transform .1s, box-shadow .1s;
+}
+.tl-marker:hover::after, .tl-marker:focus-visible::after { box-shadow: 0 0 0 2px var(--tl-bg), 0 0 0 5px color-mix(in srgb, var(--marigold) 35%, transparent); }
+.tl-marker:focus-visible { outline: none; }
+.tl-marker.dragging::after { transform: scale(1.12); box-shadow: 0 0 0 2px var(--tl-bg), 0 0 0 6px color-mix(in srgb, var(--marigold) 40%, transparent); }
+.tl-empty { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; padding-left: 4px; }
 .dock { display: flex; justify-content: space-around; height: calc(var(--dock) + var(--safe-b)); padding-bottom: var(--safe-b); }
 .dock-btn { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 700; color: var(--muted); max-width: 120px; }
 .dock-btn svg { color: var(--fg); }
@@ -663,7 +704,7 @@ body[data-readonly] .doc-title { pointer-events: none; }
 /* while the keyboard is up, everything but the view and what you're typing into steps aside */
 @media (max-width: 819px) {
   body.kb .dock, body.kb .timeline, body.kb .tray, body.kb .flyout, body.kb .context-bar,
-  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .hist-btns, body.kb .empty-state { display: none !important; }
+  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .hist-btns, body.kb .end-btn, body.kb .empty-state { display: none !important; }
   body.kb .sheet { max-height: 75%; }
   body.kb .modal-card { max-height: 100%; }
 }
@@ -907,7 +948,7 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
    these are divided back by it above, since zoom scales them too; JS placing them from screen positions uses zpx(). */
 :root { --ui: 1; }
 #app { grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
-.topbar, .timeline, .dock, .tray, .stage > .layers-btn, .stage > .sel-btn, .view-btns, .hist-btns, .hint, .context-bar,
+.topbar, .timeline, .dock, .tray, .stage > .layers-btn, .stage > .sel-btn, .view-btns, .hist-btns, .end-btn, .hint, .context-bar,
 .empty-state, .sketchbar, .sheet, .panel, .browser, .params-panel, .sel-pop, .dim-pill.docked, .modal, .pal, .pop-menu,
 .keypad, .tool-help, .toasts, .tut-card { zoom: var(--ui); }
 .viewcube { top: calc(8px + var(--banner-h) * var(--ui)); }
