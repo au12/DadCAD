@@ -3,8 +3,11 @@ name: Build & publish image
 on:
   push:
     branches: [main]
-    tags: ["v*"]
+    tags: ["v*"]  # path filters don't apply to tag pushes, so a release always builds
+    # a push (or PR) that only touches Markdown — README, ROADMAP, CHANGELOG… — doesn't need a new image
+    paths-ignore: ["**.md"]
   pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 
 permissions:
