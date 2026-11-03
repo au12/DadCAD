@@ -857,6 +857,7 @@ export class App {
     } catch (e: any) { this.toast(String(e?.message ?? e).replace(/^Error: /, ""), "warn"); return null; }
   }
   private renderSketchUI() {
+    queueMicrotask(() => this.placeHist());
     const bar = this.el.sketchbar;
     if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
     bar.classList.add("open");
@@ -1194,6 +1195,7 @@ export class App {
     return s;
   }
   toggleParams(force?: boolean) {
+    queueMicrotask(() => this.placeHist());
     this.paramsOpen = force ?? !this.paramsOpen;
     if (this.paramsOpen) this.selOpen = false;
     this.renderParams(); this.renderSelections();
@@ -2066,7 +2068,30 @@ export class App {
   }
 
   /** tell the viewport which part of it is hidden behind the sheet / side panel */
+  /**
+   * Undo / redo sit at the bottom left of the view: lift them over whatever is along the bottom there (the sketch
+   * tools, the action bar, Parameters on a phone). Run now and again once things have finished sliding in.
+   */
+  placeHist() {
+    const go = () => {
+      const hb = this.el.histBtns as HTMLElement | undefined; if (!hb) return;
+      const sr = this.el.stage.getBoundingClientRect();
+      const l = sr.left + 8, r = l + hb.offsetWidth + 8;
+      let lift = 0;
+      for (const sel of [".sketchbar.open .sk-tools", ".sketchbar.open .sk-context > *", ".stage > .context-bar.on", ".stage > .params-panel.open"]) {
+        for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+          const b = el.getBoundingClientRect();
+          if (b.width < 2 || b.height < 2 || b.right <= l || b.left >= r || b.top >= sr.bottom) continue;
+          lift = Math.max(lift, sr.bottom - b.top);
+        }
+      }
+      hb.style.setProperty("--hist-b", `${Math.round(lift)}px`);
+    };
+    go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
+  }
+  private histTimer = 0;
   updateInsets(fit = false) {
+    this.placeHist();
     const desktop = window.matchMedia("(min-width: 820px)").matches;
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
     const right = desktop && el ? el.offsetWidth + 24 : 0;
@@ -2105,7 +2130,8 @@ export class App {
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.toolTitle, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
       // sketching: Finish beside undo/redo (the red ✕ cancels)
-      E.finish, E.paramsBtn, E.confirm, E.undo, E.redo);
+      E.finish, E.paramsBtn, E.confirm);
+    E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
@@ -2144,7 +2170,7 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
         h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
   }
@@ -2475,6 +2501,7 @@ export class App {
   }
 
   private renderContext(actions?: { label: string; icon: string; run: () => void; primary?: boolean }[], title?: string) {
+    queueMicrotask(() => this.placeHist()); // the action bar may now cover the bottom left
     const el = this.el.context; clear(el);
     if (this.mode !== "model") { el.classList.remove("on"); return; }
     let acts = actions;

@@ -84,17 +84,19 @@ svg { flex: none; }
 .icon-btn { width: 40px; height: 40px; display: inline-grid; place-items: center; border-radius: var(--r-sm); color: var(--fg); }
 .icon-btn:hover { background: var(--chip); }
 .icon-btn.sm { width: 32px; height: 32px; }
-/* undo / redo: big, thumb-sized targets */
-.icon-btn.hist { width: 52px; height: 46px; border-radius: 14px; background: var(--chip); margin-left: 4px; }
-.icon-btn.hist:hover { filter: brightness(0.96); }
+/* undo / redo: floating at the bottom left of the view (as Bodies & Sketches is at the top left), lifted clear of
+   whatever runs along the bottom (--hist-b, set from the app) */
+.hist-btns { position: absolute; left: 8px; bottom: calc(8px + var(--hist-b, 0px)); z-index: 13; display: flex; gap: 8px; transition: bottom .2s; }
+.icon-btn.hist { width: 52px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.icon-btn.hist:hover { background: var(--surface); }
 .icon-btn.hist:active { transform: scale(0.94); }
-.icon-btn.hist:disabled { background: transparent; }
+.icon-btn.hist:disabled { color: color-mix(in srgb, var(--fg) 35%, transparent); }
 /* touch-sized chrome buttons — same footprint as undo/redo */
 .icon-btn.big { width: 52px; height: 46px; border-radius: 14px; }
 .icon-btn.big:active { transform: scale(0.94); }
 .topbar .icon-btn { flex-shrink: 0; }
 .topbar .icon-btn.big { margin-left: 4px; }
-@media (max-width: 480px) { .topbar .icon-btn.big, .topbar .icon-btn.hist { margin-left: 0; } }
+@media (max-width: 480px) { .topbar .icon-btn.big { margin-left: 0; } }
 .sync { color: var(--teal); }
 .sync.off { color: var(--muted); }
 .sync.syncing svg { animation: pulse 1s ease-in-out infinite; }
@@ -523,11 +525,9 @@ body[data-mode="sketch"] .topbar .tool-cancel { display: inline-grid; }
 body[data-mode="sketch"] .topbar .tool-title { display: inline-flex; flex: 1 1 auto; }
 body[data-mode="sketch"] .topbar .busy { position: absolute; left: 40px; top: calc(env(safe-area-inset-top, 0px) + 6px); width: 13px; height: 13px; border-width: 2px; pointer-events: none; }
 body[data-mode="sketch"] .topbar .finish { height: 46px; padding: 0 18px; font-size: 16px; flex-shrink: 0; margin: 0; }
-body[data-mode="sketch"] .topbar .icon-btn.hist { margin-left: 0; }
 @media (max-width: 560px) {
   body[data-mode="sketch"] .topbar { gap: 4px; padding-left: 6px; padding-right: 6px; }
   body[data-mode="sketch"] .topbar .finish { padding: 0 14px; }
-  body[data-mode="sketch"] .topbar .icon-btn.hist { width: 42px; }
 }
 
 /* ---------------------------------------------------------------- shared, view-only links */
@@ -535,7 +535,7 @@ body[data-mode="sketch"] .topbar .icon-btn.hist { margin-left: 0; }
 @media (max-width: 819px) { .wide-only { display: none; } }
 body[data-readonly] .view-only { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 700; }
 body[data-readonly] .copy-mine { display: inline-flex; flex-shrink: 0; }
-body[data-readonly] .topbar .sync, body[data-readonly] .topbar .hist, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }
+body[data-readonly] .topbar .sync, body[data-readonly] .hist-btns, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }
 body[data-readonly] .doc-title { pointer-events: none; }
 .copy-mine .short { display: none; }
 @media (max-width: 560px) { body[data-readonly] .copy-mine .long { display: none; } body[data-readonly] .copy-mine .short { display: inline; } body[data-readonly] .copy-mine { padding: 0 14px; } }
@@ -660,7 +660,7 @@ body[data-readonly] .doc-title { pointer-events: none; }
 /* while the keyboard is up, everything but the view and what you're typing into steps aside */
 @media (max-width: 819px) {
   body.kb .dock, body.kb .timeline, body.kb .tray, body.kb .flyout, body.kb .context-bar,
-  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .empty-state { display: none !important; }
+  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .hist-btns, body.kb .empty-state { display: none !important; }
   body.kb .sheet { max-height: 75%; }
   body.kb .modal-card { max-height: 100%; }
 }
@@ -742,10 +742,8 @@ body[data-mode="feature"] .topbar .busy { position: absolute; left: 40px; top: c
   .confirm { padding: 0 12px; }
   .tt-sub { display: none; }
   .tool-title { padding: 0 6px 0 4px; }
-  body[data-mode="feature"] .topbar .icon-btn.hist { width: 42px; margin-left: 0; }
 }
 @media (max-width: 560px) { .tt-icon { display: none; } .tt-name { font-size: 17px; } }
-@media (max-width: 440px) { .confirm > svg { display: none; } .confirm { padding: 0 14px; } }
 @media (max-width: 370px) { .confirm > span { display: none; } .confirm > svg { display: block; } .confirm { padding: 0 13px; } }
 
 /* the banner just under the top bar: what to do next, warnings, errors */

@@ -361,7 +361,7 @@ const BASICS: TutLevel = {
         "Tap W in the size box at the top and key in 60, then tap H on the keypad and key in 25, then tap ✓. Sizes are in millimetres."),
       target: () => pillInput(),
       done: tagSized,
-      nudge: (a) => (!editing(a) || a.sketcher.isPending || tagSized(a) || !tagBox(a) ? null : "Not quite 60 × 25. Tap Undo (top right) and draw it again, or let “Do it for me” fix it."),
+      nudge: (a) => (!editing(a) || a.sketcher.isPending || tagSized(a) || !tagBox(a) ? null : "Not quite 60 × 25. Tap Undo (bottom left) and draw it again, or let “Do it for me” fix it."),
       auto: tagRect,
     },
     {
@@ -820,7 +820,7 @@ const load = (): Saved | null => { try { return JSON.parse(localStorage.getItem(
 const save = (s: Saved | null) => { try { if (s) localStorage.setItem(STORE, JSON.stringify(s)); else localStorage.removeItem(STORE); } catch { /* private mode: fine */ } };
 
 /** what the card must not cover */
-const AVOID = [".dim-pill", ".context-bar.on", ".sheet.open", ".params-panel.open", ".sel-pop.open", ".keypad", ".tool-help.on", ".panel.open", ".tray.open", ".modal-card", ".sketchbar.open .sk-tools", ".hint.on", ".view-btns", ".viewcube", ".layers-btn", ".empty-state.on .empty-actions", ".empty-state.on .empty-title"];
+const AVOID = [".dim-pill", ".context-bar.on", ".sheet.open", ".params-panel.open", ".sel-pop.open", ".keypad", ".tool-help.on", ".panel.open", ".tray.open", ".modal-card", ".sketchbar.open .sk-tools", ".hint.on", ".view-btns", ".viewcube", ".layers-btn", ".hist-btns", ".empty-state.on .empty-actions", ".empty-state.on .empty-title"];
 
 export class Tutorial {
   private card: HTMLElement;
