@@ -13,9 +13,19 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
 
 <p align="center">
   <img src="docs/screenshots/mobile-model.png" width="24%" alt="DadCAD on a phone: model view with the selection action bar">
-  <img src="docs/screenshots/mobile-sketch.png" width="24%" alt="DadCAD on a phone: sketching a rectangle while the dimension pill shows width and height">
-  <img src="docs/screenshots/mobile-extrude.png" width="24%" alt="DadCAD on a phone: extrude options in a bottom sheet with a drag arrow on the live preview above">
+  <img src="docs/screenshots/mobile-sketch.png" width="24%" alt="DadCAD on a phone: sketching a rectangle, with the tool's name in the top bar and its width and height at the top of the view">
+  <img src="docs/screenshots/mobile-extrude.png" width="24%" alt="DadCAD on a phone: Extrude open, its name in the top bar with Parameters and Confirm, and the distance on a tag by the drag arrow">
   <img src="docs/screenshots/mobile-model-dark.png" width="24%" alt="DadCAD on a phone in dark mode">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/mobile-move.png" width="24%" alt="Move on a phone: a dot at the part's middle with X, Y and Z arrows, each with its value in a tag">
+  <img src="docs/screenshots/mobile-rotate.png" width="24%" alt="Rotate on a phone: the arrows give way to one curved arrow, with buttons to pick the axis">
+  <img src="docs/screenshots/mobile-keypad.png" width="24%" alt="The number keypad on a phone: tapping Push/Pull's value opens DadCAD's own keypad along the bottom, with units, sums and a big check key">
+  <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, enter the radius, see the preview">
+</p>
+<p align="center">
+  <img src="docs/screenshots/desktop-tool.png" width="100%" alt="A tool on desktop: placing a cylinder on a plate, with its sizes and X / Y / Z position on the model and Parameters in a card on the right">
 </p>
 
 <p align="center">
@@ -23,8 +33,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/desktop-generators.png" width="49%" alt="Generators: a print-in-place hinge, a diamond-knurled knob, a herringbone gear and a snap-fit hook">
 </p>
 <p align="center">
-  <img src="docs/screenshots/desktop-drag-arrows.png" width="74%" alt="Drag arrows: pulling the arrow at the bottom of an extrude cut deepens the pocket, with the depth shown next to the pointer">
-  <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, type the radius, see the preview">
+  <img src="docs/screenshots/desktop-drag-arrows.png" width="100%" alt="Drag arrows: pulling the arrow at the bottom of an extrude cut deepens the pocket, with the depth on a tag by the arrow">
 </p>
 <p align="center">
   <img src="docs/screenshots/desktop-tutorial.png" width="74%" alt="A tutorial on desktop: the card asks for the four upright corner edges of a mounting plate, with numbered spots on the edges still to pick">
@@ -213,11 +222,19 @@ Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). 
 
 ### Your first part in 60 seconds
 1. Tap **Sketch** and tap the floor plane (or any flat face).
-2. The **Rectangle** tool is ready. Tap one corner (hold and slide to fine-tune it), tap the other — the size box is already selected: type the width, `Tab`, the height, `Enter`.
+2. The **Rectangle** tool is ready. Tap one corner (hold and slide to fine-tune it), then the other. Tap the size at the top and key in the width, tap **H** and key in the height, then **✓** (on a computer just type: width, `Tab`, height, `Enter`).
 3. Draw a **Circle** inside it if you want a hole. It's a hole automatically.
-4. Tap **Finish**, then **Extrude** in the action bar. Set the distance, tap **Add**.
+4. Tap **Finish**, then **Extrude** in the action bar. Drag the arrow, or tap its value and key in the distance. Tap **Confirm**.
 5. Tap an edge → **Fillet**. Tap the top face → **Hole**. Tap a round face → **Thread**.
 6. **File → Export → 3MF** and send it to your slicer.
+
+### Working with a tool
+While a tool is open the top bar is its bar: the red **✕** cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button opens its Parameters and **Confirm** applies it. The banner under the bar says what to tap next, or what's wrong.
+
+- **Sizes are on the model.** Each arrow shows its value in a tag — drag the arrow, or tap the tag to key in a number.
+- **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the small turn button to rotate with one curved arrow instead.
+- **Picks** (edges, faces, bodies, shapes) are listed under the **Selections** button beside Bodies & Sketches, where you can remove or clear them.
+- **Numbers go in with DadCAD's keypad**, everywhere: sums (`40/2`), units (`3/8in`), brackets and your variables are keys. ✓ applies, ✕ puts the old value back, ⌨ swaps to the device keyboard. With a real keyboard, just type.
 
 ### Gestures & shortcuts
 
@@ -233,7 +250,7 @@ Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). 
 
 **Model mode:** `S` sketch · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete selected bodies · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
-**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is focused — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
+**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 
 ### Units
 Each part is millimetres or inches (Settings → default units for new parts). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.

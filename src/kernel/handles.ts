@@ -36,6 +36,21 @@ export interface HandleGeom {
   gap?: number;
 }
 
+/** one arrow of the position control: moves the thing along `dir` as its field changes */
+export interface GizmoAxis { key: string; label: "X" | "Y" | "Z"; dir: Vec3; value: number }
+/**
+ * The position control for whatever the open tool places: a dot at the thing's middle with a close cluster of
+ * X / Y / Z arrows (each a field, in mm), the dot itself dragging freely in the plane of two of them, and (when the
+ * thing can turn) a rotation about `rotate.axis` (degrees).
+ */
+export interface GizmoGeom {
+  center: Vec3;
+  axes: GizmoAxis[];
+  /** dragging the dot moves along these two axes (indexes into `axes`) */
+  free?: [number, number];
+  rotate?: { key: string; axis: Vec3; value: number; /** a field choosing the axis (Move): X / Y / Z */ axisKey?: string; axisValue?: string };
+}
+
 type Shape = R.Shape3D;
 type State = Map<string, BodyState>;
 export interface HandleInput {
@@ -116,6 +131,57 @@ function edgeFrame(shape: Shape, p: Vec3): { m: Vec3; u1: Vec3; u2: Vec3 } | nul
   const us = faces.map((f) => intoFace(f, m, t, eps)).filter(Boolean) as Vec3[];
   if (us.length < 2) return null;
   return { m, u1: us[0], u2: us[1] };
+}
+
+/** where the position control goes for the open tool, if it places or moves something */
+export function featureGizmo(inp: HandleInput): GizmoGeom | null {
+  const { f, before, ctx, localBox } = inp;
+  const E = (x: string) => evaluate(x || "0", ctx);
+  const A = (x: string) => evaluate(x || "0", { ...ctx, angle: true });
+  const ff = f as any;
+  const axesOf = (pl: PlaneDef) => { const x = norm(pl.xDir), n = norm(pl.normal); return { x, y: norm(cross(n, x)), n }; };
+  switch (f.type) {
+    case "primitive": case "gear": case "hinge": case "snapfit": case "text": {
+      const pl: PlaneDef = ff.plane; if (!pl) return null;
+      const off = (ff.offset as string[]).map(E);
+      const off3: Vec3 = [off[0] ?? 0, off[1] ?? 0, off[2] ?? 0];
+      const P = placement(pl, A(ff.rotate), off3);
+      const { x, y, n } = axesOf(pl);
+      const lb = localBox.get(f.id);
+      let center = P.pt(lb ? mid(lb) : [0, 0, 0]);
+      if (f.type === "text") {
+        const size = E(ff.size), lines = Math.max(1, String(ff.text).replace(/\r/g, "").split("\n").length);
+        center = P.pt([0, (size * (1 + 1.45 * (lines - 1))) / 2, 0]);
+      }
+      const axes: GizmoAxis[] = [{ key: "offset.0", label: "X", dir: x, value: off3[0] }, { key: "offset.1", label: "Y", dir: y, value: off3[1] }];
+      if ((ff.offset as string[]).length > 2) axes.push({ key: "offset.2", label: "Z", dir: n, value: off3[2] });
+      return { center, axes, free: [0, 1], rotate: { key: "rotate", axis: n, value: A(ff.rotate) } };
+    }
+    case "move": {
+      const bx0 = unionBox(before, f.bodies); if (!bx0) return null;
+      const t = f.translate.map(E) as Vec3;
+      const ang = A(f.angle);
+      const piv = f.pivot.map(E) as Vec3;
+      const ax: Vec3 = f.axis === "X" ? X : f.axis === "Y" ? Y : Z;
+      const C0 = mid(bx0);
+      const c = add(piv, scale(ax, dot(sub(C0, piv), ax)));
+      const C = add(add(c, rotateAbout(sub(C0, c), ax, ang)), t);
+      return {
+        center: C,
+        axes: [{ key: "translate.0", label: "X", dir: X, value: t[0] }, { key: "translate.1", label: "Y", dir: Y, value: t[1] }, { key: "translate.2", label: "Z", dir: Z, value: t[2] }],
+        free: [0, 1],
+        rotate: { key: "angle", axis: ax, value: ang, axisKey: "axis", axisValue: f.axis },
+      };
+    }
+    case "hole": {
+      if (!f.plane || !f.points.length) return null;
+      const i = f.points.length - 1;
+      const { x, y } = axesOf(f.plane);
+      const px = E(f.points[i][0]), py = E(f.points[i][1]);
+      return { center: toWorld(f.plane, px, py), axes: [{ key: `points.${i}.0`, label: "X", dir: x, value: px }, { key: `points.${i}.1`, label: "Y", dir: y, value: py }], free: [0, 1] };
+    }
+  }
+  return null;
 }
 
 export function featureHandles(inp: HandleInput): HandleGeom[] {
@@ -290,8 +356,10 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const pl = f.plane, n = norm(pl.normal), xd = norm(pl.xDir), yd = norm(cross(n, xd));
       const T = toWorld(pl, E(f.points[0][0]), E(f.points[0][1]));
       const d = E(f.diameter);
+      // (on the diagonals: the position control's X and Y arrows stand along the hole's own axes)
+      const diag = [norm(add(xd, yd)), norm(sub(yd, xd)), norm(neg(add(xd, yd))), norm(sub(xd, yd))];
       const rim = (key: string, value: number, r: number, z: number) => {
-        for (const e of [xd, yd, neg(xd), neg(yd)]) lin(key, value, add(add(T, scale(e, r)), scale(n, z)), e, 0.5, { group: key, facing: neg(e), min: 0.01 });
+        for (const e of diag) lin(key, value, add(add(T, scale(e, r)), scale(n, z)), e, 0.5, { group: key, facing: neg(e), min: 0.01 });
       };
       if (!f.tapped) rim("diameter", d, d / 2, 0);
       if (!f.through) lin("depth", E(f.depth), sub(T, scale(n, E(f.depth))), neg(n), 1, { min: 0.01 });
@@ -337,26 +405,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       }
       break;
     }
-    case "move": {
-      const bx0 = unionBox(before, f.bodies); if (!bx0) break;
-      const t = f.translate.map((x) => E(x || "0")) as Vec3;
-      const ang = A(f.angle || "0");
-      const piv = f.pivot.map((x) => E(x || "0")) as Vec3;
-      const ax: Vec3 = f.axis === "X" ? X : f.axis === "Y" ? Y : Z;
-      const C0 = mid(bx0);
-      const c = add(piv, scale(ax, dot(sub(C0, piv), ax)));
-      const C = add(add(c, rotateAbout(sub(C0, c), ax, ang)), t);
-      // (plain blue like every other arrow — red is kept to mean a negative value)
-      [X, Y, Z].forEach((e, i) => lin(`translate.${i}`, t[i], C, e, 1, { gap: 10 }));
-      const ext = len3(sub(bx0[1], bx0[0])) / 2;
-      let r0 = sub(C0, c);
-      if (len3(r0) < ext * 0.4) r0 = scale(anyPerp(ax), Math.max(ext * 0.8, 5));
-      const center = add(c, t);
-      const at = add(center, rotateAbout(r0, ax, ang));
-      const tangent = norm(cross(ax, sub(at, center)));
-      out.push({ key: "angle", value: ang, unit: "angle", at, axis: tangent, rate: 1, min: -360, max: 360, turn: { center, axis: ax } });
-      break;
-    }
+    case "move": break; // moved and turned with the position control (featureGizmo)
     case "pattern": {
       if (f.kind !== "linear") break;
       const bx0 = unionBox(before, f.bodies); if (!bx0) break;

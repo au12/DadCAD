@@ -12,6 +12,7 @@ import { isSystem, ORIGIN } from "../core/solver";
 import { STD_PLANES, type Feature, type PlaneDef, type SketchFeature, type Vec3 } from "../core/types";
 import { toLocal } from "../core/vec";
 import { clear, h, icon } from "./dom";
+import { keypadKey, keypadOpen } from "./keypad";
 
 type A = any; // the app — the tutorial drives it through its own methods
 
@@ -111,14 +112,32 @@ function menuTarget(a: A, group: string, cat: string | null, item: string): HTML
   }
   return findBtn(tray, ".tray-cat", cat);
 }
-const sheetInput = (key: string) => q(`.sheet.open input[data-key="${key}"]`);
-const sheetAdd = () => q(".sheet.open .sheet-foot .btn.primary");
+/** inside Parameters — or the button that opens it */
+const inParams = (sel: string): HTMLElement | null => {
+  const p = document.querySelector(".params-panel.open");
+  return p ? (Array.from(p.querySelectorAll<HTMLElement>(sel)).find(vis) ?? null) : q(".topbar .params-btn");
+};
+/**
+ * Where to change one of the tool's values: its tag on the model (or its box in Parameters). While the keypad's up
+ * it's the keypad — or its ✓, when it's holding some other value that wants finishing first.
+ */
+const valueAt = (key: string): HTMLElement | null => {
+  if (keypadOpen()) return keypadKey() === key || keypadKey() == null ? q(".keypad .kp-grid") : q(".keypad .kp-ok");
+  const tag = Array.from(document.querySelectorAll<HTMLElement>(`.vp-pill[data-key="${key}"]`)).find(vis);
+  if (tag) return tag;
+  // the tags arrive with the preview: don't point at Parameters while it's still being worked out
+  if (!document.querySelector(".params-panel.open") && (window as any).dadcad?.kernel?.busy) return null;
+  return inParams(`.numbox[data-key="${key}"]`);
+};
+const confirmBtn = () => q(".topbar .confirm");
+const toolCancel = () => q(".topbar .tool-cancel");
 const ctxChip = (label: string) => findBtn(document.querySelector(".context-bar.on"), ".chip", label);
 const toolBtn = (label: string) => findBtn(document.querySelector(".sketchbar.open"), ".tool", label);
-const segBtn = (label: string) => findBtn(document.querySelector(".sheet.open"), ".seg", label);
-const pillInput = () => q(".dim-pill .dim-input");
+const segBtn = (label: string) => { const p = document.querySelector(".params-panel.open"); return p ? findBtn(p, ".seg", label) : q(".topbar .params-btn"); };
+/** a sketch shape's size box (the keypad, once it's open) */
+const pillInput = () => (keypadOpen() ? q(".keypad .kp-grid") : q(".dim-pill .dim-input"));
 const finishBtn = () => q(".topbar .finish");
-const cancelBtn = () => q(".topbar .cancel-top");
+const cancelBtn = () => q(".topbar .tool-cancel");
 const tlItem = (a: A, f: Feature | null | undefined) => (f ? (document.querySelectorAll<HTMLElement>(".timeline .tl-item")[a.doc.features.indexOf(f)] ?? null) : null);
 const dimLabel = (text: string) => [...document.querySelectorAll<HTMLElement>(".dim-label")].find((el) => vis(el) && el.textContent?.trim() === text) ?? null;
 /** edge spots, with the ones already picked (an edge reference near the spot's upright line) left out */
@@ -159,15 +178,16 @@ function cornerSteps(o: { title: string; body: string | ((a: A) => string); menu
           if (strays(a.draft.edges, o.spots(a))) return "One of the picked edges (in yellow) isn't an upright corner edge. Tap it again to un-pick it — zooming in helps.";
           return a.draft.edges.length > 4 ? "That's more than four — tap the extra edges again to un-pick them." : null;
         }
-        return fil(a) && !atCorners(fil(a).edges, o.spots(a)) ? "Fillet 1 has the wrong edges. Tap Fillet 1 in the timeline, pick the four upright corner edges and tap Update." : null;
+        return fil(a) && !atCorners(fil(a).edges, o.spots(a)) ? "Fillet 1 has the wrong edges. Tap Fillet 1 in the timeline, pick the four upright corner edges and tap Confirm." : null;
       },
       hint: o.hint,
       auto: setEdges,
     },
     {
-      title: `Radius ${o.radius}, then Add`,
-      body: `Type ${o.radius} into Radius and tap Add.`,
-      target: (a) => (!draftIs(a, "fillet") ? (fil(a) ? tlItem(a, fil(a)) : null) : near(num(a, a.draft.radius), o.radius) ? sheetAdd() : sheetInput("radius")),
+      title: `Radius ${o.radius}, then Confirm`,
+      body: describe(`Click the radius tag on the arrow, type ${o.radius} and press Enter. Then click Confirm at the top.`,
+        `Tap the radius tag on the arrow, key in ${o.radius} and tap ✓. Then tap Confirm at the top.`),
+      target: (a) => (!draftIs(a, "fillet") ? (fil(a) ? tlItem(a, fil(a)) : null) : near(num(a, a.draft.radius), o.radius) ? confirmBtn() : valueAt("radius")),
       done: good,
       nudge: (a) => (fil(a) && !draftIs(a, "fillet") && a.status.get(fil(a).id)?.error ? "That rounding didn't work. Tap Fillet 1 in the timeline and try a smaller radius." : null),
       auto: async (a) => { await setEdges(a); await feature(a, "fillet", (f) => { f.radius = String(o.radius); }, undefined, fil(a)); await addFeature(a); },
@@ -295,7 +315,7 @@ function sketchOpeningSteps(): TutStep[] {
       marks: (a) => (a.mode === "pickPlane" ? [[20, 9, 0]] : []),
       target: (a) => (editing(a) && !onFloor(editing(a)!) ? cancelBtn() : null),
       done: (a) => !!floorNow(a),
-      nudge: (a) => (editing(a) && !onFloor(editing(a)!) ? "That's a standing-up plane. Tap Cancel at the top, then pick the flat one on the floor." : null),
+      nudge: (a) => (editing(a) && !onFloor(editing(a)!) ? "That's a standing-up plane. Tap the red ✕ at the top left, then pick the flat one on the floor." : null),
       auto: async (a) => { await sketchOn(a, onFloor, XY); },
     },
   ];
@@ -338,7 +358,7 @@ const BASICS: TutLevel = {
     {
       title: "Type the exact size",
       body: describe("Type 60, press Tab, type 25, then press Enter (or click ✓). Sizes are in millimetres.",
-        "Tap W in the size box at the top and type 60, then tap H and type 25, then tap ✓. Sizes are in millimetres."),
+        "Tap W in the size box at the top and key in 60, then tap H on the keypad and key in 25, then tap ✓. Sizes are in millimetres."),
       target: () => pillInput(),
       done: tagSized,
       nudge: (a) => (!editing(a) || a.sketcher.isPending || tagSized(a) || !tagBox(a) ? null : "Not quite 60 × 25. Tap Undo (top right) and draw it again, or let “Do it for me” fix it."),
@@ -360,15 +380,16 @@ const BASICS: TutLevel = {
     },
     {
       title: "Set the thickness",
-      body: "Type 3 into Distance — or drag the arrow on the part and watch it grow.",
-      target: () => sheetInput("distance"),
+      body: describe("Click the distance tag by the arrow (it says 10 mm), type 3 and press Enter — or drag the arrow and watch it grow.",
+        "Tap the distance tag by the arrow (it says 10 mm), key in 3 and tap ✓ — or drag the arrow and watch it grow."),
+      target: () => valueAt("distance"),
       done: (a) => (draftIs(a, "extrude") && near(num(a, a.draft.distance), 3)) || feats(a, "extrude").length > 0,
       auto: async (a) => { await feature(a, "extrude", (f) => { f.distance = "3"; }); },
     },
     {
-      title: "Add it",
-      body: "Tap Add. Your tag is a real 3D part now.",
-      target: () => sheetAdd(),
+      title: "Confirm it",
+      body: "Tap Confirm at the top. Your tag is a real 3D part now.",
+      target: () => confirmBtn(),
       done: (a) => feats(a, "extrude").length > 0,
       auto: async (a) => { await feature(a, "extrude", (f) => { if (!near(num(a, f.distance), 3)) f.distance = "3"; }); await addFeature(a); },
     },
@@ -392,8 +413,8 @@ const BASICS: TutLevel = {
     },
     {
       title: "Add the hole",
-      body: "It goes right through (Through all is on). Tap Add.",
-      target: () => sheetAdd(),
+      body: "It goes right through (Through all is on). Tap Confirm.",
+      target: () => confirmBtn(),
       done: (a) => feats(a, "hole").length > 0,
       auto: async (a) => { if (!draftIs(a, "hole") || !a.draft.points.length) await tagHolePlaced(a); await addFeature(a); },
     },
@@ -463,7 +484,7 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Size it: 60 by 40",
-      body: describe("Type 60, press Tab, type 40, then press Enter.", "Tap W in the size box at the top and type 60, then tap H and type 40, then tap ✓."),
+      body: describe("Type 60, press Tab, type 40, then press Enter.", "Tap W in the size box at the top and key in 60, then tap H on the keypad and key in 40, then tap ✓."),
       target: () => pillInput(),
       done: plateSized,
       nudge: (a) => {
@@ -482,10 +503,11 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Extrude it 5 mm",
-      body: "Tap Extrude, type 5 into Distance, then tap Add.",
-      target: (a) => (draftIs(a, "extrude") ? (near(num(a, a.draft.distance), 5) ? sheetAdd() : sheetInput("distance")) : plateExt(a) ? tlItem(a, plateExt(a)) : ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude")),
+      body: describe("Click Extrude, click the distance tag by the arrow and type 5, press Enter, then click Confirm.",
+        "Tap Extrude, tap the distance tag by the arrow, key in 5 and tap ✓, then tap Confirm."),
+      target: (a) => (draftIs(a, "extrude") ? (near(num(a, a.draft.distance), 5) ? confirmBtn() : valueAt("distance")) : plateExt(a) ? tlItem(a, plateExt(a)) : ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude")),
       done: (a) => !!plateExt(a) && near(num(a, plateExt(a).distance), 5),
-      nudge: (a) => (plateExt(a) && !draftIs(a, "extrude") && !near(num(a, plateExt(a).distance), 5) ? "The plate isn't 5 mm thick. Tap Extrude 1 in the timeline, set Distance to 5 and tap Update." : null),
+      nudge: (a) => (plateExt(a) && !draftIs(a, "extrude") && !near(num(a, plateExt(a).distance), 5) ? "The plate isn't 5 mm thick. Tap Extrude 1 in the timeline, set the distance to 5 and tap Confirm." : null),
       auto: async (a) => {
         await feature(a, "extrude", (f) => { f.distance = "5"; }, undefined, plateExt(a)); await addFeature(a);
       },
@@ -509,14 +531,14 @@ const INTERMEDIATE: TutLevel = {
       marks: (a) => { const g = plateGeom(a); return a.mode === "model" && !ctxChip("Sketch") && g ? [[(g.x0 + g.x1) / 2, g.cy, g.z1]] : []; },
       target: (a) => (editing(a) && !topSketch(a) ? cancelBtn() : ctxChip("Sketch")),
       done: (a) => !!topSketch(a),
-      nudge: (a) => (editing(a) && !topSketch(a) ? "This sketch isn't on the top face. Tap Cancel, then tap the big flat top of the plate."
+      nudge: (a) => (editing(a) && !topSketch(a) ? "This sketch isn't on the top face. Tap the red ✕ at the top left, then tap the big flat top of the plate."
         : a.mode === "model" && a.selection.length && a.selection[0].kind !== "face" ? "That picked an edge, not the face. Tap Clear, then tap the middle of the top." : null),
       auto: plateTopSketch,
     },
     {
       title: "Draw a 20 mm circle in the middle",
       body: describe("Click Circle, then the centre (spot 1), then spot 2. Type 20 and press Enter — that's the diameter.",
-        "Tap Circle, then the centre (spot 1), then spot 2. Tap the Ø box at the top, type 20 and tap ✓ — that's the diameter."),
+        "Tap Circle, then the centre (spot 1), then spot 2. Tap the Ø box at the top, key in 20 and tap ✓ — that's the diameter."),
       target: (a) => (!editing(a) ? null : a.sketcher.isPending ? pillInput() : a.sketcher.tool !== "circle" ? toolBtn("Circle") : null),
       marks: (a) => (editing(a) && a.sketcher.tool === "circle" && !a.sketcher.isPending ? [a.sketcher.pts.length ? null : [0, 0, plateTop(a)], [10, 0, plateTop(a)]] : []),
       done: (a) => diaOf(topSketch(a)) != null || !!theCut(a),
@@ -532,10 +554,11 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Cut the window",
-      body: "Tap Extrude, choose Cut, check Distance is 5 and tap Add. The circle is cut right through the plate.",
-      target: (a) => (!(draftIs(a, "extrude") && a.draftIsNew) ? (draftIs(a, "extrude") ? q(".sheet.open .sheet-foot .btn.ghost") : ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude")) : a.draft.op !== "cut" ? segBtn("Cut") : near(num(a, a.draft.distance), 5) ? sheetAdd() : sheetInput("distance")),
+      body: describe("Click Extrude, then Parameters (the sliders at the top) and choose Cut. Check the distance is 5 and click Confirm. The circle is cut right through the plate.",
+        "Tap Extrude, then Parameters (the sliders at the top) and choose Cut. Check the distance is 5 and tap Confirm. The circle is cut right through the plate."),
+      target: (a) => (!(draftIs(a, "extrude") && a.draftIsNew) ? (draftIs(a, "extrude") ? toolCancel() : ctxChip("Extrude") ?? menuTarget(a, "create", "From Sketch", "Extrude")) : a.draft.op !== "cut" ? segBtn("Cut") : near(num(a, a.draft.distance), 5) ? confirmBtn() : valueAt("distance")),
       done: (a) => !!theCut(a),
-      nudge: (a) => (draftIs(a, "extrude") && !a.draftIsNew ? "That's the plate's own extrude. Tap Cancel, then Extrude to make a new one for the window." : draftIs(a, "extrude") && a.draft.op === "join" ? "Join would add a disc on top. Choose Cut to make a hole instead." : null),
+      nudge: (a) => (draftIs(a, "extrude") && !a.draftIsNew ? "That's the plate's own extrude. Tap the red ✕ at the top left, then Extrude to make a new one for the window." : draftIs(a, "extrude") && a.draft.op === "join" ? "Join would add a disc on top. Choose Cut to make a hole instead." : null),
       auto: async (a) => {
         const sk = topSketch(a);
         await feature(a, "extrude", (f) => { if (sk) f.profile = { sketch: sk.id, seeds: "all" }; f.op = "cut"; f.flip = true; f.mode = "one"; f.distance = "5"; f.targets = []; });
@@ -552,10 +575,10 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Make them countersunk",
-      body: "Choose Countersink so flat-head screws sit flush, then tap Add.",
-      target: (a) => (draftIs(a, "hole") ? (a.draft.kind !== "countersink" ? segBtn("Countersink") : sheetAdd()) : tlItem(a, theHole(a))),
+      body: "Open Parameters (the sliders at the top) and choose Countersink so flat-head screws sit flush, then tap Confirm.",
+      target: (a) => (draftIs(a, "hole") ? (a.draft.kind !== "countersink" ? segBtn("Countersink") : confirmBtn()) : tlItem(a, theHole(a))),
       done: (a) => theHole(a)?.kind === "countersink",
-      nudge: (a) => (theHole(a) && theHole(a).kind !== "countersink" && !draftIs(a, "hole") ? "Those are plain holes. Tap Hole 1 in the timeline, choose Countersink and tap Update." : null),
+      nudge: (a) => (theHole(a) && theHole(a).kind !== "countersink" && !draftIs(a, "hole") ? "Those are plain holes. Tap Hole 1 in the timeline, choose Countersink in Parameters and tap Confirm." : null),
       auto: async (a) => {
         if (!theHole(a) && !(draftIs(a, "hole") && a.draftIsNew && a.draft.points.length >= 2)) await plateHolesPlaced(a);
         await feature(a, "hole", (f) => { f.kind = "countersink"; }, undefined, theHole(a));
@@ -571,7 +594,7 @@ const INTERMEDIATE: TutLevel = {
     },
     {
       title: "Make it 30",
-      body: describe("Click the Ø20 dimension, type 30 and press Enter.", "Tap the Ø20 dimension, type 30 and tap ✓."),
+      body: describe("Click the Ø20 dimension, type 30 and press Enter.", "Tap the Ø20 dimension, key in 30 and tap ✓."),
       target: () => (pillInput() ?? dimLabel("Ø20")),
       done: (a) => near(diaOf(topSketch(a)) ?? 0, 30),
       auto: async (a) => {
@@ -656,8 +679,9 @@ const EVERYTHING: TutLevel = {
     },
     {
       title: "Call it wall, set it to 2",
-      body: "Change the name to wall and press Enter. Then change the value to 2 and press Enter.",
-      target: (a) => { const rows = document.querySelectorAll(".modal .param-row"); if (!rows.length) return q(".modal .chip") ?? q(".dock .settings-btn"); const r = rows[0]; return (wallVar(a) ? r.querySelector("input.num") : r.querySelector("input")) as HTMLElement; },
+      body: describe("Change the name to wall and press Enter. Then click the value, type 2 and press Enter.",
+        "Change the name to wall and tap Done on the keyboard. Then tap the value, key in 2 and tap ✓."),
+      target: (a) => { const rows = document.querySelectorAll(".modal .param-row"); if (!rows.length) return q(".modal .chip") ?? q(".dock .settings-btn"); const r = rows[0]; return (keypadOpen() ? q(".keypad .kp-grid") : wallVar(a) ? r.querySelector(".numbox") : r.querySelector("input")) as HTMLElement; },
       done: (a) => !!wallVar(a) && (near(num(a, wallVar(a).expr), 2) || !!potBox(a)),
       nudge: (a) => ((a.doc.params ?? []).length > 1 && !wallVar(a) ? "Rename the first variable to wall." : null),
       auto: (a) => {
@@ -677,17 +701,18 @@ const EVERYTHING: TutLevel = {
     },
     {
       title: "Make it 80 × 60, and 90 tall",
-      body: "Type 80 into Width, 60 into Depth and 90 into Height, then tap Add.",
+      body: describe("Click each size tag on the box and type the size — 80 wide, 60 deep, 90 tall — then click Confirm.",
+        "Tap each size tag on the box and key in the size — 80 wide, 60 deep, 90 tall — then tap Confirm."),
       target: (a) => {
         if (!draftIs(a, "primitive")) return potBox(a) ? tlItem(a, potBox(a)) : null;
         const p = a.draft.params;
-        if (!near(num(a, p.width), 80)) return sheetInput("params.width");
-        if (!near(num(a, p.depth), 60)) return sheetInput("params.depth");
-        if (!near(num(a, p.height), 90)) return sheetInput("params.height");
-        return sheetAdd();
+        if (!near(num(a, p.width), 80)) return valueAt("params.width");
+        if (!near(num(a, p.depth), 60)) return valueAt("params.depth");
+        if (!near(num(a, p.height), 90)) return valueAt("params.height");
+        return confirmBtn();
       },
       done: (a) => potSized(a),
-      nudge: (a) => (potBox(a) && !potSized(a) && !draftIs(a, "primitive") ? "The box isn't 80 × 60 × 90 yet. Tap Shape 1 in the timeline, fix the sizes and tap Update." : null),
+      nudge: (a) => (potBox(a) && !potSized(a) && !draftIs(a, "primitive") ? "The box isn't 80 × 60 × 90 yet. Tap Shape 1 in the timeline, fix the sizes and tap Confirm." : null),
       auto: async (a) => {
         await feature(a, "primitive", (f) => { Object.assign(f.params, { width: "80", depth: "60", height: "90" }); }, "box", potBox(a)); await addFeature(a);
       },
@@ -715,10 +740,11 @@ const EVERYTHING: TutLevel = {
     },
     {
       title: "Use the variable",
-      body: "In Wall, type the word wall instead of a number — the shell now takes its thickness from your variable. Then tap Add.",
-      target: (a) => (draftIs(a, "shell") ? (String(a.draft.thickness).trim() === "wall" ? sheetAdd() : sheetInput("thickness")) : tlItem(a, theShell(a))),
+      body: describe("Click the wall tag by the arrow and type the word wall instead of a number (or click the wall key) — the shell now takes its thickness from your variable. Press Enter, then click Confirm.",
+        "Tap the wall tag by the arrow, then the wall key on the keypad instead of a number — the shell now takes its thickness from your variable. Tap ✓, then Confirm."),
+      target: (a) => (draftIs(a, "shell") ? (String(a.draft.thickness).trim() === "wall" ? confirmBtn() : valueAt("thickness")) : tlItem(a, theShell(a))),
       done: (a) => shellUsesWall(a),
-      nudge: (a) => (theShell(a) && !shellUsesWall(a) && !draftIs(a, "shell") ? "The shell has a plain number. Tap Shell 1 in the timeline, type wall into Wall and tap Update." : null),
+      nudge: (a) => (theShell(a) && !shellUsesWall(a) && !draftIs(a, "shell") ? "The shell has a plain number. Tap Shell 1 in the timeline, set the wall to wall and tap Confirm." : null),
       auto: async (a) => {
         if (!theShell(a)) await potShell(a);
         await feature(a, "shell", (f) => { f.thickness = "wall"; }, undefined, theShell(a));
@@ -736,15 +762,15 @@ const EVERYTHING: TutLevel = {
       auto: potText,
     },
     {
-      title: "Type PENS, then Add",
-      body: "Replace the text with PENS. Set Letter height to 14 and Depth to 1, then tap Add.",
+      title: "Type PENS, then Confirm",
+      body: "Open Parameters (the sliders at the top) and replace the text with PENS. Set the letter height to 14 and the depth to 1 (on the model, or in Parameters), then tap Confirm.",
       target: (a) => {
         if (!draftIs(a, "text")) return null;
         const f = a.draft;
-        if (f.text.trim().toUpperCase() !== "PENS") return q(".sheet.open textarea");
-        if (!near(num(a, f.size), 14)) return sheetInput("size");
-        if (!near(num(a, f.depth), 1)) return sheetInput("depth");
-        return sheetAdd();
+        if (f.text.trim().toUpperCase() !== "PENS") return inParams("textarea");
+        if (!near(num(a, f.size), 14)) return valueAt("size");
+        if (!near(num(a, f.depth), 1)) return valueAt("depth");
+        return confirmBtn();
       },
       done: (a) => !!frontText(a),
       auto: async (a) => { await potText(a); await feature(a, "text", (f) => { f.text = "PENS"; f.size = "14"; f.depth = "1"; }); await addFeature(a); },
@@ -775,8 +801,9 @@ const EVERYTHING: TutLevel = {
     },
     {
       title: "Make every wall thicker at once",
-      body: "Open Settings → this part's variables, change wall from 2 to 3 and press Enter. The whole pot updates.",
-      target: () => (q(".modal .param-row input.num") ?? (modalTitle() === "Settings" ? q(".modal .chip") : document.querySelector(".modal") ? q(".modal .panel-head .icon-btn") : q(".dock .settings-btn"))),
+      body: describe("Open Settings → this part's variables, change wall from 2 to 3 and press Enter. The whole pot updates.",
+        "Open Settings → this part's variables, tap wall's value, key in 3 and tap ✓. The whole pot updates."),
+      target: () => (keypadOpen() ? q(".keypad .kp-grid") : null) ?? (q(".modal .param-row .numbox") ?? (modalTitle() === "Settings" ? q(".modal .chip") : document.querySelector(".modal") ? q(".modal .panel-head .icon-btn") : q(".dock .settings-btn"))),
       done: (a) => !!wallVar(a) && near(num(a, wallVar(a).expr), 3),
       auto: (a) => { const p = wallVar(a); if (p) { p.expr = "3"; a.commit("Variable"); } if (modalTitle() === "Variables") a.variablesDialog(); },
     },
@@ -793,7 +820,7 @@ const load = (): Saved | null => { try { return JSON.parse(localStorage.getItem(
 const save = (s: Saved | null) => { try { if (s) localStorage.setItem(STORE, JSON.stringify(s)); else localStorage.removeItem(STORE); } catch { /* private mode: fine */ } };
 
 /** what the card must not cover */
-const AVOID = [".dim-pill", ".context-bar.on", ".sheet.open", ".panel.open", ".tray.open", ".modal-card", ".sketchbar.open .sk-tools", ".hint.on", ".view-btns", ".viewcube", ".layers-btn", ".empty-state.on .empty-actions", ".empty-state.on .empty-title"];
+const AVOID = [".dim-pill", ".context-bar.on", ".sheet.open", ".params-panel.open", ".sel-pop.open", ".keypad", ".tool-help.on", ".panel.open", ".tray.open", ".modal-card", ".sketchbar.open .sk-tools", ".hint.on", ".view-btns", ".viewcube", ".layers-btn", ".empty-state.on .empty-actions", ".empty-state.on .empty-title"];
 
 export class Tutorial {
   private card: HTMLElement;
@@ -945,7 +972,7 @@ export class Tutorial {
     const body = typeof s.body === "function" ? s.body(a) : s.body;
     const phone = !desktop();
     // on a phone a feature's panel fills the lower half: the card shrinks to its title so the part stays in view
-    const autoMin = phone && !!(q(".sheet.open") || q(".panel.open") || document.body.classList.contains("kb")) && !nudge && !this.confirming && !this.opened;
+    const autoMin = phone && !!(q(".sheet.open") || q(".params-panel.open") || q(".panel.open") || keypadOpen() || document.body.classList.contains("kb")) && !nudge && !this.confirming && !this.opened;
     const mini = this.min || autoMin;
     const key = [lv.id, this.cur, this.busy, this.confirming, stuck, nudge, body, mini, phone].join("|");
     if (key !== this.lastKey) {

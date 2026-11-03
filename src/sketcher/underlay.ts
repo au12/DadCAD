@@ -10,7 +10,8 @@ import { evaluate, fmtBare, trimNum } from "../core/expr";
 import type { SketchFeature, Underlay, V2 } from "../core/types";
 import { d2 } from "../core/vec";
 import type { Viewport } from "../view/viewport";
-import { h, icon, readyInput } from "../ui/dom";
+import { h, icon, readyInput, touchUI } from "../ui/dom";
+import { closeKeypad, openKeypad } from "../ui/keypad";
 
 export interface UnderlayHost {
   vp: Viewport;
@@ -330,7 +331,19 @@ export class UnderlayEditor {
     const wrap = h("div", { class: "dim-pill docked photo-pill" });
     const inputs: Record<string, HTMLInputElement> = {};
     const field = (key: string, label: string, value: string) => {
-      const inp = h("input", { class: "dim-input", value, inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": label, enterkeyhint: "done" }) as HTMLInputElement;
+      const touch = touchUI();
+      const inp = h("input", { class: "dim-input", value, inputmode: touch ? "none" : "decimal", readonly: touch, autocomplete: "off", spellcheck: "false", "aria-label": label, enterkeyhint: "done" }) as HTMLInputElement;
+      inp.addEventListener("click", () => {
+        // the keypad, for every box in the tag at once
+        const keys = Object.keys(inputs), labels = keys.map((k) => (k === "len" ? "Real length" : k === "w" ? "Width" : "Height"));
+        openKeypad({
+          fields: keys.map((k, j) => ({ label: labels[j], value: inputs[k].value })), index: keys.indexOf(key), kind: "len", units,
+          vars: Object.keys(this.host.ctx().params ?? {}), anchor: wrap.getBoundingClientRect(),
+          valid: (s) => { try { return evaluate(s, { ...this.host.ctx(), units }) > 0; } catch { return false; } },
+          onLive: (j, s) => { inputs[keys[j]].value = s; inputs[keys[j]].classList.remove("ready"); },
+          onDone: (vals) => { if (this.pill !== wrap) return; vals.forEach((v, j) => { inputs[keys[j]].value = v; }); ok(); },
+        });
+      });
       inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); ok(); } if (e.key === "Escape") { e.preventDefault(); this.startMode("adjust"); } });
       inp.addEventListener("focus", () => inp.select());
       inputs[key] = inp;
@@ -373,7 +386,7 @@ export class UnderlayEditor {
     const first = Object.values(inputs)[0];
     readyInput(first); // highlighted (not focused) on a touch screen, so no keyboard pops up unasked
   }
-  private closePill() { this.pill?.remove(); this.pill = null; }
+  private closePill() { if (this.pill) closeKeypad(false); this.pill?.remove(); this.pill = null; }
 
   /** two points → real length (and optionally square the photo up to that line) */
   private applyScale(D: number, level: boolean) {
@@ -455,7 +468,7 @@ export class UnderlayEditor {
     if (this.busy) return { hint: "Straightening the photo…", actions: [] };
     if (this.mode === "scale") {
       const n = this.marks.length;
-      return { hint: n === 0 ? "Tap one end of something you know the length of (a ruler works best)" : n === 1 ? "Now tap the other end — press and slide to fine-tune with the magnifier" : "Type the real length, then ✓ — drag a point to adjust it", actions: [cancel] };
+      return { hint: n === 0 ? "Tap one end of something you know the length of (a ruler works best)" : n === 1 ? "Now tap the other end — press and slide to fine-tune with the magnifier" : "Enter the real length, then ✓ — drag a point to adjust it", actions: [cancel] };
     }
     if (this.mode === "corners") {
       const n = this.marks.length;

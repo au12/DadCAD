@@ -12,7 +12,8 @@ import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import { entityBeziers, inRange, nearestInRange, splineAt, splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
-import { h, icon, readyInput } from "../ui/dom";
+import { h, icon, readyInput, touchUI } from "../ui/dom";
+import { closeKeypad, openKeypad } from "../ui/keypad";
 import { UnderlayEditor } from "./underlay";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, syncSplineEnds, type ProjPrim } from "./ops";
 
@@ -887,6 +888,8 @@ export class Sketcher {
       });
       this.closePill();
     }, "edit");
+    // you tapped the dimension to change it: straight to the keypad
+    (this.pill as any)?.openPad?.(0);
   }
 
   // -------------------------------------------------------------- editing tools
@@ -1089,9 +1092,9 @@ export class Sketcher {
     const err = this.opError ? ` — ${this.opError}` : "";
     const apply: OpAction = { label: "Apply", icon: "check", primary: true, run: () => this.opEnter(), disabled: !!this.opError };
     const back: OpAction = { label: "Cancel", icon: "close", run: () => this.opBack() };
-    if (t === "fillet") return this.opTarget ? { hint: "Type the radius, then Enter or ✓" + err, actions: [apply, back] } : { hint: "Tap a corner where two lines meet", actions: [] };
+    if (t === "fillet") return this.opTarget ? { hint: "Enter the radius, then ✓" + err, actions: [apply, back] } : { hint: "Tap a corner where two lines meet", actions: [] };
     if (t === "offset") return this.opTarget
-      ? { hint: "Type the distance — the whole connected outline is offset" + err, actions: [apply, { label: "Flip side", icon: "flip", on: this.offFlip, run: () => { this.offFlip = !this.offFlip; this.captureOpVals(); this.openOpPill(false); } }, back] }
+      ? { hint: "Enter the distance, then ✓ — the whole connected outline is offset" + err, actions: [apply, { label: "Flip side", icon: "flip", on: this.offFlip, run: () => { this.offFlip = !this.offFlip; this.captureOpVals(); this.openOpPill(false); } }, back] }
       : { hint: "Tap a line, arc, circle or spline to offset it", actions: [] };
     if (t === "mirror" || t === "pattern") {
       const n = this.selection.size;
@@ -1100,7 +1103,7 @@ export class Sketcher {
         actions: n ? [{ label: t === "mirror" ? "Next: pick the mirror line" : "Next: count & spacing", icon: "check", primary: true, run: () => this.opEnter() }, { label: "Clear", icon: "close", run: () => { this.selection.clear(); this.render(); this.host.changed(); } }] : [],
       };
       if (this.opPhase === "line") return { hint: "Now tap the line or axis to mirror across", actions: [{ label: "Back", icon: "back", run: () => this.opBack() }] };
-      return { hint: (this.patKind === "circular" ? "Tap to move the centre · " : "") + "set the count, then Enter or ✓" + err, actions: [apply, { label: "Back", icon: "back", run: () => this.opBack() }] };
+      return { hint: (this.patKind === "circular" ? "Tap to move the centre · " : "") + "set the count, then ✓" + err, actions: [apply, { label: "Back", icon: "back", run: () => this.opBack() }] };
     }
     if (t === "spline") {
       const n = this.pts.length;
@@ -1394,8 +1397,10 @@ export class Sketcher {
     this.closePill();
     const wrap = h("div", { class: "dim-pill" });
     this.pillInputs = [];
+    const touch = touchUI();
     for (const f of fields) {
-      const input = h("input", { class: "dim-input", value: f.value, inputmode: "decimal", autocomplete: "off", spellcheck: "false", "aria-label": f.label || "Value", enterkeyhint: "done" }) as HTMLInputElement;
+      // on a phone the box opens the keypad, never the device keyboard; with a keyboard you can also just type in it
+      const input = h("input", { class: "dim-input", value: f.value, inputmode: touch ? "none" : "decimal", readonly: touch, autocomplete: "off", spellcheck: "false", "aria-label": f.label || "Value", enterkeyhint: "done" }) as HTMLInputElement;
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { e.preventDefault(); submit(); }
         if (e.key === "Escape") { e.preventDefault(); (document.activeElement as HTMLElement)?.blur(); if (this.opBusy) this.opBack(); else if (this.pending) this.cancelPending(); else this.closePill(); }
@@ -1403,15 +1408,33 @@ export class Sketcher {
       });
       input.addEventListener("input", () => { (input as any).dirty = true; this.previewTyped(); });
       input.addEventListener("focus", () => input.select());
+      const idx = this.pillInputs.length;
+      input.addEventListener("click", () => openPad(idx));
       this.pillInputs.push({ key: f.key, input });
       wrap.append(h("label", { class: "dim-field" }, f.label ? h("span", null, f.label) : null, input));
     }
     if (toggles) wrap.append(h("div", { class: "dim-toggles" }, ...toggles.map((t) => h("button", { class: "chip" + (t.active ? " on" : ""), onclick: (e: Event) => { e.stopPropagation(); t.on(); } }, t.label))));
     const submit = () => {
+      closeKeypad(false);
       const vals: Record<string, string> = {};
       for (const p of this.pillInputs) if ((p.input as any).dirty || at) vals[p.key] = p.input.value.trim();
       onOk(vals);
     };
+    // the keypad, for every box in the tag at once (W and H, say): what you type shows in the tag and the preview
+    const units = this.host.units();
+    const kindOf = (label: string) => (label === "∠" ? "angle" : label === "Sides" ? "count" : "len") as "len" | "angle" | "count";
+    const openPad = (i: number) => {
+      const inputs = [...this.pillInputs];
+      openKeypad({
+        fields: fields.map((f, j) => ({ label: f.label || "Value", value: inputs[j]?.input.value ?? f.value, kind: kindOf(f.label) })), index: i,
+        kind: kindOf(fields[i]?.label ?? ""), units, vars: Object.keys(this.host.ctx().params ?? {}),
+        anchor: wrap.getBoundingClientRect(),
+        valid: (s, j) => { try { evaluate(s, { ...this.host.ctx(), units, angle: kindOf(fields[j]?.label ?? "") !== "len" }); return true; } catch { return false; } },
+        onLive: (j, s) => { const p = inputs[j]; if (!p || this.pill !== wrap) return; p.input.value = s; (p.input as any).dirty = true; p.input.classList.remove("ready"); this.previewTyped(); },
+        onDone: (vals) => { if (this.pill !== wrap) return; vals.forEach((v, j) => { const p = inputs[j]; if (p && p.input.value !== v) { p.input.value = v; (p.input as any).dirty = true; } }); submit(); },
+      });
+    };
+    (wrap as any).openPad = openPad;
     wrap.append(h("button", { class: "dim-ok", "aria-label": "Apply", onclick: (e: Event) => { e.stopPropagation(); submit(); } }, icon("check", 18)));
     wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
     if (at) {
@@ -1448,6 +1471,7 @@ export class Sketcher {
     }
   }
   closePill() {
+    if (this.pill) closeKeypad(false);
     (this as any)._pillLbl?.remove(); (this as any)._pillLbl = null;
     this.pill = null; this.pillInputs = [];
   }

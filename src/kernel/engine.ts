@@ -15,7 +15,7 @@ import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/o
 import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid } from "./text";
-import { featureHandles, type HandleGeom } from "./handles";
+import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 
 type Shape = R.Shape3D;
 /**
@@ -44,6 +44,8 @@ export interface EvalResult {
   ms: number;
   /** drag arrows for the feature named by `doc.focus` (the one open in the panel) */
   handles?: HandleGeom[];
+  /** the position control for the open tool (things it places or moves) */
+  gizmo?: GizmoGeom | null;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -336,11 +338,12 @@ export class Engine {
     this.chain = newChain;
     this.state = state;
     let handles: HandleGeom[] | undefined;
+    let gizmo: GizmoGeom | null = null;
     const fi = doc.focus ? feats.findIndex((x) => x.id === doc.focus) : -1;
     if (fi >= 0 && !feats[fi].suppressed) { // even when the feature fails, so the arrow stays to drag back from a bad value
-      try {
-        handles = featureHandles({ f: feats[fi], before: fi > 0 ? newChain[fi - 1].state : new Map(), after: newChain[fi].state, sketches, ctx, localBox: this.localBox });
-      } catch (e) { console.warn("handles", e); }
+      const inp = { f: feats[fi], before: fi > 0 ? newChain[fi - 1].state : new Map(), after: newChain[fi].state, sketches, ctx, localBox: this.localBox };
+      try { handles = featureHandles(inp); } catch (e) { console.warn("handles", e); }
+      try { gizmo = featureGizmo(inp); } catch (e) { console.warn("gizmo", e); }
     }
     const bodies: BodyMesh[] = [];
     for (const [id, b] of state) {
@@ -350,7 +353,7 @@ export class Engine {
         bodies.push({ ...m, id });
       } catch (e) { /* skip broken mesh */ }
     }
-    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles };
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo };
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -431,7 +434,18 @@ export class Engine {
         const dir = norm(sub(toWorld(sk.plane, o2[0] + d2[0], o2[1] + d2[1]), origin));
         const ang = A(f.angle);
         const sketch = drawing.sketchOnPlane(rPlane(sk.plane));
-        const solid = sketch.revolve(dir, { origin, angle: Math.min(360, Math.abs(ang)) }) as Shape;
+        let solid: Shape;
+        try { solid = sketch.revolve(dir, { origin, angle: Math.min(360, Math.abs(ang)) }) as Shape; }
+        catch (e) {
+          // the usual reason: the shape lies across the axis it spins round
+          try {
+            const [[x0, y0], [x1, y1]] = (drawing as any).boundingBox.bounds as [[number, number], [number, number]];
+            const side = (x: number, y: number) => (x - o2[0]) * d2[1] - (y - o2[1]) * d2[0];
+            const s4 = [side(x0, y0), side(x1, y0), side(x0, y1), side(x1, y1)], L = Math.hypot(d2[0], d2[1]) || 1;
+            if (Math.min(...s4) / L < -1e-3 && Math.max(...s4) / L > 1e-3) throw new Error("The shape crosses the axis — move it to one side of the axis, or pick another axis");
+          } catch (e2) { if (e2 instanceof Error && /crosses the axis/.test(e2.message)) throw e2; }
+          throw e;
+        }
         return this.applyOp(state, f.id, ang < 0 ? (solid.rotate(ang, origin, dir) as Shape) : solid, f.op, f.targets);
       }
       case "primitive": {
@@ -578,6 +592,7 @@ export class Engine {
         return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims);
       }
       case "thread": {
+        if (!f.face) throw new Error("Pick a cylindrical face (shaft or hole)");
         const b = this.body(state, f.face.body);
         const face = nearestFace(b.shape, f.face.p);
         if (!face || face.geomType !== "CYLINDRE") throw new Error("Pick a cylindrical face (shaft or hole)");
@@ -905,6 +920,7 @@ export class Engine {
         return state;
       }
       case "knurl": {
+        if (!f.face) throw new Error("Pick the round outside of a shaft or knob");
         const b = this.body(state, f.face.body);
         const face = nearestFace(b.shape, f.face.p);
         if (!face || face.geomType !== "CYLINDRE") throw new Error("Pick the round outside of a shaft or knob");
@@ -1321,6 +1337,8 @@ function groupRefs<T extends EdgeRef | FaceRef>(refs: T[]): Map<string, T[]> {
 }
 
 function errMsg(e: any): string {
+  // a slip in our own code shouldn't reach the user as JavaScript
+  if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError) return "Something this needs is missing — check what's picked";
   if (e instanceof Error) return e.message;
   if (typeof e === "number" || (e && e.constructor?.name === "Exception")) return "Geometry kernel couldn't compute this — try different values";
   return String(e?.message ?? e ?? "Error");

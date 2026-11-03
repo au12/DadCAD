@@ -10,6 +10,7 @@ import { STD_PLANES, uid } from "../core/types";
 import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
+import { numBox } from "./keypad";
 import { ALLOWED_STRAIN, snapStrain } from "../kernel/generators";
 
 // ------------------------------------------------------------------ field model
@@ -598,11 +599,12 @@ export function setPath(o: any, path: string, v: any) {
 }
 
 // ------------------------------------------------------------------ the feature sheet (form renderer)
-export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElement) {
+export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElement, skip?: (fld: Field) => boolean) {
   clear(root);
   const u = app.doc.units;
   for (const fld of def.fields(f, app)) {
     if ((fld as any).show && !(fld as any).show(f)) continue;
+    if (skip?.(fld)) continue;
     switch (fld.kind) {
       case "expr": root.append(exprField(app, f, fld, u)); break;
       case "segment": {
@@ -642,8 +644,8 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         const arr = getPath(f, fld.key) as string[];
         const row = h("div", { class: "vec" });
         arr.forEach((v, i) => {
-          const inp = h("input", { class: "input num", value: v, inputmode: "text", "data-key": `${fld.key}.${i}`, "aria-label": `${fld.label} ${"XYZ"[i]}`, onchange: (e: Event) => { arr[i] = (e.target as HTMLInputElement).value.trim() || "0"; app.valueChanged(); } });
-          row.append(h("label", { class: "vec-cell" }, h("span", null, "XYZ"[i]), inp));
+          const inp = valueBox(app, f, `${fld.key}.${i}`, `${fld.label} ${"XYZ"[i]}`, fld.unit === "len" ? "len" : "count", true);
+          row.append(h("div", { class: "vec-cell" }, h("span", null, "XYZ"[i]), inp));
         });
         root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label, fld.unit === "len" ? h("span", { class: "unit" }, u) : null), row));
         break;
@@ -669,29 +671,34 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
   }
 }
 
+/** a value in a feature that opens the keypad: shows live in the preview as you type, back as it was if you close it */
+export function valueBox(app: App, f: any, key: string, label: string, kind: "len" | "angle" | "count", signed = false, u: Units = app.doc.units, onSet?: () => void) {
+  const ctx = { ...app.evalCtx(), units: u, angle: kind !== "len" };
+  const valid = (s: string) => { try { evaluate(s, ctx); return true; } catch { return false; } };
+  const cur = String(getPath(f, key) ?? "");
+  return numBox({
+    value: cur, label, kind, units: u, vars: app.doc.params.map((p) => p.name), key, valid,
+    onLive: (s) => { if (valid(s)) { setPath(f, key, s); app.draftChanged(false, 150); } },
+    onDone: (s) => { setPath(f, key, s || (signed ? "0" : cur)); onSet?.(); app.valueChanged(); },
+    onCancel: () => { setPath(f, key, cur); app.draftChanged(false, 0); },
+  });
+}
+
 function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: Units) {
-  const cur = String(getPath(f, fld.key) ?? "");
   const unit = fld.unit === "angle" ? "°" : fld.unit === "count" ? "" : u;
   const ctx = { ...app.evalCtx(), units: u, angle: fld.unit === "angle" || fld.unit === "count" };
-  const inp = h("input", { class: "input num", value: cur, inputmode: fld.signed ? "text" : "decimal", autocomplete: "off", spellcheck: "false", enterkeyhint: "done", "data-key": fld.key }) as HTMLInputElement;
+  const kind = fld.unit === "angle" ? "angle" : fld.unit === "count" ? "count" : "len";
+  const inp = valueBox(app, f, fld.key, fld.label, kind, !!fld.signed, u);
   const err = h("div", { class: "field-err" });
-  const commit = (live: boolean) => {
-    const v = inp.value.trim();
-    try { evaluate(v, ctx); err.textContent = ""; inp.classList.remove("bad"); setPath(f, fld.key, v); if (live) app.draftChanged(false); else app.valueChanged(); }
-    catch (e: any) { if (!live) { err.textContent = e.message; inp.classList.add("bad"); } }
-  };
-  inp.addEventListener("input", () => commit(true));
-  inp.addEventListener("change", () => commit(false));
-  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); commit(false); inp.blur(); if (!inp.classList.contains("bad")) app.okFeature(); } if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); step(e.key === "ArrowUp" ? 1 : -1, e.shiftKey ? 10 : 1); } });
   const step = (dir: number, mult = 1) => {
     let v: number;
-    try { v = evaluate(inp.value, ctx); } catch { v = 0; }
+    try { v = evaluate(String(getPath(f, fld.key) ?? "0"), ctx); } catch { v = 0; }
     const display = fld.unit === "len" && u === "in" ? v / 25.4 : v;
     const s = (fld.step ?? (fld.unit === "angle" ? 15 : fld.unit === "count" ? 1 : u === "in" ? 0.0625 : stepFor(display))) * mult;
     let nv = Math.round((display + dir * s) / s) * s;
     if (!fld.signed && fld.unit !== "angle") nv = Math.max(fld.unit === "count" ? 1 : s, nv);
-    inp.value = trimNum(nv, 4);
-    commit(false);
+    const str = trimNum(nv, 4);
+    inp.set(str); setPath(f, fld.key, str); app.valueChanged();
   };
   const minus = h("button", { class: "step", "aria-label": "Decrease", onclick: () => step(-1) }, "−");
   const plus = h("button", { class: "step", "aria-label": "Increase", onclick: () => step(1) }, "+");
@@ -751,7 +758,7 @@ function holePointsField(app: App, f: any) {
   const u = app.doc.units;
   const list = h("div", { class: "hole-list" });
   (f.points as [string, string][]).forEach((pt, i) => {
-    const mk = (k: 0 | 1) => h("input", { class: "input num", value: pt[k], inputmode: "text", "aria-label": k ? "Y" : "X", onchange: (e: Event) => { pt[k] = (e.target as HTMLInputElement).value || "0"; app.valueChanged(); } });
+    const mk = (k: 0 | 1) => valueBox(app, f, `points.${i}.${k}`, `Hole ${i + 1} ${k ? "Y" : "X"}`, "len", true);
     list.append(h("div", { class: "hole-row" }, h("span", { class: "hole-n" }, String(i + 1)), h("label", { class: "vec-cell" }, h("span", null, "X"), mk(0)), h("label", { class: "vec-cell" }, h("span", null, "Y"), mk(1)),
       h("button", { class: "icon-btn", "aria-label": "Remove hole", onclick: () => { f.points.splice(i, 1); app.draftChanged(true); } }, icon("trash", 18))));
   });

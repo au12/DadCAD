@@ -2,6 +2,7 @@
 // the exact value. Drawn as an SVG layer on top of the canvas so they stay crisp, sit above the model, and get
 // their own pointer events (a drag on an arrow never orbits the camera).
 import * as THREE from "three";
+import { placePill } from "./pills";
 import type { HandleGeom } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
 import type { Viewport } from "./viewport";
@@ -36,6 +37,8 @@ export interface HandleEvents {
   format: (h: HandleGeom, value: number) => string;
   /** snapping step (mm for lengths, degrees for angles; 0 = don't snap), given roughly how many mm one screen pixel covers along the drag */
   step: (h: HandleGeom, mmPerPx: number, fine: boolean) => number;
+  /** its value tag was tapped: type the exact number (the tag's place on screen) */
+  edit?: (h: HandleGeom, at: DOMRect) => void;
 }
 
 interface Drag {
@@ -74,6 +77,8 @@ interface Shown {
   cover: number;
   /** the shadow is cut to the outline of its face (so it never spills past the part's edge onto the grid) */
   clip: SVGPathElement;
+  /** the value tag beside the arrowhead (tap it to type the number) */
+  pill: HTMLElement;
 }
 const sameHandle = (a: HandleGeom, b: HandleGeom) => a.key === b.key && (a.group ?? "") === (b.group ?? "") && Math.abs(a.axis[0] - b.axis[0]) + Math.abs(a.axis[1] - b.axis[1]) + Math.abs(a.axis[2] - b.axis[2]) < 0.2;
 
@@ -86,9 +91,11 @@ export class HandleLayer {
   /** when the (costly) look-through tests last ran, and a pending re-check */
   private seenAt = 0; private seenTimer = 0;
   private drag: Drag | null = null;
+  /** a value being typed on the keypad: shown in its tag instead of the value */
+  private editing: { key: string; text: string } | null = null;
   enabled = true;
 
-  constructor(private vp: Viewport, private ev: HandleEvents) {
+  constructor(private vp: Viewport, public ev: HandleEvents) {
     this.svg = document.createElementNS(SVGNS, "svg");
     this.svg.setAttribute("class", "vp-handles");
     this.shadows = document.createElementNS(SVGNS, "g") as SVGGElement; // under every arrow
@@ -100,12 +107,16 @@ export class HandleLayer {
   }
 
   get dragging() { return !!this.drag; }
+  /** the fields that have an arrow on the model */
+  keys(): Set<string> { return new Set(this.all.map((h) => h.key)); }
 
   set(hs: HandleGeom[]) {
     this.all = hs;
     this.rebuild();
   }
-  clear() { this.drag = null; this.bubble.classList.remove("on"); this.set([]); }
+  clear() { this.drag = null; this.editing = null; this.bubble.classList.remove("on"); this.set([]); }
+  /** show what's being typed for a value in its tag (null: back to the value) */
+  setEditing(key: string | null, text = "") { this.editing = key ? { key, text } : null; this.vp.requestRender(); }
 
   /** pick one handle per group: the alternative that faces the camera most */
   private choose(): HandleGeom[] {
@@ -137,7 +148,7 @@ export class HandleLayer {
       if (i >= 0) { const s = pool.splice(i, 1)[0]; s.h = h; next.push(s); }
       else next.push(this.makeShown(h));
     }
-    for (const s of pool) { s.el.remove(); s.sh.remove(); s.clip.parentElement?.remove(); }
+    for (const s of pool) { s.el.remove(); s.sh.remove(); s.clip.parentElement?.remove(); s.pill.remove(); }
     this.seenAt = 0; // look again straight away
     this.shown = next;
     this.vp.requestRender();
@@ -152,7 +163,17 @@ export class HandleLayer {
     sh.setAttribute("clip-path", `url(#${cp.id})`);
     this.shadows.append(cp, sh);
     const el = this.makeEl(h);
-    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null, pending: null, lastAxis: null };
+    const pill = document.createElement("button");
+    pill.className = "vp-pill";
+    pill.type = "button";
+    pill.addEventListener("pointerdown", (e) => e.stopPropagation());
+    pill.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const s = this.shown.find((x) => x.pill === pill);
+      if (s && !this.drag) this.ev.edit?.(s.h, pill.getBoundingClientRect());
+    });
+    this.vp.el.append(pill);
+    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null, pending: null, lastAxis: null, pill };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
@@ -242,7 +263,7 @@ export class HandleLayer {
       const axis = pos.axis.clone().multiplyScalar(s.side.sign);       // the way out of the part, into the open
       const at = pos.at.clone().addScaledVector(pos.axis, s.side.lift); // on the surface
       const ndc = at.clone().project(this.vp.camera);
-      if (!this.enabled || ndc.z > 1 || ndc.z < -1) { s.el.style.display = "none"; s.sh.style.display = "none"; continue; }
+      if (!this.enabled || ndc.z > 1 || ndc.z < -1) { s.el.style.display = "none"; s.sh.style.display = "none"; s.pill.style.display = "none"; continue; }
       s.el.style.display = "";
       const x = ((ndc.x + 1) / 2) * W, y = ((1 - ndc.y) / 2) * H;
       const mpp = this.mmPerPx(at);
@@ -287,6 +308,26 @@ export class HandleLayer {
       if (look) this.lookAt(s, at, axis, endOn ? [at] : [0, 0.25, 0.5, 0.75, 1].map((t) => tail3.clone().lerp(tip3, t)));
       const op = this.drag?.el === s.el ? Math.max(0.75, s.opacity) : s.opacity;
       s.el.style.opacity = op.toFixed(2);
+      // the value tag sits just past the arrowhead, along the arrow (beside it when the arrow points at you)
+      {
+        const head = inward ? [A[0], A[1]] : [A[0] + ux * LEN, A[1] + uy * LEN];
+        const base = inward ? [A[0] + ux * LEN, A[1] + uy * LEN] : [A[0], A[1]];
+        let dx = head[0] - base[0], dy = head[1] - base[1];
+        const dl = Math.hypot(dx, dy);
+        let px: number, py: number;
+        if (endOn || dl < 14) { px = x + 30; py = y - 26; }
+        else { dx /= dl; dy /= dl; const tw = s.pill.offsetWidth || 56, th = s.pill.offsetHeight || 30; px = head[0] + dx * (12 + Math.abs(dx) * tw / 2 + Math.abs(dy) * th / 2); py = head[1] + dy * (12 + Math.abs(dx) * tw / 2 + Math.abs(dy) * th / 2); }
+        const ed = this.editing && this.editing.key === s.h.key ? this.editing : null;
+        const v = this.drag?.el === s.el ? this.drag.value : s.h.value;
+        const txt = ed ? (ed.text || "—") : this.ev.format(s.h, v);
+        if (s.pill.textContent !== txt) s.pill.textContent = txt;
+        s.pill.classList.toggle("editing", !!ed);
+        s.pill.classList.toggle("neg", v < 0);
+        s.pill.style.display = "";
+        s.pill.style.opacity = Math.max(op, 0.55).toFixed(2);
+        if (s.pill.dataset.key !== s.h.key) s.pill.dataset.key = s.h.key;
+        placePill(s.pill, px, py, ed ? 3 : 1);
+      }
       // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
       // shadow is its outline as the light sees it — the profile turned square-on to the light
       const along = (u: number) => gapMm + (inward ? LEN - u : u) * mpp * fit;
@@ -448,7 +489,8 @@ export class HandleLayer {
     const r = this.vp.el.getBoundingClientRect();
     this.drag = { h, id: e.pointerId, v0: h.value, value: h.value, t0, ang: 0, last: a0, sx: e.clientX, sy: e.clientY, px: e.clientX - r.left, py: e.clientY - r.top, moved: false, el };
     this.bubble.textContent = this.ev.format(h, h.value);
-    this.bubble.classList.add("on");
+    // with a mouse the value's tag is right there by the arrow; a finger covers it, so a bubble shows it above
+    this.bubble.classList.toggle("on", e.pointerType !== "mouse");
     this.bubble.dataset.touch = String(e.pointerType !== "mouse");
     this.vp.requestRender();
   }

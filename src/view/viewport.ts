@@ -6,6 +6,8 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { BodyMesh } from "../kernel/engine";
 import type { PlaneDef, V2, Vec3 } from "../core/types";
 import type { HandleLayer } from "./handles";
+import type { GizmoLayer } from "./gizmo";
+import { layoutPills } from "./pills";
 import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
 
@@ -79,6 +81,7 @@ export class Viewport {
   handler: InputHandler | null = null;
   /** drag arrows for the feature being edited (set up by the app) */
   handles: HandleLayer | null = null;
+  gizmo: GizmoLayer | null = null;
   filter: PickFilter = "any";
   rotateEnabled = true;
   onTap: (p: Pick | null, e: PointerEvent) => void = () => {};
@@ -1036,6 +1039,8 @@ export class Viewport {
     this.needsRender = false;
     this.updateLabels();
     this.handles?.update();
+    this.gizmo?.update();
+    layoutPills(this.el);
     ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
