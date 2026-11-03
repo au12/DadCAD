@@ -158,7 +158,13 @@ export interface HoleFeature extends FeatureBase {
   type: "hole";
   plane: PlaneDef;              // hole axis = -normal (drills into the face)
   points: [Expr, Expr][];       // positions in plane coords
-  kind: "simple" | "counterbore" | "countersink";
+  /** insert: a flat-bottomed hole sized for a heat-set insert; nutTrap: a hex pocket for a nut over a bolt hole */
+  kind: "simple" | "counterbore" | "countersink" | "insert" | "nutTrap";
+  insertSize?: string;        // "M3" — sets the diameter and depth (see core/fasteners)
+  nutSize?: string;           // "M3" — sets the bolt hole, nutAF and nutDepth
+  nutAF?: Expr; nutDepth?: Expr; // the nut pocket: width across the flats, and how deep
+  /** room added for what goes in (press / snug / sliding / loose); plain holes, counterbores and nut pockets */
+  fit?: "exact" | "press" | "snug" | "sliding" | "loose";
   diameter: Expr;
   depth: Expr;
   through: boolean;

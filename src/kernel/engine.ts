@@ -17,6 +17,7 @@ import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/o
 import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
+import { fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 
 type Shape = R.Shape3D;
@@ -664,7 +665,9 @@ export class Engine {
       case "hole": {
         // nothing tapped yet: leave the part as it is (the panel already says to tap a face)
         if (!f.plane || !f.points.length) return state;
-        const d = E(f.diameter);
+        // room for what goes in: plain holes, counterbores and nut pockets (an insert's hole is sized for the insert)
+        const room = !f.tapped && f.kind !== "insert" ? fitAdd(f.fit) : 0;
+        const d = E(f.diameter) + room;
         const through = f.through;
         // "through" depth = how far the bodies extend below the hole plane (+ margin)
         let big = 1;
@@ -695,7 +698,8 @@ export class Engine {
             } else t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
           } else {
             t = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
-            if (!through) {
+            // (an insert sits on a flat bottom)
+            if (!through && f.kind !== "insert") {
               // drill point (118°)
               const tipH = (d / 2) / Math.tan((59 * Math.PI) / 180);
               const tip = R.draw([0, 0]).hLine(d / 2).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape;
@@ -705,6 +709,13 @@ export class Engine {
           if (f.kind === "counterbore") {
             const cd = E(f.cbDiameter), ch = E(f.cbDepth);
             if (cd > d && ch > 0) t = t.fuse(R.makeCylinder(cd / 2, ch + 0.01).translate(0, 0, -ch) as Shape) as Shape;
+          } else if (f.kind === "nutTrap") {
+            // a hex pocket from the face down: drop the nut in, the bolt comes up from below
+            const af = E(f.nutAF || "5.5mm") + room, nd = E(f.nutDepth || "2.6mm");
+            if (af > d && nd > 0) {
+              const hex = R.drawPolysides(af / Math.sqrt(3), 6).rotate(30, [0, 0]).sketchOnPlane("XY").extrude(nd + 0.01).translate(0, 0, -nd) as Shape;
+              t = t.fuse(hex) as Shape;
+            }
           } else if (f.kind === "countersink") {
             const cd = E(f.csDiameter), ang = A(f.csAngle);
             if (cd > d) {

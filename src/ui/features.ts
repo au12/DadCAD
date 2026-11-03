@@ -1,4 +1,5 @@
 // Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
+import { FITS, INSERTS, NUTS } from "../core/fasteners";
 import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
@@ -184,7 +185,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     help: "Tap a flat face to drop holes. Plain, counterbored, countersunk or threaded.",
     create: (app) => {
       const u = app.doc.units;
-      const f = { id: uid("f"), name: "", type: "hole", plane: null as any, points: [], kind: "simple", diameter: LEN(u, 5), depth: LEN(u, 10), through: true, cbDiameter: LEN(u, 9), cbDepth: LEN(u, 3), csDiameter: LEN(u, 10), csAngle: "90", tapped: false, thread: threadSpecDefault(app), targets: [] } as any;
+      const f = { id: uid("f"), name: "", type: "hole", plane: null as any, points: [], kind: "simple", fit: "exact", diameter: LEN(u, 5), depth: LEN(u, 10), through: true, cbDiameter: LEN(u, 9), cbDepth: LEN(u, 3), csDiameter: LEN(u, 10), csAngle: "90", tapped: false, thread: threadSpecDefault(app), targets: [] } as any;
       const sel = app.selection[0];
       if (sel?.kind === "face" && sel.faceType === "PLANE") {
         f.plane = app.planeFromPick(sel);
@@ -194,10 +195,18 @@ export const FEATURES: Record<string, FeatureDef> = {
     },
     fields: () => [
       { kind: "holePoints", key: "points" },
-      { kind: "segment", key: "kind", options: [{ value: "simple", label: "Simple" }, { value: "counterbore", label: "Counterbore" }, { value: "countersink", label: "Countersink" }] },
-      { kind: "toggle", key: "tapped", label: "Threaded (tapped)" },
+      { kind: "segment", key: "kind", options: [{ value: "simple", label: "Simple" }, { value: "counterbore", label: "Counterbore" }, { value: "countersink", label: "Countersink" }, { value: "insert", label: "Insert" }, { value: "nutTrap", label: "Nut trap" }],
+        onChange: (f) => { if (f.kind === "insert") { f.tapped = false; setInsert(f, f.insertSize ?? "M3"); } else if (f.kind === "nutTrap") { f.tapped = false; setNut(f, f.nutSize ?? "M3"); } } },
+      { kind: "select", key: "insertSize", label: "Heat-set insert", show: (f) => f.kind === "insert", options: () => INSERTS.map((i) => ({ value: i.label, label: `${i.label} — hole Ø${i.hole}, ${i.length} mm long` })), onChange: (f) => setInsert(f, f.insertSize) },
+      { kind: "select", key: "nutSize", label: "Nut", show: (f) => f.kind === "nutTrap", options: () => NUTS.map((n) => ({ value: n.label, label: `${n.label} hex nut — ${n.af} mm across flats` })), onChange: (f) => setNut(f, f.nutSize) },
+      { kind: "toggle", key: "tapped", label: "Threaded (tapped)", show: (f) => f.kind !== "insert" && f.kind !== "nutTrap" },
       { kind: "thread", key: "thread", show: (f) => f.tapped },
-      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped },
+      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && f.kind !== "insert" && f.kind !== "nutTrap" },
+      { kind: "expr", key: "diameter", label: "Hole Ø (for the insert)", unit: "len", show: (f) => f.kind === "insert" },
+      { kind: "expr", key: "diameter", label: "Bolt hole Ø", unit: "len", show: (f) => f.kind === "nutTrap" },
+      { kind: "expr", key: "nutAF", label: "Nut across flats", unit: "len", show: (f) => f.kind === "nutTrap" },
+      { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
+      { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && f.kind !== "insert", options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
@@ -570,8 +579,26 @@ function timelineOrder(app: App, ids: string[]): string[] {
   return [...ids].sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
 
+/** a heat-set insert's hole: its size, a flat bottom a millimetre deeper than the insert */
+function setInsert(f: any, label: string) {
+  const i = INSERTS.find((x) => x.label === label) ?? INSERTS[2];
+  f.insertSize = i.label; f.diameter = `${i.hole}mm`; f.depth = `${+(i.length + 1).toFixed(1)}mm`; f.through = false;
+}
+/** a nut trap: the bolt's clearance hole, the nut's width across flats and a pocket a little deeper than the nut */
+function setNut(f: any, label: string) {
+  const n = NUTS.find((x) => x.label === label) ?? NUTS[2];
+  f.nutSize = n.label; f.diameter = `${n.clearance}mm`; f.nutAF = `${n.af}mm`; f.nutDepth = `${+(n.height + 0.2).toFixed(1)}mm`; if (!f.fit || f.fit === "exact") f.fit = "snug";
+}
 function holeNote(f: any, app: App): string {
   if (!f.plane) return "Tap a flat face to place the first hole.";
+  const fit = FITS.find((x) => x.value === f.fit);
+  const fitTxt = fit && fit.add ? ` Fit ${fit.label.toLowerCase()} adds ${fit.add} mm to the size — ${fit.about}.` : "";
+  if (f.kind === "insert") {
+    const i = INSERTS.find((x) => x.label === f.insertSize);
+    return `${f.points.length} hole${f.points.length === 1 ? "" : "s"} for ${i?.label ?? ""} heat-set inserts: press each in with a soldering iron about 10 °C hotter than you printed. Leave at least ${i ? +(i.outer * 0.5).toFixed(1) : 1.5} mm of wall round it. Sizes suit CNC Kitchen / ruthex standard inserts — check the chart for other makes.`;
+  }
+  if (f.kind === "nutTrap") return `${f.points.length} nut trap${f.points.length === 1 ? "" : "s"}: drop the nut in from this face, the bolt comes through from the other side.${fitTxt} Printing the pocket face up needs no support.`;
+  if (fitTxt && !f.tapped) return `${f.points.length} hole${f.points.length === 1 ? "" : "s"}.${fitTxt} Tap the face again to add more.`;
   if (f.tapped) {
     try {
       const t = THREADS[f.thread.standard as "ISO"]?.find((x) => x.label === f.thread.label);
