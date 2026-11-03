@@ -3,11 +3,11 @@
 ## Unreleased
 
 ### Added
-- **Jump to the end of the timeline** — while the timeline is rolled back, a marigold button at the bottom right of the view (two arrows running into a bar) brings every step back in one tap.
+- **Jump to the end of the timeline** — while the timeline is rolled back, a small marigold button at the timeline's right end (two arrows running into a bar) brings every step back in one tap.
 - **Dots between timeline steps** — tap the dot between two steps to roll back to there, instead of aiming for the slider or the narrow gap.
 
 ### Changed
-- **A clearer, more polished timeline** — it's labelled *Timeline*, sits on its own tinted track, and its steps are cards (an icon tile and the step's name) joined by a line, so it no longer looks like the action bar that pops up over the view. Steps past the slider are dashed outlines, steps with a problem are tinted red or amber, the step being edited has a marigold ring, and the slider is a marigold handle on a bar. Rolled back, the timeline scrolls to keep the slider in view.
+- **A clearer, more polished timeline** — it's labelled *Timeline* just above the steps (with how many there are, or "Rolled back · 2 of 4 steps"), sits on its own tinted strip, and its steps are cards (an icon tile and the step's name) joined by a line, so it no longer looks like the action bar that pops up over the view. Steps past the slider are dashed outlines, steps with a problem are tinted red or amber, the step being edited has a marigold ring, and the slider is a marigold handle on a bar. Rolled back, the timeline scrolls to keep the slider in view.
 
 ## v0.5.0 — 2026-11-03
 

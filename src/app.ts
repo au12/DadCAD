@@ -2341,20 +2341,6 @@ export class App {
         }
       }
       hb.style.setProperty("--hist-b", zpx(Math.round(lift)));
-      // …and the same for the jump-to-end button at the bottom right
-      const eb = this.el.endBtn as HTMLElement | undefined;
-      if (eb) {
-        const er = sr.right - 8, el = er - eb.offsetWidth * uiZoom() - 8;
-        let up = 0;
-        for (const sel of [".sketchbar.open .sk-tools", ".sketchbar.open .sk-context > *", ".stage > .context-bar.on", ".stage > .params-panel.open", ".stage > .panel.open", ".stage > .sheet.open"]) {
-          for (const x of document.querySelectorAll<HTMLElement>(sel)) {
-            const b = x.getBoundingClientRect();
-            if (b.width < 2 || b.height < 2 || b.right <= el || b.left >= er || b.top >= sr.bottom) continue;
-            up = Math.max(up, sr.bottom - b.top);
-          }
-        }
-        eb.style.setProperty("--end-b", zpx(Math.round(up)));
-      }
     };
     go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
   }
@@ -2404,8 +2390,8 @@ export class App {
       // command search, at the far right
       h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
     E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
-    // the timeline is rolled back: one tap brings every step back (bottom right, opposite undo / redo)
-    E.endBtn = h("button", { class: "icon-btn hist end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 28));
+    // the timeline is rolled back: one tap brings every step back (at the timeline's right end)
+    E.endBtn = h("button", { class: "end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 20));
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
@@ -2443,8 +2429,13 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
         h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.endBtn, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
-    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.timeline, E.tray, E.flyout, E.dock), E.toasts, E.splash);
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
+    // the timeline's section: its name (and where the slider is) above, the steps, and jump-to-end at the right
+    E.tlStatus = h("span", { class: "tl-status" });
+    E.tlSection = h("section", { class: "tl-section", "aria-label": "Timeline" },
+      h("div", { class: "tl-head" }, h("span", { class: "tl-label" }, "Timeline"), E.tlStatus),
+      h("div", { class: "tl-row" }, E.timeline, E.endBtn));
+    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.tlSection, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
   }
   private renderTop() {
@@ -2688,7 +2679,7 @@ export class App {
       // (renderDock just rebuilt the buttons, so look the button up again rather than using the clicked one)
       const a = this.el.dock.querySelector(`.${id}-btn`)?.getBoundingClientRect();
       const d = this.el.dock.getBoundingClientRect();
-      const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
+      const stage = this.el.stage.getBoundingClientRect(), tl = this.el.tlSection.getBoundingClientRect();
       const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
       tray.style.left = zpx(d.right + 8);
       tray.style.top = zpx(ceil);
@@ -2749,7 +2740,7 @@ export class App {
     const fl = this.el.flyout;
     const tr = this.el.tray.getBoundingClientRect();
     const row = this.el.tray.querySelectorAll<HTMLElement>(".tray-cat")[i]?.getBoundingClientRect();
-    const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
+    const stage = this.el.stage.getBoundingClientRect(), tl = this.el.tlSection.getBoundingClientRect();
     const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
     fl.style.left = zpx(tr.right + 6);
     fl.style.top = zpx(ceil);
@@ -2979,7 +2970,6 @@ export class App {
     const fs = this.doc.features;
     this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
     const rb = this.doc.rollback ?? fs.length;
-    tl.append(h("span", { class: "tl-label", "aria-hidden": "true" }, "Timeline"));
     if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Empty for now — start with a sketch, or drop in a shape from Create.")); return; }
     const canRoll = this.mode === "model" && !this.readOnly;
     // between steps: a dot to tap (the slider jumps there), or the slider itself where it sits
@@ -3020,7 +3010,13 @@ export class App {
   /** the jump-to-end button shows while the timeline is rolled back (and nothing else is open) */
   private placeEndBtn() {
     const b = this.el.endBtn as HTMLElement | undefined; if (!b) return;
-    b.classList.toggle("on", this.doc.rollback != null && this.mode === "model" && !this.readOnly);
+    const n = this.doc.features.length, rb = this.doc.rollback;
+    b.classList.toggle("on", rb != null && this.mode === "model" && !this.readOnly);
+    const st = this.el.tlStatus as HTMLElement | undefined;
+    if (st) {
+      st.textContent = !n ? "" : rb != null ? `Rolled back · ${rb} of ${n} step${n === 1 ? "" : "s"}` : `${n} step${n === 1 ? "" : "s"}`;
+      st.classList.toggle("rolled", rb != null);
+    }
   }
   private featureMenu(f: Feature, i: number) {
     const st = this.status.get(f.id);

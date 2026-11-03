@@ -91,11 +91,6 @@ svg { flex: none; }
 .icon-btn.hist:hover { background: var(--surface); }
 .icon-btn.hist:active { transform: scale(0.94); }
 .icon-btn.hist:disabled { color: color-mix(in srgb, var(--fg) 35%, transparent); }
-/* the timeline is rolled back: jump to its end (bottom right, lifted like undo / redo) */
-.end-btn { position: absolute; right: 8px; bottom: calc(8px + var(--end-b, 0px)); z-index: 13; display: none; transition: bottom .2s; }
-.end-btn.on { display: inline-grid; animation: rise .18s ease-out; }
-.icon-btn.end-btn { background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 2px 8px rgba(0,0,0,.18); }
-.icon-btn.end-btn:hover { background: var(--marigold); filter: brightness(1.06); }
 /* touch-sized chrome buttons — same footprint as undo/redo */
 .icon-btn.big { width: 52px; height: 46px; border-radius: 14px; }
 .icon-btn.big:active { transform: scale(0.94); }
@@ -347,23 +342,33 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 
 /* ---------------------------------------------------------------- bottom: timeline, tray, dock */
 .bottom { position: relative; background: var(--bg); border-top: 1px solid var(--line); z-index: 25; }
-/* the timeline: a labelled track of steps, joined by a line with a dot between each pair (tap a dot to roll back
-   to there); the marigold slider sits in the gap where the model currently ends */
-.timeline {
+/* the timeline: its name above a track of steps, joined by a line with a dot between each pair (tap a dot to roll
+   back to there); the marigold slider sits in the gap where the model currently ends */
+.tl-section {
   --tl-bg: color-mix(in srgb, var(--paper-2) 55%, var(--bg));
-  height: var(--tl); display: flex; align-items: center; gap: 0; padding: 0 12px 0 0; overflow-x: auto; scrollbar-width: none;
   background: var(--tl-bg); border-bottom: 1px solid var(--line); box-shadow: inset 0 1px 2px rgba(20, 30, 38, .05);
 }
-:root[data-theme="dark"] .timeline { --tl-bg: color-mix(in srgb, #000 14%, var(--bg)); }
+:root[data-theme="dark"] .tl-section { --tl-bg: color-mix(in srgb, #000 14%, var(--bg)); }
+.tl-head { display: flex; align-items: baseline; gap: 10px; height: 18px; padding: 6px 14px 0; }
+.tl-label { color: var(--muted); font: 800 10.5px/1 var(--font); letter-spacing: .1em; text-transform: uppercase; }
+.tl-status { color: var(--muted); font-size: 11.5px; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-status.rolled { color: color-mix(in srgb, var(--marigold) 60%, var(--fg)); font-weight: 700; }
+.tl-row { display: flex; align-items: center; height: var(--tl); }
+.timeline { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 0; padding: 0 12px 0 6px; overflow-x: auto; scrollbar-width: none; }
 /* the bare timeline between steps is clickable too: it moves the end-of-timeline slider there */
 body[data-mode="model"]:not([data-readonly]) .timeline:has(.tl-item) { cursor: pointer; }
 .timeline::-webkit-scrollbar { display: none; }
-.tl-label {
-  position: sticky; left: 0; z-index: 2; flex: none; align-self: stretch; display: flex; align-items: center; padding: 0 12px 0 14px; margin-right: 4px;
-  background: var(--tl-bg); color: var(--muted); font: 800 10.5px/1 var(--font); letter-spacing: .1em; text-transform: uppercase; cursor: default;
+/* rolled back: jump to the end, at the right end of the track (the steps scroll out under its edge) */
+.end-btn {
+  display: none; flex: none; position: relative; margin: 0 10px 0 2px; width: 40px; height: 32px; border-radius: 10px;
+  place-items: center; background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
 }
-.tl-label::after { content: ""; position: absolute; top: 0; bottom: 0; right: -12px; width: 12px; background: linear-gradient(90deg, var(--tl-bg), transparent); pointer-events: none; }
-.tl-label::before { content: ""; position: absolute; right: 0; top: 11px; bottom: 11px; width: 1px; background: var(--line); }
+.end-btn::before { content: ""; position: absolute; top: -6px; bottom: -6px; right: calc(100% + 2px); width: 16px; background: linear-gradient(90deg, transparent, var(--tl-bg)); pointer-events: none; }
+.end-btn::after { content: ""; position: absolute; inset: -6px; } /* a thumb-sized target */
+.end-btn.on { display: inline-grid; animation: pop-in .14s ease-out; }
+.end-btn:hover { filter: brightness(1.06); }
+.end-btn:active { transform: scale(.94); }
+.end-btn svg { stroke-width: 2.4; }
 .tl-item {
   display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 4px; flex: none; white-space: nowrap;
   border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--fg);
@@ -501,17 +506,17 @@ button.tl-gap:active i { transform: scale(1.9); }
 .splash-text { color: #c9d2d8; font-weight: 700; }
 
 /* ---------------------------------------------------------------- mode-specific visibility */
-body[data-mode="sketch"] .timeline, body[data-mode="sketch"] .context-bar { display: none; }
+body[data-mode="sketch"] .tl-section, body[data-mode="sketch"] .context-bar { display: none; }
 body[data-mode="sketch"] .bottom { display: none; }
 body[data-mode="feature"] .context-bar { display: none; }
 
 /* ---------------------------------------------------------------- desktop */
 @media (min-width: 820px) {
-  #app { grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: var(--top) 1fr var(--tl); }
+  #app { grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: var(--top) 1fr auto; }
   .topbar { grid-column: 1 / -1; }
   .stage { grid-column: 2; grid-row: 2; }
   .bottom { display: contents; }
-  .timeline { grid-column: 2; grid-row: 3; height: var(--tl); border-top: 1px solid var(--line); border-bottom: 0; }
+  .tl-section { grid-column: 2; grid-row: 3; border-top: 1px solid var(--line); border-bottom: 0; }
   /* the rail: six equal buttons filling the whole height (no scrolling); menus open beside them */
   .dock { grid-column: 1; grid-row: 2 / 4; flex-direction: column; justify-content: flex-start; height: auto; border-right: 1px solid var(--line); padding: 8px; overflow: hidden; gap: 8px; }
   .dock > .dock-btn { flex: 1 1 0; min-height: 0; max-width: none; width: 100%; gap: 6px; border-radius: var(--r-md); font-size: 13px; color: var(--fg); transition: background .12s; }
@@ -550,7 +555,7 @@ body[data-mode="feature"] .context-bar { display: none; }
   body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
-  body[data-mode="sketch"] .timeline { display: flex; }
+  body[data-mode="sketch"] .tl-section { display: block; }
   .modal { place-items: center; }
   .modal-card { width: min(520px, calc(94vw / var(--ui, 1))); border-radius: var(--r-lg); padding-bottom: 18px; }
   .modal-card.wide { width: min(760px, calc(94vw / var(--ui, 1))); }
@@ -579,7 +584,7 @@ body[data-mode="sketch"] .topbar .finish { height: 46px; padding: 0 18px; font-s
 @media (max-width: 819px) { .wide-only { display: none; } }
 body[data-readonly] .view-only { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 4px 10px; border-radius: 999px; background: var(--chip); color: var(--muted); font-size: 13px; font-weight: 700; }
 body[data-readonly] .copy-mine { display: inline-flex; flex-shrink: 0; }
-body[data-readonly] .topbar .sync, body[data-readonly] .hist-btns, body[data-readonly] .timeline, body[data-readonly] .empty-state { display: none !important; }
+body[data-readonly] .topbar .sync, body[data-readonly] .hist-btns, body[data-readonly] .tl-section, body[data-readonly] .empty-state { display: none !important; }
 body[data-readonly] .doc-title { pointer-events: none; }
 .copy-mine .short { display: none; }
 @media (max-width: 560px) { body[data-readonly] .copy-mine .long { display: none; } body[data-readonly] .copy-mine .short { display: inline; } body[data-readonly] .copy-mine { padding: 0 14px; } }
@@ -703,8 +708,8 @@ body[data-readonly] .doc-title { pointer-events: none; }
 @keyframes ready-pulse { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--marigold) 55%, transparent); } }
 /* while the keyboard is up, everything but the view and what you're typing into steps aside */
 @media (max-width: 819px) {
-  body.kb .dock, body.kb .timeline, body.kb .tray, body.kb .flyout, body.kb .context-bar,
-  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .hist-btns, body.kb .end-btn, body.kb .empty-state { display: none !important; }
+  body.kb .dock, body.kb .tl-section, body.kb .tray, body.kb .flyout, body.kb .context-bar,
+  body.kb .sketchbar .sk-tools, body.kb .view-btns, body.kb .viewcube, body.kb .layers-btn, body.kb .hist-btns, body.kb .empty-state { display: none !important; }
   body.kb .sheet { max-height: 75%; }
   body.kb .modal-card { max-height: 100%; }
 }
@@ -948,12 +953,12 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
    these are divided back by it above, since zoom scales them too; JS placing them from screen positions uses zpx(). */
 :root { --ui: 1; }
 #app { grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
-.topbar, .timeline, .dock, .tray, .stage > .layers-btn, .stage > .sel-btn, .view-btns, .hist-btns, .end-btn, .hint, .context-bar,
+.topbar, .tl-section, .dock, .tray, .stage > .layers-btn, .stage > .sel-btn, .view-btns, .hist-btns, .hint, .context-bar,
 .empty-state, .sketchbar, .sheet, .panel, .browser, .params-panel, .sel-pop, .dim-pill.docked, .modal, .pal, .pop-menu,
 .keypad, .tool-help, .toasts, .tut-card { zoom: var(--ui); }
 .viewcube { top: calc(8px + var(--banner-h) * var(--ui)); }
 @media (min-width: 820px) {
-  #app { grid-template-columns: calc(96px * var(--ui)) minmax(0, 1fr); grid-template-rows: calc(var(--top) * var(--ui)) 1fr calc(var(--tl) * var(--ui)); }
+  #app { grid-template-columns: calc(96px * var(--ui)) minmax(0, 1fr); grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
   body[data-mode="template"] .viewcube, body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube, body[data-mode="print"] .viewcube { right: calc(384px * var(--ui)); }
 }
 /* bigger sizes on a phone: the category tiles go three to a row so their names still fit */

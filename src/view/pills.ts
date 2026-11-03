@@ -13,7 +13,7 @@ export function placePill(el: HTMLElement, x: number, y: number, pri = 0): void 
 
 const GAP = 4;
 /** what floats over the view (and the move dot, which a tag must never cover) */
-const OBSTACLES = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".stage > .hist-btns", ".stage > .end-btn", ".tut-mark > span", ".vp-gizmo .gz-dot .gz-hit"];
+const OBSTACLES = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".stage > .hist-btns", ".tut-mark > span", ".vp-gizmo .gz-dot .gz-hit"];
 
 export function layoutPills(root: HTMLElement): void {
   const els = Array.from(root.querySelectorAll<HTMLElement>(":scope > .vp-pill"));
