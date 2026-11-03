@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Changed
-- **Move arrows show their true direction in space** — the X / Y / Z move arrows are now foreshortened as their axis turns towards or away from you (a short arrow means it runs mostly into or out of the screen), and an arrow grows gradually darker the more it points away from you. One that's nearly end-on fades out, as does one that would lie on top of another arrow from where you're looking, so two arrows never seem to point the same way; its value tag fades with it, and comes back while you drag it or type its value. All of this changes smoothly and eases in and out as you orbit, so nothing pops or flickers. Dragging still follows the arrow exactly.
+- **Move arrows show their true direction in space** — the X / Y / Z move arrows are now foreshortened as their axis turns towards or away from you (a short arrow means it runs mostly into or out of the screen), and an arrow grows gradually darker the more it points away from you. One that's nearly end-on fades out, as does one that would lie on top of another arrow from where you're looking, so two arrows never seem to point the same way; its value tag fades with it, and comes back while you drag it or type its value. All of this changes smoothly with the view and eases quickly in and out as you orbit, so nothing pops or flickers. Dragging still follows the arrow exactly.
 
 ## v0.5.1 — 2026-11-03
 
