@@ -130,7 +130,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Timeline** along the bottom: tap any step to edit it, long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert new features earlier. Tap a dot between two steps (or drag the marigold slider) to step back through your history; while it's rolled back, the small **⏭ button** at the timeline's right end brings every step back in one tap.
 - **Variables** (Settings → Variables): give a size a name once (`wall`, `bolt_d`, `len`), then type that name into any size box or sketch dimension instead of a number. Change the variable and every size that uses it follows.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`. Bare numbers are in the part's units.
-- **Undo / redo** for everything — big buttons at the bottom left of the view, or Ctrl/Cmd+Z, Ctrl/Cmd+Y.
+- **Undo / redo** for everything — big buttons at the bottom left of the view, or Ctrl/Cmd+Z, Ctrl/Cmd+Y. On a part you've just opened, Undo takes steps off the end of the timeline (and Redo puts them back).
 
 ### Simple assemblies
 - Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & Sketches panel) and show/hide them together.
