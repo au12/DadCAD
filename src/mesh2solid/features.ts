@@ -381,9 +381,8 @@ function findThreads(c: Ctx): ThreadRec[] {
     const p0: V3 = [c.topo.TC[3 * t0], c.topo.TC[3 * t0 + 1], c.topo.TC[3 * t0 + 2]];
     const cyl: Model = { type: "cylinder", origin: m.origin, axis: m.axis, radius: m.radius };
     const point = fit.project(cyl, p0);
-    let major = m.major, pitch = m.pitch;
-    if (m.designation) { const mm = /M([\d.]+)x([\d.]+)/.exec(m.designation); if (mm) { major = +mm[1]; pitch = +mm[2]; } }
-    out.push({ rid: r.id, internal: m.internal, designation: m.designation, major, pitch, leftHand: !m.rightHand, point, normal: fit.normalAt(cyl, point) });
+    // as measured: major is the crest of a shaft's thread, the root of a hole's
+    out.push({ rid: r.id, internal: m.internal, designation: m.designation, major: m.major, pitch: m.pitch, leftHand: !m.rightHand, point, normal: fit.normalAt(cyl, point) });
   }
   return out;
 }

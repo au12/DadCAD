@@ -5,7 +5,7 @@
 import type { ThreadModel } from "./fit";
 import { type V3, addScaled, cross, dot, eigh3, eighN, fitCircle2d, percentile, perpBasis, scatter, sub, unit } from "./la";
 import type { Topo } from "./mesh";
-import { ISO_THREADS } from "./segment";
+import { matchThread } from "../core/threads";
 
 export interface FoundThread { tris: number[]; model: ThreadModel }
 
@@ -175,9 +175,8 @@ function threadIn(topo: Topo, tris: number[], tol: number): FoundThread | null {
   }
   const internal = inward < 0;
   const major = 2 * rTop, minor = 2 * rBot;
-  // the nominal size: the ISO thread with this pitch whose diameter it matches (printed threads carry clearance)
-  let des: string | null = null, pitch = pitch0;
-  for (const [d, pp] of ISO_THREADS) if (Math.abs(pp - pitch0) < 0.05 * pp + 0.01 && Math.abs(d - major) < Math.max(0.12 * d, 0.4)) { des = `M${d}x${pp}`; pitch = pp; break; }
+  // what standard thread it is (printed threads carry clearance); the steps match again in the drawing's units
+  const pitch = pitch0, des = matchThread({ major, pitch, internal })?.thread.label ?? null;
   const model: ThreadModel = {
     type: "thread", origin: addScaled(oo, aa, zmin), axis: aa, major, minor, pitch, length: zmax - zmin,
     internal, rightHand: hand === 1, designation: des, radius: internal ? rBot : rTop,

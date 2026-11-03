@@ -2181,6 +2181,11 @@ export class App {
   }
   /** steps named after their size (as a mesh import names them: "Fillet 3 mm") keep the name true when it changes */
   private renameSized(f: Feature) {
+    if (f.type === "thread") {
+      const t = /^(Internal thread|Thread) (M[\d.]+x[\d.]+|[#\d/-]+-\d+ UN[CF]|Ø[\d.]+ × [\d.]+)( LH)?$/.exec(f.name);
+      if (t) f.name = `${t[1]} ${f.spec.standard === "custom" ? `Ø${f.spec.major} × ${f.spec.pitch}` : f.spec.label.replace(/ fine$/, "")}${f.spec.leftHand ? " LH" : ""}`;
+      return;
+    }
     const m = /^(Fillet|Chamfer) ([\d.]+) (mm|in)$/.exec(f.name);
     const size = f.type === "fillet" ? f.radius : f.type === "chamfer" ? f.distance : null;
     if (!m || size == null) return;

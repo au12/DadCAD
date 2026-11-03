@@ -83,3 +83,32 @@ export function findThread(label: string): ThreadSize | undefined {
   }
   return undefined;
 }
+
+export interface ThreadMatch { standard: Exclude<ThreadStandard, "custom">; thread: ThreadSize; clearance: number }
+
+/**
+ * The standard thread a measured one most likely is (a thread read off a mesh, say). Diameters are as made: a printed
+ * thread usually carries a clearance, so a shaft comes out a little under its size and a threaded hole a little over —
+ * the clearance it was made with comes back too (≥ 0, to 0.05 mm). Pitch decides first; then the size whose clearance
+ * is plausible; then coarse over fine, and the family of the drawing's units. Null when nothing standard is close.
+ */
+export function matchThread(m: { major: number; pitch: number; internal: boolean }, units: "mm" | "in" = "mm"): ThreadMatch | null {
+  let best: (ThreadMatch & { score: number }) | null = null;
+  for (const std of ["ISO", "UNC", "UNF"] as const) {
+    for (const t of THREADS[std]) {
+      const pe = Math.abs(t.pitch - m.pitch) / t.pitch;
+      if (pe > 0.06) continue;
+      // the clearance it would have been made with, per side
+      const c = (m.internal ? m.major - t.major : t.major - m.major) / 2;
+      const cMin = -0.1 - 0.005 * t.major, cMax = 0.5 + 0.01 * t.major;
+      if (c < cMin || c > cMax) continue;
+      const out = c < 0 ? -c / 0.05 : c > 0.25 ? (c - 0.25) / 0.1 : 0;
+      let score = (pe / 0.015) ** 2 + out * out + 0.5 * Math.abs(c - 0.1);
+      if (t.label.endsWith(" fine") || std === "UNF") score += 0.25;
+      if ((std === "ISO") !== (units === "mm")) score += 0.35;
+      if (!best || score < best.score) best = { standard: std, thread: t, clearance: Math.max(0, Math.round(c / 0.05) * 0.05), score };
+    }
+  }
+  if (!best) return null;
+  return { standard: best.standard, thread: best.thread, clearance: +best.clearance.toFixed(2) };
+}

@@ -1,7 +1,7 @@
 // Recognised features → DadCAD timeline steps (fillets, chamfers, holes and threads on the rebuilt body).
-import type { Feature, HoleFeature, PlaneDef, ThreadFeature, Vec3 } from "../core/types";
+import type { Feature, HoleFeature, PlaneDef, ThreadFeature, ThreadSpec, Vec3 } from "../core/types";
 import type { Units } from "../core/expr";
-import { findThread } from "../core/threads";
+import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
 import { type Recognised, niceSize } from "./features";
 
@@ -64,12 +64,15 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
   }
   // ---- threads
   for (const th of rec.threads) {
-    const std = th.designation ? findThread(`M${th.major}x${th.pitch}`) : null;
-    const label = std ? `M${th.major}x${th.pitch}` : `M${+th.major.toFixed(2)}x${+th.pitch.toFixed(2)}`;
+    // as if made with the Thread tool: the standard size it is, with the clearance it was printed with
+    const m = matchThread(th, units);
+    const spec: ThreadSpec = m
+      ? { standard: m.standard, label: m.thread.label, major: `${m.thread.major}`, pitch: `${m.thread.pitch}`, clearance: `${m.clearance}`, leftHand: th.leftHand }
+      : { standard: "custom", label: "", major: `${+th.major.toFixed(2)}`, pitch: `${+th.pitch.toFixed(3)}`, clearance: "0", leftHand: th.leftHand };
+    const label = m ? m.thread.label.replace(/ fine$/, "") : `Ø${+th.major.toFixed(2)} × ${+th.pitch.toFixed(2)}`;
     const f: ThreadFeature = {
-      id: fid(), name: `${th.internal ? "Internal" : ""}${th.internal ? " thread" : "Thread"} ${label}`, type: "thread", face: { body, p: th.point as Vec3, n: th.normal as Vec3 },
-      spec: { standard: std ? "ISO" : "custom", label, major: `${+th.major.toFixed(3)}`, pitch: `${+th.pitch.toFixed(3)}`, clearance: "0.15", leftHand: th.leftHand },
-      full: true, length: "10", offset: "0", chamfer: false,
+      id: fid(), name: `${th.internal ? "Internal thread" : "Thread"} ${label}${th.leftHand ? " LH" : ""}`, type: "thread", face: { body, p: th.point as Vec3, n: th.normal as Vec3 },
+      spec, full: true, length: "10", offset: "0", chamfer: false,
     };
     out.push({ feature: f, blends: [], holes: [], threads: [th.rid] });
   }
