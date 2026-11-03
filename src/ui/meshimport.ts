@@ -95,7 +95,7 @@ export async function importMeshes(host: MeshImportHost, parts: MeshPart[], opts
   const feats: Feature[] = [];
   for (const r of results) feats.push(...(r.res ? featuresFor(r.part, r.res) : [meshImport(r.part)]));
   host.insert(feats, "Import");
-  setTimeout(() => host.fit(), 700);
+  host.fit();
 
   // what came of it
   body.replaceChildren();

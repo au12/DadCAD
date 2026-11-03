@@ -144,6 +144,11 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Meshes become editable parts
 Import an STL, 3MF or OBJ — a part someone shared, an old print, a download — and DadCAD **reverse-engineers it into a real solid** on the way in. There's nothing to set: you see its progress, then what came of it.
+
+<p align="center">
+  <img src="docs/screenshots/desktop-mesh-import.png" width="72%" alt="Importing an STL on desktop: the bracket rebuilt as a solid, with a summary of 8 faces, 3 fillets, 1 chamfer and 3 holes, which are now steps on the timeline">
+  <img src="docs/screenshots/mobile-mesh-import.png" width="24%" alt="Importing a downloaded printer part on a phone: rebuilt as an editable solid with its fillet, chamfers and countersunk holes as steps">
+</p>
 - **Real faces, not triangles.** The flat, round, conical, ball and doughnut-shaped faces are found in the mesh and rebuilt exactly, so you can tap a face to push/pull it, sketch on it, drill it or measure it.
 - **Fillets, chamfers, holes and threads come back as steps.** Rounded and bevelled edges are taken off the solid and put back as *Fillet* and *Chamfer* steps (one per size); plain, counterbored and countersunk holes — through, flat-bottomed or drill-pointed — become *Hole* steps (identical holes on one face share a step); ISO threads become *Thread* steps. Tap one to change its size, or delete it to take it off.
 - **It always matches the mesh.** Before anything goes into your timeline, DadCAD puts the steps back on with its own engine and checks the result against the mesh's volume. Anything that wouldn't go back on cleanly stays part of the solid instead.

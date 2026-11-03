@@ -2147,7 +2147,6 @@ export class App {
         if (asNewPart) await openNew();
         this.insertFeatures([{ id: uid("f"), name: `Import ${partName}`, type: "import", format: "step", fileName: file.name, data: b64(buf) } as Feature], "Import");
         this.toast("Imported STEP");
-        setTimeout(() => this.vp.fit(), 700);
         return;
       }
       // meshes are rebuilt into editable solids on the way in
@@ -2174,7 +2173,7 @@ export class App {
           this.insertFeatures(feats, label, at < 0 ? undefined : at);
           lastIds = feats.map((f) => f.id);
         },
-        fit: () => this.vp.fit(),
+        fit: () => {},
         newPart: async () => openNew(),
       }, parts, { newPart: asNewPart ? partName : undefined });
     };
@@ -2192,6 +2191,7 @@ export class App {
   }
   /** put steps into the timeline where the slider is, as one undoable change */
   insertFeatures(feats: Feature[], label: string, at?: number) {
+    this.fitOnNextResult = true; // frame what came in once it's built
     const i = at ?? this.doc.rollback ?? this.doc.features.length;
     this.doc.features.splice(i, 0, ...feats);
     if (this.doc.rollback != null && i <= this.doc.rollback) this.doc.rollback += feats.length;
