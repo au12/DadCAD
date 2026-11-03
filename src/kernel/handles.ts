@@ -333,7 +333,17 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       break;
     }
     case "fillet": case "chamfer": {
-      const ref = f.edges[f.edges.length - 1]; if (!ref) break;
+      // the arrow sits on the last edge picked; for a face or a whole body, on its longest straight edge
+      let ref: { body: string; p: Vec3 } | undefined = f.edges[f.edges.length - 1];
+      if (!ref) {
+        const fr0 = f.faces?.[0], bid = fr0?.body ?? f.bodies?.[0], b0 = bid ? before.get(bid) : undefined;
+        const face = fr0 && b0 ? nearestFace(b0.shape, fr0.p) : null;
+        const list = face ? face.edges : b0 ? b0.shape.edges.slice(0, 200) : [];
+        let best: R.Edge | null = null, bl = 0;
+        for (const e of list) { if (e.geomType !== "LINE") continue; let l = 0; try { l = R.measureLength(e); } catch { /* */ } if (l > bl) { bl = l; best = e; } }
+        if (best && bid) ref = { body: bid, p: best.pointAt(0.5).toTuple() as Vec3 };
+      }
+      if (!ref) break;
       const b = before.get(ref.body); if (!b) break;
       const fr = edgeFrame(b.shape, ref.p); if (!fr) break;
       const alpha = Math.acos(Math.max(-1, Math.min(1, dot(fr.u1, fr.u2))));

@@ -157,21 +157,15 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   fillet: {
     type: "fillet", label: "Fillet", icon: "fillet",
-    help: "Round over edges. Tap edges to add them; tap again to remove.",
-    create: (app) => ({ id: uid("f"), name: "", type: "fillet", edges: app.selectedEdges(), radius: LEN(app.doc.units, 2) } as Feature),
-    fields: () => [
-      { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
-      { kind: "expr", key: "radius", label: "Radius", unit: "len" },
-    ],
+    help: "Round over edges. Tap edges to add them; tap again to remove. Or round every edge of a face, or of a whole body, in one tap — edges too small for the size are skipped.",
+    create: (app, opt) => edgeSetFeature(app, "fillet", { radius: LEN(app.doc.units, 2) }, opt),
+    fields: () => edgeSetFields("radius", "Radius"),
   },
   chamfer: {
     type: "chamfer", label: "Chamfer", icon: "chamfer",
-    help: "Bevel edges — the 3D-printing-friendly alternative to fillets on overhangs.",
-    create: (app) => ({ id: uid("f"), name: "", type: "chamfer", edges: app.selectedEdges(), distance: LEN(app.doc.units, 1) } as Feature),
-    fields: () => [
-      { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
-      { kind: "expr", key: "distance", label: "Distance", unit: "len" },
-    ],
+    help: "Bevel edges — the 3D-printing-friendly alternative to fillets on overhangs. Tap edges, or bevel every edge of a face or a whole body in one tap.",
+    create: (app, opt) => edgeSetFeature(app, "chamfer", { distance: LEN(app.doc.units, 1) }, opt),
+    fields: () => edgeSetFields("distance", "Distance"),
   },
   shell: {
     type: "shell", label: "Shell", icon: "shell",
@@ -527,6 +521,25 @@ function snapNote(f: any, app: App): string {
       ? `Bends ${pct(eps)} going in — fine for ${mat} (keep under about ${pct(allow)}).`
       : `Bends ${pct(eps)} going in — too much for ${mat} (about ${pct(allow)} max). Make the beam longer or thinner, or the hook smaller.`;
   } catch { return ""; }
+}
+
+/** fillet / chamfer: start from what's picked — edges, else faces (all their edges), else bodies (every edge) */
+function edgeSetFeature(app: App, type: "fillet" | "chamfer", size: Record<string, string>, opt?: { bodies?: string[] }): Feature {
+  const edges = app.selectedEdges(), faces = edges.length ? [] : app.selectedFaces();
+  const bodies = opt?.bodies ?? (edges.length || faces.length ? [] : app.selection.filter((p) => p.kind === "body").map((p: any) => p.body as string));
+  const pickMode = bodies.length ? "bodies" : faces.length ? "faces" : "edges";
+  return { id: uid("f"), name: "", type, edges, faces, bodies, pickMode, ...size } as Feature;
+}
+function edgeSetFields(sizeKey: string, sizeLabel: string): Field[] {
+  return [
+    { kind: "segment", key: "pickMode", label: "Pick", options: [{ value: "edges", label: "Edges" }, { value: "faces", label: "Faces" }, { value: "bodies", label: "Whole body" }],
+      onChange: (f, app) => app.setActivePick(f.pickMode ?? "edges") },
+    { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
+    { kind: "pick", key: "faces", label: "Faces (all their edges)", filter: "face", multi: true, what: "faces to go round", show: (f) => f.pickMode === "faces" || !!f.faces?.length },
+    { kind: "pick", key: "bodies", label: "Whole bodies", filter: "body", multi: true, what: "bodies to go all round", show: (f) => f.pickMode === "bodies" || !!f.bodies?.length },
+    { kind: "expr", key: sizeKey, label: sizeLabel, unit: "len" },
+    { kind: "note", text: () => "Faces and whole bodies take every edge they can: an edge too short for this size is left as it is, and the tool says how many.", show: (f) => !!(f.faces?.length || f.bodies?.length) },
+  ];
 }
 
 function textNote(f: any, app: App): string {

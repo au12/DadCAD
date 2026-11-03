@@ -798,6 +798,7 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 }
 .params-panel.open { display: flex; }
 .params-body { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; min-height: 0; }
+.params-body > * { flex-shrink: 0; }
 .params-grip { display: none; }
 @media (min-width: 820px) {
   .params-panel { right: 12px; top: calc(12px + var(--banner-h)); width: 340px; max-height: calc(100% - 24px - var(--banner-h)); border-radius: var(--r-lg); padding-top: 12px; }

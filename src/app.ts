@@ -616,6 +616,8 @@ export class App {
       menuItem("mirror", "Mirror", run(() => this.startFeature("mirror"), true)),
       menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
       seeThrough,
+      menuItem("fillet", "Round all edges", run(() => { this.selection = []; this.startFeature("fillet", { bodies: [id] }); })),
+      menuItem("chamfer", "Bevel all edges", run(() => { this.selection = []; this.startFeature("chamfer", { bodies: [id] }); })),
       menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
       menuItem("props", "Mass & Size", run(() => this.showProperties())),
       menuItem("trash", "Delete", run(() => this.deleteSelectionBodies()), true),
@@ -979,7 +981,9 @@ export class App {
     // default active picker: first pick field without a value, else first pick field
     const fields = def.fields(f, this).filter((x) => (x.kind === "pick" || x.kind === "holePoints") && (!(x as any).show || (x as any).show(f))) as any[];
     const empty = fields.find((x) => { const v = getPath(f, x.key); return !v || (Array.isArray(v) && !v.length) || (x.key === "profile" && v.seeds !== "all" && !v.seeds.length); });
-    this.setActivePick((empty ?? fields[0])?.key ?? null, false);
+    // a tool that says what it's picking (fillet: edges, faces or whole bodies) starts on that
+    const pref = (f as any).pickMode ? fields.find((x) => x.key === (f as any).pickMode) : null;
+    this.setActivePick((pref ?? empty ?? fields[0])?.key ?? null, false);
     this.paramsOpen = false; this.selOpen = false;
     this.renderSheet();
     requestAnimationFrame(() => this.updateInsets());
@@ -1128,6 +1132,7 @@ export class App {
       return;
     }
     if (!fld || fld.kind !== "pick") return;
+    if (fld.multi && !Array.isArray(getPath(f, fld.key))) setPath(f, fld.key, []); // (a list older parts don't have)
     if (fld.key === "profile") {
       if (p.kind !== "profile") return;
       const prof = f.profile;
@@ -1186,7 +1191,7 @@ export class App {
   }
   togglePickValue(f: any, fld: Extract<Field, { kind: "pick" }>, id: string) {
     const cur = getPath(f, fld.key);
-    if (fld.multi) { const arr = cur as string[]; const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); }
+    if (fld.multi) { const arr = Array.isArray(cur) ? (cur as string[]) : (setPath(f, fld.key, []), getPath(f, fld.key) as string[]); const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); }
     else setPath(f, fld.key, cur === id ? "" : id);
     this.draftChanged(true);
   }
@@ -2735,7 +2740,8 @@ export class App {
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []));
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
-      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") });
+      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
+        { label: "Round edges", icon: "fillet", run: () => this.startFeature("fillet") }, { label: "Bevel edges", icon: "chamfer", run: () => this.startFeature("chamfer") });
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");
       if (this.readOnly) acts.length = 0;

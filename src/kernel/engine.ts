@@ -128,6 +128,12 @@ function exactBox(s: R.AnyShape): [Vec3, Vec3] {
   mn.delete?.(); mx.delete?.(); box.delete();
   return out;
 }
+const oc = () => R.getOC() as any;
+/** the seam of a round face: an edge that bounds one and the same face on both sides */
+function isSeam(shape: Shape, e: R.Edge): boolean {
+  try { for (const f of shape.faces) if (f.geomType !== "PLANE" && oc().BRep_Tool.IsClosed(e.wrapped, f.wrapped)) return true; } catch { /* */ }
+  return false;
+}
 function bboxOverlap(a: [Vec3, Vec3], b: [Vec3, Vec3], tol = 1e-4) {
   for (let i = 0; i < 3; i++) if (a[1][i] < b[0][i] - tol || b[1][i] < a[0][i] - tol) return false;
   return true;
@@ -599,18 +605,44 @@ export class Engine {
         const size = E(f.type === "fillet" ? f.radius : f.distance);
         if (!(size > 0)) throw new Error("Size must be positive");
         const byBody = groupRefs(f.edges);
-        if (!byBody.size) throw new Error("Select at least one edge");
+        // whole faces and whole bodies: every edge round them, and any edge that won't take it is skipped
+        const wide = new Map<string, R.Face[]>();
+        for (const r of f.faces ?? []) { const b = state.get(r.body); const fc = b && nearestFace(b.shape, r.p); if (fc) { const l = wide.get(r.body) ?? []; l.push(fc); wide.set(r.body, l); } }
+        const whole = new Set((f.bodies ?? []).filter((id) => state.has(id)));
+        const ids = new Set([...byBody.keys(), ...wide.keys(), ...whole]);
+        if (!ids.size) throw new Error("Pick edges, a face or a whole body");
         relaxedHits = 0;
-        for (const [bid, refs] of byBody) {
+        let skipped = 0;
+        const op = (s0: Shape, list: R.Edge[]) => (f.type === "fillet" ? s0.fillet(size, (e) => e.inList(list)) : s0.chamfer(size, (e) => e.inList(list))) as Shape;
+        const ok = (s0: Shape, list: R.Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !(R.measureVolume(r) > 0) ? null : r; } catch { return null; } };
+        for (const bid of ids) {
           const b = this.body(state, bid);
-          const edges = refs.map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as R.Edge[];
-          if (!edges.length) throw new Error("Selected edges were not found (geometry changed?)");
-          const res = f.type === "fillet"
-            ? b.shape.fillet(size, (e) => e.inList(edges))
-            : b.shape.chamfer(size, (e) => e.inList(edges));
-          if (isEmpty(res as Shape)) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed — try a smaller size`);
-          state.set(bid, { ...b, shape: res as Shape });
+          const picked = (byBody.get(bid) ?? []).map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as R.Edge[];
+          const extra: R.Edge[] = whole.has(bid) ? b.shape.edges.filter((e) => !oc().BRep_Tool.Degenerated(e.wrapped)) : (wide.get(bid) ?? []).flatMap((fc) => fc.edges);
+          // one list, no edge twice (and no seams: the line where a round face meets itself isn't an edge)
+          const all: R.Edge[] = [];
+          for (const e of [...picked, ...extra]) if (!all.some((x) => x.isSame(e)) && !isSeam(b.shape, e)) all.push(e);
+          if (!all.length) throw new Error("Selected edges were not found (geometry changed?)");
+          let res = ok(b.shape, all);
+          if (!res && extra.length) {
+            // too much at once: keep the edges you picked one by one, then add the rest in small batches, dropping
+            // any edge that won't round (too short, or the size is bigger than the faces it joins)
+            const keep: R.Edge[] = [...picked];
+            if (keep.length && !ok(b.shape, keep)) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed on the edges you picked — try a smaller size`);
+            const rest = all.filter((e) => !keep.some((k) => k.isSame(e)));
+            const usable = rest.filter((e) => ok(b.shape, [e]));
+            skipped += rest.length - usable.length;
+            for (let i = 0; i < usable.length; i += 6) {
+              const chunk = usable.slice(i, i + 6);
+              if (ok(b.shape, [...keep, ...chunk])) { keep.push(...chunk); continue; }
+              for (const e of chunk) { if (ok(b.shape, [...keep, e])) keep.push(e); else skipped++; }
+            }
+            res = keep.length ? ok(b.shape, keep) : null;
+          }
+          if (!res) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed — try a smaller size`);
+          state.set(bid, { ...b, shape: res });
         }
+        if (skipped) throw new Warning(`Skipped ${skipped} edge${skipped > 1 ? "s" : ""} that couldn't take a ${f.type === "fillet" ? "fillet" : "chamfer"} this size`, state);
         if (relaxedHits) throw new Warning(`${relaxedHits} edge${relaxedHits > 1 ? "s" : ""} moved after an earlier change — check the selection`, state);
         return state;
       }

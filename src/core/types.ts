@@ -139,8 +139,10 @@ export interface PrimitiveFeature extends FeatureBase {
   component?: string;
 }
 
-export interface FilletFeature extends FeatureBase { type: "fillet"; edges: EdgeRef[]; radius: Expr }
-export interface ChamferFeature extends FeatureBase { type: "chamfer"; edges: EdgeRef[]; distance: Expr }
+/** fillet / chamfer: picked edges, plus every edge round picked faces and every edge of picked bodies */
+interface EdgeSet { edges: EdgeRef[]; faces?: FaceRef[]; bodies?: string[]; /** which of the three the tool is picking */ pickMode?: "edges" | "faces" | "bodies" }
+export interface FilletFeature extends FeatureBase, EdgeSet { type: "fillet"; radius: Expr }
+export interface ChamferFeature extends FeatureBase, EdgeSet { type: "chamfer"; distance: Expr }
 export interface ShellFeature extends FeatureBase { type: "shell"; body: string; faces: FaceRef[]; thickness: Expr }
 
 export interface ThreadSpec {
