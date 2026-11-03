@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.1 — 2026-11-03
 
 ### Changed
 - **Much faster real geometry** — threads, knurling, gears and other detailed parts are built for real and still come in quickly: a 30 mm M8 thread now takes under 1 s instead of about 11 s (desktop), a diamond knurl about 3 s instead of about 40 s, and parts with many faces (gears, knurls, imported parts) skip a slow face-and-edge lookup that used to dominate. Threaded bolts glue the thread in rather than fusing it over the core, big spline faces like a thread's flank are meshed directly, and knurls are built facet by facet without stitching.
