@@ -981,3 +981,11 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
   body[data-mode="supports"] .viewcube { right: calc(384px * var(--ui)); }
   body[data-mode="supports"] .view-btns { right: 400px; }
 }
+
+/* the Fit and Home buttons stay centred under the view cube, just below it, at every UI size: the cube itself
+   isn't scaled, so their offsets are worked out in screen pixels and divided back by the zoom they're drawn at */
+.view-btns { top: calc(100px / var(--ui) + var(--banner-h)); right: calc(50px / var(--ui) - 26px); }
+@media (min-width: 820px) {
+  body[data-mode="template"] .view-btns, body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns,
+  body[data-mode="print"] .view-btns, body[data-mode="clearance"] .view-btns, body[data-mode="supports"] .view-btns { right: calc(358px + 42px / var(--ui)); }
+}

@@ -9,6 +9,9 @@
 ### Changed
 - **A clearer, more polished timeline** — it's labelled *Timeline* just above the steps (with how many there are, or "Rolled back · 2 of 4 steps"), sits on its own tinted strip, and its steps are cards (an icon tile and the step's name) joined by a line, so it no longer looks like the action bar that pops up over the view. Steps past the slider are dashed outlines, steps with a problem are tinted red or amber, the step being edited has a marigold ring, and the slider is a marigold handle on a bar. Rolled back, the timeline scrolls to keep the slider in view.
 
+### Fixed
+- **Fit and Home buttons at Compact size** — at the Compact size of buttons & text they slid up under the view cube; they now sit just below it, centred, at every size.
+
 ## v0.5.0 — 2026-11-03
 
 ### Added
