@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.4.1 (November 2026).
+Last updated: after v0.4.1 (November 2026).
 
 ---
 
@@ -35,14 +35,11 @@ Rough order within each group: most useful for printing first.
 |---|---|---|
 | Better mesh → solid conversion | Most downloadable parts are STL; editing them needs real faces | Rebuild flat, cylindrical and other simple surfaces from the mesh so they become proper faces you can push/pull, fillet and measure — the approach from Unfacet (au12/unfacet). Fall back to a faceted solid when a region isn't a simple surface |
 | Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
-| Teardrop holes and "make printable" helpers | Horizontal holes and first-layer flare are the classic print problems | Teardrop or diamond tops for sideways holes; a small chamfer on bottom edges for elephant's foot; flag overhangs that need it |
-| Heat-set insert and fit presets | Every functional print needs inserts, nuts or press fits | Hole presets for M2–M5 heat-set inserts, captive nut traps, and press / snug / sliding fit clearances that adjust the hole size |
-| Fillet or chamfer a whole body or face loop in one pick | Rounding every edge is the commonest finishing step | Pick a body or a face to fillet all its edges; skip edges that would fail |
 | Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
 | Springs and coils | Common functional printed parts | Helix generator with pitch, turns and wire profile; reuse the thread machinery |
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
+| Text on cones and spheres | Labels on tapered cups and domes | Cylinders (inside and out) are done; cones need the letters to taper |
 | Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
-| Text on curved faces | Labels on bottles, knobs and pots | Wrap text round cylinders and cones |
 
 ### Sketching
 
@@ -61,22 +58,19 @@ Rough order within each group: most useful for printing first.
 | Idea | Why it matters | Notes |
 |---|---|---|
 | Multi-colour by face for 3MF | Multi-material printers are common now | Paint faces or bodies; export colour groups in 3MF |
-| Print-in-place clearance check | Moving parts fuse when gaps are too small | Find faces between bodies closer than a set clearance |
+| More Avoid-supports fixes | Some spots are only explained today | Swap a bottom-edge fillet for a chamfer, a pillar under the middle of a long bridge, 45° slopes under flat overhangs with no wall |
 | Estimated print time and filament | Decide before slicing | Rough estimate from volume, walls and layer height; exact numbers come with slicer hand-off |
 
 ### Files and workflow
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Command search | Find any tool by typing ("fillet", "hole") — fast on desktop, easier than hunting menus | Also lists keyboard shortcuts |
 | Insert a part from another part | Reuse a bracket or a knob without redrawing it | Bring in as a linked body that updates when the source part changes |
 | Configurations (size tables) | One design, several sizes (small/medium/large) | Rows of variable values; export any row |
 | Folders and notes in the timeline | Long parts get hard to follow | Group steps, add a note to a step |
 | More templates | Every template removes a blank-screen moment | Candidates: hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
 | Select a whole sketch from the Bodies & Sketches list | Picks every shape of a sketch at once, ready to extrude | Tapping a sketch's name edits it today; would need a separate select affordance |
 | Region picks on face sketches follow edits | A picked shape stays picked after its sketch is edited | Picks are dropped today when the sketch is redrawn |
-| See-through and section shading per body | Seeing inside assemblies of bodies | Per-body transparency and an X-ray toggle |
-| Larger UI scale setting | Comfort on small tablets and for older eyes | A size option in Settings |
 
 ## Deferred
 
@@ -90,6 +84,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Command search; see-through bodies, X-ray and per-body section hatching; UI size setting; print-in-place gap check; text wrapped round cylinders; fillet / chamfer a whole face or body; heat-set insert, nut-trap and fit presets; teardrop holes and Avoid supports | Unreleased (v0.5.0) |
 | Much faster real geometry (threads, knurls, gears), results kept between sessions, instant undo / redo; delete sketches from the model and a sketch menu; undo / redo at the bottom left of the view | v0.4.1 |
 | Shapr3D-style tool controls (tool name and Confirm in the top bar, Parameters, Selections, banner), move / rotate controls on the model, value tags, DadCAD's own number keypad everywhere; interactive tutorials; spline and model-edge sweeps; spline trim / offset; sketches that follow their face; no page zoom | v0.4.0 |
 | Split Face, Modify / File / Inspect menus in the touch layout, Variables in Settings | v0.3.4 |

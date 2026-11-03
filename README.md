@@ -90,17 +90,19 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ### Modeling
 | Create | Modify | Inspect |
 |---|---|---|
-| Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet (any edges) | Measure (distance, diameters, lengths, areas, angles) |
-| Revolve (sketch axes or any sketch line) | Chamfer | Section view (live slider, cut area, coloured caps) |
+| Extrude (one side / symmetric / two sides, new · join · cut · intersect) | Fillet: edges, **every edge of a face, or a whole body in one pick** | Measure (distance, diameters, lengths, areas, angles) |
+| Revolve (sketch axes or any sketch line) | Chamfer (same picks as Fillet) | Section view (live slider, cut area, caps hatched in each body's colour) |
 | **Sweep** a closed profile (holes included) along a path sketch (lines, arcs, splines) or along edges of the part | **Push/Pull** flat faces in or out | Mass & Size (volume, area, bounding box, centre of mass, **print weight by material**) |
 | **Loft** between shapes in two or more sketches (smooth or ruled) | **Draft** walls a few degrees (base or top keeps its size) | Overlap check between bodies (interference) |
 | Box, cylinder, tube, sphere, cone, torus, prism, wedge | Shell (pick open faces) | **Print Check**: overhang shading, bed contact, best orientation, lay flat |
-| Hole: simple / counterbore / countersink, depth or through, **tapped** | **Knurl** knobs and thumb screws (diamond or straight) | |
+| | **Teardrop** sideways holes (pointed or flat-topped roof) | **Avoid supports**: every spot that would need support, with a fix for each |
+| | | **Print-in-place gaps**: bodies closer than a chosen gap, faces to open up |
+| Hole: simple / counterbore / countersink / **heat-set insert** / **nut trap**, depth or through, **tapped**, **fit** (press · snug · sliding · loose) | **Knurl** knobs and thumb screws (diamond or straight) | |
 | **Thread** any shaft or hole: metric, UNC, UNF or custom pitch | Move / rotate / copy | |
 | **Gear**: involute spur, helical or herringbone, with bore and print backlash | Linear & grid pattern, circular pattern | |
 | **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
 | **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
-| Text emboss / engrave: multi-line, any flat face, letter height = cap height | **Split Body** by a plane (print big parts in pieces) | |
+| Text emboss / engrave: multi-line, any flat face **or wrapped round a cylinder** (outside, or inside a bore), letter height = cap height | **Split Body** by a plane (print big parts in pieces) | |
 | Import STEP / STL / 3MF | Delete body (non-destructive, it's in the timeline) | |
 | | **Split Face** along a sketch's lines (then push/pull just that area) | |
 
@@ -112,10 +114,12 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Quick to model with, for real:** threads are glued into the shaft and meshed directly, results are kept between sessions, and undo / redo reuse what was already built — so threaded and knurled parts stay responsive, even on a phone. For the very lightest view there's also *Settings → Threads & knurling in the view → Quick look*, which draws them as lines on a plain surface (exports always get the real thing).
 - Tapped holes in the **Hole** tool, left-hand threads, partial-length threads with a start offset.
 
-> Tip: for heat-set inserts or self-tapping screws, use a plain hole at the size shown in the Hole panel's note instead of a modeled thread.
+> Tip: for heat-set inserts pick **Hole → Insert** and the size (M2–M6): the hole is sized for standard CNC Kitchen / ruthex inserts, flat-bottomed and a millimetre deeper than the insert. **Nut trap** sinks a hex pocket for an ISO nut over its bolt hole. For self-tapping screws, use a plain hole at the size shown in the Hole panel's note.
 
 ### Ready for the printer
 - **Print check** (Inspect → Print check, or `P`): surfaces that would need support are shaded amber→red, faces sitting on the bed teal. Set the steepest overhang your printer handles (30–75°) and read off overhang area, bed contact, height and footprint, plus a brim hint when the first layer is small.
+- **Avoid supports** (Inspect → Avoid supports, or from Print check) lists every spot that would need support as the part sits, each with its fix: sideways holes get a **teardrop** roof, a ledge sticking out from a wall is **filled underneath at 45°**, and the bottom outline gets a small **elephant's-foot chamfer**. Apply them one at a time or all at once — each goes into the timeline as an ordinary step. Bridges up to 10 mm are left alone; curved undersides point you to the orientation tools.
+- **Print-in-place gaps** (Inspect): for hinges, chains and anything printed already assembled — pick the smallest gap your printer manages (0.2–0.6 mm) and every pair of bodies closer than that is listed, with the faces to open up painted red (the bodies turn see-through so the inside faces show). Pair it with **Hole → Fit** (press / snug / sliding / loose), which adds the right room to a hole for what goes in it.
 - **Find best orientation** ranks the ways up by least support, then most bed contact, then lowest height. **Lay flat on a face** turns a body so the face you tap sits on the bed. Either one becomes a *Print orientation* step in the timeline — undo it or edit the angle any time — and sets the part exactly on Z = 0.
 - **Gears** mesh when they share a module: the panel shows pitch and outside diameter and the centre distance rule. Herringbone and helical teeth print quieter and stronger.
 - **Hinges** print flat and already assembled: leaf A carries the pin, leaf B's knuckles ride on it with your clearance (0.3–0.4 mm frees up on most printers).
@@ -130,6 +134,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Simple assemblies
 - Every solid is a **body** with its own name and colour. Group bodies into **components** (Bodies & Sketches panel) and show/hide them together.
+- **See-through bodies**: make any body see-through (its menu, or the button beside it in Bodies & Sketches) to look at what's inside or behind it, or press `X` for **X-ray** of everything. Taps go through a see-through body to what's inside.
 - Move/rotate/copy bodies, pattern and mirror them, check for **overlaps** between parts before you print. Where two bodies share a face, it's drawn in **zebra stripes** of both colours so you can see where each one ends.
 - **3MF export keeps every body as its own object** (with its colour), so your slicer gets a ready-to-arrange multi-part plate.
 
@@ -147,10 +152,11 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ### Made for real life
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press a body for its menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
 - **Large, legible controls** (Atkinson Hyperlegible, built for low-vision readability) and big tap targets.
-- **Light and dark themes** that follow your device.
+- **Light and dark themes** that follow your device, and **four sizes for buttons and text** (Settings → Size of buttons & text: Compact, Normal, Large, Extra large) — the 3D view stays as it is.
+- **Command search**: press `S` (or Ctrl/⌘+K, or `/` anywhere), or tap the magnifier at the top right, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting is there, with its menu path and shortcut; Enter runs the top one.
 - **View cube**, fit-all, perspective/orthographic camera.
-- **Selection-aware action bar**: tap a flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; tap a round face → *Thread / Knurl*; tap edges → *Fillet / Chamfer*; faces → *Shell / Draft*.
-- **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, Rename, Mass & Size, Delete*.
+- **Selection-aware action bar**: tap a flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; tap a round face → *Thread / Knurl / Text / Teardrop*; tap edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*.
+- **Body menu**: tap a body in *Bodies & Sketches*, long-press it in the view, or right-click it on desktop → *Move / Copy, Pattern, Mirror, Hide, See-through, Round all edges, Bevel all edges, Rename, Mass & Size, Delete*.
 - **Sketch menu**: long-press a sketch's shape or line in the view, or right-click it on desktop → *Edit sketch, Extrude, Revolve, Hide, Rename, Delete sketch*. Or pick it and press `Delete`.
 
 ---
@@ -251,7 +257,9 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Feature menu (timeline) | long-press a step | right-click a step |
 | Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit |
 
-**Model mode:** `S` sketch · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete what's selected (bodies, or the sketches of selected shapes and lines) · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
+**Anywhere:** `Ctrl/⌘+K` or `/` command search.
+
+**Model mode:** `S` search · `K` sketch · `X` X-ray · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete what's selected (bodies, or the sketches of selected shapes and lines) · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
 **Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 

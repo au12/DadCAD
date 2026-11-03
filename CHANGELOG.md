@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Command search** — press `S` in the model (or Ctrl/⌘+K, or `/` anywhere), or tap the new magnifier at the top right, and type what you're after: every tool, view and setting is listed with where it lives in the menus and its shortcut. Matching is forgiving — words in any order, the start of any word, everyday words ("round" finds Fillet, "bevel" Chamfer, "stl" Export) — and Enter runs the top result. With nothing typed it lists everything, grouped like the menus. While sketching it offers the sketch tools first. On a phone the list is there to tap; tap the box to type.
+- **See-through bodies and X-ray** — any body can be made see-through from its menu or the new button beside it in Bodies & Sketches, to see what's inside or behind it; `X` (or the X-ray switch in Bodies & Sketches) makes every body see-through at once. Taps go through a see-through body to what's inside, so you can pick a pin inside its housing.
+- **Section caps per body** — in Section view the cut faces are now hatched in each body's own colour, with the hatching leaning the other way on neighbouring bodies, so it's clear which part each cut belongs to.
+- **Size of buttons & text** — *Settings → Size of buttons & text*: Compact, Normal, Large or Extra large. Menus, panels, buttons and text all scale; the 3D view stays as it is.
+- **Print-in-place gaps** — *Inspect → Print-in-place gaps* checks hinges, chains and anything printed already assembled: choose the smallest gap your printer manages (0.2–0.6 mm) and every pair of bodies closer than that is listed, with the faces that need opening up painted red (the bodies turn see-through so faces inside show) and the gap labelled. Tap one to look at it.
+- **Text on curved faces** — tap a round face with Text (or pick a round face and choose Text) and the text wraps round it, engraved or embossed — on bottles, knobs, pots, and the inside of a bore. Its position is then *round* and *along* the face; the move arrows follow the curve.
+- **Fillet or chamfer a whole face or body in one pick** — Fillet and Chamfer can now pick **Faces** (every edge round each face) or a **Whole body** (every edge), as well as single edges. Edges that can't take the size are skipped and the tool says how many. The body menu has **Round all edges** and **Bevel all edges**, and picking faces offers *Round edges* / *Bevel edges* in the action bar.
+- **Heat-set inserts, nut traps and fits** — Hole has two new kinds: **Insert** (M2–M6 heat-set inserts: a flat-bottomed hole sized for standard CNC Kitchen / ruthex inserts, a millimetre deeper than the insert) and **Nut trap** (a hex pocket for an ISO nut over its bolt's clearance hole). A new **Fit** setting — press, snug, sliding or loose — adds the right room to a hole (and a nut pocket) for what goes in it.
+- **Teardrop holes** — *Modify → Faces → Teardrop* (or *Teardrop* in the action bar for a round face) gives sideways holes a pointed 45° roof, or a flat-topped one, so they print without support inside.
+- **Avoid supports** — *Inspect → Avoid supports* (also from Print check) lists every spot that would need support as the part sits, with a fix for each where there's a good one: sideways holes → teardrop; a ledge sticking out from a wall → filled underneath at 45°; the bottom outline → a 0.4 mm chamfer against the first layer's flare (elephant's foot). Long bridges, flat overhangs and curved undersides are explained, with a way to the orientation tools. Apply fixes one at a time or all at once; each becomes an ordinary step in the timeline, and a fix that doesn't work on the shape is taken back out with a note.
+
+### Changed
+- **`K` starts a sketch** — `S` now opens command search in the model (it used to start a sketch). In a sketch, `S` is still the select tool.
+- **Smoother faceted surfaces** — the lines between small flat facets that meet at a shallow angle (wrapped text, faceted imports) are no longer drawn, so they read as one smooth surface.
+
+### Fixed
+- **Context menus at the edge of the screen** — a menu opened near the right edge could hang a few pixels off screen while it animated in.
+- **Notes in Parameters** — a long note could be squashed and clipped by the fields after it.
+
 ## v0.4.1 — 2026-11-03
 
 ### Changed
