@@ -35,6 +35,8 @@ export interface BodyVisual { color: string; visible: boolean; ghost?: boolean }
 
 interface BodyObj {
   id: string; mesh: BodyMesh; group: THREE.Group; solid: THREE.Mesh; edges: THREE.LineSegments;
+  /** quick-look thread / knurl lines drawn on the surface */
+  cosmetic?: THREE.LineSegments;
   /** striped copy of the surface, only on bodies that overlap an earlier one (see rankDepth) */
   zebra?: THREE.Mesh;
 }
@@ -160,7 +162,10 @@ export class Viewport {
     this.dark = dark;
     this.paintBg(this.bgTex.image as HTMLCanvasElement);
     this.bgTex.needsUpdate = true;
-    for (const b of this.bodies.values()) (b.edges.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
+    for (const b of this.bodies.values()) {
+      (b.edges.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
+      if (b.cosmetic) (b.cosmetic.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
+    }
     this.buildGrid(this.gridStep, this.gridSize);
     this.requestRender();
   }
@@ -356,14 +361,25 @@ export class Viewport {
     edges.renderOrder = 2; // after the zebra stripes
     const group = new THREE.Group();
     group.add(solid, edges);
+    let cosmetic: THREE.LineSegments | undefined;
+    if (m.cosmetic?.length) {
+      // a thread's helix or a knurl's crosshatch, drawn on the plain surface (built for real when exporting)
+      const cg = new THREE.BufferGeometry();
+      cg.setAttribute("position", new THREE.BufferAttribute(m.cosmetic, 3));
+      cosmetic = new THREE.LineSegments(cg, new THREE.LineBasicMaterial({ color: this.dark ? C.edgeDark : C.edge, transparent: true, opacity: 0.55, clippingPlanes: this.section ? [this.clip] : [] }));
+      cosmetic.raycast = () => {};
+      cosmetic.renderOrder = 2;
+      group.add(cosmetic);
+    }
     this.bodiesGroup.add(group);
-    return { id: m.id, mesh: m, group, solid, edges };
+    return { id: m.id, mesh: m, group, solid, edges, cosmetic };
   }
   private disposeBody(b: BodyObj) {
     this.bodiesGroup.remove(b.group);
     if (b.zebra) (b.zebra.material as THREE.Material).dispose();
     b.solid.geometry.dispose(); (b.solid.material as THREE.Material).dispose();
     b.edges.geometry.dispose(); (b.edges.material as THREE.Material).dispose();
+    if (b.cosmetic) { b.cosmetic.geometry.dispose(); (b.cosmetic.material as THREE.Material).dispose(); }
   }
   bodyIds() { return [...this.bodies.keys()]; }
   getBodyMesh(id: string) { return this.bodies.get(id)?.mesh; }
@@ -421,6 +437,7 @@ export class Viewport {
     for (const b of this.bodies.values()) {
       (b.solid.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
       (b.edges.material as THREE.Material).clippingPlanes = sec ? [this.clip] : [];
+      if (b.cosmetic) { (b.cosmetic.material as THREE.Material).clippingPlanes = sec ? [this.clip] : []; (b.cosmetic.material as THREE.Material).needsUpdate = true; }
       if (b.zebra) { (b.zebra.material as THREE.Material).clippingPlanes = sec ? [this.clip] : []; (b.zebra.material as THREE.Material).needsUpdate = true; }
       (b.solid.material as THREE.Material).needsUpdate = true;
       (b.edges.material as THREE.Material).needsUpdate = true;

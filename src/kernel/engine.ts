@@ -23,7 +23,17 @@ type Shape = R.Shape3D;
  * (ours, and the kernel's own after booleans) would quietly undo those splits, so they're cut in again each time
  * the body changes.
  */
-export interface BodyState { shape: Shape; threaded?: boolean; source: string; imprints?: Shape[] }
+export interface BodyState {
+  shape: Shape; threaded?: boolean; source: string; imprints?: Shape[];
+  /**
+   * Quick-look detail drawn on the body instead of built into it (preview engines only): the helix of a thread, the
+   * crosshatch of a knurl, as wires where they lie in the model. They travel with the body (move, pattern, mirror,
+   * combine) and are swapped for the real geometry when exporting.
+   */
+  cosmetic?: Shape[];
+}
+/** how much detail to build: "full" makes real threads and knurls; "preview" draws them on plain surfaces */
+export type Detail = "full" | "preview";
 type State = Map<string, BodyState>;
 
 /** `bodies`: the bodies this feature added or reshaped (what the camera keeps in view while it's being edited) */
@@ -35,6 +45,8 @@ export interface BodyMesh {
   edges: Float32Array; edgeGroups: Int32Array; // [start,count] pairs (vertex ranges in lines)
   faceTypes: string[];
   bbox: [Vec3, Vec3];
+  /** quick-look thread / knurl lines (segment pairs), drawn on the body */
+  cosmetic?: Float32Array;
 }
 export interface EvalResult {
   bodies: BodyMesh[];
@@ -244,6 +256,9 @@ function hashStr(s: string, h = 2166136261): string {
 }
 
 export class Engine {
+  constructor(public detail: Detail = "full") {}
+  /** the last evaluation drew some detail as quick-look lines (so an export has to build it for real) */
+  get hasCosmetic() { for (const b of this.state.values()) if (b.cosmetic?.length) return true; return false; }
   chain: CacheEntry[] = [];
   state: State = new Map();
   doc: CadDoc | null = null;
@@ -350,7 +365,7 @@ export class Engine {
       try {
         let m = meshCache.get(b.shape);
         if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
-        bodies.push({ ...m, id });
+        bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic) });
       } catch (e) { /* skip broken mesh */ }
     }
     return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo };
@@ -366,7 +381,7 @@ export class Engine {
     return hits;
   }
 
-  private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false): State {
+  private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
     if (op === "new") { state.set(id, { shape: tool, threaded, source: id }); return state; }
     const tg = this.autoTargets(state, tool, op, targets);
@@ -378,15 +393,16 @@ export class Engine {
       const first = state.get(tg[0])!;
       let s = first.shape.fuse(tool) as Shape;
       let th = first.threaded || threaded;
-      for (const t of tg.slice(1)) { const b = state.get(t)!; s = s.fuse(b.shape) as Shape; th = th || !!b.threaded; state.delete(t); }
-      state.set(tg[0], { ...first, shape: s, threaded: th });
+      let cos = first.cosmetic;
+      for (const t of tg.slice(1)) { const b = state.get(t)!; s = s.fuse(b.shape) as Shape; th = th || !!b.threaded; cos = joinCos(cos, b.cosmetic); state.delete(t); }
+      state.set(tg[0], { ...first, shape: s, threaded: th, cosmetic: cos });
       return state;
     }
     for (const t of tg) {
       const b = state.get(t)!;
       const res = (op === "cut" ? b.shape.cut(tool) : b.shape.intersect(tool)) as Shape;
       if (isEmpty(res)) state.delete(t);
-      else state.set(t, { ...b, shape: res, threaded: b.threaded || threaded });
+      else state.set(t, { ...b, shape: res, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, cosmetic?.filter((c) => bboxOverlap(bboxOf(c), bboxOf(res)))) });
     }
     return state;
   }
@@ -558,13 +574,20 @@ export class Engine {
         let tool: Shape | null = null;
         let tDims: ThreadDims | null = null;
         if (f.tapped) tDims = threadDims(f.thread, ctx);
+        const quick = this.detail === "preview";
+        const helices: Shape[] = [];
         for (const [xs, ys] of f.points) {
           const x = E(xs), y = E(ys);
           let t: Shape;
           if (tDims) {
             const clr = evaluate(f.thread.clearance || "0", { ...ctx, units: "mm" });
             const tl = through ? big : depth;
-            t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
+            if (quick) {
+              // quick look: a plain bore at the thread's inner size, with its helix drawn in it
+              const r = threadRadii(tDims, Math.max(0, clr));
+              t = R.makeCylinder(r.minor, tl + 0.02).translate(0, 0, -tl) as Shape;
+              helices.push(placeOnPlane(threadHelix(tDims.pitch, tl, r.minor, true, !!f.thread.leftHand).translate(x, y, -tl) as Shape, f.plane));
+            } else t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
           } else {
             t = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
             if (!through) {
@@ -589,7 +612,7 @@ export class Engine {
           tool = tool ? (tool.fuse(t) as Shape) : t;
         }
         if (!tool) throw new Error("Place at least one hole");
-        return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims);
+        return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims && !quick, helices.length ? helices : undefined);
       }
       case "thread": {
         if (!f.face) throw new Error("Pick a cylindrical face (shaft or hole)");
@@ -624,6 +647,25 @@ export class Engine {
         };
         const sizeNote = Math.abs(radius * 2 - (internal ? dims.minor : dims.major));
         let res: Shape;
+        if (this.detail === "preview") {
+          // quick look: the plain surface at the thread's size, with its helix drawn on it — the real thing is built
+          // when exporting (a full thread takes seconds, more on a phone)
+          const r = threadRadii(dims, internal ? Math.max(0, clr) : -Math.max(0, clr));
+          if (!internal) {
+            if (Math.abs(radius - r.major) < 1e-3) res = b.shape;
+            else {
+              const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(Math.max(0.05, r.minor - 0.5))).sketchOnPlane("XY").extrude(len) as Shape);
+              res = b.shape.cut(ring).fuse(frame(R.makeCylinder(r.major, len) as Shape)) as Shape;
+            }
+          } else {
+            res = b.shape.fuse(frame(R.makeCylinder(radius + 0.002, len) as Shape)).cut(frame(R.makeCylinder(r.minor, len) as Shape)) as Shape;
+          }
+          if (isEmpty(res)) throw new Error("Thread failed");
+          const helix = threadHelix(dims.pitch, len, internal ? r.minor : r.major, internal, !!f.spec.leftHand);
+          state.set(f.face.body, { ...b, shape: res, cosmetic: [...(b.cosmetic ?? []), frame(helix)] });
+          if (sizeNote > 0.6) throw new Warning(`Face is Ø${(radius * 2).toFixed(2)} but ${f.spec.label || "thread"} expects Ø${(internal ? dims.minor : dims.major).toFixed(2)}`, state);
+          return state;
+        }
         if (!internal) {
           const thr = frame(threadedSolid(dims, len, -Math.max(0, clr), f.spec.leftHand));
           const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(Math.max(0.05, dims.minor / 2 - 0.5))).sketchOnPlane("XY").extrude(len) as Shape);
@@ -648,9 +690,10 @@ export class Engine {
           let s = b.shape.clone() as Shape;
           if (Math.abs(ang) > 1e-9) s = s.rotate(ang, piv, axis) as Shape;
           s = s.translate(t) as Shape;
-          const im = b.imprints?.map((x) => { let c = x.clone() as Shape; if (Math.abs(ang) > 1e-9) c = c.rotate(ang, piv, axis) as Shape; return c.translate(t) as Shape; });
-          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id, imprints: im });
-          else state.set(bid, { ...b, shape: s, imprints: im });
+          const xf = (x: Shape) => { let c = x.clone() as Shape; if (Math.abs(ang) > 1e-9) c = c.rotate(ang, piv, axis) as Shape; return c.translate(t) as Shape; };
+          const im = b.imprints?.map(xf), cos = b.cosmetic?.map(xf);
+          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id, imprints: im, cosmetic: cos });
+          else state.set(bid, { ...b, shape: s, imprints: im, cosmetic: cos });
         });
         return state;
       }
@@ -660,7 +703,7 @@ export class Engine {
         const ax = (k: string): Vec3 => (k === "X" ? [1, 0, 0] : k === "Y" ? [0, 1, 0] : [0, 0, 1]);
         f.bodies.forEach((bid, bi) => {
           const b = this.body(state, bid);
-          const copies: Shape[] = [];
+          const xfs: ((s: Shape) => Shape)[] = [];
           if (f.kind === "linear") {
             const n2 = f.dir2 !== "none" ? Math.max(1, Math.round(N(f.count2))) : 1;
             const sp2 = f.dir2 !== "none" ? E(f.spacing2 || "0") : 0;
@@ -668,19 +711,21 @@ export class Engine {
               if (i === 0 && j === 0) continue;
               let v = scale(ax(f.dir), i * sp1);
               if (f.dir2 !== "none") v = add(v, scale(ax(f.dir2), j * sp2));
-              copies.push(b.shape.clone().translate(v) as Shape);
+              xfs.push((x) => x.clone().translate(v) as Shape);
             }
           } else {
             const total = A(f.angle || "360");
             const c = f.center.map((x) => E(x || "0")) as Vec3;
             const step = Math.abs(total) >= 359.999 ? total / n1 : total / Math.max(1, n1 - 1);
-            for (let i = 1; i < n1; i++) copies.push(b.shape.clone().rotate(step * i, c, ax(f.axis)) as Shape);
+            for (let i = 1; i < n1; i++) xfs.push((x) => x.clone().rotate(step * i, c, ax(f.axis)) as Shape);
           }
+          const copies = xfs.map((x) => x(b.shape));
+          const cosOf = (x: (s: Shape) => Shape) => b.cosmetic?.map(x);
           if (f.join) {
             let s = b.shape;
             for (const cp of copies) s = s.fuse(cp) as Shape;
-            state.set(bid, { ...b, shape: s });
-          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: undefined }));
+            state.set(bid, { ...b, shape: s, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf(x) ?? [])] });
+          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: undefined, cosmetic: cosOf(xfs[i]) }));
         });
         return state;
       }
@@ -689,9 +734,10 @@ export class Engine {
         const normal: Vec3 = f.plane === "XY" ? [0, 0, 1] : f.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
         f.bodies.forEach((bid, i) => {
           const b = this.body(state, bid);
-          const m = b.shape.clone().mirror(normal as any, scale(normal, off)) as Shape;
-          if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape });
-          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: undefined });
+          const mx = (x: Shape) => x.clone().mirror(normal as any, scale(normal, off)) as Shape;
+          const m = mx(b.shape), mc = b.cosmetic?.map(mx);
+          if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape, cosmetic: joinCos(b.cosmetic, mc) });
+          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: undefined, cosmetic: mc });
         });
         return state;
       }
@@ -727,16 +773,17 @@ export class Engine {
       }
       case "combine": {
         const tb = this.body(state, f.target);
-        let s = tb.shape; let th = !!tb.threaded;
+        let s = tb.shape; let th = !!tb.threaded; let cos = tb.cosmetic;
         for (const t of f.tools) {
           if (t === f.target) continue;
           const b = this.body(state, t);
           s = (f.op === "join" ? s.fuse(b.shape) : f.op === "cut" ? s.cut(b.shape) : s.intersect(b.shape)) as Shape;
           th = th || !!b.threaded;
+          if (f.op === "join") cos = joinCos(cos, b.cosmetic);
           if (!f.keepTools) state.delete(t);
         }
         if (isEmpty(s)) throw new Error("Result is empty");
-        state.set(f.target, { ...tb, shape: s, threaded: th });
+        state.set(f.target, { ...tb, shape: s, threaded: th, cosmetic: cos });
         return state;
       }
       case "split": {
@@ -947,6 +994,11 @@ export class Engine {
         const z0 = zmax - off - len;
         const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
         const ko = { r: radius, length: len, pitch, depth, angle: A(f.angle || "30"), pattern: f.pattern };
+        if (this.detail === "preview") {
+          // quick look: the surface stays as it is, with the knurl's ridges drawn on it (built for real on export)
+          state.set(f.face.body, { ...b, cosmetic: [...(b.cosmetic ?? []), placeOnPlane(knurlLines(ko), pl)] });
+          return state;
+        }
         const ring = placeOnPlane(knurlRing(ko, rin), pl);
         // the band's inner wall uses the ring's own polygon, so the two meet face-to-face and glue quickly
         const band = placeOnPlane(R.drawCircle(radius + 2).cut(knurlInner(ko, rin)).sketchOnPlane("XY").extrude(len) as Shape, pl);
@@ -1528,6 +1580,53 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
 }
 
 export { yDir };
+
+// ---------------------------------------------------------------- quick-look threads and knurls
+/** the crest and root radii of a thread (radialOffset as in threadedSolid) */
+function threadRadii(d: ThreadDims, radialOffset: number) {
+  return { major: d.major / 2 + radialOffset, minor: d.major / 2 - (5 / 8) * fundamentalH(d.pitch) + radialOffset };
+}
+/** a thread's helix along +Z from 0 to len, a hair proud of the surface it's drawn on (so it isn't hidden by it) */
+function threadHelix(pitch: number, len: number, r: number, internal: boolean, leftHand: boolean): Shape {
+  const rr = internal ? r - Math.max(0.01, r * 0.004) : r + Math.max(0.01, r * 0.004);
+  return R.makeHelix(pitch, len, rr, [0, 0, 0], [0, 0, 1], leftHand) as unknown as Shape;
+}
+/** a knurl's ridges along +Z (as knurlRing builds them): straight lines, or both ways of helix for a diamond knurl */
+function knurlLines(o: { r: number; length: number; pitch: number; angle: number; pattern: string }): Shape {
+  const nA = Math.max(8, Math.round((2 * Math.PI * o.r) / o.pitch));
+  const pA = (2 * Math.PI) / nA;
+  const r = o.r + Math.max(0.01, o.r * 0.004), L = o.length;
+  const wires: Shape[] = [];
+  if (o.pattern === "straight") {
+    for (let k = 0; k < nA; k++) { const a = k * pA; wires.push(R.makeLine([r * Math.cos(a), r * Math.sin(a), 0], [r * Math.cos(a), r * Math.sin(a), L]) as unknown as Shape); }
+  } else {
+    const alpha = (Math.max(10, Math.min(60, o.angle)) * Math.PI) / 180;
+    const nZ = Math.max(1, Math.round(L / ((pA * o.r) / Math.tan(alpha))));
+    const lead = (L / nZ) * nA; // a ridge climbs one lattice cell per cell across: this far per turn
+    for (const left of [false, true]) {
+      const base = R.makeHelix(lead, L, r, [0, 0, 0], [0, 0, 1], left) as unknown as Shape;
+      for (let k = 0; k < nA; k++) wires.push(k ? (base.clone().rotate((k * 360) / nA, [0, 0, 0], [0, 0, 1]) as Shape) : base);
+    }
+  }
+  return R.makeCompound(wires as any) as unknown as Shape;
+}
+const joinCos = (a?: Shape[], b?: Shape[]) => (a?.length || b?.length ? [...(a ?? []), ...(b ?? [])] : undefined);
+const cosCache = new WeakMap<Shape[], Float32Array>();
+/** the quick-look lines as segment pairs for drawing */
+function cosmeticLines(cos?: Shape[]): Float32Array | undefined {
+  if (!cos?.length) return undefined;
+  const hit = cosCache.get(cos); if (hit) return hit;
+  const out: number[] = [];
+  for (const c of cos) {
+    try {
+      const em = (c as any).meshEdges({ tolerance: 0.05, angularTolerance: 0.3 }) as { lines: ArrayLike<number> };
+      for (let k = 0; k < em.lines.length; k++) out.push(em.lines[k]); // already segment pairs, as for edges
+    } catch { /* skip */ }
+  }
+  const arr = new Float32Array(out);
+  cosCache.set(cos, arr);
+  return arr;
+}
 
 // ---------------------------------------------------------------- linked projections
 /** a sub-shape by index, if it really is the one under the tapped point; otherwise the nearest one that is */

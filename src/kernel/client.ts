@@ -14,7 +14,7 @@ export class Kernel {
   private seq = 0;
   private pending = new Map<number, Pending>();
   private evalRunning = false;
-  private evalNext: { doc: CadDoc; resolve: (r: EvalResult | null) => void } | null = null;
+  private evalNext: { doc: CadDoc; detail: "full" | "preview"; resolve: (r: EvalResult | null) => void } | null = null;
   busy = 0;
   onBusy: (busy: boolean) => void = () => {};
   ready: Promise<void>;
@@ -44,10 +44,10 @@ export class Kernel {
   }
 
   /** Evaluate a document; if called again while busy, only the most recent request runs. Superseded calls resolve null. */
-  evaluate(doc: CadDoc): Promise<EvalResult | null> {
+  evaluate(doc: CadDoc, detail: "full" | "preview" = "preview"): Promise<EvalResult | null> {
     return new Promise((resolve) => {
       if (this.evalNext) this.evalNext.resolve(null);
-      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), resolve };
+      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), detail, resolve };
       this.pump();
     });
   }
@@ -55,7 +55,7 @@ export class Kernel {
     if (this.evalRunning || !this.evalNext) return;
     const job = this.evalNext; this.evalNext = null;
     this.evalRunning = true;
-    try { job.resolve(await this.call<EvalResult>("evaluate", { doc: job.doc })); }
+    try { job.resolve(await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail })); }
     catch (e) { console.error(e); job.resolve(null); }
     finally { this.evalRunning = false; this.pump(); }
   }
@@ -66,6 +66,8 @@ export class Kernel {
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
   measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
+  /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
+  prepareExport() { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[] }>("prepareExport", {}); }
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine") { return this.call<BodyMesh[]>("exportMesh", { ids, quality }); }
   exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
 }

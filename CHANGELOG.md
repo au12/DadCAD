@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- **Threads and knurling are quick to work with** — in the view they're now drawn as lines on a plain surface (a thread's helix, a knurl's crosshatch) instead of being built in full, so adding or changing one, and everything after it, stays fast: a 30 mm M8 thread went from about 9.5 s to under 0.1 s on a desktop, and a diamond knurl from about 40 s, with phones gaining even more. Tapped holes get the same treatment. Exports (STL, 3MF and STEP) always build them for real — DadCAD says so while it works, and warns if a later step doesn't work with the full-detail version. To see the real geometry while you model, set **Settings → Threads & knurling in the view → Real geometry**.
 - **Undo and redo moved to the bottom left of the view** — floating there like Bodies & Sketches at the top left, within easy reach of a thumb, and lifted clear of the sketch tools, the action bar and Parameters when they're along the bottom. The top bar has more room for the part's name and the tool's name and Confirm.
 
 ### Added

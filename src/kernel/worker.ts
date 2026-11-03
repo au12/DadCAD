@@ -5,11 +5,23 @@ import ocWasm from "replicad-opencascadejs/wasm?url";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import * as R from "replicad";
-import { Engine, type BodyMesh } from "./engine";
+import { Engine, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
 import { setTextFont } from "./text";
 
-const engine = new Engine();
+// two engines: the quick-look one for the view (threads and knurls drawn on plain surfaces), and the full one that
+// builds them for real — for exports, or for the view when the "real threads" setting is on. Each keeps its own cache.
+const quick = new Engine("preview"), full = new Engine("full");
+/** the engine whose result is on screen (picks, measures and projections must use the same shapes) */
+let engine = quick;
+let lastDoc: any = null;
+/** exports are always full detail: build it from the document on screen, if the view drew any quick-look detail */
+async function forExport(): Promise<{ eng: Engine; built: boolean; ms: number }> {
+  if (engine === full || !engine.hasCosmetic || !lastDoc) return { eng: engine, built: false, ms: 0 };
+  const t = performance.now();
+  if (full.doc !== lastDoc) await full.evaluate(lastDoc);
+  return { eng: full, built: true, ms: Math.round(performance.now() - t) };
+}
 let ready: Promise<void> | null = null;
 
 function init() {
@@ -26,14 +38,14 @@ function init() {
 
 function transferables(bodies: BodyMesh[]): Transferable[] {
   const out: Transferable[] = [];
-  for (const b of bodies) out.push(b.vertices.buffer, b.normals.buffer, b.triangles.buffer, b.faceGroups.buffer, b.edges.buffer, b.edgeGroups.buffer);
+  for (const b of bodies) { out.push(b.vertices.buffer, b.normals.buffer, b.triangles.buffer, b.faceGroups.buffer, b.edges.buffer, b.edgeGroups.buffer); if (b.cosmetic) out.push(b.cosmetic.buffer); }
   return out;
 }
 function cloneBodies(bodies: BodyMesh[]): BodyMesh[] {
   // meshes are cached in the engine – send copies so the cache stays intact after transfer
   return bodies.map((b) => ({
     ...b, vertices: b.vertices.slice(), normals: b.normals.slice(), triangles: b.triangles.slice(),
-    faceGroups: b.faceGroups.slice(), edges: b.edges.slice(), edgeGroups: b.edgeGroups.slice(),
+    faceGroups: b.faceGroups.slice(), edges: b.edges.slice(), edgeGroups: b.edgeGroups.slice(), cosmetic: b.cosmetic?.slice(),
   }));
 }
 
@@ -45,6 +57,8 @@ self.onmessage = async (ev: MessageEvent) => {
     switch (cmd) {
       case "init": return reply(true);
       case "evaluate": {
+        engine = (args.detail as Detail) === "full" ? full : quick;
+        lastDoc = args.doc;
         const r = await engine.evaluate(args.doc);
         const bodies = cloneBodies(r.bodies);
         return reply({ ...r, bodies }, transferables(bodies));
@@ -55,12 +69,19 @@ self.onmessage = async (ev: MessageEvent) => {
       case "properties": return reply(engine.properties(args.ids, args.density));
       case "measure": return reply(engine.measure(args.a, args.b));
       case "interference": return reply(engine.interference(args.ids));
+      case "prepareExport": {
+        // build the full detail now (it can take a while) and say which steps came out differently
+        const before = new Map(engine.chain.map((c) => [c.status.id, c.status]));
+        const { eng, built, ms } = await forExport();
+        const problems = built ? eng.chain.map((c) => c.status).filter((s) => s.error && !before.get(s.id)?.error).map((s) => ({ id: s.id, error: s.error! })) : [];
+        return reply({ built, ms, problems });
+      }
       case "exportMesh": {
-        const m = engine.exportMesh(args.ids, args.quality);
+        const m = (await forExport()).eng.exportMesh(args.ids, args.quality);
         return reply(m, transferables(m));
       }
       case "exportSTEP": {
-        const blob = engine.exportSTEP(args.items);
+        const blob = (await forExport()).eng.exportSTEP(args.items);
         return reply(await blob.arrayBuffer());
       }
       default: throw new Error("Unknown command " + cmd);

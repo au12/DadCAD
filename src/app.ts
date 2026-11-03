@@ -59,7 +59,9 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, realDetail: false };
+  /** threads and knurling: drawn on plain surfaces in the view (quick), or built for real (the setting) */
+  private get detail(): "full" | "preview" { return this.settings.realDetail ? "full" : "preview"; }
   private el: Record<string, HTMLElement> = {};
   private sketchDisplays: THREE.Object3D[] = [];
   private openTray: string | null = null;
@@ -242,7 +244,7 @@ export class App {
   private rebuildSeq = 0;
   async rebuild(fit = false) {
     const seq = ++this.rebuildSeq;
-    const res = await this.kernel.evaluate(this.docForEval());
+    const res = await this.kernel.evaluate(this.docForEval(), this.detail);
     if (!res || seq !== this.rebuildSeq) return;
     this.applyResult(res);
     if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
@@ -755,7 +757,7 @@ export class App {
     this.sketchEntry = this.entryPoint();
     // show the model as it was before this sketch
     const idx = this.doc.features.indexOf(sk);
-    this.kernel.evaluate({ ...this.doc, rollback: idx }).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
+    this.kernel.evaluate({ ...this.doc, rollback: idx }, this.detail).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
     this.renderSketchDisplays();
     this.sketcher.snapCfg = this.settings.snap;
     this.sketcher.begin(sk);
@@ -1784,6 +1786,15 @@ export class App {
       const list = [...chosen];
       const base = safeName(this.doc.name);
       try {
+        if (fmtName !== "dadcad") {
+          // threads and knurls the view only drew are built for real now (it can take a while, more on a phone)
+          if (this.lastResult?.bodies.some((b) => b.cosmetic?.length)) this.toast("Building the threads and knurling in full for export — this can take a little while…");
+          const prep = await this.kernel.prepareExport();
+          if (prep.problems.length) {
+            const names = prep.problems.map((p) => this.feature(p.id)?.name ?? "A step").join(", ");
+            this.toast(`${names} didn't work with full-detail threads (${prep.problems[0].error}) — check the exported file`, "warn");
+          }
+        }
         if (fmtName === "dadcad") { downloadBlob(JSON.stringify(this.doc), `${base}.dadcad`, "application/json"); }
         else if (fmtName === "step") {
           const buf = await this.kernel.exportSTEP(list.map((id) => ({ id, name: this.bodyName(id), color: this.bodyColor(id) })));
@@ -2024,6 +2035,9 @@ export class App {
             this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Threads & knurling in the view"),
+          seg([["preview", "Quick look"], ["full", "Real geometry"]], s.realDetail ? "full" : "preview", (v) => { s.realDetail = v === "full"; this.saveSettings(); this.rebuild(); }),
+          h("p", { class: "note" }, "Quick look draws them as lines on a plain surface so the part stays fast to work on, especially on a phone. Real geometry builds them in the view too (it can take several seconds each time they change). Exports always get the real thing.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
         h("h3", { class: "settings-head" }, "Snapping"),
         h("p", { class: "note" }, "Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes."),
