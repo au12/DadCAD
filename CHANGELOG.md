@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Rotate controls in 3D and in colour** — turning, the curved arrow, its value tag and its axis are coloured for the axis it turns about (X red, Y green, Z blue, any other direction purple). The whole circle it turns along shows faintly, dashed, lying in its plane, and the axis itself runs through the middle as it really lies in space — its + end marked, the other half dashed. Seen end-on, the axis becomes a dashed ring round the dot.
+
 ## v0.5.2 — 2026-11-03
 
 ### Changed

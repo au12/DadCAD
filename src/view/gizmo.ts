@@ -67,6 +67,7 @@ export class GizmoLayer {
   private ringFlat = false;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
+    ringGhost: SVGPathElement; spindle: SVGGElement; spindleNeg: SVGPathElement; spindlePos: SVGPathElement; spindleEnd: SVGCircleElement; spindleOn: SVGGElement;
     pills: HTMLButtonElement[]; turnPill: HTMLButtonElement; turnBtn: HTMLButtonElement; axisBtns: HTMLElement;
   };
 
@@ -74,7 +75,17 @@ export class GizmoLayer {
     const svg = this.svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement;
     svg.setAttribute("class", "vp-gizmo");
     const mk = <T extends Element>(tag: string, cls: string, parent: Element = svg) => { const e = document.createElementNS(SVGNS, tag) as unknown as T; e.setAttribute("class", cls); parent.append(e as unknown as Node); return e; };
+    // turning: the axis it turns about, through the middle (beneath everything else)
+    const spindle = mk<SVGGElement>("g", "gz-spindle");
+    const spindleNeg = mk<SVGPathElement>("path", "gz-spindle-neg", spindle);
+    const spindlePos = mk<SVGPathElement>("path", "gz-spindle-pos", spindle);
+    const spindleEnd = mk<SVGCircleElement>("circle", "gz-spindle-end", spindle);
+    spindleEnd.setAttribute("r", "4.5");
+    // (seen end-on, the axis is a dashed ring round the dot, in its colour)
+    const spindleOn = mk<SVGGElement>("g", "gz-spindle-on", spindle);
+    mk<SVGCircleElement>("circle", "gz-spindle-ring", spindleOn).setAttribute("r", String(DOT + 7));
     const ring = mk<SVGGElement>("g", "gz-ring");
+    const ringGhost = mk<SVGPathElement>("path", "gz-ring-ghost", ring);
     const ringHit = mk<SVGPathElement>("path", "gz-ring-hit", ring);
     const ringBack = mk<SVGPathElement>("path", "gz-ring-back", ring);
     const ringLine = mk<SVGPathElement>("path", "gz-ring-line", ring);
@@ -107,7 +118,7 @@ export class GizmoLayer {
     axisBtns.className = "gz-axes";
     axisBtns.addEventListener("pointerdown", (e) => e.stopPropagation());
     vp.el.append(svg, turnBtn, axisBtns);
-    this.els = { dot, arrows, ring, ringPath, ringHit, ringLine, ringBack, pills, turnPill, turnBtn, axisBtns };
+    this.els = { dot, arrows, ring, ringPath, ringHit, ringLine, ringBack, ringGhost, spindle, spindleNeg, spindlePos, spindleEnd, spindleOn, pills, turnPill, turnBtn, axisBtns };
     // grabbing
     arrows.forEach((a, i) => this.grab(a, "axis", i));
     this.grab(dot, "free", 0);
@@ -334,6 +345,7 @@ export class GizmoLayer {
     E.axisBtns.style.transform = `translate(${tb.x.toFixed(1)}px, ${(tb.y + 30).toFixed(1)}px) translate(-50%, 0)`;
     // turning: one curved arrow lying in the turning plane — two-headed while waiting, then following the finger
     E.ring.style.display = this.turning ? "" : "none";
+    E.spindle.style.display = this.turning ? "" : "none";
     if (this.turning && g.rotate) {
       const d = this.drag?.kind === "turn" ? this.drag : null;
       const fr = d?.frame ?? this.frame(g, center);
@@ -359,6 +371,30 @@ export class GizmoLayer {
           const k = (i: number) => Math.round((i * (flat.length - 1)) / (ring.length - 1));
           pts = ring.map((p, i) => [flat[k(i)][0] + (p[0] - flat[k(i)][0]) * lie, flat[k(i)][1] + (p[1] - flat[k(i)][1]) * lie]);
         }
+      }
+      // coloured for the axis it turns about (X red, Y green, Z blue; anything else purple)
+      const col = turnColor(g.rotate.axis, g.rotate.axisValue);
+      E.ring.style.setProperty("--rc", col);
+      E.spindle.style.setProperty("--rc", col);
+      E.turnPill.style.setProperty("--c", col);
+      // the whole circle it turns along, faintly, lying in its plane — so the turn reads in 3D (it fades as the
+      // plane turns edge-on, where the arrow is drawn flat on the screen instead)
+      E.ringGhost.setAttribute("d", d && d.edge ? "" : polyline(sample(0, 360, at)) + "Z");
+      E.ringGhost.style.opacity = (0.6 * lie).toFixed(3);
+      // the axis itself, through the middle: foreshortened as it really runs, its + end marked, dashed behind;
+      // pointing straight at you (or away), it shows as a dashed ring round the dot instead
+      {
+        const n = fr.n, L = 46 * this.mmPerPx(center);
+        const P = (k: number) => this.vp.worldToScreen(center.clone().addScaledVector(n, k * L).toArray() as Vec3);
+        const a1 = P(1), a0 = P(-1);
+        const seen = Math.hypot(a1[0] - cx, a1[1] - cy) / 46;
+        const end = smooth(0.12, 0.3, seen); // 0 = end-on
+        E.spindlePos.setAttribute("d", `M${cx.toFixed(1)},${cy.toFixed(1)}L${a1[0].toFixed(1)},${a1[1].toFixed(1)}`);
+        E.spindleNeg.setAttribute("d", `M${cx.toFixed(1)},${cy.toFixed(1)}L${a0[0].toFixed(1)},${a0[1].toFixed(1)}`);
+        E.spindleEnd.setAttribute("cx", a1[0].toFixed(1)); E.spindleEnd.setAttribute("cy", a1[1].toFixed(1));
+        for (const el of [E.spindlePos, E.spindleNeg, E.spindleEnd]) el.style.opacity = end.toFixed(3);
+        E.spindleOn.style.opacity = (1 - end).toFixed(3);
+        E.spindleOn.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)})`);
       }
       const { body, heads } = polyArrow(pts, both);
       E.ringBack.setAttribute("d", body);
@@ -522,6 +558,13 @@ function ARROW(s: number, l: number) {
   return b > s + 0.5 ? `M${s},${-sw}L${b},${-sw}L${b},${-hw}L${e},0L${b},${hw}L${b},${sw}L${s},${sw}Z` : `M${s},${-hw}L${e},0L${s},${hw}Z`;
 }
 const rad = (d: number) => (d * Math.PI) / 180;
+/** the colour of a turn: the axis colour when it turns about X, Y or Z (or Move's chosen axis), else purple */
+function turnColor(axis: Vec3, chosen?: string): string {
+  if (chosen && COLORS[chosen]) return COLORS[chosen];
+  const l = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+  const k = [0, 1, 2].find((i) => Math.abs(axis[i]) / l > 0.985);
+  return k == null ? "#9b6bd6" : COLORS["XYZ"[k]];
+}
 /** 0 below a, 1 above b, an S-curve between (b may be below a: then it runs the other way) */
 function smooth(a: number, b: number, x: number) { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 /** points along a curve from angle a0 to a1 (degrees), a few degrees apart */
