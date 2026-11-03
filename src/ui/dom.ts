@@ -187,4 +187,12 @@ export const ICONS: Record<string, string> = {
   magic: `<path d="m4 20 11-11"/><path d="m13.5 7.5 3 3"/><path d="M18 3v3M16.5 4.5h3M20 10v2M19 11h2M9.5 3.5v2M8.5 4.5h2"/>`,
   info: `<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6v.2"/>`,
   printer: `<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/>`,
+  search: `<circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/>`,
+  xray: `<rect x="3.5" y="5" width="11" height="11" rx="1.5"/><rect x="9.5" y="8" width="11" height="11" rx="1.5" stroke-dasharray="2.2 2"/>`,
+  insert: `<path d="M8 4h8v16H8z"/><path d="M8 7.5h8M8 11h8M8 14.5h8"/><path d="M5 20h14"/>`,
+  nut: `<path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/><circle cx="12" cy="12" r="3.2"/>`,
+  teardrop: `<path d="M12 3 6.3 8.7a8 8 0 1 0 11.4 0z"/>`,
+  clearance: `<path d="M4 4v16M20 4v16"/><path d="M7.5 12h9"/><path d="m10 9.5-2.5 2.5 2.5 2.5M14 9.5l2.5 2.5-2.5 2.5"/>`,
+  supports: `<path d="M3 20h18"/><path d="M5 8h14"/><path d="M8 8l-3 12M16 8l3 12"/><path d="M12 4v4"/>`,
+  size: `<path d="M4 18 9 6l5 12M5.7 14h6.6"/><path d="M15 18l3-7 3 7M15.9 16h4.2"/>`,
 };

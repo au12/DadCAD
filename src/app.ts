@@ -22,6 +22,7 @@ import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
+import { openPalette, type Command } from "./ui/palette";
 import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template";
@@ -678,17 +679,20 @@ export class App {
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); return; }
     if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); this.saveNow(); this.toast("Saved"); return; }
+    // command search: Ctrl/⌘+K or "/" wherever you are (S in the model)
+    if ((mod && e.key.toLowerCase() === "k") || (!mod && e.key === "/" && !document.querySelector(".modal"))) { e.preventDefault(); e.stopImmediatePropagation(); this.openSearch(); return; }
     if (this.mode !== "model" || mod) return;
     const k = e.key.toLowerCase();
-    if (this.readOnly && !["m", "p", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
+    if (this.readOnly && !["m", "p", "s", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
-      s: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
+      s: () => this.openSearch(), k: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelection(), backspace: () => this.deleteSelection(),
       "0": () => this.vp.home(), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
     if (e.shiftKey && k === "f") { this.vp.fit(); return; }
-    map[k]?.();
+    // (the S that opens the search box must not also type itself into it)
+    if (map[k]) { if (k === "s") e.preventDefault(); map[k](); }
   }
 
   // ================================================================ modes
@@ -864,16 +868,7 @@ export class App {
     if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
     bar.classList.add("open");
     const sk = this.sketcher;
-    const tools: { t: SketchTool; label: string; icon: string; key: string }[] = [
-      { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
-      { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" }, { t: "spline", label: "Spline", icon: "spline", key: "N" },
-      { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
-      { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
-      { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },
-      { t: "mirror", label: "Mirror", icon: "mirror", key: "M" }, { t: "pattern", label: "Pattern", icon: "pattern", key: "" },
-      { t: "project", label: "Project", icon: "project", key: "" },
-      { t: "photo", label: "Photo", icon: "photo", key: "" },
-    ];
+    const tools = SKETCH_TOOLS;
     // the sketch tool in use goes in the top bar, as a tool's name does
     const cur = tools.find((t) => t.t === sk.tool) ?? tools[0];
     const tt = this.el.toolTitle; clear(tt);
@@ -2144,7 +2139,9 @@ export class App {
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.toolTitle, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
       // sketching: Finish beside undo/redo (the red ✕ cancels)
-      E.finish, E.paramsBtn, E.confirm);
+      E.finish, E.paramsBtn, E.confirm,
+      // command search, at the far right
+      h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
     E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
@@ -2290,6 +2287,64 @@ export class App {
       inspect(true),
       settings,
     ];
+  }
+  /** everything the command search can find: the menus, the sketch tools while sketching, views and settings */
+  private commands(): Command[] {
+    const out: Command[] = [];
+    const busy = this.mode === "feature" ? "Finish or cancel the open tool first" : undefined;
+    const SYN: Record<string, string> = {
+      Fillet: "round rounded radius soften edge", Chamfer: "bevel angle edge", Shell: "hollow wall thickness", Extrude: "pull push cut pad pocket 3d",
+      Hole: "drill bore counterbore countersink insert heat set nut trap fit", Thread: "screw bolt tap nut", "Push/Pull": "offset face move face",
+      Combine: "union join subtract boolean merge intersect", "Move / Copy": "translate rotate duplicate position", Pattern: "array repeat copies grid circular",
+      Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
+      "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
+      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", Export: "stl 3mf step save download print",
+      Import: "open stl 3mf step file", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
+      Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
+    };
+    const walk = (tools: DockTool[], path: string) => {
+      for (const t of tools) {
+        if (t.sub) { walk(t.sub, `${path} › ${t.label}`); continue; }
+        if (!t.run) continue;
+        out.push({ label: t.label, path, icon: t.icon, keys: t.key, words: SYN[t.label], run: t.run, disabled: busy });
+      }
+    };
+    if (this.mode === "sketch") {
+      // while sketching: its own tools first
+      const sk = this.sketcher;
+      for (const t of SKETCH_TOOLS) out.push({ label: t.label, path: "Sketch tools", icon: t.icon, keys: t.key || undefined, words: SKETCH_HELP[t.t], run: () => sk.setTool(t.t) });
+      out.push({ label: "Finish sketch", path: "Sketch", icon: "check", keys: "Enter", run: () => this.finishSketch(true) });
+      out.push({ label: "Cancel sketch", path: "Sketch", icon: "close", run: () => this.cancelSketch() });
+    }
+    const sketchBusy = this.mode === "sketch" ? "Finish the sketch first" : busy;
+    if (!this.readOnly) out.push({ label: "New sketch", path: "Sketch", icon: "sketch", keys: "K", words: "draw sketch plane", run: () => this.startSketch(), disabled: sketchBusy });
+    for (const g of this.dockGroups()) {
+      if (!g.tools.length) continue;
+      const before = out.length;
+      walk(g.tools, g.label);
+      if (this.mode === "sketch") for (let i = before; i < out.length; i++) out[i].disabled = out[i].disabled ?? (g.id === "file" ? undefined : "Finish the sketch first");
+    }
+    const view = (label: string, keys: string | undefined, icn: string, words: string, run: () => void) => out.push({ label, path: "View", icon: icn, keys, words, run });
+    view("Fit all", "Shift+F", "fit", "zoom extents frame everything", () => this.vp.fit());
+    view("Home view", "0", "home", "isometric reset camera", () => this.vp.home());
+    view("Front view", "1", "box", "front", () => this.vp.setView([0, -1, 0]));
+    view("Right view", "3", "box", "side right", () => this.vp.setView([1, 0, 0]));
+    view("Top view", "7", "box", "top plan", () => this.vp.setView([0, 0, 1], [0, 1, 0]));
+    view("Bodies & Sketches", undefined, "layers", "list hide show bodies sketches", () => this.toggleBrowser());
+    view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
+    const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
+    hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.undoStack.length > 0);
+    hist("Redo", "Ctrl+Y", "redo", () => this.redo(), this.redoStack.length > 0);
+    const set = (label: string, icn: string, words: string, run: () => void) => out.push({ label, path: "Settings", icon: icn, words, run });
+    set("Settings", "settings", "preferences options snapping grid units theme", () => this.settingsDialog());
+    if (!this.readOnly) set("Variables", "params", "parameters named sizes", () => this.variablesDialog());
+    set(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", "sun", "dark mode light mode colours", () => { this.settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; this.applyTheme(); this.saveSettings(); });
+    return out;
+  }
+  openSearch() {
+    if (this.pop) this.closePopMenu(false);
+    this.closeTray();
+    openPalette(this.commands(), this.mode === "sketch" ? "Search sketch tools and commands…" : "Search tools and commands…");
   }
   private renderDock() {
     const dock = this.el.dock; clear(dock);
@@ -2808,6 +2863,17 @@ export function logo(size = 64): SVGSVGElement {
 }
 declare const __APP_VERSION__: string;
 export { toWorld };
+/** the sketch tools, as the tool row (and the command search) list them */
+const SKETCH_TOOLS: { t: SketchTool; label: string; icon: string; key: string }[] = [
+  { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
+  { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" }, { t: "spline", label: "Spline", icon: "spline", key: "N" },
+  { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
+  { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
+  { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },
+  { t: "mirror", label: "Mirror", icon: "mirror", key: "M" }, { t: "pattern", label: "Pattern", icon: "pattern", key: "" },
+  { t: "project", label: "Project", icon: "project", key: "" },
+  { t: "photo", label: "Photo", icon: "photo", key: "" },
+];
 /** what each sketch tool does (hold its name in the top bar) */
 const SKETCH_HELP: Record<string, string> = {
   select: "Tap lines, points and dimensions to select them — then constrain, mirror, pattern or delete them with the buttons along the bottom. Drag a point to move it. Tap a dimension to change it.",
