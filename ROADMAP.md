@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.5.2 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.6.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -121,7 +121,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
-| Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps; flat-bottomed holes | Unreleased |
+| Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps — threads matched to the nearest ISO / UNC / UNF size; flat-bottomed holes; much faster hole patterns | v0.6.0 |
 | Move arrows drawn as they really lie in space (foreshortened, darker pointing away, fading end-on); the move dot is the rotate button, with Done / Esc to finish a move in other tools; a smooth rotate arrow while orbiting, coloured for its axis with its circle and axis drawn in 3D | v0.5.2 |
 | A labelled, polished timeline with dots to tap between steps, jump-to-end, and ◀ ▶ (and ← →) stepping while rolled back; undo on a freshly opened part | v0.5.1 |
 | Command search; see-through bodies, X-ray and per-body section hatching; UI size setting; print-in-place gap check; text wrapped round cylinders; fillet / chamfer a whole face or body; heat-set insert, nut-trap and fit presets; teardrop holes and Avoid supports | v0.5.0 |
