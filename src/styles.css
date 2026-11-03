@@ -919,3 +919,10 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
   :root[data-ui="large"] .tray.cats, :root[data-ui="xl"] .tray.cats { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
   :root[data-ui="large"] .tray.cats .tray-btn span, :root[data-ui="xl"] .tray.cats .tray-btn span { overflow-wrap: normal; }
 }
+/* print-in-place gaps */
+.measure-tag.warn { background: #c8473f; }
+.suggestion.on { box-shadow: inset 0 0 0 2px #e0483d; }
+@media (min-width: 820px) {
+  body[data-mode="clearance"] .viewcube { right: calc(384px * var(--ui)); }
+  body[data-mode="clearance"] .view-btns { right: 400px; }
+}

@@ -7,7 +7,7 @@ import {
   type BodyMeta, type CadDoc, type EdgeRef, type FaceRef, type Feature, type FeatureType, type PlaneDef, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
-import { Kernel, type FaceInfo } from "./kernel/client";
+import { Kernel, type Clearance, type FaceInfo } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
@@ -25,7 +25,7 @@ import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -426,12 +426,12 @@ export class App {
   }
   /** X-ray: every body see-through at once (a view setting, not saved with the part) */
   xray = false;
-  setXray(on: boolean) {
+  setXray(on: boolean, quiet = false) {
     this.xray = on;
     document.body.toggleAttribute("data-xray", on);
     this.vp.refreshVisuals((x) => this.bodyVisual(x));
     this.renderBrowser();
-    this.toast(on ? "X-ray on — every body is see-through" : "X-ray off");
+    if (!quiet) this.toast(on ? "X-ray on — every body is see-through" : "X-ray off");
   }
   toggleSeeThrough(id: string) { this.setBodyMeta(id, { seeThrough: !this.doc.bodies[id]?.seeThrough }); }
   bodyIds(): string[] { return this.lastResult?.bodies.map((b) => b.id) ?? []; }
@@ -718,6 +718,10 @@ export class App {
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
+    if (m === "clearance") {
+      this.clearState.run++; this.clearState.label?.remove(); this.clearState.label = null; this.vp.setMarks([]);
+      if (this.clearState.xrayed) { this.clearState.xrayed = false; this.setXray(false, true); }
+    }
     if (m === "print") {
       this.vp.setOverhang(null); this.printState.picking = false; this.printState.suggestions = null;
       // back to where you were looking before the print check swung the camera underneath
@@ -735,7 +739,7 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance") this.rebuild();
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
@@ -1614,6 +1618,87 @@ export class App {
       h("p", { class: "note" }, "Check wall thickness, hidden pockets and thread engagement before you print."));
     this.updateSectionArea(areaEl);
   }
+  // ---------------------------------------------------------------- print-in-place clearance
+  private clearState: { gap: number; results: Clearance[] | null; focus: number | null; label: { remove(): void } | null; run: number; xrayed: boolean } = { gap: 0.3, results: null, focus: null, label: null, run: 0, xrayed: false };
+  enterClearance() {
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    this.setMode("clearance");
+    this.vp.filter = "none";
+    this.el.panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+    const st = this.clearState;
+    st.results = null; st.focus = null;
+    this.renderClearance();
+    if (ids.length >= 2) void this.runClearance();
+  }
+  private async runClearance() {
+    const st = this.clearState, run = ++st.run;
+    st.results = null; st.focus = null; this.renderClearance();
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const gap = st.gap; // always in mm, whatever the part's units
+    let res: Clearance[] = [];
+    try { res = await this.kernel.clearance(ids, gap); } catch (e: any) { if (run === st.run) this.toast("Couldn't check clearances: " + (e?.message ?? e), "error"); }
+    if (run !== st.run || this.mode !== "clearance") return;
+    st.results = res;
+    // the too-close faces are usually inside (a pin in its hole): look through the bodies while there are any
+    if (res.length && !this.xray) { st.xrayed = true; this.setXray(true, true); }
+    else if (!res.length && st.xrayed) { st.xrayed = false; this.setXray(false, true); }
+    this.markClearance();
+    this.renderClearance();
+  }
+  /** too-close faces in red on both bodies; the focused pair stronger, with its gap labelled */
+  private markClearance() {
+    const st = this.clearState, res = st.results ?? [];
+    st.label?.remove(); st.label = null;
+    const marks: { pick: Pick; color: string; strong?: boolean }[] = [];
+    res.forEach((r, i) => {
+      const on = st.focus === i;
+      if (st.focus != null && !on) return;
+      const col = r.overlap ? "#c8473f" : "#e0483d";
+      for (const f of r.facesA) marks.push({ pick: { kind: "face", body: r.a, index: f, point: r.pa } as Pick, color: col, strong: on });
+      for (const f of r.facesB) marks.push({ pick: { kind: "face", body: r.b, index: f, point: r.pb } as Pick, color: col, strong: on });
+      if (r.overlap && !r.facesA.length && !r.facesB.length) marks.push({ pick: { kind: "body", body: r.b, point: r.pb } as Pick, color: col });
+    });
+    this.vp.setMarks(marks);
+    const f = st.focus != null ? res[st.focus] : null;
+    if (f) {
+      const mid = f.pa.map((v, i) => (v + f.pb[i]) / 2) as Vec3;
+      st.label = this.vp.addLabel(h("div", { class: "measure-tag warn" }, f.overlap ? "Joined" : fmt(f.distance, this.doc.units)), mid);
+    }
+  }
+  private renderClearance() {
+    const st = this.clearState, u = this.doc.units, panel = this.el.panel;
+    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const gaps = [0.2, 0.3, 0.4, 0.5, 0.6];
+    clear(panel);
+    panel.append(
+      h("header", { class: "panel-head" }, icon("clearance", 20), h("h2", null, "Print-in-place gaps"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("p", { class: "note" }, "Parts that print already assembled (hinges, chains, gears in a case) need a gap between them, or they fuse together on the bed."),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Smallest gap", h("span", { class: "unit" }, "mm")),
+        h("div", { class: "segmented" }, ...gaps.map((g) => h("button", { class: "seg" + (Math.abs(st.gap - g) < 1e-9 ? " on" : ""), onclick: () => { st.gap = g; this.renderClearance(); if (ids.length >= 2) void this.runClearance(); } }, String(g)))),
+        h("p", { class: "note sm" }, "0.3 mm suits most well-tuned printers; use 0.4–0.5 for a 0.6 mm nozzle or a printer that tends to over-extrude.")));
+    if (ids.length < 2) {
+      panel.append(h("p", { class: "verdict warn" }, icon("info", 18), h("span", null, "Each moving part needs to be its own body. Make the parts as separate bodies (New body, not Join), then check again.")));
+      return;
+    }
+    if (!st.results) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Checking every pair of bodies…")); return; }
+    if (!st.results.length) {
+      panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every body is at least ${st.gap} mm from the others — they'll print as separate parts.`)));
+      return;
+    }
+    const n = st.results.length;
+    panel.append(h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, `${n} place${n === 1 ? "" : "s"} closer than ${st.gap} mm — these would fuse. The red faces need opening up.`)));
+    panel.append(h("div", { class: "suggestions" }, ...st.results.map((r, i) => h("button", {
+      class: "suggestion" + (st.focus === i ? " on" : ""), style: "text-align:left;width:100%",
+      onclick: () => {
+        st.focus = st.focus === i ? null : i; this.markClearance(); this.renderClearance();
+        if (st.focus === i) { const mid = r.pa.map((v, k) => (v + r.pb[k]) / 2) as Vec3; this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, mid, Math.min(this.vp.distance, 60)); }
+      } },
+      h("div", null, h("strong", null, `${this.bodyName(r.a)} ↔ ${this.bodyName(r.b)}`),
+        h("span", { class: "sub" }, r.overlap ? "They overlap — they're one piece once printed" : r.distance < 1e-6 ? "They touch" : `${fmt(r.distance, u)} apart — needs ${fmt(st.gap, "mm")}`)),
+      icon(st.focus === i ? "close" : "chevron", 18)))));
+    panel.append(h("p", { class: "note sm" }, "Tap one to look at it. Fix by pushing the red faces apart (Push/Pull), or by making a hole bigger / a pin smaller with the Fit setting on Hole."));
+  }
   private updateSectionArea(el: HTMLElement) {
     const a = this.vp.sectionArea;
     el.textContent = this.doc.units === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, 2)} mm²`;
@@ -2247,6 +2332,7 @@ export class App {
       { label: "Section", icon: "section", run: () => this.enterSection() },
       { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
       ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
+      { label: "Print-in-place gaps", icon: "clearance", run: () => this.enterClearance() },
       { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
     ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
@@ -2328,7 +2414,7 @@ export class App {
       Combine: "union join subtract boolean merge intersect", "Move / Copy": "translate rotate duplicate position", Pattern: "array repeat copies grid circular",
       Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
-      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", Export: "stl 3mf step save download print",
+      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
     };

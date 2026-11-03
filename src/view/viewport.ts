@@ -251,6 +251,7 @@ export class Viewport {
     this.rankDepth(meshes.map((m) => m.id));
     if (this.overhang != null) this.applyOverhang();
     this.clearHighlights();
+    if (this.markObjs.length) this.setMarks([]); // they'd point at the old meshes
     this.updateGridForScene();
     if (this.section) this.updateCaps();
     this.requestRender();
@@ -548,6 +549,14 @@ export class Viewport {
     this.requestRender();
   }
   clearHighlights() { this.setHover(null); this.setSelection([]); }
+  /** findings painted on the model (too-close faces, overhangs to fix): they stay while the selection changes */
+  private markObjs: THREE.Object3D[] = [];
+  setMarks(marks: { pick: Pick; color: string; strong?: boolean }[]) {
+    for (const o of this.markObjs) { this.overlayGroup.remove(o); disposeObj(o); }
+    this.markObjs = [];
+    for (const m of marks) { const o = this.highlightObj(m.pick, new THREE.Color(m.color), m.strong); if (o) { this.markObjs.push(o); this.overlayGroup.add(o); } }
+    this.requestRender();
+  }
 
   // ------------------------------------------------------------------ labels (HTML overlay)
   addLabel(el: HTMLElement, pos: Vec3, offset?: [number, number]) {

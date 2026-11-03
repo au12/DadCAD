@@ -1247,6 +1247,61 @@ export class Engine {
     return out;
   }
 
+  /**
+   * Print-in-place check: every pair of bodies closer than `gap` somewhere (they'd fuse when printed). For each such
+   * pair, the closest distance, where it is, and which faces on each side are within the gap — so the view can
+   * show exactly what to open up. Bodies that already overlap are reported as overlapping (distance 0).
+   */
+  clearance(ids: string[], gap: number) {
+    const oc: any = R.getOC();
+    const out: { a: string; b: string; distance: number; overlap: boolean; pa: Vec3; pb: Vec3; facesA: number[]; facesB: number[] }[] = [];
+    const dss = new oc.BRepExtrema_DistShapeShape();
+    const dist = (s1: R.AnyShape, s2: R.AnyShape): { d: number; p1: Vec3; p2: Vec3 } | null => {
+      try {
+        dss.LoadS1(s1.wrapped); dss.LoadS2(s2.wrapped); dss.Perform();
+        if (!dss.IsDone() || dss.NbSolution() < 1) return null;
+        const a = dss.PointOnShape1(1), b = dss.PointOnShape2(1);
+        const r = { d: dss.Value() as number, p1: [a.X(), a.Y(), a.Z()] as Vec3, p2: [b.X(), b.Y(), b.Z()] as Vec3 };
+        a.delete?.(); b.delete?.();
+        return r;
+      } catch { return null; }
+    };
+    const grow = (bb: [Vec3, Vec3], g: number): [Vec3, Vec3] => [bb[0].map((v) => v - g) as Vec3, bb[1].map((v) => v + g) as Vec3];
+    // the faces of one body that come within the gap of the other body
+    // (faces that don't face the other body are dropped when one that does exists)
+    // does the face look towards the other body at its closest point (its normal along the gap)? A face that only
+    // comes close along its rim — the flat top round a bore — doesn't; the bore wall does, and that's what to fix
+    const facing = (f: R.Face, p1: Vec3, p2: Vec3) => {
+      const d = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]], l = Math.hypot(d[0], d[1], d[2]);
+      if (l < 1e-7) return true;
+      try { const n = f.normalAt(p1 as any); const c = Math.abs(n.x * d[0] + n.y * d[1] + n.z * d[2]) / l; n.delete?.(); return c > 0.5; } catch { return true; }
+    };
+    const near = (from: R.AnyShape, to: R.AnyShape, toBox: [Vec3, Vec3]) => {
+      const hits: { i: number; mid: boolean }[] = [];
+      (from as any).faces.forEach((f: R.Face, i: number) => {
+        if (!bboxOverlap(grow(bboxOf(f), gap), toBox)) return;
+        const r = dist(f, to); if (r && r.d < gap - 1e-6) hits.push({ i, mid: facing(f, r.p1, r.p2) });
+      });
+      const mid = hits.filter((x) => x.mid);
+      return (mid.length ? mid : hits).map((x) => x.i);
+    };
+    try {
+      for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+        const A = this.state.get(ids[i]), B = this.state.get(ids[j]);
+        if (!A || !B) continue;
+        const ba = bboxOf(A.shape), bb = bboxOf(B.shape);
+        if (!bboxOverlap(grow(ba, gap), bb)) continue;
+        const r = dist(A.shape, B.shape); if (!r || r.d >= gap - 1e-6) continue;
+        let overlap = false;
+        if (r.d < 1e-6 && bboxOverlap(ba, bb)) {
+          try { const x = A.shape.intersect(B.shape) as Shape; overlap = !isEmpty(x) && R.measureVolume(x) > 1e-6; } catch { /* */ }
+        }
+        out.push({ a: ids[i], b: ids[j], distance: overlap ? 0 : r.d, overlap, pa: r.p1, pb: r.p2, facesA: near(A.shape, B.shape, bb), facesB: near(B.shape, A.shape, ba) });
+      }
+    } finally { dss.delete(); }
+    return out.sort((x, y) => x.distance - y.distance);
+  }
+
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine") {
     return ids.filter((id) => this.state.has(id)).map((id) => meshBody(id, this.state.get(id)!, quality, false));
   }

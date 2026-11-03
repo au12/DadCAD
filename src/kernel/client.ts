@@ -66,8 +66,12 @@ export class Kernel {
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
   measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
+  clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
   prepareExport() { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[] }>("prepareExport", {}); }
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine") { return this.call<BodyMesh[]>("exportMesh", { ids, quality }); }
   exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
 }
+
+/** two bodies closer than the print-in-place gap: how close, where, and which faces on each side are too close */
+export interface Clearance { a: string; b: string; distance: number; overlap: boolean; pa: Vec3; pb: Vec3; facesA: number[]; facesB: number[] }
