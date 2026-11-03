@@ -4,8 +4,8 @@
 // The small turn button swaps the arrows for one curved arrow round the dot: drag round and the arrow follows your
 // finger, turning the thing with it.
 // In Move the arrows are always out. In any other tool they wait behind the dot (a move icon) so the tool's own
-// arrows have the room: tap the dot to bring them out — the tool's arrows step aside — and tap anywhere else to
-// put them away again.
+// arrows have the room: tap the dot to bring them out — the tool's arrows step aside, and the dot turns into a red
+// ✕ — and tap the ✕ to put them away again.
 import { placePill } from "./pills";
 import * as THREE from "three";
 import type { GizmoGeom } from "../kernel/handles";
@@ -47,14 +47,13 @@ interface Drag {
 
 export class GizmoLayer {
   private svg: SVGSVGElement;
+  private icon!: SVGGElement;
   private g: GizmoGeom | null = null;
   private drag: Drag | null = null;
   private turning = false;
   private editing: { key: string; text: string } | null = null;
   /** a tool other than Move: are the move arrows out? */
   private open = false;
-  /** the tap that put them away (so it doesn't also do something else) */
-  private dismissed: { id: number; at: number } | null = null;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement;
     pills: HTMLButtonElement[]; turnPill: HTMLButtonElement; turnBtn: HTMLButtonElement; axisBtns: HTMLElement;
@@ -81,6 +80,7 @@ export class GizmoLayer {
     const ico = mk<SVGGElement>("g", "gz-dot-icon", dot);
     ico.setAttribute("transform", "scale(0.8) translate(-12 -12)");
     ico.innerHTML = MOVE_ICON;
+    this.icon = ico;
     const pill = () => { const b = document.createElement("button"); b.type = "button"; b.className = "vp-pill gz-pill"; vp.el.append(b); b.addEventListener("pointerdown", (e) => e.stopPropagation()); return b; };
     const pills = [pill(), pill(), pill()];
     const turnPill = pill();
@@ -100,27 +100,12 @@ export class GizmoLayer {
     this.grab(ring, "turn", 0);
     pills.forEach((b, i) => b.addEventListener("click", (e) => { e.stopPropagation(); const ax = this.g?.axes[i]; if (ax && !this.drag) this.ev.edit(ax.key, false, b.getBoundingClientRect()); }));
     turnPill.addEventListener("click", (e) => { e.stopPropagation(); const r = this.g?.rotate; if (r && !this.drag) this.ev.edit(r.key, true, turnPill.getBoundingClientRect()); });
-    // tapping anywhere else puts the move arrows away (not the keypad typing one of their values)
-    document.addEventListener("pointerdown", (e) => {
-      this.dismissed = null;
-      if (!this.open || !this.g || this.g.primary) return;
-      const t = e.target as Element | null;
-      const E = this.els;
-      if (t && (E.dot.contains(t) || E.ring.contains(t) || E.arrows.some((a) => a.contains(t)) || [...E.pills, E.turnPill, E.turnBtn, E.axisBtns].some((b) => b.contains(t)) || t.closest?.(".keypad"))) return;
-      if (t && this.vp.el.contains(t)) this.dismissed = { id: e.pointerId, at: performance.now() };
-      this.setOpen(false);
-    }, true);
     this.syncMode();
   }
 
   get dragging() { return !!this.drag; }
   /** the move arrows are out in a tool that isn't Move (the tool's own arrows step aside meanwhile) */
   get isOpen() { return this.open; }
-  /** was this tap the one that put the move arrows away? (then it shouldn't pick anything as well) */
-  ateTap(e: PointerEvent): boolean {
-    const d = this.dismissed; this.dismissed = null;
-    return !!d && d.id === e.pointerId && performance.now() - d.at < 2000;
-  }
   private setOpen(on: boolean) {
     if (this.open === on) return;
     this.open = on;
@@ -151,8 +136,13 @@ export class GizmoLayer {
     this.svg.classList.toggle("turning", this.turning);
     const folded = this.folded;
     this.svg.classList.toggle("folded", folded);
+    // out in a tool that isn't Move: the dot becomes a red ✕ that puts them away
+    const closing = on && !this.g!.primary && this.open;
+    this.svg.classList.toggle("unfolded", closing);
+    const want = closing ? CLOSE_ICON : MOVE_ICON;
+    if (this.icon.innerHTML !== want) this.icon.innerHTML = want;
     const E = this.els;
-    E.dot.setAttribute("aria-label", folded ? "Move" : "Slide");
+    E.dot.setAttribute("aria-label", folded ? "Move" : closing ? "Done moving" : "Slide");
     E.turnBtn.style.display = on && !folded && this.g!.rotate ? "" : "none";
     E.turnBtn.classList.toggle("on", this.turning);
     E.turnBtn.setAttribute("aria-pressed", String(this.turning));
@@ -334,7 +324,7 @@ export class GizmoLayer {
     const d = this.drag; if (!d || e.pointerId !== d.id) return;
     try { (e.target as Element).releasePointerCapture?.(e.pointerId); } catch { /* */ }
     this.drag = null;
-    // a tap (no drag) on the dot: out come the move arrows — or, tapped again, away they go
+    // a tap (no drag) on the dot: out come the move arrows — or, on the ✕, away they go
     if (!d.moved && !cancel && d.kind === "free" && !d.base.primary) { this.setOpen(!this.open); this.ev.end(false); return; }
     if (cancel && d.moved) {
       const back: Record<string, number> = {};
@@ -367,6 +357,7 @@ export class GizmoLayer {
 }
 
 const MOVE_ICON = `<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>`;
+const CLOSE_ICON = `<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>`;
 const TURN_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.5 3.5v4h-4"/></svg>`;
 
 /** an arrow along +x from `s` to `s + l` (screen pixels), as a filled outline */

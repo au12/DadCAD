@@ -465,7 +465,6 @@ export class App {
 
   // ================================================================ input routing
   private onTap(p: Pick | null, e: PointerEvent) {
-    if (this.vp.gizmo?.ateTap(e)) return; // that tap just put the move arrows away
     if (this.mode === "pickPlane") {
       if (!p) return;
       const pl = this.planeFromPick(p);
@@ -1225,7 +1224,7 @@ export class App {
     });
     if (st?.error && !waiting) { this.setBanner(st.error, "err"); return; }
     if (st?.warning) { this.setBanner(st.warning, "warn"); return; }
-    if (this.vp.gizmo?.isOpen) { this.setBanner("Drag the arrows to move it · tap away when done", "info"); return; }
+    if (this.vp.gizmo?.isOpen) { this.setBanner("Drag the arrows to move it · tap ✕ when done", "info"); return; }
     const fld = picks.find((x) => x.key === this.activePick);
     if (fld) {
       const n = this.pickCount(fld);
