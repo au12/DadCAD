@@ -1,0 +1,267 @@
+// Mesh loading, clean-up and topology for the mesh → solid engine.
+import { UF, type V3 } from "./la";
+
+export class MeshError extends Error {}
+
+/** triangle soup (9 floats per triangle) from STL (binary or ASCII) or OBJ */
+export function readTriangles(bytes: Uint8Array, name: string): Float64Array {
+  const ext = (name.split(".").pop() || "stl").toLowerCase();
+  if (ext === "obj") return readOBJ(new TextDecoder().decode(bytes));
+  return readSTL(bytes);
+}
+
+export function readSTL(b: Uint8Array): Float64Array {
+  if (b.length >= 84) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    const n = dv.getUint32(80, true);
+    if (84 + n * 50 === b.length) {
+      const out = new Float64Array(n * 9);
+      for (let i = 0; i < n; i++) {
+        const o = 84 + i * 50 + 12;
+        for (let k = 0; k < 9; k++) out[i * 9 + k] = dv.getFloat32(o + 4 * k, true);
+      }
+      return out;
+    }
+  }
+  const text = new TextDecoder().decode(b);
+  const nums: number[] = [];
+  const re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) nums.push(+m[1], +m[2], +m[3]);
+  if (!nums.length) throw new MeshError("That file has no triangles");
+  return Float64Array.from(nums.slice(0, nums.length - (nums.length % 9)));
+}
+
+function readOBJ(text: string): Float64Array {
+  const v: number[] = [], out: number[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim().split(/\s+/);
+    if (t[0] === "v") v.push(+t[1], +t[2], +t[3]);
+    else if (t[0] === "f") {
+      const idx = t.slice(1).map((s) => { const i = parseInt(s.split("/")[0], 10); return i < 0 ? v.length / 3 + i : i - 1; });
+      for (let k = 1; k + 1 < idx.length; k++) for (const j of [idx[0], idx[k], idx[k + 1]]) out.push(v[3 * j], v[3 * j + 1], v[3 * j + 2]);
+    }
+  }
+  if (!out.length) throw new MeshError("That file has no triangles");
+  return Float64Array.from(out);
+}
+
+export interface RawMesh { V: Float64Array; F: Int32Array }
+
+/** weld vertices on a grid relative to the model size, drop degenerate and duplicate triangles */
+export function weld(soup: Float64Array): RawMesh {
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < soup.length; i += 3) for (let k = 0; k < 3; k++) { const x = soup[i + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
+  const scl = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+  const q = scl * 1e-7;
+  const map = new Map<string, number>();
+  const V: number[] = [];
+  const nt = soup.length / 9;
+  const F: number[] = [];
+  const idx = [0, 0, 0];
+  const seen = new Set<string>();
+  const minA2 = (scl * 1e-9) ** 2;
+  for (let t = 0; t < nt; t++) {
+    for (let c = 0; c < 3; c++) {
+      const o = t * 9 + c * 3;
+      const key = Math.round(soup[o] / q) + "," + Math.round(soup[o + 1] / q) + "," + Math.round(soup[o + 2] / q);
+      let id = map.get(key);
+      if (id === undefined) { id = V.length / 3; map.set(key, id); V.push(soup[o], soup[o + 1], soup[o + 2]); }
+      idx[c] = id;
+    }
+    const [a, b, c] = idx;
+    if (a === b || b === c || a === c) continue;
+    const ux = V[3 * b] - V[3 * a], uy = V[3 * b + 1] - V[3 * a + 1], uz = V[3 * b + 2] - V[3 * a + 2];
+    const vx = V[3 * c] - V[3 * a], vy = V[3 * c + 1] - V[3 * a + 1], vz = V[3 * c + 2] - V[3 * a + 2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    if (cx * cx + cy * cy + cz * cz <= minA2 * 4) continue;
+    const s = [a, b, c].sort((x, y) => x - y).join(",");
+    if (seen.has(s)) continue;
+    seen.add(s);
+    F.push(a, b, c);
+  }
+  return compact({ V: Float64Array.from(V), F: Int32Array.from(F) });
+}
+
+/** drop unreferenced vertices (keeps triangle order) */
+export function compact(m: RawMesh): RawMesh {
+  const used = new Int32Array(m.V.length / 3).fill(-1);
+  let n = 0;
+  for (let i = 0; i < m.F.length; i++) if (used[m.F[i]] < 0) used[m.F[i]] = n++;
+  const V = new Float64Array(n * 3);
+  for (let v = 0; v < used.length; v++) if (used[v] >= 0) { const j = used[v]; V[3 * j] = m.V[3 * v]; V[3 * j + 1] = m.V[3 * v + 1]; V[3 * j + 2] = m.V[3 * v + 2]; }
+  return { V, F: m.F.map((v) => used[v]) as Int32Array };
+}
+
+const ekey = (a: number, b: number) => (a < b ? a * 0x200000 + b : b * 0x200000 + a);
+
+/** make the winding consistent over every connected piece (flip triangles that disagree with their neighbours) */
+export function fixWinding(m: RawMesh) {
+  const F = m.F, nf = F.length / 3;
+  const edges = new Map<number, number[]>();
+  for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) {
+    const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)], key = ekey(a, b);
+    const l = edges.get(key); if (l) l.push(t); else edges.set(key, [t]);
+  }
+  const dirOf = (t: number, a: number, b: number) => {
+    for (let k = 0; k < 3; k++) if (F[3 * t + k] === a && F[3 * t + ((k + 1) % 3)] === b) return 1;
+    return -1;
+  };
+  const done = new Uint8Array(nf);
+  for (let s = 0; s < nf; s++) {
+    if (done[s]) continue;
+    done[s] = 1;
+    const stack = [s];
+    while (stack.length) {
+      const t = stack.pop()!;
+      for (let k = 0; k < 3; k++) {
+        const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
+        const l = edges.get(ekey(a, b))!;
+        if (l.length !== 2) continue;
+        const o = l[0] === t ? l[1] : l[0];
+        if (done[o]) continue;
+        // a consistent neighbour runs the shared edge the other way (b→a)
+        if (dirOf(o, a, b) === 1) { const x = F[3 * o + 1]; F[3 * o + 1] = F[3 * o + 2]; F[3 * o + 2] = x; }
+        done[o] = 1; stack.push(o);
+      }
+    }
+  }
+}
+
+/** cached topology */
+export class Topo {
+  V: Float64Array; F: Int32Array;
+  nf: number;
+  TN: Float64Array; TA: Float64Array; TC: Float64Array;
+  /** face pairs sharing an edge (only edges with exactly two triangles), their dihedral angle and shared edge */
+  adjA: Int32Array; adjB: Int32Array; adjAngle: Float64Array; adjE0: Int32Array; adjE1: Int32Array;
+  scale: number;
+  nBodies: number; body: Int32Array;
+  /** neighbour lists: for triangle t, pairs (neighbour, adjacency index) */
+  nbrStart: Int32Array; nbrList: Int32Array; nbrAdj: Int32Array;
+  constructor(m: RawMesh) {
+    this.V = m.V; this.F = m.F;
+    const V = m.V, F = m.F, nf = (this.nf = F.length / 3);
+    this.TN = new Float64Array(nf * 3); this.TA = new Float64Array(nf); this.TC = new Float64Array(nf * 3);
+    for (let t = 0; t < nf; t++) {
+      const a = 3 * F[3 * t], b = 3 * F[3 * t + 1], c = 3 * F[3 * t + 2];
+      const ux = V[b] - V[a], uy = V[b + 1] - V[a + 1], uz = V[b + 2] - V[a + 2];
+      const vx = V[c] - V[a], vy = V[c + 1] - V[a + 1], vz = V[c + 2] - V[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const l = Math.hypot(nx, ny, nz);
+      this.TA[t] = l / 2;
+      this.TN[3 * t] = l ? nx / l : 0; this.TN[3 * t + 1] = l ? ny / l : 0; this.TN[3 * t + 2] = l ? nz / l : 1;
+      for (let k = 0; k < 3; k++) this.TC[3 * t + k] = (V[a + k] + V[b + k] + V[c + k]) / 3;
+    }
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < V.length; i += 3) for (let k = 0; k < 3; k++) { if (V[i + k] < lo[k]) lo[k] = V[i + k]; if (V[i + k] > hi[k]) hi[k] = V[i + k]; }
+    this.scale = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
+    const edges = new Map<number, number[]>();
+    for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) {
+      const key = ekey(F[3 * t + k], F[3 * t + ((k + 1) % 3)]);
+      const l = edges.get(key); if (l) l.push(t); else edges.set(key, [t]);
+    }
+    const A: number[] = [], B: number[] = [], E0: number[] = [], E1: number[] = [];
+    for (const [key, l] of edges) {
+      if (l.length !== 2) continue;
+      A.push(l[0]); B.push(l[1]); E0.push(Math.floor(key / 0x200000)); E1.push(key % 0x200000);
+    }
+    this.adjA = Int32Array.from(A); this.adjB = Int32Array.from(B); this.adjE0 = Int32Array.from(E0); this.adjE1 = Int32Array.from(E1);
+    const TN = this.TN;
+    this.adjAngle = new Float64Array(A.length);
+    for (let i = 0; i < A.length; i++) {
+      const a = A[i], b = B[i];
+      const d = TN[3 * a] * TN[3 * b] + TN[3 * a + 1] * TN[3 * b + 1] + TN[3 * a + 2] * TN[3 * b + 2];
+      this.adjAngle[i] = Math.acos(Math.max(-1, Math.min(1, d)));
+    }
+    const uf = new UF(nf);
+    for (let i = 0; i < A.length; i++) uf.union(A[i], B[i]);
+    const root = new Map<number, number>();
+    this.body = new Int32Array(nf);
+    for (let t = 0; t < nf; t++) { const r = uf.find(t); let b = root.get(r); if (b === undefined) { b = root.size; root.set(r, b); } this.body[t] = b; }
+    this.nBodies = root.size;
+    const deg = new Int32Array(nf + 1);
+    for (let i = 0; i < A.length; i++) { deg[A[i] + 1]++; deg[B[i] + 1]++; }
+    for (let t = 0; t < nf; t++) deg[t + 1] += deg[t];
+    this.nbrStart = deg;
+    this.nbrList = new Int32Array(A.length * 2); this.nbrAdj = new Int32Array(A.length * 2);
+    const fill = deg.slice(0, nf);
+    for (let i = 0; i < A.length; i++) {
+      this.nbrList[fill[A[i]]] = B[i]; this.nbrAdj[fill[A[i]]++] = i;
+      this.nbrList[fill[B[i]]] = A[i]; this.nbrAdj[fill[B[i]]++] = i;
+    }
+  }
+  /** points / centroids / normals of a triangle set */
+  regionData(tris: ArrayLike<number>): { V: Float64Array; C: Float64Array; N: Float64Array } {
+    const F = this.F, Vv = this.V;
+    const seen = new Set<number>();
+    const V: number[] = [];
+    const C = new Float64Array(tris.length * 3), N = new Float64Array(tris.length * 3);
+    for (let i = 0; i < tris.length; i++) {
+      const t = tris[i];
+      for (let k = 0; k < 3; k++) {
+        const v = F[3 * t + k];
+        if (!seen.has(v)) { seen.add(v); V.push(Vv[3 * v], Vv[3 * v + 1], Vv[3 * v + 2]); }
+        C[3 * i + k] = this.TC[3 * t + k]; N[3 * i + k] = this.TN[3 * t + k];
+      }
+    }
+    return { V: Float64Array.from(V), C, N };
+  }
+  /** distinct vertex ids of a triangle set */
+  verts(tris: ArrayLike<number>): number[] {
+    const s = new Set<number>();
+    for (let i = 0; i < tris.length; i++) { const t = tris[i]; s.add(this.F[3 * t]); s.add(this.F[3 * t + 1]); s.add(this.F[3 * t + 2]); }
+    return [...s];
+  }
+  pts(vids: ArrayLike<number>): Float64Array {
+    const out = new Float64Array(vids.length * 3);
+    for (let i = 0; i < vids.length; i++) { const v = vids[i]; out[3 * i] = this.V[3 * v]; out[3 * i + 1] = this.V[3 * v + 1]; out[3 * i + 2] = this.V[3 * v + 2]; }
+    return out;
+  }
+  vertex(v: number): V3 { return [this.V[3 * v], this.V[3 * v + 1], this.V[3 * v + 2]]; }
+  area(tris: ArrayLike<number>) { let s = 0; for (let i = 0; i < tris.length; i++) s += this.TA[tris[i]]; return s; }
+}
+
+/** signed volume of a triangle set */
+export function volume(V: Float64Array, F: Int32Array, tris?: ArrayLike<number>): number {
+  let s = 0;
+  const n = tris ? tris.length : F.length / 3;
+  for (let i = 0; i < n; i++) {
+    const t = tris ? tris[i] : i;
+    const a = 3 * F[3 * t], b = 3 * F[3 * t + 1], c = 3 * F[3 * t + 2];
+    s += V[a] * (V[b + 1] * V[c + 2] - V[b + 2] * V[c + 1]) - V[a + 1] * (V[b] * V[c + 2] - V[b + 2] * V[c]) + V[a + 2] * (V[b] * V[c + 1] - V[b + 1] * V[c]);
+  }
+  return s / 6;
+}
+
+/** ordered loops of boundary half-edges (a→b with no b→a) */
+export function boundaryLoops(F: Int32Array): number[][] {
+  const he = new Set<number>();
+  const n = F.length / 3;
+  const key = (a: number, b: number) => a * 0x200000 + b;
+  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) he.add(key(F[3 * t + k], F[3 * t + ((k + 1) % 3)]));
+  const bnd: [number, number][] = [];
+  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) {
+    const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
+    if (!he.has(key(b, a))) bnd.push([a, b]);
+  }
+  const nxt = new Map<number, number[]>();
+  for (const [a, b] of bnd) { const l = nxt.get(a); if (l) l.push(b); else nxt.set(a, [b]); }
+  const used = new Set<number>();
+  const loops: number[][] = [];
+  for (const [a, b] of bnd) {
+    if (used.has(key(a, b))) continue;
+    const loop = [a];
+    let cur: [number, number] = [a, b];
+    while (!used.has(key(cur[0], cur[1]))) {
+      used.add(key(cur[0], cur[1]));
+      loop.push(cur[1]);
+      const cand = (nxt.get(cur[1]) ?? []).filter((c) => !used.has(key(cur[1], c)));
+      if (!cand.length) break;
+      cur = [cur[1], cand[0]];
+    }
+    if (loop[loop.length - 1] === loop[0]) loop.pop();
+    if (loop.length >= 3) loops.push(loop);
+  }
+  return loops;
+}

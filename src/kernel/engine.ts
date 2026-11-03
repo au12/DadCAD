@@ -698,8 +698,8 @@ export class Engine {
             } else t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
           } else {
             t = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
-            // (an insert sits on a flat bottom)
-            if (!through && f.kind !== "insert") {
+            // (an insert sits on a flat bottom, and so does a hole asked for one)
+            if (!through && f.kind !== "insert" && !f.flat) {
               // drill point (118°)
               const tipH = (d / 2) / Math.tan((59 * Math.PI) / 180);
               const tip = R.draw([0, 0]).hLine(d / 2).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape;
@@ -1232,7 +1232,7 @@ export class Engine {
   private async importFeature(f: Extract<Feature, { type: "import" }>, state: State): Promise<State> {
     const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
     const blob = new Blob([bin]);
-    const shape = (f.format === "step" ? await R.importSTEP(blob) : importStlSolid(bin)) as Shape;
+    const shape = (f.format === "step" ? await R.importSTEP(blob) : f.format === "brep" ? readBrep(bin) : importStlSolid(bin)) as Shape;
     if (isEmpty(shape)) throw new Error("File contained no solid geometry");
     state.set(f.id, { shape, source: f.id });
     return state;
@@ -1571,6 +1571,17 @@ function multiBoolean(kind: "cut" | "fuse", base: Shape, tools: Shape[]): Shape 
 }
 
 let stlSeq = 0;
+/** a solid in OpenCascade's binary format (what a mesh is rebuilt into) */
+export function readBrep(bytes: Uint8Array): Shape {
+  const oc: any = R.getOC();
+  const name = `/import_${++stlSeq}.brep`;
+  oc.FS.writeFile(name, bytes);
+  const shape = new oc.TopoDS_Shape();
+  let ok = false;
+  try { ok = oc.BinTools.Read(shape, name, new oc.Message_ProgressRange()); } finally { try { oc.FS.unlink(name); } catch { /* */ } }
+  if (!ok || shape.IsNull()) throw new Error("Couldn't read the rebuilt solid");
+  return R.cast(shape) as Shape;
+}
 /**
  * STL → solid. OpenCascade reads the triangles as a loose compound; we sew them into a shell, close it into a
  * solid and merge coplanar facets back into proper faces (so booleans stay quick and edges look clean).

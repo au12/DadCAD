@@ -209,6 +209,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && f.kind !== "insert", options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
+      { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && f.kind !== "insert" && !f.tapped },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },

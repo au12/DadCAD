@@ -168,6 +168,8 @@ export interface HoleFeature extends FeatureBase {
   diameter: Expr;
   depth: Expr;
   through: boolean;
+  /** a flat floor instead of a drill point (blind holes) */
+  flat?: boolean;
   cbDiameter: Expr; cbDepth: Expr;
   csDiameter: Expr; csAngle: Expr;
   tapped: boolean;
@@ -257,10 +259,13 @@ export interface TextFeature extends FeatureBase {
 
 export interface ImportFeature extends FeatureBase {
   type: "import";
-  format: "step" | "stl";
+  /** brep: a solid DadCAD rebuilt from a mesh (OpenCascade's binary format) */
+  format: "step" | "stl" | "brep";
   fileName: string;
   data: string; // base64
   component?: string;
+  /** rebuilt from a mesh: what was found, for the step's panel */
+  rebuilt?: { triangles: number; faces: number; recognised: number; steps: number; kept?: number };
 }
 
 export interface DeleteFeature extends FeatureBase { type: "delete"; bodies: string[] }

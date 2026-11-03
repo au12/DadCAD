@@ -1,0 +1,729 @@
+// Mesh segmentation into analytic regions by model-driven region growing (ported from Unfacet's segment.py).
+import * as fit from "./fit";
+import type { Model, ThreadModel } from "./fit";
+import { Heap, type V3, UF, addScaled, dot, eigh3, fitCircle2d, percentile, perpBasis, scatter, sub, unit } from "./la";
+import type { Topo } from "./mesh";
+
+const COPLANAR = (0.5 * Math.PI) / 180;
+
+export type RegionKind = fit.Kind | "freeform";
+export interface Region { id: number; tris: number[]; model: Model | null; kind: RegionKind; groups: number }
+
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+
+class Ctx {
+  groups: number[][] = [];
+  gid: Int32Array;
+  garea: Float64Array;
+  gadj: Map<number, number>[];
+  /** length of the boundary each pair of neighbouring groups shares */
+  gshare: Map<number, number>[];
+  private strip = new Map<number, boolean>();
+  constructor(public topo: Topo, public tol: number, public types: fit.Analytic[], public smooth: number, public maxAngle: number,
+    public threads: boolean, public budget: number) {
+    // coplanar groups
+    const nf = topo.nf, uf = new UF(nf);
+    for (let i = 0; i < topo.adjA.length; i++) if (topo.adjAngle[i] < COPLANAR) uf.union(topo.adjA[i], topo.adjB[i]);
+    const byRoot = new Map<number, number[]>();
+    for (let t = 0; t < nf; t++) { const r = uf.find(t); const l = byRoot.get(r); if (l) l.push(t); else byRoot.set(r, [t]); }
+    for (const g of byRoot.values()) {
+      if (g.length > 2) {
+        const V = topo.pts(topo.verts(g));
+        if (fit.maxDist(fit.fitPlane(V), V) > tol) { for (const t of g) this.groups.push([t]); continue; }
+      }
+      this.groups.push(g);
+    }
+    this.gid = new Int32Array(nf);
+    this.groups.forEach((g, i) => { for (const t of g) this.gid[t] = i; });
+    this.garea = Float64Array.from(this.groups.map((g) => topo.area(g)));
+    this.gadj = this.groups.map(() => new Map());
+    this.gshare = this.groups.map(() => new Map());
+    for (let i = 0; i < topo.adjA.length; i++) {
+      const a = this.gid[topo.adjA[i]], b = this.gid[topo.adjB[i]], ang = topo.adjAngle[i];
+      if (a === b) continue;
+      if (ang > (this.gadj[a].get(b) ?? -1)) { this.gadj[a].set(b, ang); this.gadj[b].set(a, ang); }
+      const p = topo.vertex(topo.adjE0[i]), q = topo.vertex(topo.adjE1[i]);
+      const l = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      this.gshare[a].set(b, (this.gshare[a].get(b) ?? 0) + l); this.gshare[b].set(a, (this.gshare[b].get(a) ?? 0) + l);
+    }
+  }
+  stripLike(g: number): boolean {
+    let v = this.strip.get(g);
+    if (v === undefined) {
+      const grp = this.groups[g];
+      if (grp.length <= 2) v = true;
+      else {
+        const V = this.topo.pts(this.topo.verts(grp));
+        const c = [0, 0, 0]; const n = V.length / 3;
+        for (let i = 0; i < V.length; i += 3) { c[0] += V[i]; c[1] += V[i + 1]; c[2] += V[i + 2]; }
+        c[0] /= n; c[1] /= n; c[2] /= n;
+        const w = eigh3(scatter(V, c)).w;
+        v = Math.sqrt(Math.max(w[1], 0)) < 0.15 * Math.sqrt(Math.max(w[2], 0));
+      }
+      this.strip.set(g, v);
+    }
+    return v;
+  }
+  trisOf(gs: number[]): number[] { const out: number[] = []; for (const g of gs) for (const t of this.groups[g]) out.push(t); return out; }
+  fit(tris: number[], types: readonly fit.Analytic[] | null = null, minGroups = 99): Model | null {
+    const { V, C, N } = this.topo.regionData(tris);
+    let tys = fit.ORDER.filter((t) => (types ?? this.types).includes(t));
+    if (minGroups < 3) tys = tys.filter((t) => t === "plane" || t === "cylinder");
+    else if (minGroups < 4) tys = tys.filter((t) => t !== "torus");
+    return fit.bestFit(V, C, N, this.tol, this.maxAngle, tys);
+  }
+}
+
+function components(ctx: Ctx, gs: number[]): number[][] {
+  const set = new Set(gs), seen = new Set<number>(), out: number[][] = [];
+  for (const g of gs) {
+    if (seen.has(g)) continue;
+    const stack = [g], comp: number[] = []; seen.add(g);
+    while (stack.length) {
+      const x = stack.pop()!; comp.push(x);
+      for (const n of ctx.gadj[x].keys()) if (set.has(n) && !seen.has(n)) { seen.add(n); stack.push(n); }
+    }
+    out.push(comp);
+  }
+  return out;
+}
+
+function smoothPatches(ctx: Ctx): number[][] {
+  const ng = ctx.groups.length, uf = new UF(ng);
+  for (let a = 0; a < ng; a++) for (const [b, ang] of ctx.gadj[a]) if (ang < ctx.smooth) uf.union(a, b);
+  const roots = new Map<number, number[]>();
+  for (let g = 0; g < ng; g++) { const r = uf.find(g); const l = roots.get(r); if (l) l.push(g); else roots.set(r, [g]); }
+  return [...roots.values()];
+}
+
+/** grow a breadth-first neighbourhood around the seed while one primitive still explains it */
+function seedRegion(ctx: Ctx, seed: number, allowed: Set<number>, taken: Map<number, number>): [number[], Model] {
+  const order = [seed], seen = new Set([seed]);
+  for (let i = 0; i < order.length && order.length < 256; i++) {
+    // the neighbour sharing the longest boundary first: a cylinder strip's next strip (a long shared side) before the
+    // end of a fillet that merely touches its short end, however gently that one bends
+    const g0 = order[i];
+    const nb = [...ctx.gadj[g0]].sort((x, y) => (ctx.gshare[g0].get(y[0]) ?? 0) - (ctx.gshare[g0].get(x[0]) ?? 0) || x[1] - y[1]);
+    for (const [n, a] of nb) if (allowed.has(n) && !seen.has(n) && !taken.has(n) && a < ctx.smooth) { seen.add(n); order.push(n); }
+  }
+  let best: [number[], Model] = [order.slice(0, 1), fit.clean(fit.fitPlane(ctx.topo.pts(ctx.topo.verts(ctx.groups[seed]))))];
+  if (!ctx.stripLike(seed)) return best;
+  let k = 2;
+  while (k <= order.length) {
+    const m = ctx.fit(ctx.trisOf(order.slice(0, k)), null, k);
+    if (!m) break;
+    best = [order.slice(0, k), m];
+    if (k === order.length) break;
+    k = Math.min(k * 2, order.length);
+  }
+  return best;
+}
+
+/** greedy model-driven region growing inside a set of groups */
+function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
+  const gsSet = new Set(gs);
+  const regionOf = new Map<number, number>();
+  const out: [number[], Model | null][] = [];
+  const curved = ctx.types.filter((t) => t !== "plane");
+  let tinyRun = 0;
+  const sizes: number[] = [];
+  const t0 = now();
+  // seeds whose neighbourhood barely pins a surface down (two facets pass for almost any cylinder) wait until the
+  // well-supported surfaces have grown, so they can't run off along a ball corner or a torus
+  const queue = [...gs].sort((a, b) => ctx.garea[b] - ctx.garea[a]);
+  const deferred: number[] = [];
+  let late = false;
+  for (let qi = 0; qi < queue.length || (!late && deferred.length); qi++) {
+    if (qi >= queue.length) { late = true; queue.push(...deferred); deferred.length = 0; }
+    const seed = queue[qi];
+    if (regionOf.has(seed)) continue;
+    // CAD tessellations sit exactly on their surfaces; sculpted / scanned shapes only fit loosely, patch by patch
+    const recent = sizes.slice(-20);
+    const organic = recent.length === 20 && [...recent].sort((a, b) => a - b)[10] > 0.25;
+    if (tinyRun > 80 || organic || now() - t0 > ctx.budget) {
+      out.push([gs.filter((g) => !regionOf.has(g)), null]);
+      break;
+    }
+    const rid = out.length;
+    let [rg, model] = seedRegion(ctx, seed, gsSet, regionOf);
+    if (!late && model.type !== "plane" && rg.length < 4) { deferred.push(seed); continue; }
+    if ((globalThis as any).DBG) console.log("seed", seed, "groups", ctx.groups[seed].length, "strip", ctx.stripLike(seed), "->", rg.length, model.type, (model as any).radius ?? "");
+    rg = rg.slice();
+    for (const g of rg) regionOf.set(g, rid);
+    let tris = ctx.trisOf(rg);
+    const bigPlane = !ctx.stripLike(seed) && model.type === "plane";
+    let nfit = tris.length, fails = 0;
+    const rejected = new Set<number>();
+    const heap = new Heap();
+    for (const g0 of rg) for (const [n, a] of ctx.gadj[g0]) if (a < ctx.smooth && gsSet.has(n) && !regionOf.has(n)) heap.push(a, n);
+    for (let item = heap.pop(); item; item = heap.pop()) {
+      const g = item[1];
+      if (regionOf.has(g) || rejected.has(g)) continue;
+      const gt = ctx.groups[g];
+      const { V, C, N } = ctx.topo.regionData(gt);
+      let ok = fit.check(model, V, C, N, ctx.tol, ctx.maxAngle);
+      if (!ok && !(bigPlane && rg.length === 1) && fails < 10) {
+        const tys = model.type !== "plane" ? curved : ctx.types;
+        const m2 = ctx.fit(tris.concat(gt), tys, rg.length + 1);
+        if (m2) {
+          model = m2; ok = true; nfit = tris.length + gt.length;
+          for (const r of rejected) if (!regionOf.has(r)) heap.push(0, r);
+          rejected.clear();
+        } else fails++;
+      }
+      if (!ok) { rejected.add(g); continue; }
+      rg.push(g); regionOf.set(g, rid);
+      tris = tris.concat(gt);
+      for (const [n, a] of ctx.gadj[g]) if (!regionOf.has(n) && a < ctx.smooth && gsSet.has(n)) heap.push(a, n);
+      if (tris.length > nfit * 1.3 && model.type !== "plane") {
+        const d = ctx.topo.regionData(tris);
+        const m2 = fit.refine(model, d.V);
+        if (fit.check(m2, d.V, d.C, d.N, ctx.tol, ctx.maxAngle)) model = fit.clean(m2);
+        nfit = tris.length;
+      }
+    }
+    let mOut: Model | null = model;
+    if (!ctx.types.includes(model.type as fit.Analytic)) mOut = null;
+    tinyRun = rg.length < 3 ? tinyRun + 1 : 0;
+    if (mOut && rg.length >= 2) {
+      const Vr = ctx.topo.pts(ctx.topo.verts(ctx.trisOf(rg)));
+      sizes.push(fit.maxDist(mOut, Vr) / ctx.tol);
+    }
+    out.push([rg, mOut]);
+    if ((globalThis as any).DBG) console.log("  grown", rg.length, mOut?.type, (mOut as any)?.radius ?? "", "fails", fails);
+  }
+  return out;
+}
+
+function looseness(ctx: Ctx, gs: number[], m: Model) {
+  return fit.maxDist(m, ctx.topo.pts(ctx.topo.verts(ctx.trisOf(gs)))) / ctx.tol;
+}
+
+/** a sculpted / scanned area splits into swarms of tiny local fits: call those freeform */
+function organicFilter(ctx: Ctx, grown: [number[], Model | null][]): [number[], Model | null][] {
+  const fitted = grown.filter(([, m]) => m);
+  if (fitted.length < 40) return grown;
+  const area = (gs: number[]) => gs.reduce((s, g) => s + ctx.garea[g], 0);
+  const areas = grown.map(([gs]) => area(gs));
+  const total = areas.reduce((a, b) => a + b, 0);
+  const fa = fitted.map(([gs]) => area(gs));
+  const loose = fitted.map(([gs, m]) => looseness(ctx, gs, m!));
+  let small = 0, sum = 0;
+  fa.forEach((a, i) => { sum += a; if (a < 0.01 * total && loose[i] > 0.25) small += a; });
+  if (small < 0.3 * sum) return grown;
+  const keep = grown.filter(([, m], i) => m && areas[i] >= 0.03 * total);
+  const rest: number[] = [];
+  grown.forEach(([gs, m], i) => { if (!m || areas[i] < 0.03 * total) rest.push(...gs); });
+  return rest.length ? [...keep, [rest, null]] : keep;
+}
+
+/** segment one tangent-continuous patch */
+function segmentPatch(ctx: Ctx, patch: number[]): [number[], Model | null][] {
+  const tris = ctx.trisOf(patch);
+  const m = ctx.fit(tris, null, patch.length);
+  if ((globalThis as any).DBG) console.log("patch", patch.length, "groups", tris.length, "tris ->", m?.type);
+  if (m) return [[patch, m]];
+  // pull out real planar faces, then handle what is left
+  const pset = new Set(patch);
+  const realPlane = (g: number) => {
+    if (ctx.stripLike(g) || !ctx.types.includes("plane")) return false;
+    const ring = [g, ...[...ctx.gadj[g]].filter(([n, a]) => pset.has(n) && a < ctx.smooth).map(([n]) => n)];
+    if (ring.length < 3) return true;
+    return !ctx.fit(ctx.trisOf(ring), ctx.types.filter((t) => t !== "plane"), ring.length);
+  };
+  const parea = patch.reduce((s, g) => s + ctx.garea[g], 0);
+  const planes = patch.filter((g) => ctx.garea[g] >= 0.01 * parea && realPlane(g));
+  const pl = new Set(planes);
+  const rest = patch.filter((g) => !pl.has(g));
+  let out: [number[], Model | null][] = planes.map((g) => [[g], fit.clean(fit.fitPlane(ctx.topo.pts(ctx.topo.verts(ctx.groups[g]))))]);
+  const curved: [number[], Model | null][] = [];
+  for (const comp of components(ctx, rest)) {
+    const ctris = ctx.trisOf(comp);
+    const mc = ctx.fit(ctris, null, comp.length);
+    if (mc) { curved.push([comp, mc]); continue; }
+    if (ctx.threads && ctris.length >= 150) {
+      const tm = threadParams(ctx.topo, ctris, ctx.tol);
+      if (tm) { curved.push([comp, tm]); continue; }
+    }
+    curved.push(...organicFilter(ctx, grow(ctx, comp)));
+  }
+  // re-absorb "planes" that actually lie on a neighbouring curved face (wide cylinder strips)
+  if (planes.length && curved.length) {
+    const gpos = new Map<number, number>();
+    curved.forEach(([gs], i) => { for (const g of gs) gpos.set(g, i); });
+    const keep: [number[], Model | null][] = [];
+    for (const [gs, pm] of out) {
+      const g = gs[0];
+      let host = -1;
+      for (const n of ctx.gadj[g].keys()) {
+        const i = gpos.get(n);
+        if (i !== undefined && curved[i][1] && curved[i][1]!.type !== "plane" && curved[i][1]!.type !== "thread") {
+          const { V, C, N } = ctx.topo.regionData(ctx.groups[g]);
+          if (fit.check(curved[i][1], V, C, N, ctx.tol, ctx.maxAngle)) { host = i; break; }
+        }
+      }
+      if (host < 0) keep.push([gs, pm]);
+      else { curved[host][0].push(g); gpos.set(g, host); }
+    }
+    out = keep;
+  }
+  return [...out, ...curved];
+}
+
+export interface SegmentOptions { tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; budgetMs?: number; progress?: (f: number) => void }
+
+/**
+ * The chord sag the exporter worked to: across a smooth crease between two facets, a strip of width h whose normal
+ * turns by δ sags by about h·δ/8 in its middle. The median over the creases of the curved areas is the mesh's sag.
+ */
+export function estimateSag(topo: Topo, smoothDeg = 40): number {
+  const est: number[] = [];
+  const lo = (0.5 * Math.PI) / 180, hi = (smoothDeg * Math.PI) / 180;
+  const V = topo.V, F = topo.F;
+  const height = (t: number, a: number, b: number) => {
+    let c = -1; for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; if (v !== a && v !== b) c = v; }
+    const e = sub(topo.vertex(b), topo.vertex(a)), w = sub(topo.vertex(c), topo.vertex(a));
+    const l = Math.hypot(e[0], e[1], e[2]) || 1;
+    const cr = [e[1] * w[2] - e[2] * w[1], e[2] * w[0] - e[0] * w[2], e[0] * w[1] - e[1] * w[0]];
+    return Math.hypot(cr[0], cr[1], cr[2]) / l;
+  };
+  void V;
+  for (let i = 0; i < topo.adjA.length; i++) {
+    const d = topo.adjAngle[i];
+    if (d < lo || d > hi) continue;
+    const a = topo.adjE0[i], b = topo.adjE1[i];
+    const h = Math.min(height(topo.adjA[i], a, b), height(topo.adjB[i], a, b));
+    est.push((h * d) / 8);
+  }
+  if (est.length < 8) return 0.3;
+  if ((globalThis as any).DBG) console.log("sag p50", percentile(est, 50), "p90", percentile(est, 90), "p98", percentile(est, 98));
+  return percentile(est, 90);
+}
+
+export function segment(topo: Topo, o: SegmentOptions): Region[] {
+  // curved models may only bend through flat facets as far as this mesh's own facets bend
+  fit.setSagCap(Math.min(0.3, Math.max(3 * estimateSag(topo, o.smoothDeg ?? 40), 2 * o.tol)));
+  if ((globalThis as any).DBG) console.log("cap", fit.centroidCap(o.tol));
+  const types = (o.types ?? [...fit.ORDER]) as fit.Analytic[];
+  const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 8000);
+  const patches = smoothPatches(ctx).sort((a, b) => b.length - a.length);
+  const found: [number[], Model | null, number][] = [];
+  let done = 0;
+  for (const patch of patches) {
+    for (const [gs, model] of segmentPatch(ctx, patch)) {
+      const tris = ctx.trisOf(gs);
+      found.push([tris, model, gs.length]);
+      done += tris.length;
+    }
+    o.progress?.(done / topo.nf);
+  }
+  let regions: Region[] = found.map(([tris, model, n], i) => ({ id: i, tris, model, kind: model ? model.type : "freeform", groups: n }));
+  regions = postprocess(topo, regions, o.tol, ctx.smooth, ctx.maxAngle, types);
+  regions = renumber(regions);
+  regions = mergeByRefit(topo, regions, o.tol, ctx.maxAngle, ctx.smooth, types);
+  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle);
+  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle);
+  regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle);
+  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle);
+  // leftovers that one primitive explains after all (growth gave up on them early)
+  for (const r of regions) if (!r.model && r.tris.length >= 6) {
+    const d = topo.regionData(r.tris);
+    const m = fit.bestFit(d.V, d.C, d.N, o.tol, ctx.maxAngle, types);
+    if (m) { r.model = m; r.kind = m.type; }
+  }
+  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle);
+  if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
+  return renumber(regions);
+}
+
+// ------------------------------------------------------------------ region bookkeeping
+export function triLabels(topo: Topo, regions: Region[]): Int32Array {
+  const L = new Int32Array(topo.nf).fill(-1);
+  for (const r of regions) for (const t of r.tris) L[t] = r.id;
+  return L;
+}
+
+/** rid → {neighbour rid: [max dihedral angle, shared edge count]} */
+export function regionAdjacency(topo: Topo, L: Int32Array): Map<number, Map<number, [number, number]>> {
+  const out = new Map<number, Map<number, [number, number]>>();
+  for (let i = 0; i < topo.adjA.length; i++) {
+    const x = L[topo.adjA[i]], y = L[topo.adjB[i]];
+    if (x === y) continue;
+    const ang = topo.adjAngle[i];
+    for (const [p, q] of [[x, y], [y, x]]) {
+      let d = out.get(p); if (!d) { d = new Map(); out.set(p, d); }
+      const old = d.get(q);
+      d.set(q, old ? [Math.max(ang, old[0]), old[1] + 1] : [ang, 1]);
+    }
+  }
+  return out;
+}
+
+export function renumber(regions: Region[]): Region[] {
+  regions.sort((a, b) => b.tris.length - a.tris.length);
+  regions.forEach((r, i) => (r.id = i));
+  return regions;
+}
+
+const isAnalytic = (k: RegionKind) => k === "plane" || k === "cylinder" || k === "cone" || k === "sphere" || k === "torus";
+const isCurved = (k: RegionKind) => k === "cylinder" || k === "cone" || k === "sphere" || k === "torus";
+
+function postprocess(topo: Topo, regions: Region[], tol: number, smooth: number, maxAngle: number, types: fit.Analytic[]): Region[] {
+  let L = triLabels(topo, regions);
+  let adj = regionAdjacency(topo, L);
+  const bodyArea = new Float64Array(topo.nBodies);
+  for (let t = 0; t < topo.nf; t++) bodyArea[topo.body[t]] += topo.TA[t];
+  const total = bodyArea.reduce((a, b) => a + b, 0);
+  void total;
+  const weak = new Set<number>();
+  for (const r of regions) {
+    const area = topo.area(r.tris);
+    const barea = bodyArea[topo.body[r.tris[0]]];
+    const nb = adj.get(r.id);
+    const allSmooth = !!nb && nb.size > 0 && [...nb.values()].every((v) => v[0] < smooth);
+    if (!r.model) weak.add(r.id);
+    else if (r.kind === "plane" && r.groups === 1 && allSmooth && area < 0.01 * barea) weak.add(r.id);
+    else if (r.kind !== "plane" && r.groups < 3) weak.add(r.id);
+  }
+  // absorb weak regions into a neighbouring primitive that already explains them
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  for (const w of [...weak].sort((a, b) => byId.get(a)!.tris.length - byId.get(b)!.tris.length)) {
+    const r = byId.get(w)!;
+    const { V, C, N } = topo.regionData(r.tris);
+    const nbs = [...(adj.get(w) ?? new Map()).keys()].sort((a, b) => (byId.get(b)?.tris.length ?? 0) - (byId.get(a)?.tris.length ?? 0));
+    for (const n of nbs) {
+      const host = byId.get(n);
+      if (!host || weak.has(n) || !host.model || !isAnalytic(host.kind)) continue;
+      if (fit.check(host.model, V, C, N, tol, maxAngle)) { host.tris = host.tris.concat(r.tris); byId.delete(w); break; }
+    }
+  }
+  for (const w of [...weak]) if (!byId.has(w)) weak.delete(w);
+  regions = [...byId.values()];
+  L = triLabels(topo, regions);
+  adj = regionAdjacency(topo, L);
+  if (!weak.size) return regions;
+  // merge connected weak regions into freeform regions (unless one primitive explains the lot)
+  const ids = [...weak].sort((a, b) => a - b);
+  const idx = new Map(ids.map((w, i) => [w, i]));
+  const uf = new UF(ids.length);
+  for (const w of ids) for (const n of (adj.get(w) ?? new Map()).keys()) { const j = idx.get(n); if (j !== undefined) uf.union(idx.get(w)!, j); }
+  const comps = new Map<number, number[]>();
+  ids.forEach((w, i) => { const r = uf.find(i); const l = comps.get(r); if (l) l.push(w); else comps.set(r, [w]); });
+  const keep = regions.filter((r) => !weak.has(r.id));
+  for (const members of comps.values()) {
+    const tris = members.flatMap((m) => byId.get(m)!.tris);
+    // a lone small region that is a clean plane stays a plane (a tiny chamfer, say)
+    if (members.length === 1 && byId.get(members[0])!.model && byId.get(members[0])!.kind === "plane") {
+      const r = byId.get(members[0])!;
+      const nb = adj.get(r.id);
+      if (!nb || ![...nb.values()].every((v) => v[0] < smooth)) { keep.push(r); continue; }
+    }
+    const { V, C, N } = topo.regionData(tris);
+    const m = members.length > 1 || tris.length >= 6 ? fit.bestFit(V, C, N, tol, maxAngle, types) : null;
+    keep.push(m ? { id: -1, tris, model: m, kind: m.type, groups: members.length } : { id: -1, tris, model: null, kind: "freeform", groups: members.length });
+  }
+  return keep;
+}
+
+/** merge adjacent regions that lie on the same surface (a cylinder split at a seam, say) */
+function mergeSame(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  for (let guard = 0; guard < 10000; guard++) {
+    let changed = false;
+    const L = triLabels(topo, regions);
+    const adj = regionAdjacency(topo, L);
+    const byId = new Map(regions.map((r) => [r.id, r]));
+    outer: for (const r of regions) {
+      if (!r.model) continue;
+      for (const [n, info] of adj.get(r.id) ?? new Map()) {
+        const o = byId.get(n);
+        if (!o || o === r || !o.model || o.model.type !== r.model.type) continue;
+        if (!fit.sameSurface(r.model, o.model, tol) && info[0] > (40 * Math.PI) / 180) continue;
+        const tris = r.tris.concat(o.tris);
+        const { V, C, N } = topo.regionData(tris);
+        let m: Model | null = fit.refine(r.model, V);
+        if (!fit.check(m, V, C, N, tol, maxAngle)) {
+          m = r.model;
+          if (!fit.check(m, V, C, N, tol, maxAngle)) {
+            if (r.model.type === "thread") continue;
+            m = fit.bestFit(V, C, N, tol, maxAngle, [r.model.type]);
+            if (!m) continue;
+          }
+        }
+        r.tris = tris; r.model = fit.clean(m); r.groups += o.groups;
+        regions = regions.filter((x) => x !== o);
+        changed = true;
+        break outer;
+      }
+    }
+    if (!changed) break;
+  }
+  return regions;
+}
+
+/**
+ * Bottom-up merging: two neighbours meeting smoothly whose union one primitive explains become one region. A torus or
+ * a ball corner is often grown as a string of thin pieces that each pass for a cylinder (a small patch of a torus
+ * barely pins it down); together they show what they really are. Freeform leftovers join the same way.
+ */
+function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: number, smooth: number, types: fit.Analytic[]): Region[] {
+  const curved = types.filter((t) => t !== "plane");
+  const failed = new Set<string>();
+  for (let guard = 0; guard < 2000; guard++) {
+    const L = triLabels(topo, regions);
+    const adj = regionAdjacency(topo, L);
+    const byId = new Map(regions.map((r) => [r.id, r]));
+    let merged = false;
+    for (const r of [...regions].sort((a, b) => a.tris.length - b.tris.length)) {
+      if (r.kind === "plane" || r.kind === "thread") continue;
+      const nbs = [...(adj.get(r.id) ?? new Map())].filter(([n, [ang]]) => ang < smooth && byId.get(n) && byId.get(n)!.kind !== "plane" && byId.get(n)!.kind !== "thread")
+        .sort((a, b) => b[1][1] - a[1][1]);
+      for (const [n] of nbs) {
+        const o = byId.get(n)!;
+        const key = r.id < o.id ? `${r.id}:${r.tris.length}/${o.id}:${o.tris.length}` : `${o.id}:${o.tris.length}/${r.id}:${r.tris.length}`;
+        if (failed.has(key)) continue;
+        if (fit.sameSurface(r.model, o.model, tol)) continue; // mergeSame's job
+        const tris = r.tris.concat(o.tris);
+        const d = topo.regionData(tris);
+        let m: Model | null = null;
+        // the bigger piece's surface, refitted over both, first; then anything that explains the lot
+        const big = r.tris.length >= o.tris.length ? r : o;
+        if (big.model && big.model.type !== "plane" && big.model.type !== "thread") {
+          const m2 = fit.refine(big.model, d.V);
+          if (fit.check(m2, d.V, d.C, d.N, tol, maxAngle)) m = m2;
+        }
+        m ??= fit.bestFit(d.V, d.C, d.N, tol, maxAngle, curved);
+        if (!m) { failed.add(key); continue; }
+        const keep = big, gone = big === r ? o : r;
+        keep.tris = tris; keep.model = fit.clean(m); keep.kind = m.type; keep.groups += gone.groups;
+        regions = regions.filter((x) => x !== gone);
+        merged = true;
+        break;
+      }
+      if (merged) break;
+    }
+    if (!merged) break;
+  }
+  return regions;
+}
+
+/** small curved fragments left at the edge of a big surface are folded back in when it still holds */
+function absorbFragments(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  for (let pass = 0; pass < 10; pass++) {
+    const n = regions.length;
+    const L = triLabels(topo, regions);
+    const adj = regionAdjacency(topo, L);
+    const byId = new Map(regions.map((r) => [r.id, r]));
+    const gone = new Set<number>();
+    for (const r of [...regions].sort((a, b) => a.tris.length - b.tris.length)) {
+      if (gone.has(r.id) || !r.model || !isAnalytic(r.kind) || r.tris.length > 80) continue;
+      const hosts = [...(adj.get(r.id) ?? new Map())].sort((a, b) => b[1][1] - a[1][1]).map(([nid]) => byId.get(nid))
+        .filter((h): h is Region => !!h && !gone.has(h.id) && !!h.model && isCurved(h.kind) && h.tris.length >= 3 * r.tris.length);
+      for (const host of hosts) {
+        const f = topo.regionData(r.tris);
+        let m: Model = host.model!;
+        const tris = host.tris.concat(r.tris);
+        if (!fit.check(m, f.V, f.C, f.N, tol, maxAngle)) {
+          const d = topo.regionData(tris);
+          m = fit.refine(m, d.V);
+          if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) continue;
+        }
+        host.tris = tris; host.model = fit.clean(m); host.groups += r.groups;
+        gone.add(r.id);
+        break;
+      }
+    }
+    regions = regions.filter((r) => !gone.has(r.id));
+    if (regions.length === n) break;
+  }
+  return regions;
+}
+
+/**
+ * Where two surfaces meet tangentially (a fillet running into a flat face or a ball corner), the first row of facets
+ * fits both within the tolerance and growth hands it to whichever got there first. Vertices of a CAD mesh lie exactly
+ * on their surface, so each facet along a border goes to the neighbouring surface it lies on most exactly; freeform
+ * facets that a neighbour explains are taken in too. Models are then refitted, and any region that fell apart is split.
+ */
+export function refineBoundaries(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const L = triLabels(topo, regions);
+  const F = topo.F, V = topo.V;
+  const ca = Math.cos(maxAngle);
+  const score = (t: number, r: Region | undefined): number => {
+    if (!r || !r.model || r.kind === "thread") return Infinity;
+    const m = r.model;
+    let d = 0;
+    for (let k = 0; k < 3; k++) { const v = 3 * F[3 * t + k]; d = Math.max(d, Math.abs(fit.distance1(m, V[v], V[v + 1], V[v + 2]))); }
+    const c = [topo.TC[3 * t], topo.TC[3 * t + 1], topo.TC[3 * t + 2]];
+    const nm = fit.normalAt(m, c);
+    if (Math.abs(nm[0] * topo.TN[3 * t] + nm[1] * topo.TN[3 * t + 1] + nm[2] * topo.TN[3 * t + 2]) < ca) return Infinity;
+    if (m.type === "plane" && !fit.check(m, new Float64Array(0), Float64Array.from(c), topo.TN.subarray(3 * t, 3 * t + 3), tol, maxAngle)) return Infinity;
+    return d;
+  };
+  const touched = new Set<number>();
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = 0;
+    for (let t = 0; t < topo.nf; t++) {
+      const own = L[t];
+      let border = false;
+      for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) if (L[topo.nbrList[k]] !== own) { border = true; break; }
+      if (!border) continue;
+      const cur = score(t, byId.get(own));
+      let best = cur, bestR = own;
+      for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) {
+        const o = L[topo.nbrList[k]];
+        if (o === own || o === bestR) continue;
+        const s = score(t, byId.get(o));
+        if (s <= tol && s < best - Math.max(1e-9, tol * 1e-3)) { best = s; bestR = o; }
+      }
+      if (bestR !== own) { L[t] = bestR; touched.add(own); touched.add(bestR); moved++; }
+    }
+    if (!moved) break;
+  }
+  if (!touched.size) return regions;
+  const members = new Map<number, number[]>();
+  for (let t = 0; t < topo.nf; t++) { const l = members.get(L[t]); if (l) l.push(t); else members.set(L[t], [t]); }
+  const out: Region[] = [];
+  let nextId = Math.max(...regions.map((r) => r.id)) + 1;
+  for (const r of regions) {
+    const tris = members.get(r.id);
+    if (!tris || !tris.length) continue;
+    if (!touched.has(r.id)) { out.push(r); continue; }
+    // split pieces that are no longer connected
+    const comps = triComponents(topo, tris).sort((a, b) => b.length - a.length);
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i];
+      const d = topo.regionData(c);
+      let m: Model | null = r.model;
+      if (m && m.type !== "thread") {
+        const m2 = fit.refine(m, d.V);
+        if (fit.check(m2, d.V, d.C, d.N, tol, maxAngle)) m = fit.clean(m2);
+        else if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) m = fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
+      } else if (!m && c.length >= 6) m = fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
+      const reg: Region = { id: i === 0 ? r.id : nextId++, tris: c, model: m, kind: m ? m.type : "freeform", groups: i === 0 ? r.groups : 1 };
+      if (r.kind === "freeform" && i > 0 && m === null) reg.groups = 1;
+      out.push(reg);
+    }
+  }
+  return out;
+}
+
+function triComponents(topo: Topo, tris: number[]): number[][] {
+  const set = new Set(tris), seen = new Set<number>(), out: number[][] = [];
+  for (const t of tris) {
+    if (seen.has(t)) continue;
+    const stack = [t], comp: number[] = []; seen.add(t);
+    while (stack.length) {
+      const x = stack.pop()!; comp.push(x);
+      for (let k = topo.nbrStart[x]; k < topo.nbrStart[x + 1]; k++) { const y = topo.nbrList[k]; if (set.has(y) && !seen.has(y)) { seen.add(y); stack.push(y); } }
+    }
+    out.push(comp);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ threads
+export const ISO_THREADS: [number, number][] = [[1.6, 0.35], [2, 0.4], [2.5, 0.45], [3, 0.5], [3.5, 0.6], [4, 0.7], [5, 0.8], [6, 1], [8, 1.25], [10, 1.5],
+  [12, 1.75], [14, 2], [16, 2], [18, 2.5], [20, 2.5], [24, 3]];
+
+/** a thread model if the triangles look like a helical thread */
+export function threadParams(topo: Topo, tris: number[], tol: number): ThreadModel | null {
+  const vids = topo.verts(tris);
+  if (vids.length < 60) return null;
+  const P = topo.pts(vids);
+  const N = new Float64Array(tris.length * 3);
+  tris.forEach((t, i) => { N[3 * i] = topo.TN[3 * t]; N[3 * i + 1] = topo.TN[3 * t + 1]; N[3 * i + 2] = topo.TN[3 * t + 2]; });
+  const S = scatter(N).map((x) => x / tris.length);
+  const { w, V: E } = eigh3(S);
+  // surfaces of revolution: two (radial) eigenvalues are equal, the axial one stands apart
+  const gaps = [0, 1, 2].map((i) => Math.min(...[0, 1, 2].filter((j) => j !== i).map((j) => Math.abs(w[i] - w[j]))));
+  const i = gaps.indexOf(Math.max(...gaps));
+  if (gaps[i] < 3 * Math.min(...gaps)) return null;
+  let a = E[i];
+  const [u, v] = perpBasis(a);
+  const n = vids.length, X = new Float64Array(2 * n);
+  for (let k = 0; k < n; k++) { const p = [P[3 * k], P[3 * k + 1], P[3 * k + 2]]; X[2 * k] = dot(p, u); X[2 * k + 1] = dot(p, v); }
+  const cf = fitCircle2d(X); if (!cf) return null;
+  let origin: V3 = addScaled([u[0] * cf.c[0], u[1] * cf.c[0], u[2] * cf.c[0]], v, cf.c[1]);
+  const z = new Float64Array(n), R = new Float64Array(n), theta = new Float64Array(n);
+  for (let k = 0; k < n; k++) {
+    const rel = sub([P[3 * k], P[3 * k + 1], P[3 * k + 2]], origin);
+    z[k] = dot(rel, a);
+    const rr = addScaled(rel, a, -z[k]);
+    R[k] = Math.hypot(rr[0], rr[1], rr[2]);
+    theta[k] = Math.atan2(dot(rel, v), dot(rel, u));
+  }
+  const rmin = percentile(R, 2), rmax = percentile(R, 98);
+  const band = rmax - rmin;
+  let zmin = Infinity, zmax = -Infinity; for (const x of z) { if (x < zmin) zmin = x; if (x > zmax) zmax = x; }
+  const L = zmax - zmin;
+  if (band < 4 * tol || band > 0.4 * rmax || L < 2 * band) return null;
+  let Rmean = 0; for (const x of R) Rmean += x; Rmean /= n;
+  let Rvar = 0; for (const x of R) Rvar += (x - Rmean) ** 2; const Rstd = Math.sqrt(Rvar / n);
+  // pitch search: for the right pitch and hand, R is a function of phase
+  let best: [number, number, number] | null = null;
+  const pLo = band * 0.9, pHi = Math.min(band * 3.5, L / 2);
+  const cnt = new Float64Array(24), s1 = new Float64Array(24), s2 = new Float64Array(24);
+  for (let s = 0; s < 220; s++) {
+    const p = pLo + ((pHi - pLo) * s) / 219;
+    for (const hand of [1, -1]) {
+      cnt.fill(0); s1.fill(0); s2.fill(0);
+      for (let k = 0; k < n; k++) {
+        let ph = (z[k] - (hand * p * theta[k]) / (2 * Math.PI)) % p; if (ph < 0) ph += p;
+        const b = Math.min(Math.floor((ph / p) * 24), 23);
+        cnt[b]++; s1[b] += R[k]; s2[b] += R[k] * R[k];
+      }
+      let empty = 0; for (const c of cnt) if (!c) empty++;
+      if (empty > 6) continue;
+      let vs = 0, nz = 0;
+      for (let b = 0; b < 24; b++) if (cnt[b]) { vs += Math.max(s2[b] / cnt[b] - (s1[b] / cnt[b]) ** 2, 0); nz++; }
+      const score = Math.sqrt(vs / nz) / (Rstd + 1e-12);
+      if (!best || score < best[0]) best = [score, p, hand];
+    }
+  }
+  if (!best || best[0] > 0.3) return null;
+  const [, pitch, hand] = best;
+  // internal threads: normals point toward the axis
+  let inward = 0;
+  for (const t of tris) {
+    const c = [topo.TC[3 * t], topo.TC[3 * t + 1], topo.TC[3 * t + 2]];
+    const rel = sub(c, origin); const rad = unit(addScaled(rel, a, -dot(rel, a)));
+    inward += rad[0] * topo.TN[3 * t] + rad[1] * topo.TN[3 * t + 1] + rad[2] * topo.TN[3 * t + 2];
+  }
+  const internal = inward / tris.length < 0;
+  const major = 2 * rmax, minor = 2 * rmin;
+  let des: string | null = null;
+  for (const [d, pp] of ISO_THREADS) if (Math.abs(d - major) < Math.max(0.12 * d, 0.25) && Math.abs(pp - pitch) < 0.12 * pp + 0.02) { des = `M${d}x${pp}`; break; }
+  origin = addScaled(origin, a, zmin);
+  a = fit.clean({ type: "plane", origin: [0, 0, 0], normal: a }).normal as V3;
+  return { type: "thread", origin, axis: a, major, minor, pitch, length: L, internal, rightHand: hand === 1, designation: des, radius: internal ? rmin : rmax };
+}
+
+function detectThreads(topo: Topo, regions: Region[], tol: number): Region[] {
+  const L = triLabels(topo, regions);
+  const adj = regionAdjacency(topo, L);
+  const bodyArea = new Float64Array(topo.nBodies);
+  for (let t = 0; t < topo.nf; t++) bodyArea[topo.body[t]] += topo.TA[t];
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const small = new Set<number>();
+  for (const r of regions) {
+    if (r.kind === "thread" || r.kind === "sphere") continue;
+    const a = topo.area(r.tris);
+    if (r.kind === "freeform" || a < 0.03 * bodyArea[topo.body[r.tris[0]]]) small.add(r.id);
+  }
+  const seen = new Set<number>(), used = new Set<number>(), threads: Region[] = [];
+  for (const s of small) {
+    if (seen.has(s)) continue;
+    const stack = [s], comp: number[] = []; seen.add(s);
+    while (stack.length) {
+      const x = stack.pop()!; comp.push(x);
+      for (const n of (adj.get(x) ?? new Map()).keys()) if (small.has(n) && !seen.has(n)) { seen.add(n); stack.push(n); }
+    }
+    if (comp.length < 4 && !comp.some((c) => byId.get(c)!.kind === "freeform")) continue;
+    const tris = comp.flatMap((c) => byId.get(c)!.tris);
+    const m = threadParams(topo, tris, tol);
+    if (m) { threads.push({ id: -1, tris, model: m, kind: "thread", groups: comp.length }); comp.forEach((c) => used.add(c)); }
+  }
+  if (!threads.length) return regions;
+  return [...regions.filter((r) => !used.has(r.id)), ...threads];
+}
