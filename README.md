@@ -20,7 +20,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
 
 <p align="center">
   <img src="docs/screenshots/mobile-move.png" width="24%" alt="Move on a phone: a dot at the part's middle with X, Y and Z arrows, each with its value in a tag">
-  <img src="docs/screenshots/mobile-rotate.png" width="24%" alt="Rotate on a phone: the arrows give way to one curved arrow, with buttons to pick the axis">
+  <img src="docs/screenshots/mobile-rotate.png" width="24%" alt="Rotate on a phone: the arrows give way to one curved arrow lying in the turning plane, the dot becomes a red X back to the arrows, with buttons to pick the axis">
   <img src="docs/screenshots/mobile-keypad.png" width="24%" alt="The number keypad on a phone: tapping Push/Pull's value opens DadCAD's own keypad along the bottom, with units, sums and a big check key">
   <img src="docs/screenshots/mobile-sketch-fillet.png" width="24%" alt="Sketch fillet on a phone: tap a corner, enter the radius, see the preview">
 </p>
@@ -232,7 +232,7 @@ Tap **Tutorial** on the "What are we making?" page (or **File → Tutorials**). 
 While a tool is open the top bar is its bar: the red **✕** cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button opens its Parameters and **Confirm** applies it. The banner under the bar says what to tap next, or what's wrong.
 
 - **Sizes are on the model.** Each arrow shows its value in a tag — drag the arrow, or tap the tag to key in a number.
-- **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the small turn button to rotate with one curved arrow instead. In Move the arrows are always out; in other tools only the dot (with a move icon) shows until you tap it; it then turns into a red ✕ that puts the arrows away again.
+- **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the small turn button to rotate with one curved arrow (lying in the plane it turns in) instead — the dot then becomes a red ✕ back to the arrows. In Move the arrows are always out; in other tools only a small dot shows until you tap it; it then turns into a red ✕ that puts the arrows away again.
 - **Picks** (edges, faces, bodies, shapes) are listed under the **Selections** button beside Bodies & Sketches, where you can remove or clear them.
 - **Numbers go in with DadCAD's keypad**, everywhere: sums (`40/2`), units (`3/8in`), brackets and your variables are keys. ✓ applies, ✕ puts the old value back, ⌨ swaps to the device keyboard. With a real keyboard, just type.
 

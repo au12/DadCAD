@@ -127,7 +127,7 @@ svg { flex: none; }
 .vp-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
 .vp-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .vp-labels > * { position: absolute; left: 0; top: 0; pointer-events: auto; will-change: transform; }
-.vp-handles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; }
+.vp-handles { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; touch-action: none; }
 .vp-handle { pointer-events: auto; cursor: grab; touch-action: none; transition: opacity .18s ease-out; }
 .vp-handle-shadow { fill: rgba(0, 0, 0, .24); filter: blur(1px); pointer-events: none; transition: opacity .45s ease-out; }
 .vp-handle.active { cursor: grabbing; }
@@ -825,7 +825,9 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 .vp-pill.editing { box-shadow: 0 1px 6px rgba(0,0,0,.3), 0 0 0 3px var(--marigold); background: #fffbea; }
 
 /* the position control: a dot, a close cluster of X / Y / Z arrows, and a turn button */
-.vp-gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; }
+/* touch-action on the svg itself: browsers ignore it on the shapes inside, and without it a finger dragging an arrow
+   gets taken over by the browser part-way (pointercancel), snapping the value back */
+.vp-gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; touch-action: none; }
 .vp-gizmo > g { pointer-events: auto; touch-action: none; cursor: grab; }
 .vp-gizmo .gz-hit { fill: transparent; }
 .gz-shape { stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: transform .1s; }
@@ -842,10 +844,26 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 .vp-gizmo.unfolded .gz-dot-c { stroke: var(--red, #e0483d); }
 .vp-gizmo.unfolded .gz-dot-icon { stroke: var(--red, #e0483d); stroke-width: 2.8; }
 @media (hover: hover) { .vp-gizmo.unfolded .gz-dot:hover .gz-dot-c { fill: color-mix(in srgb, var(--red, #e0483d) 12%, #fff); } }
-.vp-gizmo.turning .gz-dot { pointer-events: none; }
-.gz-ring-hit { fill: none; stroke: transparent; stroke-width: 46; pointer-events: stroke; }
+/* turning: only the curved arrow itself is grabbed, so a drag anywhere else still turns the view */
+.gz-ring-hit { fill: none; stroke: transparent; stroke-width: 44; stroke-linecap: round; stroke-linejoin: round; pointer-events: stroke; }
 .gz-ring { cursor: grab; }
-.gz-ring-arrow { fill: #2d8ee0; stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); pointer-events: none; }
+.gz-ring-back { fill: none; stroke: #fff; stroke-width: 13; stroke-linejoin: round; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); pointer-events: none; }
+.gz-ring-line { fill: none; stroke: #2d8ee0; stroke-width: 8.5; stroke-linejoin: round; pointer-events: none; }
+.gz-ring-arrow { fill: #2d8ee0; stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; pointer-events: none; }
+/* a tool that isn't Move: a small dot that grows (with its move icon) under the pointer */
+.gz-dot-v { transform-box: fill-box; transform-origin: center; transition: transform .14s ease-out; }
+.gz-dot-icon { transition: opacity .14s; }
+.vp-gizmo.folded .gz-dot-v { transform: scale(.4); }
+.vp-gizmo.folded .gz-dot-icon { opacity: 0; }
+.vp-gizmo.folded .gz-dot-c { stroke-width: 5; }
+.vp-gizmo.folded .gz-dot.active .gz-dot-v { transform: none; }
+.vp-gizmo.folded .gz-dot.active .gz-dot-icon { opacity: 1; }
+.vp-gizmo.folded .gz-dot.active .gz-dot-c { stroke-width: 2.5; }
+@media (hover: hover) {
+  .vp-gizmo.folded .gz-dot:hover .gz-dot-v { transform: none; }
+  .vp-gizmo.folded .gz-dot:hover .gz-dot-icon { opacity: 1; }
+  .vp-gizmo.folded .gz-dot:hover .gz-dot-c { stroke-width: 2.5; fill: #fff; }
+}
 .gz-pill { box-shadow: 0 1px 4px rgba(0,0,0,.28), 0 0 0 1.5px var(--c, #2d8ee0); }
 .gz-turn {
   position: absolute; left: 0; top: 0; z-index: 4; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;

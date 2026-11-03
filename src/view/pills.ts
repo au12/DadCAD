@@ -12,8 +12,8 @@ export function placePill(el: HTMLElement, x: number, y: number, pri = 0): void 
 }
 
 const GAP = 4;
-/** what floats over the view */
-const OBSTACLES = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".tut-mark > span"];
+/** what floats over the view (and the move dot, which a tag must never cover) */
+const OBSTACLES = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".tut-mark > span", ".vp-gizmo .gz-dot .gz-hit"];
 
 export function layoutPills(root: HTMLElement): void {
   const els = Array.from(root.querySelectorAll<HTMLElement>(":scope > .vp-pill"));
@@ -50,7 +50,7 @@ export function layoutPills(root: HTMLElement): void {
   const rr = root.getBoundingClientRect();
   const obstacles: { l: number; t: number; r: number; b: number }[] = [];
   for (const sel of OBSTACLES) document.querySelectorAll<HTMLElement>(sel).forEach((o) => {
-    if (o.offsetParent === null && getComputedStyle(o).position !== "fixed") return;
+    if (!o.getClientRects().length) return; // not showing (display: none here or further up)
     const r = o.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return;
     obstacles.push({ l: r.left - rr.left - 4, t: r.top - rr.top - 4, r: r.right - rr.left + 4, b: r.bottom - rr.top + 4 });
   });

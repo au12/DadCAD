@@ -1037,6 +1037,9 @@ export class Viewport {
     }
     if (!this.needsRender) return;
     this.needsRender = false;
+    // the overlays below project with the camera: bring its matrices up to date first (the renderer only does that
+    // inside render(), so they'd otherwise trail a frame behind — and stay there once the view stops moving)
+    this.camera.updateMatrixWorld();
     this.updateLabels();
     this.handles?.update();
     this.gizmo?.update();

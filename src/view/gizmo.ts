@@ -1,11 +1,11 @@
 // The position control: for anything the open tool places or moves (a shape, text, a gear, a hole, a Move), a dot
 // at its middle with a close cluster of X / Y / Z arrows — each big enough for a thumb — and its values beside
 // them, to tap and type. Drag an arrow to slide along it, drag the dot to slide freely across the plane it sits on.
-// The small turn button swaps the arrows for one curved arrow round the dot: drag round and the arrow follows your
-// finger, turning the thing with it.
-// In Move the arrows are always out. In any other tool they wait behind the dot (a move icon) so the tool's own
-// arrows have the room: tap the dot to bring them out — the tool's arrows step aside, and the dot turns into a red
-// ✕ — and tap the ✕ to put them away again.
+// The small turn button swaps the arrows for one curved arrow lying in the plane the thing turns in: drag along it
+// and it follows your finger, turning the thing with it; the dot becomes a red ✕ that goes back to the arrows.
+// In Move the arrows are always out. In any other tool they wait behind a small dot (it grows to show a move icon
+// under the pointer) so the tool's own arrows have the room: tap the dot to bring them out — the tool's arrows step
+// aside, and the dot turns into a red ✕ — and tap the ✕ to put them away again.
 import { placePill } from "./pills";
 import * as THREE from "three";
 import type { GizmoGeom } from "../kernel/handles";
@@ -15,6 +15,9 @@ import type { Viewport } from "./viewport";
 const SVGNS = "http://www.w3.org/2000/svg";
 /** screen pixels: where an arrow starts (from the dot), how long it is, the turning ring's radius */
 const START = 24, LEN = 40, RING = 66, DOT = 17;
+/** how squarely the turning axis must face you for the ring to lie in its plane (else it's drawn flat on screen) */
+const EDGE = 0.22;
+type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
 const COLORS: Record<string, string> = { X: "#e5554c", Y: "#45a85a", Z: "#2d8ee0" };
 const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
 
@@ -42,7 +45,9 @@ interface Drag {
   moved: boolean;
   vals: Record<string, number>;
   startHit?: THREE.Vector3;  // free: where the ray met the plane at the start
-  a0: number; last: number; turned: number; // turning: angles (screen, degrees)
+  a0: number; last: number; turned: number; // turning: angles (degrees: in the turning plane, or on screen when edge-on)
+  frame?: Frame;        // turning: the plane, as it lay when the drag started
+  edge?: boolean;       // turning, seen edge-on: drag up / down instead
 }
 
 export class GizmoLayer {
@@ -55,7 +60,7 @@ export class GizmoLayer {
   /** a tool other than Move: are the move arrows out? */
   private open = false;
   private els: {
-    dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement;
+    dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     pills: HTMLButtonElement[]; turnPill: HTMLButtonElement; turnBtn: HTMLButtonElement; axisBtns: HTMLElement;
   };
 
@@ -65,6 +70,8 @@ export class GizmoLayer {
     const mk = <T extends Element>(tag: string, cls: string, parent: Element = svg) => { const e = document.createElementNS(SVGNS, tag) as unknown as T; e.setAttribute("class", cls); parent.append(e as unknown as Node); return e; };
     const ring = mk<SVGGElement>("g", "gz-ring");
     const ringHit = mk<SVGPathElement>("path", "gz-ring-hit", ring);
+    const ringBack = mk<SVGPathElement>("path", "gz-ring-back", ring);
+    const ringLine = mk<SVGPathElement>("path", "gz-ring-line", ring);
     const ringPath = mk<SVGPathElement>("path", "gz-ring-arrow", ring);
     const arrows = ["X", "Y", "Z"].map((l) => {
       const a = mk<SVGGElement>("g", "gz-arrow");
@@ -76,8 +83,9 @@ export class GizmoLayer {
     });
     const dot = mk<SVGGElement>("g", "gz-dot");
     mk<SVGCircleElement>("circle", "gz-hit", dot).setAttribute("r", "26");
-    mk<SVGCircleElement>("circle", "gz-dot-c", dot).setAttribute("r", String(DOT));
-    const ico = mk<SVGGElement>("g", "gz-dot-icon", dot);
+    const look = mk<SVGGElement>("g", "gz-dot-v", dot);
+    mk<SVGCircleElement>("circle", "gz-dot-c", look).setAttribute("r", String(DOT));
+    const ico = mk<SVGGElement>("g", "gz-dot-icon", look);
     ico.setAttribute("transform", "scale(0.8) translate(-12 -12)");
     ico.innerHTML = MOVE_ICON;
     this.icon = ico;
@@ -93,7 +101,7 @@ export class GizmoLayer {
     axisBtns.className = "gz-axes";
     axisBtns.addEventListener("pointerdown", (e) => e.stopPropagation());
     vp.el.append(svg, turnBtn, axisBtns);
-    this.els = { dot, arrows, ring, ringPath, ringHit, pills, turnPill, turnBtn, axisBtns };
+    this.els = { dot, arrows, ring, ringPath, ringHit, ringLine, ringBack, pills, turnPill, turnBtn, axisBtns };
     // grabbing
     arrows.forEach((a, i) => this.grab(a, "axis", i));
     this.grab(dot, "free", 0);
@@ -136,14 +144,14 @@ export class GizmoLayer {
     this.svg.classList.toggle("turning", this.turning);
     const folded = this.folded;
     this.svg.classList.toggle("folded", folded);
-    // out in a tool that isn't Move: the dot becomes a red ✕ that puts them away
-    const closing = on && !this.g!.primary && this.open;
+    // turning: the dot is a red ✕ back to the arrows; out in a tool that isn't Move: a red ✕ that puts them away
+    const closing = on && (this.turning || (!this.g!.primary && this.open));
     this.svg.classList.toggle("unfolded", closing);
     const want = closing ? CLOSE_ICON : MOVE_ICON;
     if (this.icon.innerHTML !== want) this.icon.innerHTML = want;
     const E = this.els;
-    E.dot.setAttribute("aria-label", folded ? "Move" : closing ? "Done moving" : "Slide");
-    E.turnBtn.style.display = on && !folded && this.g!.rotate ? "" : "none";
+    E.dot.setAttribute("aria-label", folded ? "Move" : this.turning ? "Back to moving" : closing ? "Done moving" : "Slide");
+    E.turnBtn.style.display = on && !folded && !this.turning && this.g!.rotate ? "" : "none";
     E.turnBtn.classList.toggle("on", this.turning);
     E.turnBtn.setAttribute("aria-pressed", String(this.turning));
     E.turnBtn.title = this.turning ? "Back to moving" : "Rotate";
@@ -248,27 +256,74 @@ export class GizmoLayer {
     // the turn button sits on the side away from the arrows
     let bx = -sx, by = -sy; const bl = Math.hypot(bx, by);
     if (bl < 0.3) { bx = -0.7; by = 0.7; } else { bx /= bl; by /= bl; }
-    // (turning: down at the lower left, outside the ring, clear of the curved arrow's usual sweep)
-    const tb = this.turning ? { x: cx - (RING + 28) * 0.72, y: cy + (RING + 28) * 0.72 } : { x: cx + bx * 52, y: cy + by * 52 };
+    // (turning, the button's hidden: Move's X / Y / Z choice sits just under the dot, clear of the curved arrow)
+    const tb = this.turning ? { x: cx, y: cy + 26 } : { x: cx + bx * 52, y: cy + by * 52 };
     E.turnBtn.style.transform = `translate(${tb.x.toFixed(1)}px, ${tb.y.toFixed(1)}px) translate(-50%, -50%)`;
     E.axisBtns.style.transform = `translate(${tb.x.toFixed(1)}px, ${(tb.y + 30).toFixed(1)}px) translate(-50%, 0)`;
-    // turning: one curved arrow round the dot — two-headed while waiting, then following the finger
+    // turning: one curved arrow lying in the turning plane — two-headed while waiting, then following the finger
     E.ring.style.display = this.turning ? "" : "none";
     if (this.turning && g.rotate) {
       const d = this.drag?.kind === "turn" ? this.drag : null;
-      E.ringHit.setAttribute("d", circle(cx, cy, RING));
-      let a0: number, a1: number;
-      if (d && d.moved) { a0 = d.a0; a1 = d.a0 + d.turned; }
-      else { a0 = -125; a1 = -55; }
-      E.ringPath.setAttribute("d", arcArrow(cx, cy, RING, a0, a1, !(d && d.moved)));
+      const fr = d?.frame ?? this.frame(g, center);
+      const flat = d ? !!d.edge : Math.abs(fr.facing) < EDGE;
+      let pts: [number, number][];
+      let both = true;
+      if (flat) {
+        // seen edge-on, the ring would be a line: a curve on screen instead (dragged up / down)
+        const a0 = -125, a1 = -55;
+        pts = sample(a0, a1, (a) => [cx + Math.cos(rad(a)) * RING, cy + Math.sin(rad(a)) * RING]);
+      } else {
+        const at = (a: number): [number, number] => { const p = this.vp.worldToScreen(this.onRing(fr, center, a).toArray() as Vec3); return [p[0], p[1]]; };
+        if (d && d.moved) { pts = sample(d.a0, d.a0 + Math.max(-350, Math.min(350, d.turned)), at); both = false; }
+        else {
+          // centred on the ring's highest point on screen, where it's easiest to see and reach
+          const top = topAngle(at);
+          pts = sample(top - 45, top + 45, at);
+        }
+      }
+      const { body, heads } = polyArrow(pts, both);
+      E.ringBack.setAttribute("d", body);
+      E.ringLine.setAttribute("d", body);
+      E.ringPath.setAttribute("d", heads);
+      E.ringHit.setAttribute("d", polyline(pts));
       const shown = d ? d.vals[g.rotate.key] ?? g.rotate.value : g.rotate.value;
       const ed = this.editing?.key === g.rotate.key ? this.editing : null;
       const txt = ed ? (ed.text || "—") : this.ev.format(g.rotate.key, shown, true);
       if (E.turnPill.textContent !== txt) E.turnPill.textContent = txt;
       E.turnPill.classList.toggle("editing", !!ed);
-      const ap = ((d && d.moved ? a1 : -90) * Math.PI) / 180;
-      placePill(E.turnPill, cx + Math.cos(ap) * (RING + 30), cy + Math.sin(ap) * (RING + 30), 2);
+      // its value: just outside the arrow's tip (or its middle, while waiting)
+      const tip = d && d.moved ? pts[pts.length - 1] : pts[Math.floor(pts.length / 2)];
+      let ox = tip[0] - cx, oy = tip[1] - cy; const ol = Math.hypot(ox, oy) || 1; ox /= ol; oy /= ol;
+      placePill(E.turnPill, tip[0] + ox * 30, tip[1] + oy * 30, 2);
     }
+  }
+  /** the plane the thing turns in, as seen now: its normal, two directions in it, and a ring radius ~RING px across */
+  private frame(g: GizmoGeom, center: THREE.Vector3): Frame {
+    const n = v3(g.rotate!.axis).normalize();
+    const cam = this.vp.camera;
+    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+    let u = right.clone().addScaledVector(n, -right.dot(n));
+    if (u.length() < 0.2) { const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1); u = up.addScaledVector(n, -up.dot(n)); }
+    u.normalize();
+    const v = n.clone().cross(u);
+    const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
+    return { n, u, v, R: RING * this.mmPerPx(center), facing: n.dot(toCam) };
+  }
+  private onRing(f: Frame, c: THREE.Vector3, deg: number) {
+    const t = rad(deg);
+    return c.clone().addScaledVector(f.u, Math.cos(t) * f.R).addScaledVector(f.v, Math.sin(t) * f.R);
+  }
+  /** where the pointer's line of sight crosses the turning plane, as an angle round the ring (null: no good crossing) */
+  private ringAngle(f: Frame, c: THREE.Vector3, e: PointerEvent): number | null {
+    const r = this.vp.el.getBoundingClientRect();
+    const ray = this.vp.rayAt(e.clientX - r.left, e.clientY - r.top);
+    if (Math.abs(ray.direction.dot(f.n)) < 0.05) return null;
+    const hit = ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(f.n, c), new THREE.Vector3());
+    if (!hit) return null;
+    const d = hit.sub(c);
+    // right by the middle the angle swings wildly with the slightest move: ignore it there
+    if (d.length() < f.R * 0.18) return null;
+    return (Math.atan2(d.dot(f.v), d.dot(f.u)) * 180) / Math.PI;
   }
 
   // ------------------------------------------------------------------ dragging
@@ -280,7 +335,14 @@ export class GizmoLayer {
     const base: GizmoGeom = JSON.parse(JSON.stringify(g));
     const d: Drag = { kind, id: e.pointerId, i, base, sx: e.clientX, sy: e.clientY, moved: false, vals: {}, a0: 0, last: 0, turned: 0 };
     if (kind === "free") d.startHit = this.planeHit(base, e) ?? undefined;
-    if (kind === "turn") { const a = this.screenAngle(base, e); d.a0 = a; d.last = a; }
+    if (kind === "turn" && base.rotate) {
+      const c = v3(base.center);
+      d.frame = this.frame(base, c);
+      d.edge = Math.abs(d.frame.facing) < EDGE;
+      const a = d.edge ? 0 : this.ringAngle(d.frame, c, e);
+      if (a == null) d.edge = true;
+      d.a0 = a ?? 0; d.last = d.a0;
+    }
     this.drag = d;
     this.vp.requestRender();
   }
@@ -306,16 +368,19 @@ export class GizmoLayer {
       d.vals = {};
       for (const i of g.free) { const ax = g.axes[i]; d.vals[ax.key] = this.snap(ax.value + delta.dot(v3(ax.dir)), false, mpp, fine); }
     } else if (d.kind === "turn" && g.rotate) {
-      const a = this.screenAngle(g, e);
-      let da = a - d.last; if (da > 180) da -= 360; if (da < -180) da += 360;
-      d.last = a; d.turned += da;
-      // on screen (y down) a clockwise drag is a negative turn about an axis pointing at you
-      const cam = this.vp.camera, toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
-      const facing = v3(g.rotate.axis).dot(toCam);
       let raw: number;
-      if (Math.abs(facing) < 0.12) raw = g.rotate.value + (d.sy - e.clientY) * 0.5; // edge-on: drag up / down
-      else raw = g.rotate.value - d.turned * Math.sign(facing);
+      if (d.edge || !d.frame) raw = g.rotate.value + (d.sy - e.clientY) * 0.5; // edge-on: drag up / down
+      else {
+        // follow the finger round the ring in the turning plane itself (so it can't flip as the view changes)
+        const a = this.ringAngle(d.frame, center, e);
+        if (a == null) return;
+        let da = a - d.last; if (da > 180) da -= 360; if (da < -180) da += 360;
+        d.last = a; d.turned += da;
+        raw = g.rotate.value + d.turned; // u → v is a positive turn about the axis
+      }
       d.vals = { [g.rotate.key]: this.snap(raw, true, 0, fine) };
+    } else if (d.kind === "free" && this.turning) {
+      return; // the dot is the way back to the arrows while turning: it doesn't slide
     }
     this.ev.change(d.vals);
     this.vp.requestRender();
@@ -324,8 +389,12 @@ export class GizmoLayer {
     const d = this.drag; if (!d || e.pointerId !== d.id) return;
     try { (e.target as Element).releasePointerCapture?.(e.pointerId); } catch { /* */ }
     this.drag = null;
-    // a tap (no drag) on the dot: out come the move arrows — or, on the ✕, away they go
-    if (!d.moved && !cancel && d.kind === "free" && !d.base.primary) { this.setOpen(!this.open); this.ev.end(false); return; }
+    // a tap (no drag) on the dot: turning, back to the arrows; otherwise out come the move arrows — or, on the ✕,
+    // away they go
+    if (!d.moved && !cancel && d.kind === "free") {
+      if (this.turning) { this.turning = false; this.syncMode(); this.ev.end(false); this.vp.requestRender(); return; }
+      if (!d.base.primary) { this.setOpen(!this.open); this.ev.end(false); return; }
+    }
     if (cancel && d.moved) {
       const back: Record<string, number> = {};
       for (const k of Object.keys(d.vals)) back[k] = k === d.base.rotate?.key ? d.base.rotate.value : d.base.axes.find((a) => a.key === k)!.value;
@@ -349,11 +418,6 @@ export class GizmoLayer {
     if (Math.abs(ray.direction.dot(n)) < 0.08) return null; // seen edge-on: can't slide in it
     return ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, v3(g.center)), new THREE.Vector3());
   }
-  private screenAngle(g: GizmoGeom, e: PointerEvent): number {
-    const r = this.vp.el.getBoundingClientRect();
-    const [cx, cy] = this.vp.worldToScreen(g.center);
-    return (Math.atan2(e.clientY - r.top - cy, e.clientX - r.left - cx) * 180) / Math.PI;
-  }
 }
 
 const MOVE_ICON = `<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>`;
@@ -366,22 +430,46 @@ function ARROW(s: number, l: number) {
   const e = s + l, b = e - hl;
   return `M${s},${-sw}L${b},${-sw}L${b},${-hw}L${e},0L${b},${hw}L${b},${sw}L${s},${sw}Z`;
 }
-function circle(cx: number, cy: number, r: number) { return `M${cx - r},${cy}a${r},${r} 0 1,0 ${2 * r},0a${r},${r} 0 1,0 ${-2 * r},0`; }
-/** a curved arrow round (cx, cy) from angle a0 to a1 (degrees, screen): a head at a1 (and at a0 too, if `both`) */
-function arcArrow(cx: number, cy: number, r: number, a0: number, a1: number, both: boolean) {
-  if (Math.abs(a1 - a0) < 2) a1 = a0 + (a1 >= a0 ? 2 : -2);
-  // long turns wrap round: draw at most just under a full circle
-  const span = Math.max(-350, Math.min(350, a1 - a0));
-  a1 = a0 + span;
-  const w = 9; // the band's thickness
-  const P = (a: number, rr: number) => { const t = (a * Math.PI) / 180; return `${(cx + Math.cos(t) * rr).toFixed(1)},${(cy + Math.sin(t) * rr).toFixed(1)}`; };
-  const dir = Math.sign(span) || 1;
-  const headDeg = (16 / r) * (180 / Math.PI) * dir; // the head's length, as an angle
-  const bodyEnd = a1 - headDeg, bodyStart = both ? a0 + headDeg : a0;
-  const large = Math.abs(bodyEnd - bodyStart) > 180 ? 1 : 0, sweep = dir > 0 ? 1 : 0;
-  let d = `M${P(bodyStart, r - w / 2)}A${r - w / 2},${r - w / 2} 0 ${large},${sweep} ${P(bodyEnd, r - w / 2)}`;
-  d += `L${P(bodyEnd, r - w * 1.6)}L${P(a1, r)}L${P(bodyEnd, r + w * 1.6)}L${P(bodyEnd, r + w / 2)}`;
-  d += `A${r + w / 2},${r + w / 2} 0 ${large},${1 - sweep} ${P(bodyStart, r + w / 2)}`;
-  if (both) d += `L${P(bodyStart, r + w * 1.6)}L${P(a0, r)}L${P(bodyStart, r - w * 1.6)}`;
-  return d + "Z";
+const rad = (d: number) => (d * Math.PI) / 180;
+/** points along a curve from angle a0 to a1 (degrees), a few degrees apart */
+function sample(a0: number, a1: number, at: (a: number) => [number, number]): [number, number][] {
+  const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) / 3));
+  return Array.from({ length: n + 1 }, (_, i) => at(a0 + ((a1 - a0) * i) / n));
+}
+/** the angle whose point is highest on screen */
+function topAngle(at: (a: number) => [number, number]): number {
+  let best = 0, by = Infinity;
+  for (let a = 0; a < 360; a += 5) { const y = at(a)[1]; if (y < by) { by = y; best = a; } }
+  return best;
+}
+function polyline(pts: [number, number][]) { return pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(""); }
+/** a polyline cut back by `len` px from its end (or start), and the point / direction where it was cut */
+function trim(pts: [number, number][], len: number, fromStart: boolean) {
+  const P = fromStart ? [...pts].reverse() : pts;
+  let left = len;
+  for (let i = P.length - 1; i > 0; i--) {
+    const [x1, y1] = P[i], [x0, y0] = P[i - 1];
+    const seg = Math.hypot(x1 - x0, y1 - y0);
+    if (seg >= left) {
+      const t = (seg - left) / (seg || 1);
+      const cut: [number, number] = [x0 + (x1 - x0) * t, y0 + (y1 - y0) * t];
+      const rest = [...P.slice(0, i), cut];
+      return { rest: fromStart ? rest.reverse() : rest, cut, tip: P[P.length - 1] };
+    }
+    left -= seg;
+  }
+  return { rest: [P[0]], cut: P[0], tip: P[P.length - 1] };
+}
+/** a curved arrow along a polyline on screen: its band (stroked) and its head(s) (filled) */
+function polyArrow(pts: [number, number][], both: boolean) {
+  const HL = 16, HW = 12;
+  const head = (cut: [number, number], tip: [number, number]) => {
+    let dx = tip[0] - cut[0], dy = tip[1] - cut[1]; const l = Math.hypot(dx, dy) || 1; dx /= l; dy /= l;
+    const px = -dy * HW, py = dx * HW;
+    return `M${(cut[0] + px).toFixed(1)},${(cut[1] + py).toFixed(1)}L${tip[0].toFixed(1)},${tip[1].toFixed(1)}L${(cut[0] - px).toFixed(1)},${(cut[1] - py).toFixed(1)}Z`;
+  };
+  const end = trim(pts, HL, false);
+  let body = end.rest, heads = head(end.cut, end.tip);
+  if (both && body.length > 1) { const st = trim(body, HL, true); body = st.rest; heads += head(st.cut, st.tip); }
+  return { body: polyline(body), heads };
 }
