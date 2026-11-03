@@ -42,6 +42,7 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
   for (let attempt = 0; attempt < 4; attempt++) {
     res = buildOnce(oc, inp, discarded);
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
+    if ((globalThis as any).DBG && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
     if (!fresh.length) break;
     for (const r of fresh) discarded.add(r);
     if (inp.maxFacets !== undefined) {
@@ -85,6 +86,12 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
     const ks = k[0] + "," + k[1];
     keyOf.set(ks, k);
     bedges.set(ukey(heA[i], heB[i]), ks);
+  }
+  // faces beside a thread: the thread comes back as its crest cylinder, so they end at the crest, not in its grooves
+  const besideThread = new Set<number>();
+  for (const [la, lb] of keyOf.values()) {
+    if (inp.models.get(la)?.type === "thread") besideThread.add(lb);
+    if (lb >= 0 && inp.models.get(lb)?.type === "thread") besideThread.add(la);
   }
   const vinc = new Map<number, number[]>();
   for (const e of bedges.keys()) {
@@ -257,7 +264,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
   };
   for (const [r, tris] of regionTris) {
     if (isAn(r)) {
-      const face = analyticFace(oc, analytic.get(r)!, inp.models.get(r)!.type === "thread", loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol);
+      const face = analyticFace(oc, analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol);
       if (!face) { failed.add(r); continue; }
       addFace(tris[0], face);
     } else {
@@ -396,7 +403,7 @@ function makeSurface(oc: OC, m: Model, pts: V3[]): { surf: any; pln?: any; vOf?:
   throw new Error("surface " + (m as any).type);
 }
 
-function analyticFace(oc: OC, m: Model, isThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
+function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
   segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number): any | null {
   const vset = new Set<number>(); for (const t of tris) for (let k = 0; k < 3; k++) vset.add(F[3 * t + k]);
   const regionPts: V3[] = [...vset].map((v) => [V[3 * v], V[3 * v + 1], V[3 * v + 2]]);
@@ -482,7 +489,8 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, loops: number[][], he
     const props = new oc.GProp_GProps();
     oc.BRepGProp.SurfaceProperties(face, props, false, false);
     const ratio = Math.abs(props.Mass()) / meshArea;
-    if (!(ratio > 0.7 && ratio < 1.3)) return null;
+    // (beside a thread the face loses the part that ran down into its grooves, or gains the part its crest covers)
+    if (besideThread ? !(ratio > 0.05 && ratio < 2) : !(ratio > 0.7 && ratio < 1.3)) return null;
   }
   return face;
 }

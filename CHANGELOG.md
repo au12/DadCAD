@@ -9,7 +9,13 @@
 
 ### Changed
 - **The rotate arrow lies on its circle in 3D** — the curved arrow (band and heads alike) is now laid out in the turning plane on the same dashed circle, and foreshortens with it exactly, so it shows which way the part will actually turn from any view. It no longer flattens into an on-screen curve as the plane turns edge-on; instead it slides from the circle's top toward its nearest point so it never folds back on itself. While you drag, it grows round that circle from where you grabbed it. Seen edge-on, it's dragged along the line the circle makes on screen, and its value tag keeps clear of the arrow and the dot.
+- **Faster mesh import** — recognising faces, finding threads, welding and checking the result are all quicker (a part's faces and steps come out exactly as before). OpenCascade for the import starts loading while you pick the file, and is kept for the next one, so it's ready when the file arrives.
+- **Faster hole patterns** — a Hole step with many points builds the hole once, copies it to each point and cuts them all in one go, instead of joining the holes one by one. A grid of 100 countersunk holes went from about 6 s to 1 s; tapped holes, counterbores, nut traps and inserts speed up the same way, with identical results.
 - **Calmer timeline icons in dark mode** — the marigold tiles behind each step's icon are toned down so they don't pull the eye.
+
+### Fixed
+- **Imported bolts no longer sprout stray chamfers** — a plain shank beside a finely meshed thread was read as a ring of flat faces (and their edges as chamfers), because how finely the thread was meshed set the bar for the whole part. Threads are now left out of that, so the shank comes back as one round face and the step beside the thread as one flat face: a re-imported bolt is its head, shank and one *Thread* step.
+- **Imported threaded parts export with their threads** — an axis fitted from a mesh sat a hair (a few hundredths of a degree) off the part's own directions, which could make the real thread fail to build and the part export empty. Round faces and threads within a fraction of a degree of a flat face's normal, or of X, Y or Z, are now set exactly square to it, which also lets some cones and holes that used to fall back to small flat facets come back as real faces.
 
 ## v0.5.2 — 2026-11-03
 

@@ -461,7 +461,8 @@ export class Engine {
     return hits;
   }
 
-  private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[]): State {
+  /** `parts`: the tool as separate pieces (that may overlap), cut together in one boolean */
+  private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[], parts?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
     if (op === "new") { state.set(id, { shape: tool, threaded, source: id }); return state; }
     const tg = this.autoTargets(state, tool, op, targets);
@@ -480,7 +481,7 @@ export class Engine {
     }
     for (const t of tg) {
       const b = state.get(t)!;
-      const res = (op === "cut" ? b.shape.cut(tool) : b.shape.intersect(tool)) as Shape;
+      const res = (op === "cut" ? (parts ? cutTogether(b.shape, parts) : b.shape.cut(tool)) : b.shape.intersect(tool)) as Shape;
       if (isEmpty(res)) state.delete(t);
       else state.set(t, { ...b, shape: res, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, cosmetic?.filter((c) => bboxOverlap(bboxOf(c), bboxOf(res)))) });
     }
@@ -679,56 +680,59 @@ export class Engine {
         }
         const depth = through ? big : E(f.depth);
         if (!(d > 0) || !(depth > 0)) throw new Error("Diameter and depth must be positive");
-        let tool: Shape | null = null;
         let tDims: ThreadDims | null = null;
         if (f.tapped) tDims = threadDims(f.thread, ctx);
         const quick = this.detail === "preview";
         const helices: Shape[] = [];
+        // every point gets the same hole: build it once, then place a copy at each point
+        let proto: Shape;
+        const tl = through ? big : depth;
+        let helixR = 0;
+        if (tDims) {
+          const clr = evaluate(f.thread.clearance || "0", { ...ctx, units: "mm" });
+          if (quick) {
+            // quick look: a plain bore at the thread's inner size, with its helix drawn in it
+            helixR = threadRadii(tDims, Math.max(0, clr)).minor;
+            proto = R.makeCylinder(helixR, tl + 0.02).translate(0, 0, -tl) as Shape;
+          } else proto = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
+        } else {
+          proto = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
+          // (an insert sits on a flat bottom, and so does a hole asked for one)
+          if (!through && f.kind !== "insert" && !f.flat) {
+            // drill point (118°)
+            const tipH = (d / 2) / Math.tan((59 * Math.PI) / 180);
+            const tip = R.draw([0, 0]).hLine(d / 2).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape;
+            proto = proto.fuse(tip) as Shape;
+          }
+        }
+        if (f.kind === "counterbore") {
+          const cd = E(f.cbDiameter), ch = E(f.cbDepth);
+          if (cd > d && ch > 0) proto = proto.fuse(R.makeCylinder(cd / 2, ch + 0.01).translate(0, 0, -ch) as Shape) as Shape;
+        } else if (f.kind === "nutTrap") {
+          // a hex pocket from the face down: drop the nut in, the bolt comes up from below
+          const af = E(f.nutAF || "5.5mm") + room, nd = E(f.nutDepth || "2.6mm");
+          if (af > d && nd > 0) {
+            const hex = R.drawPolysides(af / Math.sqrt(3), 6).rotate(30, [0, 0]).sketchOnPlane("XY").extrude(nd + 0.01).translate(0, 0, -nd) as Shape;
+            proto = proto.fuse(hex) as Shape;
+          }
+        } else if (f.kind === "countersink") {
+          const cd = E(f.csDiameter), ang = A(f.csAngle);
+          if (cd > d) {
+            const ch = (cd - d) / 2 / Math.tan(((ang / 2) * Math.PI) / 180);
+            const cone = R.draw([0, 0.01]).hLine(cd / 2).lineTo([d / 2, -ch]).hLineTo(0).close().sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape;
+            proto = proto.fuse(cone) as Shape;
+          }
+        }
+        const tools: Shape[] = [];
         for (const [xs, ys] of f.points) {
           const x = E(xs), y = E(ys);
-          let t: Shape;
-          if (tDims) {
-            const clr = evaluate(f.thread.clearance || "0", { ...ctx, units: "mm" });
-            const tl = through ? big : depth;
-            if (quick) {
-              // quick look: a plain bore at the thread's inner size, with its helix drawn in it
-              const r = threadRadii(tDims, Math.max(0, clr));
-              t = R.makeCylinder(r.minor, tl + 0.02).translate(0, 0, -tl) as Shape;
-              helices.push(placeOnPlane(threadHelix(tDims.pitch, tl, r.minor, true, !!f.thread.leftHand).translate(x, y, -tl) as Shape, f.plane));
-            } else t = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
-          } else {
-            t = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
-            // (an insert sits on a flat bottom, and so does a hole asked for one)
-            if (!through && f.kind !== "insert" && !f.flat) {
-              // drill point (118°)
-              const tipH = (d / 2) / Math.tan((59 * Math.PI) / 180);
-              const tip = R.draw([0, 0]).hLine(d / 2).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape;
-              t = t.fuse(tip) as Shape;
-            }
-          }
-          if (f.kind === "counterbore") {
-            const cd = E(f.cbDiameter), ch = E(f.cbDepth);
-            if (cd > d && ch > 0) t = t.fuse(R.makeCylinder(cd / 2, ch + 0.01).translate(0, 0, -ch) as Shape) as Shape;
-          } else if (f.kind === "nutTrap") {
-            // a hex pocket from the face down: drop the nut in, the bolt comes up from below
-            const af = E(f.nutAF || "5.5mm") + room, nd = E(f.nutDepth || "2.6mm");
-            if (af > d && nd > 0) {
-              const hex = R.drawPolysides(af / Math.sqrt(3), 6).rotate(30, [0, 0]).sketchOnPlane("XY").extrude(nd + 0.01).translate(0, 0, -nd) as Shape;
-              t = t.fuse(hex) as Shape;
-            }
-          } else if (f.kind === "countersink") {
-            const cd = E(f.csDiameter), ang = A(f.csAngle);
-            if (cd > d) {
-              const ch = (cd - d) / 2 / Math.tan(((ang / 2) * Math.PI) / 180);
-              const cone = R.draw([0, 0.01]).hLine(cd / 2).lineTo([d / 2, -ch]).hLineTo(0).close().sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape;
-              t = t.fuse(cone) as Shape;
-            }
-          }
-          t = placeOnPlane(t.translate(x, y, 0) as Shape, f.plane);
-          tool = tool ? (tool.fuse(t) as Shape) : t;
+          if (tDims && quick) helices.push(placeOnPlane(threadHelix(tDims.pitch, tl, helixR, true, !!f.thread.leftHand).translate(x, y, -tl) as Shape, f.plane));
+          tools.push(placeOnPlane((f.points.length > 1 ? copyHandle(proto) : proto).translate(x, y, 0) as Shape, f.plane));
         }
-        if (!tool) throw new Error("Place at least one hole");
-        return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims && !quick, helices.length ? helices : undefined);
+        if (!tools.length) throw new Error("Place at least one hole");
+        // several holes go in with one cut (fusing them into one tool first costs a boolean per hole)
+        const tool = tools.length === 1 ? tools[0] : compoundOf(tools);
+        return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims && !quick, helices.length ? helices : undefined, tools.length > 1 ? tools : undefined);
       }
       case "teardrop": {
         if (!f.faces.length) throw new Error("Pick a round hole that lies on its side");
@@ -1555,6 +1559,46 @@ export class Warning extends Error {
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
 /** one boolean between a body and many tool solids (OCC handles the tool list in a single pass) */
+/** the shapes as one compound, leaving them usable (replicad's makeCompound frees them) */
+function compoundOf(shapes: Shape[]): Shape {
+  const oc: any = R.getOC();
+  const b = new oc.TopoDS_Builder(), c = new oc.TopoDS_Compound();
+  b.MakeCompound(c);
+  for (const s of shapes) b.Add(c, s.wrapped);
+  b.delete();
+  return R.cast(c) as Shape;
+}
+/** another handle on the same shape, which can be moved (and freed) on its own — replicad's clone shares the handle */
+function copyHandle(s: Shape): Shape {
+  const w: any = s.wrapped;
+  const loc = w.Location();
+  const h = w.Located.length >= 2 ? w.Located(loc, false) : w.Located(loc);
+  loc.delete?.();
+  return R.cast(h) as Shape;
+}
+/**
+ * Cut several (possibly overlapping) tools out of a shape in one boolean, tidied like replicad's own cut. If that
+ * fails, falls back to fusing the tools one by one and cutting once — slower, but what it always did.
+ */
+function cutTogether(base: Shape, tools: Shape[]): Shape {
+  const oc: any = R.getOC();
+  const args = new oc.NCollection_List_TopoDS_Shape(); args.Append(base.wrapped);
+  const tl = new oc.NCollection_List_TopoDS_Shape(); for (const t of tools) tl.Append(t.wrapped);
+  const op = new oc.BRepAlgoAPI_Cut();
+  const pr = new oc.Message_ProgressRange();
+  try {
+    op.SetArguments(args); op.SetTools(tl);
+    op.Build(pr);
+    if (op.IsDone() && !op.HasErrors()) {
+      op.SimplifyResult(true, true, 0.001);
+      const res = R.cast(op.Shape()) as Shape;
+      if (!isEmpty(res) || isEmpty(base)) return res;
+    }
+  } catch { /* fall back */ } finally { op.delete(); pr.delete(); args.delete(); tl.delete(); }
+  let all = tools[0].clone() as Shape;
+  for (const t of tools.slice(1)) all = all.fuse(t) as Shape;
+  return base.cut(all) as Shape;
+}
 function multiBoolean(kind: "cut" | "fuse", base: Shape, tools: Shape[]): Shape {
   const oc: any = R.getOC();
   const args = new oc.NCollection_List_TopoDS_Shape(); args.Append(base.wrapped);

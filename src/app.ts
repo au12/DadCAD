@@ -24,6 +24,7 @@ import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
 import { importMeshes, type MeshPart } from "./ui/meshimport";
+import { warmMeshImport } from "./mesh2solid/client";
 import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports";
@@ -2177,6 +2178,8 @@ export class App {
         newPart: async () => openNew(),
       }, parts, { newPart: asNewPart ? partName : undefined });
     };
+    // a mesh is rebuilt with its own OpenCascade: start loading it while the file is picked
+    warmMeshImport();
     inp.click();
   }
   /** steps named after their size (as a mesh import names them: "Fillet 3 mm") keep the name true when it changes */

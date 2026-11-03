@@ -1,7 +1,7 @@
 // Mesh repair before recognition: close small open gaps, find enclosed cavities and paper-thin leftovers.
 import * as fit from "./fit";
 import { type RawMesh, Topo, boundaryLoops, volume } from "./mesh";
-import { addScaled, sub, type V3 } from "./la";
+import { addScaled, sub, type V3, hyp } from "./la";
 
 /**
  * Fill every boundary loop with a patch that follows the surrounding surface (a few rings shrinking to a centre,
@@ -68,7 +68,7 @@ function winding(p: V3, V: Float64Array, F: Int32Array, tris: number[]): number 
     const a = sub([V[3 * F[3 * t]], V[3 * F[3 * t] + 1], V[3 * F[3 * t] + 2]], p);
     const b = sub([V[3 * F[3 * t + 1]], V[3 * F[3 * t + 1] + 1], V[3 * F[3 * t + 1] + 2]], p);
     const c = sub([V[3 * F[3 * t + 2]], V[3 * F[3 * t + 2] + 1], V[3 * F[3 * t + 2] + 2]], p);
-    const la = Math.hypot(...a), lb = Math.hypot(...b), lc = Math.hypot(...c);
+    const la = hyp(...a), lb = hyp(...b), lc = hyp(...c);
     const det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
     const den = la * lb * lc + (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) * lc + (b[0] * c[0] + b[1] * c[1] + b[2] * c[2]) * la + (c[0] * a[0] + c[1] * a[1] + c[2] * a[2]) * lb;
     s += 2 * Math.atan2(det, den);

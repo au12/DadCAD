@@ -12,6 +12,8 @@ import { Topo } from "./mesh";
 import { triLabels } from "./segment";
 import { toSteps } from "./timeline";
 import { threadVolumeDelta } from "./threads";
+import { mark } from "./prof";
+import { TripleMap } from "./la";
 
 type OC = any;
 export const BODY = "__mesh_import__";
@@ -58,7 +60,9 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [] };
   const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>() };
   const find = () => (opts.features === false ? none : recognise(p.topo, p.regions, p.tol, exclude));
+  mark("misc");
   let rec = find();
+  mark("recognise");
   const found = rec.blends.length + rec.holes.length;
   progress?.("Building the solid", 0.72);
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
@@ -75,7 +79,9 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     // threads come back as their crest cylinder in the quick check: the solid then holds that much more
     let expected = p.meshVolume;
     for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
+    mark("steps");
     const check = await validate(base.brep, steps.map((s) => s.feature), opts.units, name, expected);
+    mark("validate");
     L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}`);
     if (check.failed.size) {
       // the ones that wouldn't go back on stay in the solid instead; try again without them
@@ -85,6 +91,7 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
         s.threads.forEach((t) => exclude.threads.add(t));
       }
       rec = find();
+      mark("recognise");
       continue;
     }
     if (!check.volumeOk && (rec.blends.length || rec.holes.length)) {
@@ -105,18 +112,21 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
 function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; faces: number } | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length) {
+    mark("misc");
     const d = defeature(p.topo, p.regions, p.tol, rec.blends, rec.corners, rec.holes);
+    mark("defeature");
     if (!d) return null;
     V = d.mesh.V; F = d.mesh.F; L = d.labels;
   }
+  mark("misc");
   const topo = new Topo({ V, F });
   const shellOf = new Int32Array(topo.nf), solidOf = new Int32Array(topo.nf);
   for (let t = 0; t < topo.nf; t++) shellOf[t] = topo.body[t];
   // pieces keep the solid they belonged to (a cavity stays inside its solid)
   const solidOfShell = new Map<number, number>();
   // map each new piece to an old piece through a vertex position (pieces never merge or split in defeaturing)
-  const oldIndex = new Map<string, number>();
-  for (let v = 0; v < p.topo.V.length / 3; v++) oldIndex.set(`${p.topo.V[3 * v]},${p.topo.V[3 * v + 1]},${p.topo.V[3 * v + 2]}`, v);
+  const oldIndex = new TripleMap(p.topo.V.length / 3);
+  for (let v = 0; v < p.topo.V.length / 3; v++) oldIndex.getOrSet(p.topo.V[3 * v] + 0, p.topo.V[3 * v + 1] + 0, p.topo.V[3 * v + 2] + 0, v);
   const oldBodyOfVert = new Int32Array(p.topo.V.length / 3).fill(-1);
   for (let t = 0; t < p.topo.nf; t++) for (let k = 0; k < 3; k++) oldBodyOfVert[p.topo.F[3 * t + k]] = p.topo.body[t];
   for (let t = 0; t < topo.nf; t++) {
@@ -124,8 +134,8 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; fa
     if (solidOfShell.has(b)) continue;
     for (let k = 0; k < 3; k++) {
       const v = F[3 * t + k];
-      const o = oldIndex.get(`${V[3 * v]},${V[3 * v + 1]},${V[3 * v + 2]}`);
-      if (o !== undefined && oldBodyOfVert[o] >= 0) { solidOfShell.set(b, p.solidOfPiece[oldBodyOfVert[o]]); break; }
+      const o = oldIndex.get(V[3 * v] + 0, V[3 * v + 1] + 0, V[3 * v + 2] + 0);
+      if (o >= 0 && oldBodyOfVert[o] >= 0) { solidOfShell.set(b, p.solidOfPiece[oldBodyOfVert[o]]); break; }
     }
   }
   for (let t = 0; t < topo.nf; t++) solidOf[t] = solidOfShell.get(topo.body[t]) ?? topo.body[t];
@@ -133,7 +143,9 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; fa
   // regions whose face can't be made come back as facets: never let that turn into a solid of tens of thousands of faces
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
+  mark("base-prep");
   const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, maxFacets: Math.max(20000, looseTris) });
+  mark("brep");
   if (!res.shape || !res.solids) return null;
   let faces = 0;
   const ex = new oc.TopExp_Explorer(res.shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
@@ -148,6 +160,7 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; fa
   oc.BinTools.Write(shape, file, new oc.Message_ProgressRange());
   const brep = oc.FS.readFile(file) as Uint8Array;
   try { oc.FS.unlink(file); } catch { /* */ }
+  mark("brep-write");
   return { brep: new Uint8Array(brep), faces };
 }
 

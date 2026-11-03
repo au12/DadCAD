@@ -3,7 +3,7 @@
 // be rebuilt without them and they can be added back as steps you can edit or delete.
 import * as fit from "./fit";
 import type { Model, ThreadModel } from "./fit";
-import { type V3, add, addScaled, cross, dist, dot, len, perpBasis, scale, sub, unit } from "./la";
+import { TripleMap, type V3, add, addScaled, cross, dist, dot, len, perpBasis, scale, sub, unit, hyp } from "./la";
 import { type RawMesh, Topo, boundaryLoops, compact } from "./mesh";
 import { type Region, triLabels } from "./segment";
 
@@ -468,16 +468,27 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
 /** merge vertices sitting at the same place (within eps) */
 function weldSame(m: RawMesh, labels: Int32Array, eps: number): { mesh: RawMesh; labels: Int32Array } {
   const cell = Math.max(eps * 10, 1e-12);
-  const grid = new Map<string, number[]>();
-  const remap = new Int32Array(m.V.length / 3);
-  for (let v = 0; v < remap.length; v++) {
+  // a grid of cells, each a list of the vertices kept in it (first, next…), in the order they came
+  const nv = m.V.length / 3;
+  const cellOf = new TripleMap(nv);
+  const head: number[] = [], tail: number[] = [];
+  const next = new Int32Array(nv).fill(-1);
+  const remap = new Int32Array(nv);
+  for (let v = 0; v < nv; v++) {
     const x = m.V[3 * v], y = m.V[3 * v + 1], z = m.V[3 * v + 2];
     const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
     let hit = -1;
-    for (let i = -1; i <= 1 && hit < 0; i++) for (let j = -1; j <= 1 && hit < 0; j++) for (let k = -1; k <= 1 && hit < 0; k++)
-      for (const w of grid.get(`${cx + i},${cy + j},${cz + k}`) ?? []) if (Math.hypot(m.V[3 * w] - x, m.V[3 * w + 1] - y, m.V[3 * w + 2] - z) <= eps) { hit = w; break; }
+    for (let i = -1; i <= 1 && hit < 0; i++) for (let j = -1; j <= 1 && hit < 0; j++) for (let k = -1; k <= 1 && hit < 0; k++) {
+      const c = cellOf.get(cx + i + 0, cy + j + 0, cz + k + 0);
+      if (c < 0) continue;
+      for (let w = head[c]; w >= 0; w = next[w]) if (hyp(m.V[3 * w] - x, m.V[3 * w + 1] - y, m.V[3 * w + 2] - z) <= eps) { hit = w; break; }
+    }
     if (hit >= 0) remap[v] = hit;
-    else { remap[v] = v; const key = `${cx},${cy},${cz}`; (grid.get(key) ?? grid.set(key, []).get(key)!).push(v); }
+    else {
+      remap[v] = v;
+      const c = cellOf.getOrSet(cx + 0, cy + 0, cz + 0, head.length);
+      if (c < 0) { head.push(v); tail.push(v); } else { next[tail[c]] = v; tail[c] = v; }
+    }
   }
   return { mesh: { V: m.V, F: m.F.map((v) => remap[v]) as Int32Array }, labels };
 }
@@ -485,7 +496,7 @@ function weldSame(m: RawMesh, labels: Int32Array, eps: number): { mesh: RawMesh;
 /** drop triangles that collapsed (two corners at one point, or no area) */
 function dropDegenerate(m: RawMesh, labels: Int32Array, scl: number): { mesh: RawMesh; labels: Int32Array } {
   const F: number[] = [], L: number[] = [];
-  const seen = new Set<string>();
+  const seen = new TripleMap(m.F.length / 3);
   const minA = (scl * 1e-10) ** 2;
   for (let t = 0; t < m.F.length / 3; t++) {
     const a = m.F[3 * t], b = m.F[3 * t + 1], c = m.F[3 * t + 2];
@@ -493,9 +504,8 @@ function dropDegenerate(m: RawMesh, labels: Int32Array, scl: number): { mesh: Ra
     const pa: V3 = [m.V[3 * a], m.V[3 * a + 1], m.V[3 * a + 2]], pb: V3 = [m.V[3 * b], m.V[3 * b + 1], m.V[3 * b + 2]], pc: V3 = [m.V[3 * c], m.V[3 * c + 1], m.V[3 * c + 2]];
     const cr = cross(sub(pb, pa), sub(pc, pa));
     if (dot(cr, cr) <= minA) continue;
-    const key = [a, b, c].sort((x, y) => x - y).join(",");
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const lo = Math.min(a, b, c), hi = Math.max(a, b, c);
+    if (seen.getOrSet(lo, a + b + c - lo - hi, hi, 1) >= 0) continue;
     F.push(a, b, c); L.push(labels[t]);
   }
   const out = compactWithLabels({ V: m.V, F: Int32Array.from(F) });
@@ -513,13 +523,13 @@ function zip(m: RawMesh, labels: Int32Array, scl: number): { mesh: RawMesh; labe
   const P = (v: number): V3 => [V[3 * v], V[3 * v + 1], V[3 * v + 2]];
   for (let iter = 0; iter < 12; iter++) {
     const nt = F.length / 3;
-    const he = new Set<number>();
-    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) he.add(F[3 * t + k] * 0x200000 + F[3 * t + ((k + 1) % 3)]);
+    const he = new TripleMap(3 * nt);
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) he.getOrSet(F[3 * t + k], F[3 * t + ((k + 1) % 3)], 0, 1);
     const open: [number, number, number][] = []; // triangle, k, (edge a→b = F[3t+k] → F[3t+k+1])
     const bverts = new Set<number>();
     for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
       const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
-      if (!he.has(b * 0x200000 + a)) { open.push([t, k, 0]); bverts.add(a); bverts.add(b); }
+      if (he.get(b, a, 0) < 0) { open.push([t, k, 0]); bverts.add(a); bverts.add(b); }
     }
     if (!open.length) break;
     // spatial hash of the open vertices

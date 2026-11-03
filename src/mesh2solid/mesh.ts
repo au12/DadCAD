@@ -1,5 +1,5 @@
 // Mesh loading, clean-up and topology for the mesh → solid engine.
-import { UF, type V3 } from "./la";
+import { TripleMap, UF, type V3, hyp } from "./la";
 
 export class MeshError extends Error {}
 
@@ -54,19 +54,21 @@ export function weld(soup: Float64Array): RawMesh {
   for (let i = 0; i < soup.length; i += 3) for (let k = 0; k < 3; k++) { const x = soup[i + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
   const scl = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
   const q = scl * 1e-7;
-  const map = new Map<string, number>();
-  const V: number[] = [];
   const nt = soup.length / 9;
+  const map = new TripleMap(nt);
+  const V: number[] = [];
   const F: number[] = [];
   const idx = [0, 0, 0];
-  const seen = new Set<string>();
+  const seen = new TripleMap(nt);
   const minA2 = (scl * 1e-9) ** 2;
   for (let t = 0; t < nt; t++) {
     for (let c = 0; c < 3; c++) {
       const o = t * 9 + c * 3;
-      const key = Math.round(soup[o] / q) + "," + Math.round(soup[o + 1] / q) + "," + Math.round(soup[o + 2] / q);
-      let id = map.get(key);
-      if (id === undefined) { id = V.length / 3; map.set(key, id); V.push(soup[o], soup[o + 1], soup[o + 2]); }
+      // (+0 makes −0 the same key as 0, as it was in the string key)
+      const nv = V.length / 3;
+      const got = map.getOrSet(Math.round(soup[o] / q) + 0, Math.round(soup[o + 1] / q) + 0, Math.round(soup[o + 2] / q) + 0, nv);
+      let id = got;
+      if (got < 0) { id = nv; V.push(soup[o], soup[o + 1], soup[o + 2]); }
       idx[c] = id;
     }
     const [a, b, c] = idx;
@@ -75,9 +77,8 @@ export function weld(soup: Float64Array): RawMesh {
     const vx = V[3 * c] - V[3 * a], vy = V[3 * c + 1] - V[3 * a + 1], vz = V[3 * c + 2] - V[3 * a + 2];
     const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
     if (cx * cx + cy * cy + cz * cz <= minA2 * 4) continue;
-    const s = [a, b, c].sort((x, y) => x - y).join(",");
-    if (seen.has(s)) continue;
-    seen.add(s);
+    const lo3 = Math.min(a, b, c), hi3 = Math.max(a, b, c), mid = a + b + c - lo3 - hi3;
+    if (seen.getOrSet(lo3, mid, hi3, 1) >= 0) continue;
     F.push(a, b, c);
   }
   return compact({ V: Float64Array.from(V), F: Int32Array.from(F) });
@@ -98,10 +99,15 @@ const ekey = (a: number, b: number) => (a < b ? a * 0x200000 + b : b * 0x200000 
 /** make the winding consistent over every connected piece (flip triangles that disagree with their neighbours) */
 export function fixWinding(m: RawMesh) {
   const F = m.F, nf = F.length / 3;
-  const edges = new Map<number, number[]>();
+  // each edge's slot: how many triangles share it, and the first two
+  const slotOf = new TripleMap(nf * 2);
+  const eT0: number[] = [], eT1: number[] = [], eCnt: number[] = [];
+  const heSlot = new Int32Array(3 * nf);
   for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) {
     const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)], key = ekey(a, b);
-    const l = edges.get(key); if (l) l.push(t); else edges.set(key, [t]);
+    const got = slotOf.getOrSet(key, 0, 0, eT0.length);
+    if (got < 0) { heSlot[3 * t + k] = eT0.length; eT0.push(t); eT1.push(-1); eCnt.push(1); }
+    else { heSlot[3 * t + k] = got; if (eCnt[got] === 1) eT1[got] = t; eCnt[got]++; }
   }
   const dirOf = (t: number, a: number, b: number) => {
     for (let k = 0; k < 3; k++) if (F[3 * t + k] === a && F[3 * t + ((k + 1) % 3)] === b) return 1;
@@ -116,12 +122,16 @@ export function fixWinding(m: RawMesh) {
       const t = stack.pop()!;
       for (let k = 0; k < 3; k++) {
         const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
-        const l = edges.get(ekey(a, b))!;
-        if (l.length !== 2) continue;
-        const o = l[0] === t ? l[1] : l[0];
+        const e = heSlot[3 * t + k];
+        if (eCnt[e] !== 2) continue;
+        const o = eT0[e] === t ? eT1[e] : eT0[e];
         if (done[o]) continue;
         // a consistent neighbour runs the shared edge the other way (b→a)
-        if (dirOf(o, a, b) === 1) { const x = F[3 * o + 1]; F[3 * o + 1] = F[3 * o + 2]; F[3 * o + 2] = x; }
+        if (dirOf(o, a, b) === 1) {
+          const x = F[3 * o + 1]; F[3 * o + 1] = F[3 * o + 2]; F[3 * o + 2] = x;
+          // (its edges move round with it: the first becomes the last)
+          const y = heSlot[3 * o]; heSlot[3 * o] = heSlot[3 * o + 2]; heSlot[3 * o + 2] = y;
+        }
         done[o] = 1; stack.push(o);
       }
     }
@@ -148,7 +158,7 @@ export class Topo {
       const ux = V[b] - V[a], uy = V[b + 1] - V[a + 1], uz = V[b + 2] - V[a + 2];
       const vx = V[c] - V[a], vy = V[c + 1] - V[a + 1], vz = V[c + 2] - V[a + 2];
       const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      const l = Math.hypot(nx, ny, nz);
+      const l = hyp(nx, ny, nz);
       this.TA[t] = l / 2;
       this.TN[3 * t] = l ? nx / l : 0; this.TN[3 * t + 1] = l ? ny / l : 0; this.TN[3 * t + 2] = l ? nz / l : 1;
       for (let k = 0; k < 3; k++) this.TC[3 * t + k] = (V[a + k] + V[b + k] + V[c + k]) / 3;
@@ -156,15 +166,20 @@ export class Topo {
     let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < V.length; i += 3) for (let k = 0; k < 3; k++) { if (V[i + k] < lo[k]) lo[k] = V[i + k]; if (V[i + k] > hi[k]) hi[k] = V[i + k]; }
     this.scale = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
-    const edges = new Map<number, number[]>();
+    // undirected edges in order of first appearance, with the (first two) triangles on each and how many there are
+    const slotOf = new TripleMap(nf * 2);
+    const eKey: number[] = [], eT0: number[] = [], eT1: number[] = [], eCnt: number[] = [];
     for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) {
       const key = ekey(F[3 * t + k], F[3 * t + ((k + 1) % 3)]);
-      const l = edges.get(key); if (l) l.push(t); else edges.set(key, [t]);
+      const got = slotOf.getOrSet(key, 0, 0, eKey.length);
+      if (got < 0) { eKey.push(key); eT0.push(t); eT1.push(-1); eCnt.push(1); }
+      else { if (eCnt[got] === 1) eT1[got] = t; eCnt[got]++; }
     }
     const A: number[] = [], B: number[] = [], E0: number[] = [], E1: number[] = [];
-    for (const [key, l] of edges) {
-      if (l.length !== 2) continue;
-      A.push(l[0]); B.push(l[1]); E0.push(Math.floor(key / 0x200000)); E1.push(key % 0x200000);
+    for (let i = 0; i < eKey.length; i++) {
+      if (eCnt[i] !== 2) continue;
+      const key = eKey[i];
+      A.push(eT0[i]); B.push(eT1[i]); E0.push(Math.floor(key / 0x200000)); E1.push(key % 0x200000);
     }
     this.adjA = Int32Array.from(A); this.adjB = Int32Array.from(B); this.adjE0 = Int32Array.from(E0); this.adjE1 = Int32Array.from(E1);
     const TN = this.TN;
@@ -194,24 +209,33 @@ export class Topo {
   /** points / centroids / normals of a triangle set */
   regionData(tris: ArrayLike<number>): { V: Float64Array; C: Float64Array; N: Float64Array } {
     const F = this.F, Vv = this.V;
-    const seen = new Set<number>();
+    const [st, g] = this.stamp();
     const V: number[] = [];
     const C = new Float64Array(tris.length * 3), N = new Float64Array(tris.length * 3);
     for (let i = 0; i < tris.length; i++) {
       const t = tris[i];
       for (let k = 0; k < 3; k++) {
         const v = F[3 * t + k];
-        if (!seen.has(v)) { seen.add(v); V.push(Vv[3 * v], Vv[3 * v + 1], Vv[3 * v + 2]); }
+        if (st[v] !== g) { st[v] = g; V.push(Vv[3 * v], Vv[3 * v + 1], Vv[3 * v + 2]); }
         C[3 * i + k] = this.TC[3 * t + k]; N[3 * i + k] = this.TN[3 * t + k];
       }
     }
     return { V: Float64Array.from(V), C, N };
   }
+  // (stamps instead of a Set for "seen this vertex yet": these run thousands of times)
+  private vStamp: Int32Array | null = null; private vGen = 0;
+  private stamp(): [Int32Array, number] {
+    if (!this.vStamp || this.vGen > 2e9) { this.vStamp = new Int32Array(this.V.length / 3); this.vGen = 0; }
+    return [this.vStamp, ++this.vGen];
+  }
   /** distinct vertex ids of a triangle set */
   verts(tris: ArrayLike<number>): number[] {
-    const s = new Set<number>();
-    for (let i = 0; i < tris.length; i++) { const t = tris[i]; s.add(this.F[3 * t]); s.add(this.F[3 * t + 1]); s.add(this.F[3 * t + 2]); }
-    return [...s];
+    const [st, g] = this.stamp(), F = this.F, out: number[] = [];
+    for (let i = 0; i < tris.length; i++) {
+      const t = tris[i];
+      for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; if (st[v] !== g) { st[v] = g; out.push(v); } }
+    }
+    return out;
   }
   pts(vids: ArrayLike<number>): Float64Array {
     const out = new Float64Array(vids.length * 3);
@@ -236,15 +260,16 @@ export function volume(V: Float64Array, F: Int32Array, tris?: ArrayLike<number>)
 
 /** ordered loops of boundary half-edges (a→b with no b→a) */
 export function boundaryLoops(F: Int32Array): number[][] {
-  const he = new Set<number>();
   const n = F.length / 3;
   const key = (a: number, b: number) => a * 0x200000 + b;
-  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) he.add(key(F[3 * t + k], F[3 * t + ((k + 1) % 3)]));
+  const he = new TripleMap(3 * n);
+  for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) he.getOrSet(F[3 * t + k], F[3 * t + ((k + 1) % 3)], 0, 1);
   const bnd: [number, number][] = [];
   for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) {
     const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
-    if (!he.has(key(b, a))) bnd.push([a, b]);
+    if (he.get(b, a, 0) < 0) bnd.push([a, b]);
   }
+  if (!bnd.length) return [];
   const nxt = new Map<number, number[]>();
   for (const [a, b] of bnd) { const l = nxt.get(a); if (l) l.push(b); else nxt.set(a, [b]); }
   const used = new Set<number>();

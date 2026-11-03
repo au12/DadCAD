@@ -10,8 +10,10 @@ export const add = (a: ArrayLike<number>, b: ArrayLike<number>): V3 => [a[0] + b
 export const scale = (a: ArrayLike<number>, s: number): V3 => [a[0] * s, a[1] * s, a[2] * s];
 export const addScaled = (a: ArrayLike<number>, b: ArrayLike<number>, s: number): V3 => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
 export const cross = (a: ArrayLike<number>, b: ArrayLike<number>): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-export const len = (a: ArrayLike<number>) => Math.hypot(a[0], a[1], a[2]);
-export const dist = (a: ArrayLike<number>, b: ArrayLike<number>) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+/** √(x² + y² + z²): Math.hypot guards against overflow, which costs several times as much in the hot loops */
+export const hyp = (x: number, y: number, z = 0) => Math.sqrt(x * x + y * y + z * z);
+export const len = (a: ArrayLike<number>) => Math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+export const dist = (a: ArrayLike<number>, b: ArrayLike<number>) => hyp(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 export function unit(a: ArrayLike<number>): V3 { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
 
 /** two unit vectors completing `a` to a right-handed frame */
@@ -215,4 +217,46 @@ export function eighN(A0: number[], n: number): { w: number[]; V: number[][] } {
   }
   const idx = [...Array(n).keys()].sort((i, j) => a[i * n + i] - a[j * n + j]);
   return { w: idx.map((i) => a[i * n + i]), V: idx.map((i) => [...Array(n).keys()].map((k) => v[k * n + i])) };
+}
+
+/**
+ * A hash map from three numbers (compared exactly, as the string "x,y,z" would be) to a non-negative int: a few times
+ * quicker than string keys on meshes of hundreds of thousands of points.
+ */
+export class TripleMap {
+  private keys: Float64Array; private vals: Int32Array; private mask: number; size = 0;
+  constructor(expected = 1024) {
+    let cap = 16; while (cap < expected * 2) cap <<= 1;
+    this.keys = new Float64Array(cap * 3); this.vals = new Int32Array(cap).fill(-1); this.mask = cap - 1;
+  }
+  private static h(x: number, y: number, z: number) {
+    // mix the integer parts (keys here are whole numbers; anything else still hashes, just less evenly)
+    let a = (x | 0) ^ Math.imul((x / 4294967296) | 0, 0x27d4eb2d);
+    a = Math.imul(a ^ (a >>> 15), 0x85ebca6b) ^ ((y | 0) + Math.imul((y / 4294967296) | 0, 0x165667b1));
+    a = Math.imul(a ^ (a >>> 13), 0xc2b2ae35) ^ ((z | 0) + Math.imul((z / 4294967296) | 0, 0x9e3779b1));
+    a ^= a >>> 16; a = Math.imul(a, 0x7feb352d); a ^= a >>> 15;
+    return a >>> 0;
+  }
+  get(x: number, y: number, z: number): number {
+    const K = this.keys, Vv = this.vals, m = this.mask;
+    for (let i = TripleMap.h(x, y, z) & m; ; i = (i + 1) & m) {
+      const v = Vv[i]; if (v < 0) return -1;
+      if (K[3 * i] === x && K[3 * i + 1] === y && K[3 * i + 2] === z) return v;
+    }
+  }
+  /** the value already there, or `val` newly stored (returns -1 then) */
+  getOrSet(x: number, y: number, z: number, val: number): number {
+    if (this.size * 2 >= this.vals.length) this.grow();
+    const K = this.keys, Vv = this.vals, m = this.mask;
+    for (let i = TripleMap.h(x, y, z) & m; ; i = (i + 1) & m) {
+      const v = Vv[i];
+      if (v < 0) { K[3 * i] = x; K[3 * i + 1] = y; K[3 * i + 2] = z; Vv[i] = val; this.size++; return -1; }
+      if (K[3 * i] === x && K[3 * i + 1] === y && K[3 * i + 2] === z) return v;
+    }
+  }
+  private grow() {
+    const oK = this.keys, oV = this.vals, cap = oV.length * 2;
+    this.keys = new Float64Array(cap * 3); this.vals = new Int32Array(cap).fill(-1); this.mask = cap - 1; this.size = 0;
+    for (let i = 0; i < oV.length; i++) if (oV[i] >= 0) this.getOrSet(oK[3 * i], oK[3 * i + 1], oK[3 * i + 2], oV[i]);
+  }
 }

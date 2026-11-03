@@ -7,8 +7,7 @@
 //   thread   a helical band, written to the solid as its crest cylinder
 import {
   type Pts, type V3, add, addScaled, choose, cross, dot, eigh3, fitCircle2d, gather, len, lstsq, mean, perpBasis, ptpMax,
-  scale, scatter, solve, sub, unit,
-} from "./la";
+  scale, scatter, solve, sub, unit, hyp } from "./la";
 
 export type Model =
   | { type: "plane"; origin: V3; normal: V3 }
@@ -30,11 +29,11 @@ export type Analytic = (typeof ORDER)[number];
 export function distance1(m: Model, x: number, y: number, z: number): number {
   switch (m.type) {
     case "plane": return (x - m.origin[0]) * m.normal[0] + (y - m.origin[1]) * m.normal[1] + (z - m.origin[2]) * m.normal[2];
-    case "sphere": return Math.hypot(x - m.center[0], y - m.center[1], z - m.center[2]) - m.radius;
+    case "sphere": return hyp(x - m.center[0], y - m.center[1], z - m.center[2]) - m.radius;
     case "cylinder": case "thread": {
       const a = m.axis, vx = x - m.origin[0], vy = y - m.origin[1], vz = z - m.origin[2];
       const h = vx * a[0] + vy * a[1] + vz * a[2];
-      const rho = Math.hypot(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
+      const rho = hyp(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
       if (m.type === "cylinder") return rho - m.radius;
       const lo = m.minor / 2, hi = m.major / 2;
       return rho < lo ? rho - lo : rho > hi ? rho - hi : 0;
@@ -42,14 +41,14 @@ export function distance1(m: Model, x: number, y: number, z: number): number {
     case "cone": {
       const a = m.axis, vx = x - m.apex[0], vy = y - m.apex[1], vz = z - m.apex[2];
       const h = vx * a[0] + vy * a[1] + vz * a[2];
-      const rho = Math.hypot(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
+      const rho = hyp(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
       return rho * Math.cos(m.angle) - h * Math.sin(m.angle);
     }
     case "torus": {
       const a = m.axis, vx = x - m.center[0], vy = y - m.center[1], vz = z - m.center[2];
       const h = vx * a[0] + vy * a[1] + vz * a[2];
-      const rho = Math.hypot(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
-      return Math.hypot(rho - m.major, h) - m.minor;
+      const rho = hyp(vx - h * a[0], vy - h * a[1], vz - h * a[2]);
+      return hyp(rho - m.major, h) - m.minor;
     }
   }
 }
@@ -93,23 +92,69 @@ export function project(m: Model, p: ArrayLike<number>): V3 {
 // ---------------------------------------------------------------- Levenberg–Marquardt
 const SPHERE = 0, CYLINDER = 1, CONE = 2, TORUS = 3;
 
-function residuals(code: number, x: number[], P: Pts, out: Float64Array) {
+export function residuals(code: number, x: number[], P: Pts, out: Float64Array) {
   const n = P.length / 3;
   if (code === SPHERE) {
-    for (let i = 0; i < n; i++) out[i] = Math.hypot(P[3 * i] - x[0], P[3 * i + 1] - x[1], P[3 * i + 2] - x[2]) - x[3];
+    for (let i = 0; i < n; i++) out[i] = hyp(P[3 * i] - x[0], P[3 * i + 1] - x[1], P[3 * i + 2] - x[2]) - x[3];
     return;
   }
   let ax = x[3], ay = x[4], az = x[5];
-  const l = Math.hypot(ax, ay, az) || 1; ax /= l; ay /= l; az /= l;
+  const l = hyp(ax, ay, az) || 1; ax /= l; ay /= l; az /= l;
   const c6 = Math.cos(x[6]), s6 = Math.sin(x[6]);
   for (let i = 0; i < n; i++) {
     const vx = P[3 * i] - x[0], vy = P[3 * i + 1] - x[1], vz = P[3 * i + 2] - x[2];
     const h = vx * ax + vy * ay + vz * az;
-    const rho = Math.hypot(vx - h * ax, vy - h * ay, vz - h * az);
+    const rho = hyp(vx - h * ax, vy - h * ay, vz - h * az);
     if (code === CYLINDER) out[i] = rho - x[6];
     else if (code === CONE) out[i] = rho * c6 - h * s6;
-    else out[i] = Math.hypot(rho - x[6], h) - x[7];
+    else out[i] = hyp(rho - x[6], h) - x[7];
   }
+}
+
+/**
+ * JᵀJ and Jᵀr at x, with the residuals' exact derivatives (the axis is used normalised, so its derivative is projected
+ * off the axis and divided by its length). One pass over the points instead of one per parameter.
+ */
+export function normalEquations(code: number, x: number[], P: Pts, A: Float64Array, g: Float64Array) {
+  const n = P.length / 3, m = x.length;
+  A.fill(0); g.fill(0);
+  const j = new Float64Array(m);
+  const acc = (r: number) => {
+    for (let p = 0; p < m; p++) { const jp = j[p]; if (jp === 0) continue; g[p] += jp * r; for (let q = p; q < m; q++) A[p * m + q] += jp * j[q]; }
+  };
+  if (code === SPHERE) {
+    j[3] = -1;
+    for (let i = 0; i < n; i++) {
+      const dx = P[3 * i] - x[0], dy = P[3 * i + 1] - x[1], dz = P[3 * i + 2] - x[2];
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-300;
+      j[0] = -dx / d; j[1] = -dy / d; j[2] = -dz / d;
+      acc(d - x[3]);
+    }
+  } else {
+    let ax = x[3], ay = x[4], az = x[5];
+    const l = hyp(ax, ay, az) || 1; ax /= l; ay /= l; az /= l;
+    const c6 = Math.cos(x[6]), s6 = Math.sin(x[6]);
+    for (let i = 0; i < n; i++) {
+      const vx = P[3 * i] - x[0], vy = P[3 * i + 1] - x[1], vz = P[3 * i + 2] - x[2];
+      const h = vx * ax + vy * ay + vz * az;
+      const wx = vx - h * ax, wy = vy - h * ay, wz = vz - h * az;
+      const rho = Math.sqrt(wx * wx + wy * wy + wz * wz), ir = rho > 1e-300 ? 1 / rho : 0;
+      let r: number, ko: number, ka: number, kw: number; // ∂r/∂o = ko·w/ρ + ka·a ; ∂r/∂A = kw·w/|A|
+      if (code === CYLINDER) {
+        r = rho - x[6]; ko = -1; ka = 0; kw = -h * ir; j[6] = -1;
+      } else if (code === CONE) {
+        r = rho * c6 - h * s6; ko = -c6; ka = s6; kw = -c6 * h * ir - s6; j[6] = -rho * s6 - h * c6;
+      } else {
+        const e = rho - x[6], q = Math.sqrt(e * e + h * h), iq = q > 1e-300 ? 1 / q : 0;
+        r = q - x[7]; ko = -e * iq; ka = -h * iq; kw = h * x[6] * iq * ir; j[6] = -e * iq; j[7] = -1;
+      }
+      // (w/ρ is the unit radial direction; kw already carries the 1/ρ it needs)
+      j[0] = ko * wx * ir + ka * ax; j[1] = ko * wy * ir + ka * ay; j[2] = ko * wz * ir + ka * az;
+      j[3] = (kw * wx) / l; j[4] = (kw * wy) / l; j[5] = (kw * wz) / l;
+      acc(r);
+    }
+  }
+  for (let p = 0; p < m; p++) for (let q = 0; q < p; q++) A[p * m + q] = A[q * m + p];
 }
 
 function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
@@ -118,29 +163,16 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
   let r = new Float64Array(n);
   residuals(code, x, P, r);
   let cost = 0; for (let i = 0; i < n; i++) cost += r[i] * r[i];
-  const J = new Float64Array(n * m), rp = new Float64Array(n);
   let rn = new Float64Array(n);
   let lam = 1e-3;
+  const A = new Float64Array(m * m), g = new Float64Array(m);
   for (let it = 0; it < iters; it++) {
-    for (let j = 0; j < m; j++) {
-      const xp = x.slice(); const h = 1e-7 * Math.max(1, Math.abs(x[j])); xp[j] += h;
-      residuals(code, xp, P, rp);
-      for (let i = 0; i < n; i++) J[i * m + j] = (rp[i] - r[i]) / h;
-    }
-    const A = new Array(m * m).fill(0), g = new Array(m).fill(0);
-    for (let i = 0; i < n; i++) {
-      const ri = r[i];
-      for (let p = 0; p < m; p++) {
-        const jp = J[i * m + p]; g[p] += jp * ri;
-        for (let q = p; q < m; q++) A[p * m + q] += jp * J[i * m + q];
-      }
-    }
-    for (let p = 0; p < m; p++) for (let q = 0; q < p; q++) A[p * m + q] = A[q * m + p];
+    normalEquations(code, x, P, A, g);
     let improved = false, done = false;
     for (let inner = 0; inner < 10; inner++) {
-      const M = A.slice();
+      const M = Array.from(A);
       for (let k = 0; k < m; k++) M[k * m + k] += lam * (A[k * m + k] + 1e-12);
-      const dx = solve(M, g.map((v) => -v), m);
+      const dx = solve(M, Array.from(g, (v) => -v), m);
       if (!dx) { lam *= 10; continue; }
       const xn = x.map((v, k) => v + dx[k]);
       residuals(code, xn, P, rn);
@@ -195,6 +227,26 @@ function cylFromAxis(P: Pts, a: V3): { o: V3; r: number } | null {
   }
   const c = fitCircle2d(X); if (!c) return null;
   return { o: addScaled(add(scale(u, c.c[0]), scale(v, c.c[1])), a, h / n), r: c.r };
+}
+
+/**
+ * The same kind of surface turned onto axis `a` (a tiny turn, to line it up with the part's own directions), refitted
+ * to the points V where that matters: a cylinder or thread keeps its height and finds its centre again.
+ */
+export function withAxis<T extends Model | ThreadModel>(m: T, a: V3, V: Pts): T {
+  const o: any = { ...m };
+  const flip = (x: V3): V3 => (dot(x, (m as any).axis) < 0 ? scale(x, -1) : x);
+  const ax = flip(a);
+  if (m.type === "cylinder" || m.type === "thread") {
+    const g = cylFromAxis(V, ax); if (!g) return m;
+    const h0 = dot(m.origin, ax), hg = dot(g.o, ax);
+    o.origin = addScaled(g.o, ax, h0 - hg);
+    o.axis = ax;
+    if (m.type === "cylinder") o.radius = g.r;
+    return o;
+  }
+  if (m.type === "cone" || m.type === "torus") { o.axis = ax; return o; }
+  return m;
 }
 
 /** normals are perpendicular to the axis: the axis is the least eigenvector of NᵀN; the circle is fitted on `Pv` */
@@ -258,16 +310,17 @@ function torusSpine(P: Pts, N: Pts, r: number): { score: number; c: V3; a: V3; R
   const a = V[0], v = V[1], u = V[2];
   const X = new Float64Array(2 * n);
   for (let i = 0; i < n; i++) {
-    const d = [S[3 * i] - c[0], S[3 * i + 1] - c[1], S[3 * i + 2] - c[2]];
-    X[2 * i] = dot(d, u); X[2 * i + 1] = dot(d, v);
+    const d0 = S[3 * i] - c[0], d1 = S[3 * i + 1] - c[1], d2 = S[3 * i + 2] - c[2];
+    X[2 * i] = d0 * u[0] + d1 * u[1] + d2 * u[2]; X[2 * i + 1] = d0 * v[0] + d1 * v[1] + d2 * v[2];
   }
   const cf = fitCircle2d(X);
   if (!cf) return { score: Infinity, c, a, R: 0 };
   let tot = 0;
+  const cx = cf.c[0], cy = cf.c[1], cr = cf.r;
   for (let i = 0; i < n; i++) {
-    const d = [S[3 * i] - c[0], S[3 * i + 1] - c[1], S[3 * i + 2] - c[2]];
-    const rad = Math.hypot(X[2 * i] - cf.c[0], X[2 * i + 1] - cf.c[1]) - cf.r;
-    tot += Math.hypot(dot(d, a), rad);
+    const d0 = S[3 * i] - c[0], d1 = S[3 * i + 1] - c[1], d2 = S[3 * i + 2] - c[2];
+    const rad = hyp(X[2 * i] - cx, X[2 * i + 1] - cy) - cr;
+    tot += hyp(d0 * a[0] + d1 * a[1] + d2 * a[2], rad);
   }
   return { score: tot / n, c: add(add(c, scale(u, cf.c[0])), scale(v, cf.c[1])), a, R: cf.r };
 }

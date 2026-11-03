@@ -1,7 +1,7 @@
 // Mesh segmentation into analytic regions by model-driven region growing (ported from Unfacet's segment.py).
 import * as fit from "./fit";
 import type { Model, ThreadModel } from "./fit";
-import { Heap, type V3, UF, addScaled, dot, eigh3, fitCircle2d, percentile, perpBasis, scatter, sub, unit } from "./la";
+import { Heap, type V3, UF, addScaled, dot, eigh3, fitCircle2d, percentile, perpBasis, scatter, sub, unit, hyp } from "./la";
 import type { Topo } from "./mesh";
 
 const COPLANAR = (0.5 * Math.PI) / 180;
@@ -43,7 +43,7 @@ class Ctx {
       if (a === b) continue;
       if (ang > (this.gadj[a].get(b) ?? -1)) { this.gadj[a].set(b, ang); this.gadj[b].set(a, ang); }
       const p = topo.vertex(topo.adjE0[i]), q = topo.vertex(topo.adjE1[i]);
-      const l = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      const l = hyp(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
       this.gshare[a].set(b, (this.gshare[a].get(b) ?? 0) + l); this.gshare[b].set(a, (this.gshare[b].get(a) ?? 0) + l);
     }
   }
@@ -276,21 +276,23 @@ export interface SegmentOptions { /** regions found beforehand (threads): left a
  * The chord sag the exporter worked to: across a smooth crease between two facets, a strip of width h whose normal
  * turns by δ sags by about h·δ/8 in its middle. The median over the creases of the curved areas is the mesh's sag.
  */
-export function estimateSag(topo: Topo, smoothDeg = 40): number {
+/** `skip`: triangles to leave out (a thread's fine facets say nothing about how finely the rest was cut) */
+export function estimateSag(topo: Topo, smoothDeg = 40, skip?: Uint8Array): number {
   const est: number[] = [];
   const lo = (0.5 * Math.PI) / 180, hi = (smoothDeg * Math.PI) / 180;
   const V = topo.V, F = topo.F;
   const height = (t: number, a: number, b: number) => {
     let c = -1; for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; if (v !== a && v !== b) c = v; }
     const e = sub(topo.vertex(b), topo.vertex(a)), w = sub(topo.vertex(c), topo.vertex(a));
-    const l = Math.hypot(e[0], e[1], e[2]) || 1;
+    const l = hyp(e[0], e[1], e[2]) || 1;
     const cr = [e[1] * w[2] - e[2] * w[1], e[2] * w[0] - e[0] * w[2], e[0] * w[1] - e[1] * w[0]];
-    return Math.hypot(cr[0], cr[1], cr[2]) / l;
+    return hyp(cr[0], cr[1], cr[2]) / l;
   };
   void V;
   for (let i = 0; i < topo.adjA.length; i++) {
     const d = topo.adjAngle[i];
     if (d < lo || d > hi) continue;
+    if (skip && (skip[topo.adjA[i]] || skip[topo.adjB[i]])) continue;
     const a = topo.adjE0[i], b = topo.adjE1[i];
     const h = Math.min(height(topo.adjA[i], a, b), height(topo.adjB[i], a, b));
     est.push((h * d) / 8);
@@ -301,13 +303,14 @@ export function estimateSag(topo: Topo, smoothDeg = 40): number {
 }
 
 export function segment(topo: Topo, o: SegmentOptions): Region[] {
-  // curved models may only bend through flat facets as far as this mesh's own facets bend
-  fit.setSagCap(Math.min(0.3, Math.max(3 * estimateSag(topo, o.smoothDeg ?? 40), 2 * o.tol)));
+  const fixedTris = new Uint8Array(topo.nf);
+  for (const r of o.fixed ?? []) for (const t of r.tris) fixedTris[t] = 1;
+  // curved models may only bend through flat facets as far as this mesh's own facets bend (already-found threads
+  // left out: they're cut far finer than the rest)
+  fit.setSagCap(Math.min(0.3, Math.max(3 * estimateSag(topo, o.smoothDeg ?? 40, o.fixed?.length ? fixedTris : undefined), 2 * o.tol)));
   if ((globalThis as any).DBG) console.log("cap", fit.centroidCap(o.tol));
   const types = (o.types ?? [...fit.ORDER]) as fit.Analytic[];
   const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 8000);
-  const fixedTris = new Uint8Array(topo.nf);
-  for (const r of o.fixed ?? []) for (const t of r.tris) fixedTris[t] = 1;
   const patches = smoothPatches(ctx).map((p) => p.filter((g) => !ctx.groups[g].some((t) => fixedTris[t]))).filter((p) => p.length).sort((a, b) => b.length - a.length);
   const T = (globalThis as any).DBG ? (label: string) => { const t = now(); console.log("  t", label, (t - tl).toFixed(0)); tl = t; } : () => {};
   let tl = now();
@@ -668,7 +671,7 @@ export function threadParams(topo: Topo, tris: number[], tol: number): ThreadMod
     const rel = sub([P[3 * k], P[3 * k + 1], P[3 * k + 2]], origin);
     z[k] = dot(rel, a);
     const rr = addScaled(rel, a, -z[k]);
-    R[k] = Math.hypot(rr[0], rr[1], rr[2]);
+    R[k] = hyp(rr[0], rr[1], rr[2]);
     theta[k] = Math.atan2(dot(rel, v), dot(rel, u));
   }
   const rmin = percentile(R, 2), rmax = percentile(R, 98);
@@ -735,7 +738,7 @@ function absorbIntoThreads(topo: Topo, regions: Region[]): Region[] {
         if (!r || gone.has(n) || r.kind === "thread" || r.tris.length > Math.max(60, 0.02 * th.tris.length)) continue;
         const ok = topo.verts(r.tris).every((v) => {
           const d = sub(topo.vertex(v), m.origin), z = dot(d, m.axis);
-          const rr = Math.hypot(...addScaled(d, m.axis, -z));
+          const rr = hyp(...addScaled(d, m.axis, -z));
           return rr >= lo && rr <= hi && z >= -m.pitch && z <= m.length + m.pitch;
         });
         if (!ok) continue;
