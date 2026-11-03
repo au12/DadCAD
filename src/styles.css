@@ -354,7 +354,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .tl-status { color: var(--muted); font-size: 11.5px; line-height: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-status.rolled { color: color-mix(in srgb, var(--marigold) 60%, var(--fg)); font-weight: 700; }
 .tl-row { display: flex; align-items: center; height: var(--tl); }
-.timeline { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 0; padding: 0 12px 0 6px; overflow-x: auto; scrollbar-width: none; }
+.timeline { flex: 1 1 auto; min-width: 0; height: 100%; display: flex; align-items: center; gap: 0; padding: 0 12px 0 12px; overflow-x: auto; scrollbar-width: none; }
 /* the bare timeline between steps is clickable too: it moves the end-of-timeline slider there */
 body[data-mode="model"]:not([data-readonly]) .timeline:has(.tl-item) { cursor: pointer; }
 .timeline::-webkit-scrollbar { display: none; }

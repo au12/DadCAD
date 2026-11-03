@@ -2981,7 +2981,8 @@ export class App {
         : h("span", { class: "tl-gap" + (k > rb ? " rolled" : ""), "aria-hidden": "true" }, h("i"));
     };
     fs.forEach((f, i) => {
-      tl.append(gap(i));
+      // (nothing before the first step, unless the slider is there)
+      if (i > 0 || rb === 0) tl.append(gap(i));
       const st = this.status.get(f.id);
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : def?.icon ?? "dot";
