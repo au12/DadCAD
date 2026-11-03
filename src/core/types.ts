@@ -339,7 +339,7 @@ export type Feature =
 
 export type FeatureType = Feature["type"];
 
-export interface BodyMeta { name: string; color?: string; visible?: boolean; component?: string }
+export interface BodyMeta { name: string; color?: string; visible?: boolean; component?: string; /** drawn see-through, so what's inside or behind it shows */ seeThrough?: boolean }
 export interface Component { id: string; name: string; visible?: boolean; color?: string }
 export interface Param { name: string; expr: Expr; comment?: string }
 

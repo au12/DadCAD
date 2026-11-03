@@ -421,8 +421,18 @@ export class App {
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
     const comp = this.doc.components.find((c) => c.id === (m?.component ?? "root"));
-    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: false };
+    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: !!m?.seeThrough || this.xray };
   }
+  /** X-ray: every body see-through at once (a view setting, not saved with the part) */
+  xray = false;
+  setXray(on: boolean) {
+    this.xray = on;
+    document.body.toggleAttribute("data-xray", on);
+    this.vp.refreshVisuals((x) => this.bodyVisual(x));
+    this.renderBrowser();
+    this.toast(on ? "X-ray on — every body is see-through" : "X-ray off");
+  }
+  toggleSeeThrough(id: string) { this.setBodyMeta(id, { seeThrough: !this.doc.bodies[id]?.seeThrough }); }
   bodyIds(): string[] { return this.lastResult?.bodies.map((b) => b.id) ?? []; }
   bodyName(id: string) { return this.doc.bodies[id]?.name ?? id; }
   bodyColor(id: string) { return this.doc.bodies[id]?.color ?? "#7aa2c9"; }
@@ -584,14 +594,17 @@ export class App {
     this.selection = [{ kind: "body", body: id, point: [0, 0, 0] }];
     this.updateSelectionHighlight(); this.renderContext();
     const hidden = this.doc.bodies[id]?.visible === false;
+    const clearView = !!this.doc.bodies[id]?.seeThrough;
     const run = (fn: () => void, _needsView = false) => () => {
       this.closePopMenu(false);
       this.closeBrowser(); // picking an action means you're done with the list
       fn();
     };
+    const seeThrough = menuItem("xray", clearView ? "Solid" : "See-through", run(() => { this.toggleSeeThrough(id); this.clearSelection(); }));
     if (this.readOnly) {
       this.popMenu(this.bodyName(id), at, [
         menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
+        seeThrough,
         menuItem("props", "Mass & Size", run(() => this.showProperties())),
       ], () => this.clearSelection());
       return;
@@ -601,6 +614,7 @@ export class App {
       menuItem("pattern", "Pattern", run(() => this.startFeature("pattern"), true)),
       menuItem("mirror", "Mirror", run(() => this.startFeature("mirror"), true)),
       menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
+      seeThrough,
       menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
       menuItem("props", "Mass & Size", run(() => this.showProperties())),
       menuItem("trash", "Delete", run(() => this.deleteSelectionBodies()), true),
@@ -683,9 +697,9 @@ export class App {
     if ((mod && e.key.toLowerCase() === "k") || (!mod && e.key === "/" && !document.querySelector(".modal"))) { e.preventDefault(); e.stopImmediatePropagation(); this.openSearch(); return; }
     if (this.mode !== "model" || mod) return;
     const k = e.key.toLowerCase();
-    if (this.readOnly && !["m", "p", "s", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
+    if (this.readOnly && !["m", "p", "s", "x", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
-      s: () => this.openSearch(), k: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
+      s: () => this.openSearch(), x: () => this.setXray(!this.xray), k: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelection(), backspace: () => this.deleteSelection(),
       "0": () => this.vp.home(), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
@@ -2331,6 +2345,12 @@ export class App {
     view("Right view", "3", "box", "side right", () => this.vp.setView([1, 0, 0]));
     view("Top view", "7", "box", "top plan", () => this.vp.setView([0, 0, 1], [0, 1, 0]));
     view("Bodies & Sketches", undefined, "layers", "list hide show bodies sketches", () => this.toggleBrowser());
+    view(this.xray ? "X-ray off" : "X-ray", "X", "xray", "see through transparent ghost inside hidden translucent", () => this.setXray(!this.xray));
+    const one = this.selectedBodies();
+    if (one.length) {
+      const st = one.every((id) => this.doc.bodies[id]?.seeThrough);
+      view(st ? "Make solid" : "Make see-through", undefined, "xray", "transparent ghost translucent body", () => { for (const id of one) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), seeThrough: !st }; this.commit("Body", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); });
+    }
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
     hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.undoStack.length > 0);
@@ -2757,6 +2777,8 @@ export class App {
     const sketches = this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[];
     const consumed = new Set(this.activeFeatures().flatMap((f) => sketchesUsedBy(f)));
     b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & Sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
+    if (ids.length) b.append(h("button", { class: "toggle-row" + (this.xray ? " on" : ""), role: "switch", "aria-checked": String(this.xray), onclick: () => this.setXray(!this.xray) },
+      h("span", { class: "toggle-text" }, "X-ray", h("small", null, "See through every body (X)")), h("span", { class: "switch" }, h("span", { class: "knob" }))));
     for (const comp of this.doc.components) {
       const inComp = ids.filter((id) => (this.doc.bodies[id]?.component ?? "root") === comp.id);
       const head = h("div", { class: "comp-head" },
@@ -2769,6 +2791,7 @@ export class App {
         const compSel = this.doc.components.length > 1 ? h("select", { class: "mini-select", "aria-label": "Component", onchange: (e: Event) => this.setBodyMeta(id, { component: (e.target as HTMLSelectElement).value }) }, ...this.doc.components.map((c) => h("option", { value: c.id, selected: c.id === (m?.component ?? "root") }, c.name))) : null;
         return h("li", { class: "tree-row" },
           h("button", { class: "icon-btn sm", "aria-label": m?.visible === false ? "Show" : "Hide", onclick: () => this.setBodyMeta(id, { visible: m?.visible === false }) }, icon(m?.visible === false ? "eyeOff" : "eye", 18)),
+          h("button", { class: "icon-btn sm see-btn" + (m?.seeThrough ? " on" : ""), "aria-label": m?.seeThrough ? "Make solid" : "Make see-through", "aria-pressed": String(!!m?.seeThrough), title: m?.seeThrough ? "See-through (tap for solid)" : "Solid (tap for see-through)", onclick: () => this.toggleSeeThrough(id) }, icon("xray", 18)),
           color,
           h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
             oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id),

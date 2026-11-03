@@ -453,17 +453,40 @@ export class Viewport {
     this.sectionArea = 0;
     if (!this.capGroup.parent) this.scene.add(this.capGroup);
     const sec = this.section; if (!sec) return;
+    let i = 0;
     for (const b of this.bodies.values()) {
       if (!b.group.visible) continue;
       const cap = sliceMesh(b.mesh, sec.normal, sec.offset);
       if (!cap) continue;
       this.sectionArea += cap.area;
-      const col = (b.solid.material as THREE.MeshStandardMaterial).color.clone().lerp(C.cap, 0.6);
-      const m = new THREE.Mesh(cap.geometry, new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+      const m = new THREE.Mesh(cap.geometry, this.capMaterial(String(b.solid.userData.baseColor ?? "#7aa2c9"), i++));
       m.raycast = () => {};
       this.capGroup.add(m);
     }
     this.requestRender();
+  }
+  /**
+   * A cut face, shaded per body like a drawing's section hatch: the body's own colour (a little deeper, so it reads
+   * as cut material) with diagonal lines, leaning the other way on every other body so neighbours stay apart.
+   */
+  private capMaterial(color: string, n: number): THREE.MeshBasicMaterial {
+    const base = new THREE.Color(color).lerp(C.cap, 0.18).multiplyScalar(0.92);
+    const line = base.clone().multiplyScalar(0.62);
+    const mat = new THREE.MeshBasicMaterial({ color: base, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    const lean = n % 2 ? -1 : 1, pitch = 9 + (n % 3) * 2; // device pixels
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.hatchLine = { value: line };
+      sh.uniforms.hatchLean = { value: lean };
+      sh.uniforms.hatchPitch = { value: pitch * Math.min(2, window.devicePixelRatio || 1) };
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform vec3 hatchLine;\nuniform float hatchLean;\nuniform float hatchPitch;")
+        .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+          float hk = fract((gl_FragCoord.x + hatchLean * gl_FragCoord.y) / hatchPitch);
+          float hw = smoothstep(0.0, 0.12, hk) * (1.0 - smoothstep(0.24, 0.36, hk));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, hatchLine, hw);`);
+    };
+    mat.customProgramCacheKey = () => "dadcad-hatch";
+    return mat;
   }
 
   // ------------------------------------------------------------------ highlights
@@ -773,8 +796,12 @@ export class Viewport {
     return fh.pick;
   }
   private pickFace(rc: THREE.Raycaster, which: "any" | "planarFace" | "cylFace"): { pick: Pick; dist: number } | null {
-    const objs = [...this.bodies.values()].filter((b) => b.group.visible && !(b.solid.material as THREE.Material).transparent).map((b) => b.solid);
-    const hits = rc.intersectObjects(objs, false).filter((h) => !this.section || this.clip.distanceToPoint(h.point) >= -1e-6);
+    // see-through bodies let taps through to what's inside or behind them; only when nothing solid is under the
+    // finger is a see-through body's own face picked (so with X-ray on for everything, faces still pick)
+    const seen = (clear: boolean) => [...this.bodies.values()].filter((b) => b.group.visible && (b.solid.material as THREE.Material).transparent === clear).map((b) => b.solid);
+    const cast = (objs: THREE.Object3D[]) => rc.intersectObjects(objs, false).filter((h) => !this.section || this.clip.distanceToPoint(h.point) >= -1e-6);
+    let hits = cast(seen(false));
+    if (!hits.length) hits = cast(seen(true));
     for (const h of hits) {
       const id = h.object.userData.body as string;
       const b = this.bodies.get(id)!;
