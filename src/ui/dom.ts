@@ -26,6 +26,17 @@ export function append(el: Element, children: Child[]) {
 }
 export function clear(el: Element) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 /**
+ * The UI size from Settings: the app's buttons, menus and panels are drawn this much bigger (CSS zoom, set as --ui);
+ * the 3D view itself is not. Things placed from screen positions (menus beside a button, the keypad) divide by it,
+ * since a zoomed element's left/top are in its own, zoomed pixels.
+ */
+let UI = 1;
+export const uiZoom = () => UI;
+export function setUiZoom(z: number) { UI = z; document.documentElement.style.setProperty("--ui", String(z)); }
+/** a screen-pixel position or size as a length for a zoomed element */
+export const zpx = (v: number) => `${v / UI}px`;
+
+/**
  * A phone or tablet: anything whose keyboard is on the screen, so that focusing a text box pops it up over the app.
  * Judged generously (a touch-first pointer, no hover, or a mobile browser — a stylus or a "desktop site" request
  * doesn't change that the keyboard is on the glass). Desktops and laptops, touchscreen or not, keep auto-focus.

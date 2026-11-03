@@ -46,7 +46,8 @@ export function layoutPills(root: HTMLElement): void {
   // inside the viewport, clear of the banner and of the buttons floating over the view (a tag under the view
   // cube can't be tapped)
   const W = root.clientWidth, H = root.clientHeight;
-  const top = parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0;
+  // (the banner is drawn at the UI size: its height is in its own, zoomed pixels)
+  const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1);
   const rr = root.getBoundingClientRect();
   const obstacles: { l: number; t: number; r: number; b: number }[] = [];
   for (const sel of OBSTACLES) document.querySelectorAll<HTMLElement>(sel).forEach((o) => {

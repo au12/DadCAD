@@ -16,7 +16,7 @@ import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon, readyInput, touchUI } from "./ui/dom";
+import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
@@ -60,7 +60,7 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -109,6 +109,7 @@ export class App {
     this.settings = { ...this.settings, ...(await this.store.getSetting("settings", this.settings)) };
     this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
     this.applyTheme();
+    this.applyUiSize(false);
     this.vp.setOrtho(this.settings.ortho);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
@@ -631,11 +632,12 @@ export class App {
     scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) { e.preventDefault(); this.closePopMenu(true); } });
     scrim.addEventListener("contextmenu", (e) => e.preventDefault());
     document.body.append(scrim);
-    const mw = menu.offsetWidth, mh = menu.offsetHeight, pad = 8;
+    // (offset sizes: unaffected by the opening animation's scale; in the menu's own pixels, so times the UI size)
+    const mw = menu.offsetWidth * uiZoom(), mh = menu.offsetHeight * uiZoom(), pad = 8;
     let x = at.width ? at.left + 8 : at.left, y = at.bottom + 4;
     if (y + mh > innerHeight - pad) y = Math.max(pad, (at.height ? at.top : at.top) - mh - 4);
     x = Math.min(Math.max(pad, x), innerWidth - mw - pad);
-    menu.style.left = `${x}px`; menu.style.top = `${y}px`;
+    menu.style.left = zpx(x); menu.style.top = zpx(y);
     this.pop = { el: scrim, onDismiss };
     menu.querySelector<HTMLElement>(".menu-item")?.focus({ preventScroll: true });
   }
@@ -1352,8 +1354,8 @@ export class App {
       clear(help);
       help.append(h("strong", null, t.querySelector(".tt-name")?.textContent ?? ""), h("p", null, text));
       const r = t.getBoundingClientRect();
-      help.style.left = `${Math.max(8, Math.min(window.innerWidth - 328, r.left))}px`;
-      help.style.top = `${r.bottom + 6}px`;
+      help.style.left = zpx(Math.max(8, Math.min(window.innerWidth - 328 * uiZoom(), r.left)));
+      help.style.top = zpx(r.bottom + 6);
       help.classList.add("on");
     };
     const hide = () => help.classList.remove("on");
@@ -2043,6 +2045,9 @@ export class App {
           h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
             this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Size of buttons & text"),
+          seg(UI_SIZES.map(([v, l]) => [v, l] as [string, string]), s.uiSize, (v) => { s.uiSize = v as UiSize; this.applyUiSize(); this.saveSettings(); }),
+          h("p", { class: "note" }, "Makes menus, panels, buttons and text bigger or smaller. The model view itself stays as it is.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Threads & knurling in the view"),
           seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); }),
@@ -2081,6 +2086,16 @@ export class App {
     const st = this.sketcher.snapStep();
     return st > 0 ? Math.round(v / st) * st : v;
   }
+  /** Settings → size of buttons & text */
+  private applyUiSize(relayout = true) {
+    const z = UI_SIZES.find(([v]) => v === this.settings.uiSize)?.[2] ?? 1;
+    setUiZoom(z);
+    document.documentElement.dataset.ui = this.settings.uiSize;
+    if (!relayout) return;
+    // everything placed from screen positions settles at the new size
+    this.closeTray(); if (this.pop) this.closePopMenu(false);
+    requestAnimationFrame(() => { this.vp.resize?.(); this.updateInsets(); });
+  }
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -2108,7 +2123,7 @@ export class App {
           lift = Math.max(lift, sr.bottom - b.top);
         }
       }
-      hb.style.setProperty("--hist-b", `${Math.round(lift)}px`);
+      hb.style.setProperty("--hist-b", zpx(Math.round(lift)));
     };
     go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
   }
@@ -2117,12 +2132,13 @@ export class App {
     this.placeHist();
     const desktop = window.matchMedia("(min-width: 820px)").matches;
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
-    const right = desktop && el ? el.offsetWidth + 24 : 0;
+    const z = uiZoom();
+    const right = desktop && el ? (el.offsetWidth + 24) * z : 0;
     // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
     const kp = document.querySelector<HTMLElement>(".keypad.docked");
     const stage = this.el.stage.getBoundingClientRect();
     const kpH = kp ? Math.max(0, stage.bottom - kp.getBoundingClientRect().top) : 0;
-    const bottom = !desktop ? Math.max(el ? el.offsetHeight : 0, kpH) : 0;
+    const bottom = !desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0;
     this.vp.setInsets(right, bottom);
     if (fit) this.vp.fit(true);
   }
@@ -2356,7 +2372,7 @@ export class App {
     hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.undoStack.length > 0);
     hist("Redo", "Ctrl+Y", "redo", () => this.redo(), this.redoStack.length > 0);
     const set = (label: string, icn: string, words: string, run: () => void) => out.push({ label, path: "Settings", icon: icn, words, run });
-    set("Settings", "settings", "preferences options snapping grid units theme", () => this.settingsDialog());
+    set("Settings", "settings", "preferences options snapping grid units theme size bigger larger text zoom ui scale", () => this.settingsDialog());
     if (!this.readOnly) set("Variables", "params", "parameters named sizes", () => this.variablesDialog());
     set(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", "sun", "dark mode light mode colours", () => { this.settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; this.applyTheme(); this.saveSettings(); });
     return out;
@@ -2439,11 +2455,11 @@ export class App {
       const d = this.el.dock.getBoundingClientRect();
       const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
       const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
-      tray.style.left = `${d.right + 8}px`;
-      tray.style.top = `${ceil}px`;
-      tray.style.maxHeight = `${floor - ceil}px`;
-      const hgt = tray.offsetHeight;
-      tray.style.top = `${Math.max(ceil, Math.min(a ? a.top : ceil, floor - hgt))}px`;
+      tray.style.left = zpx(d.right + 8);
+      tray.style.top = zpx(ceil);
+      tray.style.maxHeight = zpx(floor - ceil);
+      const hgt = tray.offsetHeight * uiZoom();
+      tray.style.top = zpx(Math.max(ceil, Math.min(a ? a.top : ceil, floor - hgt)));
     } else { tray.style.left = ""; tray.style.top = ""; tray.style.maxHeight = ""; }
   }
   private trayItem(t: DockTool, size: number, desktop: boolean, open: () => void) {
@@ -2500,15 +2516,15 @@ export class App {
     const row = this.el.tray.querySelectorAll<HTMLElement>(".tray-cat")[i]?.getBoundingClientRect();
     const stage = this.el.stage.getBoundingClientRect(), tl = this.el.timeline.getBoundingClientRect();
     const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
-    fl.style.left = `${tr.right + 6}px`;
-    fl.style.top = `${ceil}px`;
-    fl.style.maxHeight = `${floor - ceil}px`;
-    const hgt = fl.offsetHeight;
+    fl.style.left = zpx(tr.right + 6);
+    fl.style.top = zpx(ceil);
+    fl.style.maxHeight = zpx(floor - ceil);
+    const hgt = fl.offsetHeight * uiZoom();
     const fits = (top: number) => top >= ceil - 0.5 && top + hgt <= floor + 0.5;
     const beside = (top: number) => !row || (top <= row.top + 0.5 && top + hgt >= row.bottom - 0.5);
     const tries = [tr.top, tr.bottom - hgt, row ? row.top : tr.top];
     const top = tries.find((t) => fits(t) && beside(t)) ?? Math.max(ceil, Math.min(tries[2], floor - hgt));
-    fl.style.top = `${top}px`;
+    fl.style.top = zpx(top);
   }
   private closeFlyout() {
     clearTimeout(this.flyoutTimer); clearTimeout(this.aimTimer);
@@ -2887,6 +2903,9 @@ export function logo(size = 64): SVGSVGElement {
 declare const __APP_VERSION__: string;
 export { toWorld };
 /** the sketch tools, as the tool row (and the command search) list them */
+type UiSize = "compact" | "normal" | "large" | "xl";
+const UI_SIZES: [UiSize, string, number][] = [["compact", "Compact", 0.88], ["normal", "Normal", 1], ["large", "Large", 1.15], ["xl", "Extra large", 1.3]];
+
 const SKETCH_TOOLS: { t: SketchTool; label: string; icon: string; key: string }[] = [
   { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
   { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" }, { t: "spline", label: "Spline", icon: "spline", key: "N" },

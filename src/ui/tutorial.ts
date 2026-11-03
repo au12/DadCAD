@@ -11,7 +11,7 @@ import { findRegions } from "../core/regions";
 import { isSystem, ORIGIN } from "../core/solver";
 import { STD_PLANES, type Feature, type PlaneDef, type SketchFeature, type Vec3 } from "../core/types";
 import { toLocal } from "../core/vec";
-import { clear, h, icon } from "./dom";
+import { clear, h, icon, uiZoom } from "./dom";
 import { keypadKey, keypadOpen } from "./keypad";
 
 type A = any; // the app — the tutorial drives it through its own methods
@@ -1095,7 +1095,7 @@ export class Tutorial {
     for (const sel of AVOID) document.querySelectorAll(sel).forEach((el) => { if (vis(el)) avoid.push(el.getBoundingClientRect()); });
     // the sketch bar's hint line says much the same as the card, so the card may sit over it — but not over its buttons
     document.querySelectorAll(".sketchbar.open .sk-context").forEach((el) => { if (vis(el) && el.querySelector("button, input")) avoid.push(el.getBoundingClientRect()); });
-    const cw = this.card.offsetWidth || 340, ch = this.card.offsetHeight || 170, m = desktop() ? 14 : 8;
+    const cw = (this.card.offsetWidth || 340) * uiZoom(), ch = (this.card.offsetHeight || 170) * uiZoom(), m = desktop() ? 14 : 8;
     const L = stage.left + m, R = stage.right - cw - m, T = stage.top + m, B = stage.bottom - ch - m, C = stage.left + (stage.width - cw) / 2;
     const tries: [number, number][] = desktop()
       ? [[L + 50, B], [R, B], [C, T], [L + 50, T], [R - 100, T], [C, B], [L, (T + B) / 2], [R, (T + B) / 2]]
@@ -1129,7 +1129,7 @@ export class Tutorial {
     this.spot = clampTo(best);
     this.moveTo(this.spot);
   }
-  private moveTo([x, y]: [number, number]) { this.card.style.transform = `translate(${x}px, ${y}px)`; }
+  private moveTo([x, y]: [number, number]) { const z = uiZoom(); this.card.style.transform = `translate(${x / z}px, ${y / z}px)`; }
 
   /** every frame: keep the ring on its target and the spots on the model as the view moves */
   private frame() {
@@ -1177,7 +1177,7 @@ export class Tutorial {
     this.spot = null;
     // centred over the view, above anything left open
     const st = document.querySelector(".stage")!.getBoundingClientRect();
-    const cw = this.card.offsetWidth || 360, ch = this.card.offsetHeight || 200;
+    const cw = (this.card.offsetWidth || 360) * uiZoom(), ch = (this.card.offsetHeight || 200) * uiZoom();
     this.moveTo([Math.round(st.left + (st.width - cw) / 2), Math.round(Math.max(st.top + 12, st.top + (st.height - ch) * 0.3))]);
   }
 }

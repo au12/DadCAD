@@ -3,7 +3,7 @@
 // phone), never the phone's own keyboard. It takes sums, units and variables ("40/2", "3/8in", "wall*2"), shows
 // right away whether it can read what you typed, and the ⌨ key swaps to the device keyboard for anything else.
 // With a real keyboard you can just type while it's open.
-import { h, icon, touchUI } from "./dom";
+import { h, icon, touchUI, uiZoom, zpx } from "./dom";
 
 export interface KeypadField { label?: string; value: string; /** this one's units, if not the keypad's */ kind?: "len" | "angle" | "count" }
 export interface KeypadOpts {
@@ -199,7 +199,7 @@ function unitsRow(kind: "len" | "angle" | "count") {
 /** beside what was tapped on a big screen; along the bottom on a phone */
 function place(el: HTMLElement, a: DOMRect | null) {
   if (el.classList.contains("docked")) return;
-  const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth, hh = el.offsetHeight, m = 8;
+  const W = window.innerWidth, H = window.innerHeight, w = el.offsetWidth * uiZoom(), hh = el.offsetHeight * uiZoom(), m = 8;
   let x: number, y: number;
   if (a) {
     // to the right of it if there's room, else to the left, else below
@@ -208,7 +208,7 @@ function place(el: HTMLElement, a: DOMRect | null) {
     else { x = a.left + a.width / 2 - w / 2; y = a.bottom + 10; }
   } else { x = (W - w) / 2; y = H - hh - 80; }
   x = Math.max(m, Math.min(W - w - m, x)); y = Math.max(m + 56, Math.min(H - hh - m, y));
-  el.style.left = `${Math.round(x)}px`; el.style.top = `${Math.round(y)}px`;
+  el.style.left = zpx(Math.round(x)); el.style.top = zpx(Math.round(y));
 }
 
 /**
