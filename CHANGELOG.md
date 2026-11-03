@@ -23,6 +23,7 @@
 - **No red warning before you've picked anything** — a new Fillet, Shell, Hole and the like no longer shows "Select at least one edge" (or similar) in red before you've had a chance to pick; the pick box already says what to tap.
 
 ### Fixed
+- **The page no longer zooms** — pinching with two fingers (or a trackpad), double-tapping, Ctrl/⌘ + the mouse wheel over the menus and panels, and Ctrl/⌘ with + − 0 all used to zoom the whole page, buttons and all. Only the 3D view zooms now.
 - **Arrows and tags trailing the view** — the arrows, value tags and labels on the model were drawn with the camera as it was one frame earlier, so they lagged while turning the view and were left out of place when it stopped (worst with the curved rotate arrow).
 - **Dragging arrows on a phone** — a finger dragging a move or rotate arrow could be taken over by the browser part-way, snapping the value back.
 - **Moving between size boxes no longer loses the one you tapped** — finishing one value (say Width) and tapping the next (Depth) redrew the whole panel, throwing away the box you'd just tapped; on a phone the keyboard closed again straight away. The panel now only redraws when a value changes what it shows, and keeps your place in the box you're typing in when it does.

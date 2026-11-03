@@ -2,10 +2,12 @@ import "@fontsource/atkinson-hyperlegible/400.css";
 import "@fontsource/atkinson-hyperlegible/700.css";
 import "./styles.css";
 import { App } from "./app";
+import { blockPageZoom } from "./ui/nozoom";
 import { registerSW } from "virtual:pwa-register";
 import { initSolver } from "./core/solver";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 
+blockPageZoom();
 const app = new App();
 (window as any).dadcad = app; // handy for debugging from the console
 // the sketch solver also runs on the UI thread so dragging stays instant
