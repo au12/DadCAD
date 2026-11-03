@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Move arrows show their true direction in space** — the X / Y / Z move arrows are now foreshortened as their axis turns towards or away from you (a short arrow means it runs mostly into or out of the screen), and an arrow pointing away from you is a shade darker. One that's nearly end-on fades and then steps aside, as does one that would lie on top of another arrow from where you're looking, so two arrows never seem to point the same way; its value tag only shows while you drag it or type its value. Dragging still follows the arrow exactly.
+
 ## v0.5.1 — 2026-11-03
 
 ### Added

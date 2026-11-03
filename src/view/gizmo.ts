@@ -17,6 +17,8 @@ const SVGNS = "http://www.w3.org/2000/svg";
 const START = 24, LEN = 40, RING = 66, DOT = 17;
 /** how squarely the turning axis must face you for the ring to lie in its plane (else it's drawn flat on screen) */
 const EDGE = 0.22;
+/** how much of an arrow must show (its length on screen over its full length) to be drawn at all, and fully */
+const SEEN_MIN = 0.26, SEEN_FULL = 0.5;
 type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
 const COLORS: Record<string, string> = { X: "#e5554c", Y: "#45a85a", Z: "#2d8ee0" };
 const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
@@ -184,10 +186,17 @@ export class GizmoLayer {
   private screen(g: GizmoGeom, center: THREE.Vector3) {
     const c = this.vp.worldToScreen(center.toArray() as Vec3);
     const mpp = this.mmPerPx(center);
+    const cam = this.vp.camera;
+    const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
     const dirs = g.axes.map((a) => {
-      const p = this.vp.worldToScreen(center.clone().addScaledVector(v3(a.dir), mpp * 40).toArray() as Vec3);
+      const dir = v3(a.dir).normalize();
+      const p = this.vp.worldToScreen(center.clone().addScaledVector(dir, mpp * 40).toArray() as Vec3);
       const dx = p[0] - c[0], dy = p[1] - c[1], l = Math.hypot(dx, dy);
-      return { ux: dx / (l || 1), uy: dy / (l || 1), pxPerMm: l / (mpp * 40), seen: l / 40 };
+      // the arrow as it really lies in space: how long its body looks from here (in perspective, a part nearer the
+      // camera looks longer), and whether it points towards you or away
+      const s0 = this.vp.worldToScreen(center.clone().addScaledVector(dir, mpp * START).toArray() as Vec3);
+      const s1 = this.vp.worldToScreen(center.clone().addScaledVector(dir, mpp * (START + LEN)).toArray() as Vec3);
+      return { ux: dx / (l || 1), uy: dy / (l || 1), pxPerMm: l / (mpp * 40), seen: l / 40, len: Math.hypot(s1[0] - s0[0], s1[1] - s0[1]), toward: dir.dot(toCam) };
     });
     return { c, dirs, mpp };
   }
@@ -225,19 +234,30 @@ export class GizmoLayer {
       E.ring.style.display = "none";
       return;
     }
-    // the arrows: a fixed size on screen, pointing the way their axis runs; one that points at you (or away) is
-    // too foreshortened to drag along, so it bows out
+    // the arrows: each lies along its axis as it really runs in space — foreshortened as the axis turns towards or
+    // away from you (so a short arrow means "mostly in or out of the screen"), shaded darker when it points away.
+    // Nearly end-on it can't be dragged along usefully: it fades, then bows out.
     let sx = 0, sy = 0;
+    // two arrows that look like one direction from here (one of them mostly end-on) would read as the same way:
+    // the more end-on one steps aside
+    const crowded = new Set<number>();
+    dirs.forEach((d, i) => dirs.forEach((e, j) => {
+      if (i === j || !g.axes[i] || !g.axes[j] || d.seen >= e.seen || d.seen >= 0.62) return;
+      if (d.ux * e.ux + d.uy * e.uy > Math.cos(rad(24))) crowded.add(i);
+    }));
+    if (this.drag?.kind === "axis") crowded.delete(this.drag.i);
     E.arrows.forEach((a, i) => {
       const ax = g.axes[i], d = dirs[i];
-      if (!ax || this.turning || d.seen < 0.22) { a.style.display = "none"; return; }
+      if (!ax || this.turning || d.seen < SEEN_MIN || crowded.has(i)) { a.style.display = "none"; return; }
       a.style.display = "";
       a.classList.toggle("active", this.drag?.kind === "axis" && this.drag.i === i);
+      a.classList.toggle("away", d.toward < -0.25);
       const ang = (Math.atan2(d.uy, d.ux) * 180) / Math.PI;
       a.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)}) rotate(${ang.toFixed(1)})`);
-      (a.querySelector(".gz-shape") as SVGPathElement).setAttribute("d", ARROW(START, LEN));
-      (a.querySelector(".gz-hit") as SVGCircleElement).setAttribute("cx", String(START + LEN / 2 + 2));
-      a.style.opacity = d.seen < 0.45 ? String(0.4 + (d.seen - 0.22) / 0.23 * 0.6) : "1";
+      const len = Math.max(10, Math.min(LEN * 1.35, d.len));
+      (a.querySelector(".gz-shape") as SVGPathElement).setAttribute("d", ARROW(START, len));
+      (a.querySelector(".gz-hit") as SVGCircleElement).setAttribute("cx", String(START + Math.max(len, 24) / 2 + 2));
+      a.style.opacity = d.seen < SEEN_FULL ? String(0.35 + ((d.seen - SEEN_MIN) / (SEEN_FULL - SEEN_MIN)) * 0.65) : "1";
       sx += d.ux; sy += d.uy;
       // its value, just past the tip
       const p = E.pills[i];
@@ -249,10 +269,16 @@ export class GizmoLayer {
       if (p.dataset.key !== ax.key) p.dataset.key = ax.key;
       p.style.setProperty("--c", COLORS[ax.label]);
       const tw = p.offsetWidth || 60, th = p.offsetHeight || 30;
-      const r = START + LEN + 10 + Math.abs(d.ux) * tw / 2 + Math.abs(d.uy) * th / 2;
+      const r = START + Math.max(10, Math.min(LEN * 1.35, d.len)) + 10 + Math.abs(d.ux) * tw / 2 + Math.abs(d.uy) * th / 2;
       placePill(p, cx + d.ux * r, cy + d.uy * r, ed ? 3 : 2);
     });
-    E.pills.forEach((p, i) => { if (!g.axes[i] || this.turning || dirs[i]?.seen < 0.22) p.style.display = "none"; else p.style.display = ""; });
+    // a value tag for an arrow that's mostly end-on would sit over the others: it shows only while that arrow is
+    // being dragged or its value typed (its value is always in Parameters too)
+    E.pills.forEach((p, i) => {
+      const ax = g.axes[i], d = dirs[i];
+      const busy = !!ax && ((this.drag?.kind === "axis" && this.drag.i === i) || this.editing?.key === ax.key);
+      p.style.display = !ax || this.turning || d.seen < SEEN_MIN || crowded.has(i) || (d.seen < SEEN_FULL && !busy) ? "none" : "";
+    });
     // the turn button sits on the side away from the arrows
     let bx = -sx, by = -sy; const bl = Math.hypot(bx, by);
     if (bl < 0.3) { bx = -0.7; by = 0.7; } else { bx /= bl; by /= bl; }
@@ -426,9 +452,10 @@ const TURN_ICON = `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" s
 
 /** an arrow along +x from `s` to `s + l` (screen pixels), as a filled outline */
 function ARROW(s: number, l: number) {
-  const hl = 15, hw = 10, sw = 3.6;
-  const e = s + l, b = e - hl;
-  return `M${s},${-sw}L${b},${-sw}L${b},${-hw}L${e},0L${b},${hw}L${b},${sw}L${s},${sw}Z`;
+  // (the head shortens with the arrow, but never below a clear point; a very short arrow is all head)
+  const hl = Math.min(15, Math.max(8, l * 0.42)), hw = 10, sw = 3.6;
+  const e = s + l, b = Math.max(s, e - hl);
+  return b > s + 0.5 ? `M${s},${-sw}L${b},${-sw}L${b},${-hw}L${e},0L${b},${hw}L${b},${sw}L${s},${sw}Z` : `M${s},${-hw}L${e},0L${s},${hw}Z`;
 }
 const rad = (d: number) => (d * Math.PI) / 180;
 /** points along a curve from angle a0 to a1 (degrees), a few degrees apart */

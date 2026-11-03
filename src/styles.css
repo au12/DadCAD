@@ -886,6 +886,8 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 .vp-gizmo > g { pointer-events: auto; touch-action: none; cursor: grab; }
 .vp-gizmo .gz-hit { fill: transparent; }
 .gz-shape { stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: transform .1s; }
+/* pointing away from you: a shade darker (and the arrow is shorter the more it points away) */
+.gz-arrow.away .gz-shape { filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)) brightness(.72) saturate(.85); }
 .gz-arrow:hover .gz-shape, .gz-arrow.active .gz-shape { filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)) brightness(1.15); }
 .gz-dot-c { fill: #fff; stroke: #1f2a33; stroke-width: 2.5; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
 .gz-dot-icon { fill: none; stroke: #1f2a33; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
