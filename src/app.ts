@@ -184,8 +184,16 @@ export class App {
   private lastSnapshot: string | null = null;
   /** undo snapshots leave out the photo data: pictures never change once added, so they stay in doc.assets */
   private snap(d: CadDoc = this.doc) { return JSON.stringify(d, (k, v) => (k === "assets" ? undefined : v)); }
+  /** rolled back: the undo / redo buttons (and keys) step the timeline's slider one place left or right instead */
+  private stepping() { return this.mode === "model" && !this.readOnly && this.doc.rollback != null; }
+  private step(d: -1 | 1) {
+    const n = this.doc.features.length, k = this.doc.rollback ?? n;
+    const next = Math.max(0, Math.min(n, k + d));
+    if (next !== k) this.rollbackTo(next);
+  }
   undo() {
     if (this.mode === "feature") { this.cancelFeature(); return; }
+    if (this.stepping()) { this.step(-1); return; }
     const prev = this.undoStack.pop();
     if (!prev) { this.undoFromTimeline(); return; }
     this.redoStack.push(this.snap());
@@ -211,6 +219,7 @@ export class App {
   }
   private canUndo() { return this.undoStack.length > 0 || this.mode === "feature" || this.timelineUndoable(); }
   redo() {
+    if (this.stepping()) { this.step(1); return; }
     const next = this.redoStack.pop(); if (!next) return;
     this.undoStack.push(this.snap());
     this.restore(next);
@@ -2010,11 +2019,23 @@ export class App {
   }
 
   // ---------------------------------------------------------------- timeline actions
+  /**
+   * Move the end-of-timeline slider. Moving it isn't a change to the part, so it isn't an undo step (while rolled
+   * back, undo / redo step the slider instead); it's saved, and later changes record where it was.
+   */
   rollbackTo(i: number | null) {
     const next = i == null || i >= this.doc.features.length ? null : i;
     if (next !== (this.doc.rollback ?? null)) this.fitOnNextResult = true; // the slider moved: frame the model at that point
     this.doc.rollback = next;
-    this.commit("Rollback");
+    this.settleRollback();
+  }
+  /** after the slider moved (dragged, tapped, stepped): remember it, save, rebuild — without an undo step */
+  private settleRollback() {
+    if (this.readOnly) { this.rebuild(); return; }
+    this.doc.modified = Date.now();
+    this.lastSnapshot = this.snap();
+    this.scheduleSave(); this.renderTop();
+    this.rebuild();
   }
   deleteFeature(f: Feature) {
     const i = this.doc.features.indexOf(f); if (i < 0) return;
@@ -2462,8 +2483,18 @@ export class App {
     const E = this.el;
     (E.title as HTMLInputElement).readOnly = this.readOnly;
     if (document.activeElement !== E.title) (E.title as HTMLInputElement).value = this.doc.name;
-    E.undo.toggleAttribute("disabled", !this.canUndo());
-    E.redo.toggleAttribute("disabled", !this.redoStack.length);
+    // rolled back, undo / redo become ◀ ▶: step the slider one place left / right (back to undo / redo at the end)
+    const stepping = this.stepping();
+    const look = (b: HTMLElement, name: string, label: string) => {
+      if (b.dataset.look === name) return;
+      b.dataset.look = name; clear(b); b.append(icon(name, name.startsWith("step") ? 24 : 28));
+      b.title = label; b.setAttribute("aria-label", label.replace(/ \(.*\)$/, ""));
+    };
+    look(E.undo, stepping ? "stepBack" : "undo", stepping ? "Step back one step (Ctrl+Z)" : "Undo (Ctrl+Z)");
+    look(E.redo, stepping ? "stepFwd" : "redo", stepping ? "Step forward one step (Ctrl+Y)" : "Redo (Ctrl+Y)");
+    E.undo.classList.toggle("step", stepping); E.redo.classList.toggle("step", stepping);
+    E.undo.toggleAttribute("disabled", stepping ? this.doc.rollback === 0 : !this.canUndo());
+    E.redo.toggleAttribute("disabled", stepping ? false : !this.redoStack.length);
     E.finish.style.display = this.mode === "sketch" ? "" : "none";
     document.title = `${this.doc.name} · DadCAD`;
   }
@@ -2615,8 +2646,13 @@ export class App {
     }
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
-    hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.canUndo());
-    hist("Redo", "Ctrl+Y", "redo", () => this.redo(), this.redoStack.length > 0);
+    if (this.stepping()) {
+      hist("Step back", "Ctrl+Z", "stepBack", () => this.undo(), this.doc.rollback! > 0);
+      hist("Step forward", "Ctrl+Y", "stepFwd", () => this.redo(), true);
+    } else {
+      hist("Undo", "Ctrl+Z", "undo", () => this.undo(), this.canUndo());
+      hist("Redo", "Ctrl+Y", "redo", () => this.redo(), this.redoStack.length > 0);
+    }
     const set = (label: string, icn: string, words: string, run: () => void) => out.push({ label, path: "Settings", icon: icn, words, run });
     set("Settings", "settings", "preferences options snapping grid units theme size bigger larger text zoom ui scale", () => this.settingsDialog());
     if (!this.readOnly) set("Variables", "params", "parameters named sizes", () => this.variablesDialog());
@@ -2962,7 +2998,7 @@ export class App {
       clearTimeout(this.markerTimer);
       if (scrollRaf) { cancelAnimationFrame(scrollRaf); scrollRaf = 0; }
       if (!moved) { if (this.doc.rollback != null) this.rollbackTo(null); return; }
-      if ((this.doc.rollback ?? this.doc.features.length) !== from) this.commit("Rollback");
+      if ((this.doc.rollback ?? this.doc.features.length) !== from) this.settleRollback();
       else this.renderTimeline();
     };
     m.addEventListener("pointerup", end);

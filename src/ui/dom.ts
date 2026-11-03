@@ -120,6 +120,8 @@ export const ICONS: Record<string, string> = {
   construction: `<path d="M5 19L19 5" stroke-dasharray="3 3"/>`,
   dimension: `<path d="M4 8v8M20 8v8M4 12h16M7 10l-3 2 3 2M17 10l3 2-3 2"/>`,
   trash: `<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>`,
+  stepBack: `<path d="M3.5 12 20 4.2 14.6 12 20 19.8z" fill="currentColor" stroke-width="1.5"/>`,
+  stepFwd: `<path d="M20.5 12 4 4.2 9.4 12 4 19.8z" fill="currentColor" stroke-width="1.5"/>`,
   undo: `<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>`,
   redo: `<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>`,
   check: `<path d="M5 12l5 5 9-10"/>`,
