@@ -462,6 +462,16 @@ button.tl-gap:active i { transform: scale(1.9); }
 .row-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .row-actions.end { justify-content: flex-end; }
 .sync-note { font-size: 13px; color: var(--muted); }
+/* importing a mesh: progress, then what came of it */
+.m2s .m2s-body { gap: 10px; }
+.m2s-file { font-weight: 700; overflow-wrap: anywhere; }
+.m2s-bar { height: 8px; border-radius: 999px; background: var(--chip); overflow: hidden; }
+.m2s-bar > i { display: block; height: 100%; width: 3%; border-radius: inherit; background: var(--marigold); transition: width 0.35s ease; }
+.m2s-stage { font-size: 14px; color: var(--muted); min-height: 20px; }
+.m2s-result { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--r-md); background: var(--paper-2); }
+.m2s-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.m2s-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px; border-radius: 999px; background: var(--surface); font-weight: 700; font-size: 14px; }
+.m2s-chip svg { color: var(--teal); }
 .menu-list { gap: 2px !important; }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 10px; border-radius: var(--r-md); font-weight: 700; text-align: left; }
 .menu-item:hover { background: var(--chip); }

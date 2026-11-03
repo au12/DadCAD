@@ -195,3 +195,24 @@ export class UF {
   find(a: number): number { const p = this.p; while (p[a] !== a) { p[a] = p[p[a]]; a = p[a]; } return a; }
   union(a: number, b: number) { a = this.find(a); b = this.find(b); if (a !== b) this.p[b] = a; }
 }
+
+/** eigen-decomposition of a symmetric n×n matrix (cyclic Jacobi); eigenvalues ascending, eigenvectors as rows */
+export function eighN(A0: number[], n: number): { w: number[]; V: number[][] } {
+  const a = A0.slice(), v = new Array(n * n).fill(0);
+  for (let i = 0; i < n; i++) v[i * n + i] = 1;
+  for (let sweep = 0; sweep < 100; sweep++) {
+    let off = 0; for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) off += a[p * n + q] ** 2;
+    if (off < 1e-30) break;
+    for (let p = 0; p < n; p++) for (let q = p + 1; q < n; q++) {
+      const apq = a[p * n + q]; if (Math.abs(apq) < 1e-300) continue;
+      const theta = (a[q * n + q] - a[p * n + p]) / (2 * apq);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+      const c = 1 / Math.sqrt(t * t + 1), s = t * c;
+      for (let k = 0; k < n; k++) { const akp = a[k * n + p], akq = a[k * n + q]; a[k * n + p] = c * akp - s * akq; a[k * n + q] = s * akp + c * akq; }
+      for (let k = 0; k < n; k++) { const apk = a[p * n + k], aqk = a[q * n + k]; a[p * n + k] = c * apk - s * aqk; a[q * n + k] = s * apk + c * aqk; }
+      for (let k = 0; k < n; k++) { const vkp = v[k * n + p], vkq = v[k * n + q]; v[k * n + p] = c * vkp - s * vkq; v[k * n + q] = s * vkp + c * vkq; }
+    }
+  }
+  const idx = [...Array(n).keys()].sort((i, j) => a[i * n + i] - a[j * n + j]);
+  return { w: idx.map((i) => a[i * n + i]), V: idx.map((i) => [...Array(n).keys()].map((k) => v[k * n + i])) };
+}

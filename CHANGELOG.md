@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- **Meshes become editable parts** — importing an STL, 3MF or OBJ now rebuilds it into a real solid: its flat, round, conical, ball and torus faces are recognised and rebuilt exactly, so you can push/pull, sketch on and measure them. Fillets, chamfers, holes (plain, counterbored, countersunk; through, flat-bottomed or drill-pointed) and ISO threads are taken off the solid and put back as steps on the timeline — change their size, or delete them. Every result is checked against the mesh with DadCAD's own engine before it's added, so it always matches; anything that won't go back on cleanly stays part of the solid. Small gaps are closed and flipped triangles fixed on the way. No settings: you see the progress, then a summary of what was found, with **Keep as mesh instead** if you'd rather. Sculpted and scanned shapes stay meshes. Built on a TypeScript port of Unfacet's recognition engine; it runs on the device, offline.
+- **Flat-bottomed holes** — blind holes can have a flat floor instead of a drill point (a toggle in Hole).
+
 ### Changed
 - **The rotate arrow lies on its circle in 3D** — the curved arrow (band and heads alike) is now laid out in the turning plane on the same dashed circle, and foreshortens with it exactly, so it shows which way the part will actually turn from any view. It no longer flattens into an on-screen curve as the plane turns edge-on; instead it slides from the circle's top toward its nearest point so it never folds back on itself. While you drag, it grows round that circle from where you grabbed it. Seen edge-on, it's dragged along the line the circle makes on screen, and its value tag keeps clear of the arrow and the dot.
 - **Calmer timeline icons in dark mode** — the marigold tiles behind each step's icon are toned down so they don't pull the eye.

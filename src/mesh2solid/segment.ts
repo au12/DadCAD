@@ -270,7 +270,7 @@ function segmentPatch(ctx: Ctx, patch: number[]): [number[], Model | null][] {
   return [...out, ...curved];
 }
 
-export interface SegmentOptions { tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; budgetMs?: number; progress?: (f: number) => void }
+export interface SegmentOptions { /** regions found beforehand (threads): left as they are */ fixed?: Region[]; tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; budgetMs?: number; progress?: (f: number) => void }
 
 /**
  * The chord sag the exporter worked to: across a smooth crease between two facets, a strip of width h whose normal
@@ -306,7 +306,11 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   if ((globalThis as any).DBG) console.log("cap", fit.centroidCap(o.tol));
   const types = (o.types ?? [...fit.ORDER]) as fit.Analytic[];
   const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 8000);
-  const patches = smoothPatches(ctx).sort((a, b) => b.length - a.length);
+  const fixedTris = new Uint8Array(topo.nf);
+  for (const r of o.fixed ?? []) for (const t of r.tris) fixedTris[t] = 1;
+  const patches = smoothPatches(ctx).map((p) => p.filter((g) => !ctx.groups[g].some((t) => fixedTris[t]))).filter((p) => p.length).sort((a, b) => b.length - a.length);
+  const T = (globalThis as any).DBG ? (label: string) => { const t = now(); console.log("  t", label, (t - tl).toFixed(0)); tl = t; } : () => {};
+  let tl = now();
   const found: [number[], Model | null, number][] = [];
   let done = 0;
   for (const patch of patches) {
@@ -317,22 +321,25 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
     }
     o.progress?.(done / topo.nf);
   }
+  T("grow");
   let regions: Region[] = found.map(([tris, model, n], i) => ({ id: i, tris, model, kind: model ? model.type : "freeform", groups: n }));
-  regions = postprocess(topo, regions, o.tol, ctx.smooth, ctx.maxAngle, types);
+  for (const r of o.fixed ?? []) regions.push({ ...r, id: regions.length });
+  regions = postprocess(topo, regions, o.tol, ctx.smooth, ctx.maxAngle, types); T("post");
   regions = renumber(regions);
-  regions = mergeByRefit(topo, regions, o.tol, ctx.maxAngle, ctx.smooth, types);
-  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle);
-  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle);
-  regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle);
-  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle);
+  regions = mergeByRefit(topo, regions, o.tol, ctx.maxAngle, ctx.smooth, types); T("mergeByRefit");
+  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle); T("refine");
+  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("mergeSame");
+  regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle); T("absorb");
+  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle); T("refine2");
   // leftovers that one primitive explains after all (growth gave up on them early)
   for (const r of regions) if (!r.model && r.tris.length >= 6) {
     const d = topo.regionData(r.tris);
     const m = fit.bestFit(d.V, d.C, d.N, o.tol, ctx.maxAngle, types);
     if (m) { r.model = m; r.kind = m.type; }
   }
-  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle);
+  regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("leftovers+mergeSame");
   if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
+  T("threads");
   return renumber(regions);
 }
 
@@ -468,15 +475,14 @@ function mergeSame(topo: Topo, regions: Region[], tol: number, maxAngle: number)
 function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: number, smooth: number, types: fit.Analytic[]): Region[] {
   const curved = types.filter((t) => t !== "plane");
   const failed = new Set<string>();
-  for (let guard = 0; guard < 2000; guard++) {
-    const L = triLabels(topo, regions);
-    const adj = regionAdjacency(topo, L);
-    const byId = new Map(regions.map((r) => [r.id, r]));
+  const adj = regionAdjacency(topo, triLabels(topo, regions));
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const eligible = (r: Region | undefined) => !!r && r.kind !== "plane" && r.kind !== "thread";
+  for (let guard = 0; guard < 5000; guard++) {
     let merged = false;
-    for (const r of [...regions].sort((a, b) => a.tris.length - b.tris.length)) {
-      if (r.kind === "plane" || r.kind === "thread") continue;
-      const nbs = [...(adj.get(r.id) ?? new Map())].filter(([n, [ang]]) => ang < smooth && byId.get(n) && byId.get(n)!.kind !== "plane" && byId.get(n)!.kind !== "thread")
-        .sort((a, b) => b[1][1] - a[1][1]);
+    for (const r of [...byId.values()].sort((a, b) => a.tris.length - b.tris.length)) {
+      if (!eligible(r)) continue;
+      const nbs = [...(adj.get(r.id) ?? new Map())].filter(([n, [ang]]) => ang < smooth && eligible(byId.get(n))).sort((a, b) => b[1][1] - a[1][1]);
       for (const [n] of nbs) {
         const o = byId.get(n)!;
         const key = r.id < o.id ? `${r.id}:${r.tris.length}/${o.id}:${o.tris.length}` : `${o.id}:${o.tris.length}/${r.id}:${r.tris.length}`;
@@ -495,7 +501,18 @@ function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: numb
         if (!m) { failed.add(key); continue; }
         const keep = big, gone = big === r ? o : r;
         keep.tris = tris; keep.model = fit.clean(m); keep.kind = m.type; keep.groups += gone.groups;
-        regions = regions.filter((x) => x !== gone);
+        byId.delete(gone.id);
+        // the neighbours of what went are now the keeper's
+        const ka = adj.get(keep.id) ?? new Map<number, [number, number]>();
+        for (const [x, v] of adj.get(gone.id) ?? new Map<number, [number, number]>()) {
+          if (x === keep.id) continue;
+          const old = ka.get(x);
+          const nv: [number, number] = old ? [Math.max(old[0], v[0]), old[1] + v[1]] : v;
+          ka.set(x, nv);
+          const xa = adj.get(x); if (xa) { xa.delete(gone.id); xa.set(keep.id, nv); }
+        }
+        ka.delete(gone.id);
+        adj.set(keep.id, ka); adj.delete(gone.id);
         merged = true;
         break;
       }
@@ -503,7 +520,7 @@ function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: numb
     }
     if (!merged) break;
   }
-  return regions;
+  return [...byId.values()];
 }
 
 /** small curved fragments left at the edge of a big surface are folded back in when it still holds */
@@ -565,6 +582,7 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
     let moved = 0;
     for (let t = 0; t < topo.nf; t++) {
       const own = L[t];
+      if (byId.get(own)?.kind === "thread") continue;
       let border = false;
       for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) if (L[topo.nbrList[k]] !== own) { border = true; break; }
       if (!border) continue;
@@ -697,6 +715,37 @@ export function threadParams(topo: Topo, tris: number[], tol: number): ThreadMod
   origin = addScaled(origin, a, zmin);
   a = fit.clean({ type: "plane", origin: [0, 0, 0], normal: a }).normal as V3;
   return { type: "thread", origin, axis: a, major, minor, pitch, length: L, internal, rightHand: hand === 1, designation: des, radius: internal ? rmin : rmax };
+}
+
+/** small bits where a thread runs out (its ends taper away) belong to the thread: anything small lying in its band */
+function absorbIntoThreads(topo: Topo, regions: Region[]): Region[] {
+  const threads = regions.filter((r) => r.model?.type === "thread");
+  if (!threads.length) return regions;
+  for (let pass = 0; pass < 20; pass++) {
+    const L = triLabels(topo, regions);
+    const adj = regionAdjacency(topo, L);
+    const byId = new Map(regions.map((r) => [r.id, r]));
+    const gone = new Set<number>();
+    for (const th of threads) {
+      const m = th.model as ThreadModel;
+      const band = (m.major - m.minor) / 2;
+      const lo = m.minor / 2 - 0.15 * band, hi = m.major / 2 + 0.15 * band;
+      for (const n of (adj.get(th.id) ?? new Map()).keys()) {
+        const r = byId.get(n);
+        if (!r || gone.has(n) || r.kind === "thread" || r.tris.length > Math.max(60, 0.02 * th.tris.length)) continue;
+        const ok = topo.verts(r.tris).every((v) => {
+          const d = sub(topo.vertex(v), m.origin), z = dot(d, m.axis);
+          const rr = Math.hypot(...addScaled(d, m.axis, -z));
+          return rr >= lo && rr <= hi && z >= -m.pitch && z <= m.length + m.pitch;
+        });
+        if (!ok) continue;
+        th.tris = th.tris.concat(r.tris); gone.add(n);
+      }
+    }
+    if (!gone.size) break;
+    regions = regions.filter((r) => !gone.has(r.id));
+  }
+  return regions;
 }
 
 function detectThreads(topo: Topo, regions: Region[], tol: number): Region[] {

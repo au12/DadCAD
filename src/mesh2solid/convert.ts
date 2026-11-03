@@ -4,6 +4,7 @@ import * as fit from "./fit";
 import { type RawMesh, Topo, MeshError, compact, fixWinding, readTriangles, volume, weld } from "./mesh";
 import { bodies, closeGaps, orientPieces } from "./repair";
 import { type Region, segment, triLabels } from "./segment";
+import { findThreads } from "./threads";
 
 export { MeshError };
 
@@ -55,7 +56,9 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress): P
     solidOfPiece[b] = depth % 2 === 1 ? x : b;
   }
   progress?.("Finding faces", 0.1);
-  const regions = segment(topo, { tol, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f) });
+  // screw threads first: their helical flanks aren't any primitive, and would otherwise shatter into thousands of bits
+  const fixed: Region[] = findThreads(topo, tol).map((th, i) => ({ id: -1 - i, tris: th.tris, model: th.model, kind: "thread", groups: 1000 }));
+  const regions = segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f) });
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
   return { topo, regions, tol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)) };

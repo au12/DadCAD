@@ -22,7 +22,7 @@ Things that don't work well enough today, most important first.
 
 | Problem | What goes wrong | Direction |
 |---|---|---|
-| **File import, especially STL** | STL imports hardly ever work: most real-world meshes have small holes, flipped or duplicate triangles, or are just big, and turning them into a solid fails or takes too long. Units are guessed, and 3MF files with several objects or build-plate transforms come in oddly | Repair the mesh before making a solid (merge near vertices, fix normals, fill small holes, drop duplicates); for big meshes, keep them as a mesh body you can still measure, cut, combine and export rather than refusing; ask for units when a file doesn't say; bring 3MF objects in as separate bodies at their plate positions; clear messages saying what was fixed or why it failed |
+| **Mesh import: what's left** | Meshes are now repaired (welded, re-oriented, small gaps closed, slivers dropped) and rebuilt into editable solids, but units are still guessed, 3MF build-plate transforms come in oddly, and very big or mostly-freeform meshes stay meshes | Ask for units when a file doesn't say (a 2 mm part was probably inches); bring 3MF objects in at their plate positions; build freeform areas as a few smooth patches instead of thousands of facets; recognise variable fillets, unequal chamfers, slots and pockets as steps |
 | Pattern / mirror copies don't keep Split Face lines through later steps | The copies get the split faces, but a later change to a copy can merge them back | Carry the split lines over to the copies, transformed with them |
 | Automated regression tests in CI | Engine and UI checks run by hand today, so a change can quietly break an older feature | Run the engine tests and a Playwright smoke test (sketch → extrude → fillet → export, on desktop and phone) on every push |
 
@@ -63,7 +63,6 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Better mesh → solid conversion | Most downloadable parts are STL; editing them needs real faces | Rebuild flat, cylindrical and other simple surfaces from the mesh so they become proper faces you can push/pull, fillet and measure — the approach from Unfacet (au12/unfacet). Fall back to a faceted solid when a region isn't a simple surface |
 | Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
 | Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
 | Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap, so any design becomes a mount |
@@ -122,6 +121,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps; flat-bottomed holes | Unreleased |
 | Move arrows drawn as they really lie in space (foreshortened, darker pointing away, fading end-on); the move dot is the rotate button, with Done / Esc to finish a move in other tools; a smooth rotate arrow while orbiting, coloured for its axis with its circle and axis drawn in 3D | v0.5.2 |
 | A labelled, polished timeline with dots to tap between steps, jump-to-end, and ◀ ▶ (and ← →) stepping while rolled back; undo on a freshly opened part | v0.5.1 |
 | Command search; see-through bodies, X-ray and per-body section hatching; UI size setting; print-in-place gap check; text wrapped round cylinders; fillet / chamfer a whole face or body; heat-set insert, nut-trap and fit presets; teardrop holes and Avoid supports | v0.5.0 |

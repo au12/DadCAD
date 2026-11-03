@@ -20,6 +20,8 @@ export interface BuildInput {
   tol: number;
   /** extra room a region's corners may move (holes resized on purpose) */
   slack?: Map<number, number>;
+  /** give up rather than rebuild more triangles than this as flat facets */
+  maxFacets?: number;
 }
 export interface BuildResult {
   shape: any | null;
@@ -42,6 +44,10 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if (!fresh.length) break;
     for (const r of fresh) discarded.add(r);
+    if (inp.maxFacets !== undefined) {
+      let n = 0; for (let t = 0; t < inp.L.length; t++) if (!inp.models.get(inp.L[t]) || discarded.has(inp.L[t])) n++;
+      if (n > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false };
+    }
     progress?.(0.25 * (attempt + 1));
   }
   return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid };

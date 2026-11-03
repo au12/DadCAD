@@ -103,7 +103,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 | **Hinge**: print-in-place, captive pin, countersunk screw holes | Mirror (with join) | |
 | **Snap-fit** cantilever hook with a strain check for your material | Combine (join / cut / intersect bodies) | |
 | Text emboss / engrave: multi-line, any flat face **or wrapped round a cylinder** (outside, or inside a bore), letter height = cap height | **Split Body** by a plane (print big parts in pieces) | |
-| Import STEP / STL / 3MF | Delete body (non-destructive, it's in the timeline) | |
+| Import STEP, or **STL / 3MF / OBJ rebuilt into an editable solid** | Delete body (non-destructive, it's in the timeline) | |
 | | **Split Face** along a sketch's lines (then push/pull just that area) | |
 
 ### Threads that actually screw together
@@ -140,7 +140,16 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ### Files
 - **Export:** 3MF (best for slicers), STL (binary), STEP (exact geometry for Fusion/FreeCAD/Onshape/SolidWorks), and `.dadcad` (the full editable project). Mesh quality: draft / normal / fine.
-- **Import:** STEP/STP (exact B-rep), STL and 3MF (as mesh solids — booleans work, fillets on mesh faces won't; each 3MF object becomes its own body), and `.dadcad` projects. **Your parts → Open STL / 3MF / STEP…** opens a file as a new part; *Create → Import* adds it to the part you're in.
+- **Import:** STEP/STP (exact B-rep), STL / 3MF / OBJ meshes (rebuilt into editable solids — see below; each 3MF object becomes its own body), and `.dadcad` projects. **Your parts → Open STL / 3MF / OBJ / STEP…** opens a file as a new part; *Create → Import* adds it to the part you're in.
+
+### Meshes become editable parts
+Import an STL, 3MF or OBJ — a part someone shared, an old print, a download — and DadCAD **reverse-engineers it into a real solid** on the way in. There's nothing to set: you see its progress, then what came of it.
+- **Real faces, not triangles.** The flat, round, conical, ball and doughnut-shaped faces are found in the mesh and rebuilt exactly, so you can tap a face to push/pull it, sketch on it, drill it or measure it.
+- **Fillets, chamfers, holes and threads come back as steps.** Rounded and bevelled edges are taken off the solid and put back as *Fillet* and *Chamfer* steps (one per size); plain, counterbored and countersunk holes — through, flat-bottomed or drill-pointed — become *Hole* steps (identical holes on one face share a step); ISO threads become *Thread* steps. Tap one to change its size, or delete it to take it off.
+- **It always matches the mesh.** Before anything goes into your timeline, DadCAD puts the steps back on with its own engine and checks the result against the mesh's volume. Anything that wouldn't go back on cleanly stays part of the solid instead.
+- **Small repairs on the way:** gaps in the mesh are closed, flipped triangles turned round, paper-thin leftovers dropped, and hollow insides kept as cavities.
+- **Sculpted or scanned shapes stay meshes** (there's nothing flat or round to find); so do meshes that are mostly fine freeform detail. You can still move, cut, combine and print them. **Keep as mesh instead** on the summary does the same for any import.
+- Exported from CAD works best: the vertices of a CAD export sit exactly on the real surfaces, coarse or fine. The recognition engine is a TypeScript port of [Unfacet](https://github.com/au12/unfacet), extended with the feature recognition, and runs on your device, offline.
 - **Thumbnails:** every part gets a clean ¾-view product shot in the parts grid, refreshed as you work, and exported 3MF files carry it too, so slicers and file browsers show what's inside.
 - **Storage:** every part autosaves to the device (IndexedDB) and syncs to the server in the background. The cloud icon in the top bar shows the status — tap it to save right now.
 
@@ -342,7 +351,7 @@ unraid/         Unraid container template
 - **Sketch offsets and patterns aren't linked to a single driving value.** Offsets stay parallel/concentric/tangent to the original and pattern copies keep their shape, but changing the original's size doesn't resize the copies' spacing.
 - **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
-- **Imported STL** behaves as faceted solids: you can cut, join and add to them, but not fillet their mesh faces.
+- **Imported meshes:** only analytic faces (planes, cylinders, cones, balls, tori) and ISO-style threads are recognised; freeform areas (text, sculpted detail) stay as small flat facets, and meshes that are mostly freeform stay meshes. Fillets and chamfers come back as steps only when they're constant-size and equal-distance, holes only when they open onto flat faces. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, more on a phone).
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 
 ## Roadmap

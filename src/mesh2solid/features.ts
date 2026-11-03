@@ -246,8 +246,9 @@ function findCorners(c: Ctx, blends: Blend[]): number[] {
   for (const r of c.regions) {
     if (ids.has(r.id) || sups.has(r.id) || !r.model) continue;
     const nb = [...(c.nbrs.get(r.id) ?? [])];
+    // the ball at a rounded box's corner touches nothing but the fillets that meet there
     const touching = nb.filter((n) => ids.has(n));
-    if (touching.length < 2 || !nb.every((n) => ids.has(n) || sups.has(n))) continue;
+    if (touching.length < 2 || touching.length !== nb.length) continue;
     out.push(r.id);
   }
   return out;

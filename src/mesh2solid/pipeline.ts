@@ -11,6 +11,7 @@ import { defeature, recognise, type Recognised } from "./features";
 import { Topo } from "./mesh";
 import { triLabels } from "./segment";
 import { toSteps } from "./timeline";
+import { threadVolumeDelta } from "./threads";
 
 type OC = any;
 export const BODY = "__mesh_import__";
@@ -32,7 +33,10 @@ export type ConvertResult =
 export type Progress = (stage: string, f: number) => void;
 
 export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean }, progress?: Progress): Promise<ConvertResult> {
+  const T0 = Date.now();
+  const L = (globalThis as any).DBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
   const p = prepare(bytes, name, progress);
+  L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
   const warnings: string[] = [];
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
   const report = (faces: number, steps: Feature[], kept: number): ConvertReport => ({
@@ -47,6 +51,9 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   });
   // a sculpture or a scan: almost nothing in it is a plane or a cylinder — a solid of thousands of facets helps nobody
   if (p.recognised < 0.4) return { kind: "mesh", reason: "organic", report: report(0, [], 0) };
+  // every unrecognised triangle becomes a face of its own: past a point that's slower and heavier than the mesh itself
+  let loose = 0; for (const r of p.regions) if (!r.model) loose += r.tris.length;
+  if (loose > 20000) return { kind: "mesh", reason: "detailed", report: report(0, [], 0) };
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [] };
   const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>() };
@@ -54,8 +61,10 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   let rec = find();
   const found = rec.blends.length + rec.holes.length;
   progress?.("Building the solid", 0.72);
+  L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
   for (let round = 0; round < 5; round++) {
     const base = buildBase(oc, p, rec);
+    L(`built base: ${base ? base.faces + " faces" : "failed"}`);
     if (!base) {
       if (!rec.blends.length && !rec.holes.length) break;
       rec = { ...none, threads: rec.threads };
@@ -63,7 +72,11 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     }
     const steps = toSteps(BODY, rec, opts.units, p.tol);
     progress?.("Checking the steps", Math.min(0.97, 0.85 + round * 0.03));
-    const check = await validate(base.brep, steps.map((s) => s.feature), opts.units, name, p.meshVolume);
+    // threads come back as their crest cylinder in the quick check: the solid then holds that much more
+    let expected = p.meshVolume;
+    for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
+    const check = await validate(base.brep, steps.map((s) => s.feature), opts.units, name, expected);
+    L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}`);
     if (check.failed.size) {
       // the ones that wouldn't go back on stay in the solid instead; try again without them
       for (const s of steps) if (check.failed.has(s.feature.id)) {
@@ -117,7 +130,10 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; fa
   }
   for (let t = 0; t < topo.nf; t++) solidOf[t] = solidOfShell.get(topo.body[t]) ?? topo.body[t];
   const models = new Map(p.regions.map((r) => [r.id, r.model]));
-  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol });
+  // regions whose face can't be made come back as facets: never let that turn into a solid of tens of thousands of faces
+  let looseTris = 0;
+  for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
+  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, maxFacets: Math.max(20000, looseTris) });
   if (!res.shape || !res.solids) return null;
   let faces = 0;
   const ex = new oc.TopExp_Explorer(res.shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);

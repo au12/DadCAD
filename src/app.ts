@@ -23,6 +23,7 @@ import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
+import { importMeshes, type MeshPart } from "./ui/meshimport";
 import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports";
@@ -1009,7 +1010,12 @@ export class App {
   editFeature(f: Feature) {
     if (this.viewOnly()) return;
     if (f.type === "sketch") { if (this.mode !== "model") this.exitMode(false); this.editSketch(f); return; }
-    if (f.type === "import") { this.toast("Imported geometry can't be edited — re-import to replace it", "warn"); return; }
+    if (f.type === "import") {
+      const rb = f.rebuilt;
+      if (rb) this.toast(`Rebuilt from ${f.fileName}: ${rb.faces} faces${rb.steps ? ` — its fillets, chamfers, holes and threads are the ${rb.steps} step${rb.steps > 1 ? "s" : ""} after it` : ""}. To change a face, push/pull or sketch on it.`);
+      else this.toast("Imported geometry can't be edited — re-import to replace it", "warn");
+      return;
+    }
     if (this.mode !== "model") this.exitMode(false);
     this.openFeature(JSON.parse(JSON.stringify(f)), false);
   }
@@ -1085,6 +1091,7 @@ export class App {
     } else {
       const i = this.doc.features.findIndex((x) => x.id === f.id);
       if (i >= 0) this.doc.features[i] = f;
+      this.renameSized(f);
     }
     this.draft = null; this.activePick = null;
     this.vp.handles?.clear(); this.vp.gizmo?.clear();
@@ -2113,7 +2120,7 @@ export class App {
   }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {
-    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.dadcad,.json" }) as HTMLInputElement;
+    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.obj,.dadcad,.json" }) as HTMLInputElement;
     inp.onchange = async () => {
       const file = inp.files?.[0]; if (!file) return;
       const ext = file.name.split(".").pop()!.toLowerCase();
@@ -2126,29 +2133,69 @@ export class App {
         } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
         return;
       }
-      if (!["stl", "step", "stp", "3mf"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF and .dadcad files", "warn"); return; }
+      if (!["stl", "step", "stp", "3mf", "obj"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF, OBJ and .dadcad files", "warn"); return; }
       const buf = new Uint8Array(await file.arrayBuffer());
       if (buf.length > 25e6) { this.toast("That file is over 25 MB — too big to import here", "error"); return; }
-      const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
-      let parts: { name: string; format: "stl" | "step"; data: string }[];
-      try {
-        if (ext === "3mf") parts = read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, format: "stl" as const, data: b64(p.stl) }));
-        else parts = [{ name: file.name, format: ext === "stl" ? "stl" : "step", data: b64(buf) }];
-      } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
-      if (asNewPart) {
+      const partName = file.name.replace(/\.[^.]+$/, "");
+      const openNew = async () => {
         await this.saveNow();
-        const doc = newDoc(file.name.replace(/\.[^.]+$/, ""), this.settings.units);
-        this.loadDoc(doc);
+        this.loadDoc(newDoc(partName, this.settings.units));
+      };
+      if (ext === "step" || ext === "stp") {
+        // STEP is already a real solid: straight in
+        const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
+        if (asNewPart) await openNew();
+        this.insertFeatures([{ id: uid("f"), name: `Import ${partName}`, type: "import", format: "step", fileName: file.name, data: b64(buf) } as Feature], "Import");
+        this.toast("Imported STEP");
+        setTimeout(() => this.vp.fit(), 700);
+        return;
       }
-      const at = this.doc.rollback ?? this.doc.features.length;
-      const feats: Feature[] = parts.map((p) => ({ id: uid("f"), name: `Import ${p.name}`, type: "import", format: p.format, fileName: p.name, data: p.data }));
-      this.doc.features.splice(at, 0, ...feats);
-      if (this.doc.rollback != null) this.doc.rollback += feats.length;
-      this.commit("Import");
-      this.toast(ext === "step" || ext === "stp" ? "Imported STEP" : `Imported ${parts.length > 1 ? parts.length + " meshes" : "mesh"} — booleans work, fillets on mesh faces won't`);
-      setTimeout(() => this.vp.fit(), 700);
+      // meshes are rebuilt into editable solids on the way in
+      let parts: MeshPart[];
+      try {
+        parts = ext === "3mf" ? read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, bytes: p.stl })) : [{ name: file.name, bytes: buf }];
+      } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+      let lastIds: string[] = [];
+      await importMeshes({
+        units: this.doc.units === "in" ? "in" : "mm",
+        toast: (m, k) => this.toast(m, k),
+        insert: (feats, label) => {
+          lastIds = feats.map((f) => f.id);
+          // a blank part takes the file's name
+          if (!this.doc.features.length && /^Untitled/i.test(this.doc.name)) { this.doc.name = partName; this.renderTop(); }
+          this.insertFeatures(feats, label);
+        },
+        replaceLast: (feats, label) => {
+          const ids = new Set(lastIds);
+          const at = this.doc.features.findIndex((f) => ids.has(f.id));
+          const before = this.doc.rollback;
+          this.doc.features = this.doc.features.filter((f) => !ids.has(f.id));
+          if (before != null) this.doc.rollback = Math.max(0, before - ids.size);
+          this.insertFeatures(feats, label, at < 0 ? undefined : at);
+          lastIds = feats.map((f) => f.id);
+        },
+        fit: () => this.vp.fit(),
+        newPart: async () => openNew(),
+      }, parts, { newPart: asNewPart ? partName : undefined });
     };
     inp.click();
+  }
+  /** steps named after their size (as a mesh import names them: "Fillet 3 mm") keep the name true when it changes */
+  private renameSized(f: Feature) {
+    const m = /^(Fillet|Chamfer) ([\d.]+) (mm|in)$/.exec(f.name);
+    const size = f.type === "fillet" ? f.radius : f.type === "chamfer" ? f.distance : null;
+    if (!m || size == null) return;
+    try {
+      const v = evaluate(size, this.evalCtx());
+      f.name = `${m[1]} ${this.doc.units === "in" ? `${+(v / 25.4).toFixed(3)} in` : `${+v.toFixed(2)} mm`}`;
+    } catch { /* leave it */ }
+  }
+  /** put steps into the timeline where the slider is, as one undoable change */
+  insertFeatures(feats: Feature[], label: string, at?: number) {
+    const i = at ?? this.doc.rollback ?? this.doc.features.length;
+    this.doc.features.splice(i, 0, ...feats);
+    if (this.doc.rollback != null && i <= this.doc.rollback) this.doc.rollback += feats.length;
+    this.commit(label);
   }
   async projectsDialog() {
     const list = await this.store.list();
@@ -2157,7 +2204,7 @@ export class App {
       ...list.map((p) => projectCard(p, () => this.openProject(p.id), () => this.confirmDelete(p))));
     this.modal("Your parts", h("div", null,
       h("div", { class: "row-actions" },
-        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / STEP…"),
+        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / OBJ / STEP…"),
         h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
       grid), true);
   }
