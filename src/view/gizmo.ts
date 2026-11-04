@@ -48,6 +48,7 @@ interface Drag {
   vals: Record<string, number>;
   startHit?: THREE.Vector3;  // free: where the ray met the plane at the start
   a0: number; last: number; turned: number; // turning: angles (degrees: in the turning plane, or on screen when edge-on)
+  v0: number;           // turning: the value the turn counts from (the start value, or 0 once it's gone a full turn)
   frame?: Frame;        // turning: the plane, as it lay when the drag started
   edge?: boolean;       // turning, seen edge-on: drag along the line the ring makes on screen instead
   tdir?: [number, number]; // …which way along it is a positive turn
@@ -398,7 +399,9 @@ export class GizmoLayer {
       if (E.turnPill.textContent !== txt) E.turnPill.textContent = txt;
       E.turnPill.classList.toggle("editing", !!ed);
       // its value: just outside the arrow's tip (or its middle, while waiting)
-      const tip = d && d.moved ? pts[pts.length - 1] : pts[Math.floor(pts.length / 2)];
+      // (exactly: the arrow's samples can number one more or less from one frame to the next, and a sample picked
+      // out of them would hop along the ring as the view turns)
+      const tip = d && d.moved ? at(a1) : at(mid);
       let ox = tip[0] - cx, oy = tip[1] - cy; const ol = Math.hypot(ox, oy);
       if (ol < 12) { ox = 0; oy = -1; } else { ox /= ol; oy /= ol; } // edge-on its middle sits over the dot: go above
       // far enough out that it clears the arrow (its heads included), however the ring is foreshortened
@@ -457,7 +460,7 @@ export class GizmoLayer {
     e.preventDefault(); e.stopPropagation();
     el.setPointerCapture(e.pointerId);
     const base: GizmoGeom = JSON.parse(JSON.stringify(g));
-    const d: Drag = { kind, id: e.pointerId, i, base, sx: e.clientX, sy: e.clientY, moved: false, vals: {}, a0: 0, last: 0, turned: 0 };
+    const d: Drag = { kind, id: e.pointerId, i, base, sx: e.clientX, sy: e.clientY, moved: false, vals: {}, a0: 0, last: 0, turned: 0, v0: g.rotate?.value ?? 0 };
     if (kind === "free") d.startHit = this.planeHit(base, e) ?? undefined;
     if (kind === "turn" && base.rotate) {
       const c = v3(base.center);
@@ -504,7 +507,7 @@ export class GizmoLayer {
       if (d.edge || !d.frame) {
         const t = d.tdir ?? [1, 0];
         d.turned = ((e.clientX - d.sx) * t[0] + (e.clientY - d.sy) * t[1]) * 0.5;
-        raw = g.rotate.value + d.turned;
+        raw = d.v0 + d.turned;
       }
       else {
         // follow the finger round the ring in the turning plane itself (so it can't flip as the view changes)
@@ -512,9 +515,18 @@ export class GizmoLayer {
         if (a == null) return;
         let da = a - d.last; if (da > 180) da -= 360; if (da < -180) da += 360;
         d.last = a; d.turned += da;
-        raw = g.rotate.value + d.turned; // u → v is a positive turn about the axis
+        raw = d.v0 + d.turned; // u → v is a positive turn about the axis
       }
-      d.vals = { [g.rotate.key]: wrapDeg(this.snap(raw, true, 0, fine)) }; // past a full turn, back round from 0°
+      // a full turn either way: the value goes back round to 0°, and the arrow starts over from there, growing
+      // again from where 0° is (the turn itself carries on smoothly — 370° and 10° are the same)
+      // (by the value as it will read, so the arrow starts over exactly when the tag turns to 0°)
+      if (Math.abs(this.snap(raw, true, 0, fine)) >= 360) {
+        const w = (Math.abs(raw) >= 360 ? raw % 360 : 0) || Math.sign(raw) * 1e-6, tip = d.a0 + d.turned; // (0°: still pointing the way you're turning)
+        d.v0 = 0; d.turned = w; d.a0 = tip - w;
+        if (d.edge || !d.frame) { const t = d.tdir ?? [1, 0]; d.sx = e.clientX - t[0] * w * 2; d.sy = e.clientY - t[1] * w * 2; }
+        raw = w;
+      }
+      d.vals = { [g.rotate.key]: wrapDeg(this.snap(raw, true, 0, fine)) };
     } else if (d.kind === "free" && this.turning) {
       return; // the dot is the way back to the arrows while turning: it doesn't slide
     }
@@ -581,7 +593,7 @@ function turnColor(axis: Vec3, chosen?: string): string {
 function smooth(a: number, b: number, x: number) { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 /** points along a curve from angle a0 to a1 (degrees), a few degrees apart */
 function sample(a0: number, a1: number, at: (a: number) => [number, number]): [number, number][] {
-  const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) / 3));
+  const n = Math.max(6, Math.ceil(Math.abs(a1 - a0) / 3 - 1e-6)); // (96° is 32 steps, however it was added up)
   return Array.from({ length: n + 1 }, (_, i) => at(a0 + ((a1 - a0) * i) / n));
 }
 function polyline(pts: [number, number][]) { return pts.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(""); }
