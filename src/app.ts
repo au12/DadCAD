@@ -9,6 +9,7 @@ import {
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
+import { measureThin, thinColors, type ThinResult } from "./view/thin";
 import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { isSystem } from "./core/solver";
@@ -28,7 +29,7 @@ import { importMeshes, type MeshPart } from "./ui/meshimport";
 import { warmMeshImport } from "./mesh2solid/client";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports" | "thin";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -65,7 +66,9 @@ export class App {
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
   private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
     /** export: widen round holes by `holes` mm (on the diameter) to make up for the printer printing them small */
-    fit: { on: false, holes: "0.2" } };
+    fit: { on: false, holes: "0.2" },
+    /** the nozzle the thin-wall check measures against (mm) */
+    nozzle: "0.4" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -346,6 +349,7 @@ export class App {
     if (!this.vp.gizmo?.dragging) this.vp.gizmo?.set(this.mode === "feature" && this.draft ? res.gizmo ?? null : null);
     if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
     if (this.mode === "supports") void this.runSupports();
+    if (this.mode === "thin") void this.runThin();
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
   }
@@ -847,7 +851,7 @@ export class App {
         return;
       }
       if (this.mode === "print" && this.printState.picking) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
-      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
+      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports" || this.mode === "thin") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
     }
@@ -883,6 +887,7 @@ export class App {
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); }
     if (m === "measure") { this.clearMeasure(); }
     if (m === "section") { this.vp.setSection(null); }
+    if (m === "thin") { this.thinState.run++; this.vp.setTint(null); }
     if (m === "supports") {
       const st = this.supState; st.run++; st.label?.remove(); st.label = null; this.vp.setMarks([]); this.vp.setOverhang(null);
     }
@@ -908,7 +913,7 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports" && m !== "thin") this.rebuild();
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
@@ -1927,6 +1932,79 @@ export class App {
       st.label = this.vp.addLabel(h("div", { class: "measure-tag warn" }, f.overlap ? "Joined" : fmt(f.distance, this.doc.units)), mid);
     }
   }
+  // ---------------------------------------------------------------- thin walls & small details
+  private thinState: { run: number; result: ThinResult | null; busy: boolean } = { run: 0, result: null, busy: false };
+  enterThin() {
+    if (!this.printableIds().length) { this.toast("Make something first — there's nothing to check yet", "info"); return; }
+    this.setMode("thin");
+    this.vp.filter = "none";
+    this.el.panel.classList.add("open");
+    requestAnimationFrame(() => this.updateInsets());
+    void this.runThin();
+  }
+  private nozzle(): number { const n = +(this.settings.nozzle ?? 0.4); return n > 0 ? n : 0.4; }
+  private async runThin() {
+    const st = this.thinState, run = ++st.run;
+    st.busy = true; st.result = null; this.renderThin();
+    await new Promise((r) => setTimeout(r, 30)); // (let the panel show "checking" first)
+    if (run !== st.run || this.mode !== "thin") return;
+    const ids = new Set(this.printableIds());
+    const meshes = (this.lastResult?.bodies ?? []).filter((b) => ids.has(b.id));
+    const noz = this.nozzle();
+    let res: ThinResult;
+    try { res = measureThin(meshes, noz); } catch (e) { console.warn(e); st.busy = false; this.renderThin(); return; }
+    if (run !== st.run || this.mode !== "thin") return;
+    st.result = res; st.busy = false;
+    this.vp.setTint((m, base) => (ids.has(m.id) ? thinColors(m, res, noz, base) : new Float32Array(m.vertices.length).map((_, i) => base[i % 3])));
+    this.renderThin();
+  }
+  /** text on the part that's too small or too shallow to print well (with a fix for the depth) */
+  private textIssues(): { f: Feature; msg: string; fix?: { label: string; run: () => void } }[] {
+    const out: { f: Feature; msg: string; fix?: { label: string; run: () => void } }[] = [];
+    const ctx = { ...this.evalCtx(), units: this.doc.units };
+    for (const f of this.activeFeatures()) {
+      if (f.type !== "text" || f.suppressed) continue;
+      let size = 0, depth = 0;
+      try { size = evaluate(f.size, ctx); depth = Math.abs(evaluate(f.depth, ctx)); } catch { continue; }
+      const set = (mm: number) => () => { f.depth = this.doc.units === "in" ? `${trimNum(mm / 25.4, 3)}` : `${mm}`; this.commit(`Deepen ${f.name}`); };
+      if (f.op === "cut" && depth < 0.5) out.push({ f, msg: `Engraved only ${trimNum(depth, 2)} mm deep — under about 0.5 mm it can vanish into the first layers.`, fix: { label: "Make it 0.6 mm", run: set(0.6) } });
+      if (f.op === "join" && depth < 0.4) out.push({ f, msg: `Raised only ${trimNum(depth, 2)} mm — under about 0.4 mm it's one or two layers.`, fix: { label: "Make it 0.6 mm", run: set(0.6) } });
+      if (size < 3) out.push({ f, msg: `Letters ${trimNum(size, 2)} mm tall — under about 3 mm their strokes get thinner than a ${this.nozzle()} mm nozzle can draw.` });
+    }
+    return out;
+  }
+  private renderThin() {
+    if (this.mode !== "thin") return;
+    const st = this.thinState, panel = this.el.panel, noz = this.nozzle();
+    const nozzles = [0.25, 0.4, 0.6, 0.8];
+    clear(panel);
+    panel.append(
+      h("header", { class: "panel-head" }, icon("thin", 20), h("h2", null, "Thin walls & details"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
+      h("p", { class: "note" }, "A printer draws walls in lines as wide as its nozzle. A wall thinner than one line won't print; one line wide prints, but weak. Gaps narrower than a line close up."),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Nozzle", h("span", { class: "unit" }, "mm")),
+        h("div", { class: "segmented" }, ...nozzles.map((n) => h("button", { class: "seg" + (Math.abs(noz - n) < 1e-9 ? " on" : ""), onclick: () => { this.settings.nozzle = String(n); this.saveSettings(); void this.runThin(); } }, String(n))))));
+    if (st.busy || !st.result) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Measuring the walls…")); return; }
+    const r = st.result, u = this.doc.units;
+    const area = (a: number) => (u === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`);
+    const look = (p: [number, number, number] | null) => p ? h("button", { class: "chip", onclick: () => this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, p, Math.min(this.vp.distance, 50)) }, icon("eye", 16), "Show me") : null;
+    const row = (cls: string, title: string, sub: string, a: number, p: [number, number, number] | null) =>
+      h("div", { class: "thin-row" }, h("i", { class: "thin-swatch " + cls }), h("div", { class: "thin-text" }, h("strong", null, title), h("span", { class: "sub" }, a > 0 ? `${area(a)} · ${sub}` : "none")), a > 0 ? look(p) : null);
+    const clean = r.area.tooThin + r.area.oneLine + r.area.narrowGap < 0.05;
+    panel.append(clean
+      ? h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every wall is at least two lines (${trimNum(noz * 2, 2)} mm) thick, and no gap will close up.`))
+      : h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, "Some walls or gaps are too fine for this nozzle — shaded on the part.")));
+    panel.append(
+      row("red", `Too thin to print (under ${noz} mm)`, "thicken it, or it'll be missing", r.area.tooThin, r.worst.tooThin),
+      row("orange", `One line wide (${noz}–${trimNum(noz * 2, 2)} mm)`, "prints, but fragile", r.area.oneLine, r.worst.oneLine),
+      row("magenta", `Gaps narrower than ${noz} mm`, "they'll close up", r.area.narrowGap, r.worst.narrowGap));
+    const tx = this.textIssues();
+    if (tx.length) {
+      panel.append(h("h3", { class: "browser-sub" }, "Text"));
+      for (const t of tx) panel.append(h("div", { class: "thin-text-issue" }, h("strong", null, t.f.name), h("span", { class: "sub" }, t.msg),
+        t.fix && !this.readOnly ? h("button", { class: "chip", onclick: () => t.fix!.run() }, t.fix.label) : null));
+    }
+    panel.append(h("p", { class: "note sm" }, "Fix a thin wall by thickening it (Push/Pull its face, or a bigger size in its step); open up a narrow gap the same way, or with Fit on Hole."));
+  }
   private renderClearance() {
     const st = this.clearState, u = this.doc.units, panel = this.el.panel;
     const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
@@ -2854,6 +2932,7 @@ export class App {
       ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
       { label: "Print-in-place gaps", icon: "clearance", run: () => this.enterClearance() },
       ...(full ? [{ label: "Avoid supports", icon: "supports", run: () => this.enterSupports() }] : []),
+      { label: "Thin walls & details", icon: "thin", run: () => this.enterThin() },
       { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
     ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
@@ -2945,6 +3024,7 @@ export class App {
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
       "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print",
+      "Thin walls & details": "wall thickness thin fragile perimeter nozzle line width gap fuse small text engraving too fine detail",
       "Round for printing": "print friendly fillet chamfer bottom overhang vertical edges elephant foot bed soften", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
       "Offset Plane": "construction plane datum workplane reference parallel distance", "Plane at Angle": "construction plane datum tilted sloped inclined hinge",

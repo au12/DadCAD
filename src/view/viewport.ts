@@ -378,7 +378,7 @@ export class Viewport {
       this.applyVisual(b, visual(m.id));
     }
     this.rankDepth(meshes.map((m) => m.id));
-    if (this.overhang != null) this.applyOverhang();
+    if (this.overhang != null || this.tint) this.applyOverhang();
     this.clearHighlights();
     if (this.markObjs.length) this.setMarks([]); // they'd point at the old meshes
     this.updateGridForScene();
@@ -461,14 +461,14 @@ export class Viewport {
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
-    if (this.overhang != null) this.applyOverhang();
+    if (this.overhang != null || this.tint) this.applyOverhang();
     this.requestRender();
   }
   private applyVisual(b: BodyObj, v: BodyVisual) {
     b.group.visible = v.visible;
     const mat = b.solid.material as THREE.MeshStandardMaterial;
     b.solid.userData.baseColor = v.color;
-    mat.color.set(this.overhang != null ? 0xffffff : v.color);
+    mat.color.set(this.overhang != null || this.tint ? 0xffffff : v.color);
     if (b.zebra) { (b.zebra.material as THREE.MeshStandardMaterial).color.set(v.color); b.zebra.visible = !v.ghost && this.overhang == null; }
     mat.transparent = !!v.ghost; mat.opacity = v.reference ? 0.32 : v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
     const em = b.edges.material as THREE.LineBasicMaterial;
@@ -540,21 +540,24 @@ export class Viewport {
   private overhang: number | null = null;
   /** shade down-facing surfaces steeper than `maxAngle` (deg from vertical); null turns it off */
   setOverhang(maxAngle: number | null) { this.overhang = maxAngle; this.applyOverhang(); }
+  /** per-body vertex colours worked out elsewhere (the thin-wall check); null puts the bodies' own colours back */
+  private tint: ((m: BodyMesh, base: [number, number, number]) => Float32Array) | null = null;
+  setTint(fn: ((m: BodyMesh, base: [number, number, number]) => Float32Array) | null) { this.tint = fn; this.applyOverhang(); }
   private applyOverhang() {
     const all = [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.mesh);
     for (const b of this.bodies.values()) {
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       const g = b.solid.geometry;
       const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
-      if (b.zebra) b.zebra.visible = this.overhang == null; // stripes would hide the overhang shading
-      if (this.overhang == null || !b.group.visible) {
+      if (b.zebra) b.zebra.visible = this.overhang == null && !this.tint; // stripes would hide the shading
+      if ((this.overhang == null && !this.tint) || !b.group.visible) {
         if (g.getAttribute("color")) g.deleteAttribute("color");
         if (mat.vertexColors) { mat.vertexColors = false; mat.needsUpdate = true; }
         mat.color.set(base);
         continue;
       }
       const c = new THREE.Color(base);
-      g.setAttribute("color", new THREE.BufferAttribute(overhangColors(b.mesh, all, [c.r, c.g, c.b], this.overhang), 3));
+      g.setAttribute("color", new THREE.BufferAttribute(this.tint ? this.tint(b.mesh, [c.r, c.g, c.b]) : overhangColors(b.mesh, all, [c.r, c.g, c.b], this.overhang!), 3));
       if (!mat.vertexColors) { mat.vertexColors = true; mat.needsUpdate = true; }
       mat.color.set(0xffffff);
     }

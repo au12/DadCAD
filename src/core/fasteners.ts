@@ -44,11 +44,12 @@ export const fitAdd = (f: Fit | undefined) => FITS.find((x) => x.value === f)?.a
 /** round neodymium disc magnets makers use most: diameter × thickness (mm) */
 export const MAGNETS: { label: string; d: number; t: number }[] = [
   { label: "5 × 2", d: 5, t: 2 }, { label: "6 × 2", d: 6, t: 2 }, { label: "6 × 3", d: 6, t: 3 }, { label: "8 × 2", d: 8, t: 2 },
-  { label: "8 × 3", d: 8, t: 3 }, { label: "10 × 2", d: 10, t: 2 }, { label: "10 × 3", d: 10, t: 3 }, { label: "12 × 3", d: 12, t: 3 },
+  { label: "8 × 3", d: 8, t: 3 }, { label: "10 × 2", d: 10, t: 2 }, { label: "10 × 3", d: 10, t: 3 }, { label: "10 × 5", d: 10, t: 5 }, { label: "12 × 3", d: 12, t: 3 },
   { label: "15 × 3", d: 15, t: 3 }, { label: "20 × 3", d: 20, t: 3 },
 ];
 
-/** deep-groove ball bearings: bore d, outside D, width B (ISO 15 dimensions, mm) */
+/** deep-groove ball bearings: bore d, outside D, width B (mm). 688 and MR105 are the shielded (ZZ / 2RS) widths, the
+ * way hobby bearings are usually sold — open ones are 4 and 3 mm wide */
 export const BEARINGS: { label: string; d: number; D: number; B: number }[] = [
   { label: "MR105", d: 5, D: 10, B: 4 }, { label: "623", d: 3, D: 10, B: 4 }, { label: "625", d: 5, D: 16, B: 5 },
   { label: "688", d: 8, D: 16, B: 5 }, { label: "608", d: 8, D: 22, B: 7 }, { label: "6800", d: 10, D: 19, B: 5 },
@@ -60,10 +61,12 @@ export const BEARINGS: { label: string; d: number; D: number; B: number }[] = [
 export const DOWELS = [2, 3, 4, 5, 6, 8];
 
 /**
- * Pilot holes for screws driven straight into printed plastic (no insert): a little under the screw's size so the
- * thread cuts its own way in. A starting point — softer plastics take a smaller pilot.
+ * Pilot holes for screws driven straight into printed plastic (no insert): 0.8 × the screw's size, EJOT's rule for
+ * thread-forming screws in plastic (their PT table: M2.5 → 2.0, M3 → 2.4, M4 → 3.2 in ABS; up to 0.88 × for filled
+ * plastics). Nobody publishes an FDM-specific figure, so it's a starting point — and Export's printer compensation
+ * widens it like any other hole.
  */
 export const SELF_TAP: { label: string; pilot: number; depth: number }[] = [
-  { label: "M2", pilot: 1.6, depth: 8 }, { label: "M2.5", pilot: 2.0, depth: 8 }, { label: "M3", pilot: 2.5, depth: 10 },
-  { label: "M4", pilot: 3.4, depth: 12 }, { label: "M5", pilot: 4.2, depth: 14 },
+  { label: "M2", pilot: 1.6, depth: 8 }, { label: "M2.5", pilot: 2.0, depth: 8 }, { label: "M3", pilot: 2.4, depth: 10 },
+  { label: "M4", pilot: 3.2, depth: 12 }, { label: "M5", pilot: 4.0, depth: 14 },
 ];
