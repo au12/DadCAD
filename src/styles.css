@@ -87,6 +87,14 @@ svg { flex: none; }
 /* undo / redo: floating at the bottom left of the view (as Bodies & Sketches is at the top left), lifted clear of
    whatever runs along the bottom (--hist-b, set from the app) */
 .hist-btns { position: absolute; left: 8px; bottom: calc(8px + var(--hist-b, 0px)); z-index: 13; display: flex; gap: 8px; transition: bottom .2s; }
+.sk-dof { align-self: center; min-height: 40px; box-shadow: 0 1px 3px rgba(0,0,0,.12); background: color-mix(in srgb, var(--bg) 92%, transparent); transition: opacity .2s; }
+.sk-dof.done { color: #1f8a52; }
+.sk-dof.free { color: #2f7fe0; }
+.sk-dof.free.on { background: #2f7fe0; color: #fff; }
+.sk-dof.warn { color: var(--marigold-ink); background: var(--marigold); }
+.sk-dof.stale { opacity: .55; }
+:root[data-theme="dark"] .sk-dof.done { color: #5fcf8f; }
+:root[data-theme="dark"] .sk-dof.free:not(.on) { color: #74afff; }
 .icon-btn.hist { width: 52px; height: 46px; border-radius: 14px; background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .icon-btn.hist:hover { background: var(--surface); }
 .icon-btn.hist:active { transform: scale(0.94); }

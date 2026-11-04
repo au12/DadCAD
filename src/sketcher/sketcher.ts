@@ -6,7 +6,7 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { EvalCtx, Units } from "../core/expr";
 import { evaluate, fmtBare, trimNum } from "../core/expr";
 import { findRegions, pointInRegion, splineCrossings, type Region } from "../core/regions";
-import { ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN } from "../core/solver";
+import { analyzeFreedom, ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN, type Freedom } from "../core/solver";
 import type { ProjLink, SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
 import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
@@ -60,6 +60,8 @@ export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, center
 const COL = {
   ref: 0x8e5bd6, refDark: 0xb894f0,
   line: 0x1f2933, lineDark: 0xe8edf0, constr: 0x6f8291, sel: 0xf2b33d, hover: 0xf2b33d, ok: 0x2e8c86, fill: 0x2e8c86, pending: 0x2e8c86,
+  // how constrained: green for what's fixed in place; blue to point out what can still move
+  done: 0x1f8a52, doneDark: 0x5fcf8f, free: 0x2f7fe0, freeDark: 0x74afff,
 };
 
 export class Sketcher {
@@ -122,6 +124,7 @@ export class Sketcher {
   // -------------------------------------------------------------- lifecycle
   begin(sk: SketchFeature) {
     this.sk = sk;
+    this.freedom = null; this.freedomSig = ""; this.freedomIds.clear(); this.showFree = false;
     ensureSystemGeometry(sk);
     this.active = true;
     this.selection.clear();
@@ -151,6 +154,7 @@ export class Sketcher {
   }
   end() {
     this.active = false;
+    clearTimeout(this.freedomTimer);
     this.photo.close();
     this.closePill();
     this.clearLabels();
@@ -1507,8 +1511,60 @@ export class Sketcher {
     return l;
   }
   private entitySegs(e: SkEntity): number[] { return segsOf(this.sk, e); }
+  // -------------------------------------------------------------- how constrained
+  /** what the solver says can still move (worked out a moment after each change; null until then) */
+  freedom: Freedom | null = null;
+  /** point out what can still move (the status chip toggles it) */
+  showFree = false;
+  private freedomSig = "";
+  private freedomIds = new Set<string>();
+  private freedomTimer = 0;
+  private freedomKey() {
+    const s = this.sk;
+    return JSON.stringify([s.points.map((p) => [p.id, Math.round(p.x * 1e4), Math.round(p.y * 1e4), p.fixed ? 1 : 0]), s.entities, s.constraints.map((c) => [c.id, c.type, c.refs, c.value, c.expr, c.neg])]);
+  }
+  /** the sketch changed: look again once it settles (not on every frame of a drag) */
+  private checkFreedom() {
+    if (this.freedomKey() === this.freedomSig) return;
+    clearTimeout(this.freedomTimer);
+    this.freedomTimer = window.setTimeout(() => {
+      if (!this.active) return;
+      const t0 = performance.now();
+      this.freedom = analyzeFreedom(this.sk, this.host.ctx());
+      this.freedomSig = this.freedomKey();
+      this.freedomIds = new Set([...this.sk.points.map((p) => p.id), ...this.sk.entities.map((e) => e.id)]);
+      (this as any).freedomMs = performance.now() - t0;
+      if (this.showFree && this.freedom && this.freedom.dof === 0) this.showFree = false;
+      this.render(); this.host.changed();
+    }, 250);
+  }
+  /** fixed in place: every point of it pinned down (and a circle's size too) */
+  isFixed(id: string): boolean {
+    const f = this.freedom; if (!f || !this.freedomIds.has(id)) return false;
+    const e = this.ent(id);
+    if (!e) { const p = this.sk.points.find((q) => q.id === id); return !!p && (p.fixed || f.dof === 0 || !f.free.has(id)); }
+    if (f.dof === 0) return true;
+    if (f.free.has(id)) return false;
+    const pts = e.kind === "spline" ? e.pts : this.entityPoints(e);
+    return pts.every((p) => this.freedomIds.has(p) && !f.free.has(p));
+  }
+  /** the status chip: how many ways the sketch can still move, and whether any constraint repeats another */
+  freedomStatus(): { show: boolean; dof: number; redundant: number; ready: boolean } {
+    const f = this.freedom, drawn = this.sk.entities.some((e) => !isSystem(e.id) && !e.ref);
+    if (!f || !drawn) return { show: false, dof: 0, redundant: 0, ready: false };
+    return { show: true, dof: f.dof, redundant: f.redundant.length, ready: this.freedomSig === this.freedomKey() };
+  }
+  toggleShowFree(on = !this.showFree) { this.showFree = on; this.render(); this.host.changed(); }
+  /** select the constraints that repeat others (to delete them) */
+  selectRedundant() {
+    const r = this.freedom?.redundant ?? []; if (!r.length) return;
+    this.selection.clear(); for (const id of r) this.selection.add(id);
+    this.render(); this.host.changed();
+  }
+
   render() {
     if (!this.active) return;
+    this.checkFreedom();
     this.photo.sync();
     this.drawGroup.clear();
     const dark = document.documentElement.dataset.theme === "dark";
@@ -1521,6 +1577,7 @@ export class Sketcher {
       m.renderOrder = 10; this.drawGroup.add(m);
     }
     const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [], ref: number[] = [], refC: number[] = [], broken: number[] = [];
+    const done: number[] = [], doneC: number[] = [], free: number[] = [], freeC: number[] = [];
     const brokenIds = this.brokenEnts();
     for (const e of this.sk.entities) {
       if (isSystem(e.id) || e.kind === "point") continue;
@@ -1529,11 +1586,17 @@ export class Sketcher {
       else if (this.hoverId === e.id || this.opHighlight.has(e.id)) hov.push(...s);
       else if (brokenIds.has(e.id)) broken.push(...s);
       else if (e.ref) (e.construction ? refC : ref).push(...s);
+      else if (this.isFixed(e.id)) (e.construction ? doneC : done).push(...s);
+      else if (this.showFree) (e.construction ? freeC : free).push(...s);
       else if (e.construction) constr.push(...s);
       else normal.push(...s);
     }
-    const refCol = dark ? COL.refDark : COL.ref;
+    const refCol = dark ? COL.refDark : COL.ref, doneCol = dark ? COL.doneDark : COL.done, freeCol = dark ? COL.freeDark : COL.free;
     if (normal.length) this.drawGroup.add(this.segObj(normal, base, 2.2));
+    if (done.length) this.drawGroup.add(this.segObj(done, doneCol, 2.2));
+    if (doneC.length) this.drawGroup.add(this.segObj(doneC, doneCol, 1.5, true, 0.8));
+    if (free.length) this.drawGroup.add(this.segObj(free, freeCol, 3.4));
+    if (freeC.length) this.drawGroup.add(this.segObj(freeC, freeCol, 2, true));
     if (ref.length) this.drawGroup.add(this.segObj(ref, refCol, 2.2));
     if (refC.length) this.drawGroup.add(this.segObj(refC, refCol, 1.5, true));
     if (constr.length) this.drawGroup.add(this.segObj(constr, COL.constr, 1.5, true));
@@ -1554,7 +1617,7 @@ export class Sketcher {
     for (const p of this.sk.points) {
       if (!used.has(p.id)) continue;
       pPos.push(p.x, p.y, 0);
-      c.set(this.selection.has(p.id) ? COL.sel : this.hoverId === p.id || this.opTarget === p.id ? COL.hover : p.id === ORIGIN ? 0xc8473f : p.fixed ? (dark ? COL.refDark : COL.ref) : base);
+      c.set(this.selection.has(p.id) ? COL.sel : this.hoverId === p.id || this.opTarget === p.id ? COL.hover : p.id === ORIGIN ? 0xc8473f : p.fixed ? (dark ? COL.refDark : COL.ref) : this.isFixed(p.id) ? doneCol : this.showFree ? freeCol : base);
       pCol.push(c.r, c.g, c.b);
     }
     const pg = new THREE.BufferGeometry();

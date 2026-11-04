@@ -87,6 +87,8 @@ export const ICONS: Record<string, string> = {
   libMagnet: `<path d="M6 4h4v8a2 2 0 0 0 4 0V4h4v8a6 6 0 0 1-12 0z"/><path d="M6 8h4M14 8h4"/>`,
   libBearing: `<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="5.5" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/><circle cx="5.5" cy="12" r="1.3"/>`,
   libBoard: `<rect x="3" y="5" width="18" height="14" rx="1.5"/><circle cx="5.8" cy="7.8" r="1"/><circle cx="18.2" cy="7.8" r="1"/><circle cx="5.8" cy="16.2" r="1"/><circle cx="18.2" cy="16.2" r="1"/><path d="M9 9.5h6v5H9z"/>`,
+  dofDone: `<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M9.5 15.5l1.8 1.8 3.4-3.6"/>`,
+  dofFree: `<path d="M12 4v16M4 12h16"/><path d="M9.5 6.5L12 4l2.5 2.5M9.5 17.5L12 20l2.5-2.5M6.5 9.5L4 12l2.5 2.5M17.5 9.5L20 12l-2.5 2.5"/>`,
   stamp: `<path d="M9.5 3.5h5v4a2 2 0 0 1-1 1.7V12h4.5a1.5 1.5 0 0 1 1.5 1.5V16H4.5v-2.5A1.5 1.5 0 0 1 6 12h4.5V9.2a2 2 0 0 1-1-1.7z"/><path d="M5 20h14"/>`,
   // a reference body: a box drawn dashed (there for designing around, not printed)
   reference: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z" stroke-dasharray="2.6 2.2"/><path d="M4 8l8 4 8-4M12 12v8" stroke-dasharray="2.6 2.2"/>`,

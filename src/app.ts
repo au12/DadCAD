@@ -1081,6 +1081,7 @@ export class App {
   private renderSketchUI() {
     queueMicrotask(() => this.placeHist());
     const bar = this.el.sketchbar;
+    this.el.histBtns.querySelector(".sk-dof")?.remove();
     if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
     bar.classList.add("open");
     const sk = this.sketcher;
@@ -1141,6 +1142,28 @@ export class App {
         dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a piece of a line, arc or spline to trim it back to the nearest crossings",
       };
       say = hint[sk.tool] ?? "";
+    }
+    // how constrained the sketch is: a chip by undo — tap to see what can still move
+    const fs = sk.freedomStatus();
+    if (fs.show) {
+      let chip: HTMLElement | null = null;
+      if (fs.redundant) {
+        chip = h("button", { class: "chip sk-dof warn", title: "A constraint says again what others already say — tap to select it, then delete it",
+          onclick: () => { sk.selectRedundant(); this.toast(`Selected ${fs.redundant === 1 ? "the constraint that repeats" : "the constraints that repeat"} what others already fix — delete ${fs.redundant === 1 ? "it" : "them"}: the sketch is held the same way without.`); } },
+          icon("warning", 18), `${fs.redundant} repeated`);
+      } else if (fs.dof === 0) {
+        chip = h("button", { class: "chip sk-dof done", title: "Fully defined: every line and point is fixed by its dimensions and constraints",
+          onclick: () => this.toast("Fully defined — everything (shown green) is fixed by its dimensions and constraints, so nothing can shift by accident.") },
+          icon("dofDone", 18), "Fully defined");
+      } else {
+        chip = h("button", { class: "chip sk-dof free" + (sk.showFree ? " on" : ""), "aria-pressed": String(sk.showFree),
+          title: `It can still move ${fs.dof} way${fs.dof === 1 ? "" : "s"} — tap to show what`, onclick: () => sk.toggleShowFree() },
+          icon("dofFree", 18), `${fs.dof} free`);
+      }
+      if (!fs.ready) chip.classList.add("stale");
+      this.el.histBtns.append(chip);
+      if (sk.showFree && !op && !sk.selection.size && !sk.isPending && !sk.busy && fs.dof > 0)
+        say = `Blue can still move (${fs.dof} way${fs.dof === 1 ? "" : "s"}) — drag it to see how, or add dimensions to lock it.`;
     }
     this.setBanner(say || null, "info");
     bar.append(ctx, toolsRow);

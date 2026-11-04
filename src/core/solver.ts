@@ -166,14 +166,12 @@ export function evalConstraintValue(c: SkConstraint, ctx: EvalCtx): number | und
   try { return evaluate(c.expr, { ...ctx, angle: c.type === "angle" }); } catch { return c.value; }
 }
 
-/** Solve in place. Returns status; geometry is only updated when the solve succeeds. */
-export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = []): SolveResult {
-  if (!gcs) return { ok: false, conflicting: [], redundant: [], error: "solver not ready" };
-  ensureSystemGeometry(sk);
+/** the solver's picture of a sketch: its points, curves and constraints (`keep`: only these loose points) */
+function buildPrims(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>): SketchPrimitive[] {
   const pts = new Map(sk.points.map((p) => [p.id, p]));
   const ent = new Map(sk.entities.map((e) => [e.id, e]));
   const prims: SketchPrimitive[] = [];
-  for (const p of sk.points) prims.push({ id: p.id, type: "point", x: p.x, y: p.y, fixed: !!p.fixed } as any);
+  for (const p of sk.points) if (!keep || keep.has(p.id)) prims.push({ id: p.id, type: "point", x: p.x, y: p.y, fixed: !!p.fixed } as any);
   for (const e of sk.entities) {
     if (e.kind === "line") prims.push({ id: e.id, type: "line", p1_id: e.p1, p2_id: e.p2 } as any);
     else if (e.kind === "circle") {
@@ -193,6 +191,16 @@ export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarg
     if (v != null) c.value = v;
     for (const pr of constraintPrims(c, ent, v, pts)) prims.push(pr);
   }
+  return prims;
+}
+
+/** Solve in place. Returns status; geometry is only updated when the solve succeeds. */
+export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = []): SolveResult {
+  if (!gcs) return { ok: false, conflicting: [], redundant: [], error: "solver not ready" };
+  ensureSystemGeometry(sk);
+  const pts = new Map(sk.points.map((p) => [p.id, p]));
+  const ent = new Map(sk.entities.map((e) => [e.id, e]));
+  const prims = buildPrims(sk, ctx);
   for (const d of drag) {
     prims.push({ id: "drag#x" + d.point, type: "coordinate_x", p_id: d.point, x: d.x, temporary: true } as any);
     prims.push({ id: "drag#y" + d.point, type: "coordinate_y", p_id: d.point, y: d.y, temporary: true } as any);
@@ -216,3 +224,80 @@ export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarg
   }
 }
 const baseId = (s: string) => s.split("#")[0];
+
+/**
+ * How constrained a sketch is. `dof`: how many independent ways it can still move (the solver's count: 0 is fully
+ * defined). `free`: which points can still move, and which circles can still change size — found by nudging each
+ * one in turn (as a drag would) and seeing what the solver lets move, so it agrees exactly with what dragging does.
+ * `redundant`: constraints that repeat what others already say. Leaves the sketch untouched.
+ */
+export interface Freedom { dof: number; free: Set<string>; redundant: string[] }
+export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, budgetMs = 250): Freedom | null {
+  const t0 = performance.now();
+  if (!gcs) return null;
+  ensureSystemGeometry(sk);
+  // only points something uses: a spline's trimmed ends follow the curve on their own, so they count only when
+  // something is constrained to them
+  const used = new Set<string>();
+  for (const e of sk.entities) {
+    if (e.kind === "spline") e.pts.forEach((p) => used.add(p));
+    else if (e.kind === "line") { used.add(e.p1); used.add(e.p2); }
+    else if (e.kind === "circle") used.add(e.c);
+    else if (e.kind === "arc") { used.add(e.c); used.add(e.s); used.add(e.e); }
+    else used.add(e.p);
+  }
+  for (const c of sk.constraints) for (const r of c.refs) used.add(r);
+  for (const p of sk.points) if (p.fixed) used.add(p.id);
+  const base = buildPrims(sk, ctx, used);
+  const g = gcs;
+  const read = () => {
+    const m = new Map<string, number[]>();
+    for (const pr of g.sketch_index.get_primitives() as any[]) {
+      if (pr.type === "point") m.set(pr.id, [pr.x, pr.y]);
+      else if (pr.type === "circle" || pr.type === "arc") m.set(pr.id, [pr.radius]);
+    }
+    return m;
+  };
+  const run = (extra: SketchPrimitive[]) => {
+    try {
+      g.clear_data(); g.push_primitives_and_params([...base, ...extra]);
+      const st = g.solve(Algorithm.DogLeg);
+      if (st !== SolveStatus.Success && st !== SolveStatus.Converged) return null;
+      g.apply_solution(); return read();
+    } catch { return null; }
+  };
+  const ref = run([]);
+  if (!ref) return null;
+  const dof = Math.max(0, (g.gcs as any).dof?.() ?? 0);
+  const redundant = g.has_gcs_redundant_constraints() ? [...new Set(g.get_gcs_redundant_constraints().map(baseId))] : [];
+  const free = new Set<string>();
+  if (dof > 0) {
+    let lo = Infinity, hi = -Infinity;
+    for (const p of sk.points) if (used.has(p.id) && !isSystem(p.id)) { lo = Math.min(lo, p.x, p.y); hi = Math.max(hi, p.x, p.y); }
+    const h = Math.max(0.05, (isFinite(hi - lo) ? hi - lo : 10) * 0.01), tol = h * 0.02;
+    const moved = (r: Map<string, number[]> | null) => {
+      if (!r) return;
+      for (const [id, v] of r) { const v0 = ref.get(id); if (v0 && Math.hypot(...v.map((x, i) => x - v0[i])) > tol) free.add(id); }
+    };
+    for (const p of sk.points) {
+      if (!used.has(p.id) || p.fixed || isSystem(p.id) || free.has(p.id)) continue;
+      // a huge sketch (an imported drawing, say): what isn't checked in time counts as free, rather than stall
+      if (performance.now() - t0 > budgetMs) { free.add(p.id); continue; }
+      const p0 = ref.get(p.id); if (!p0) continue;
+      for (const [dx, dy] of [[h, 0], [0, h]]) {
+        moved(run([
+          { id: "probe#x", type: "coordinate_x", p_id: p.id, x: p0[0] + dx, temporary: true } as any,
+          { id: "probe#y", type: "coordinate_y", p_id: p.id, y: p0[1] + dy, temporary: true } as any,
+        ]));
+        if (free.has(p.id)) break;
+      }
+    }
+    for (const e of sk.entities) {
+      if (e.kind !== "circle" || e.ref || free.has(e.id)) continue;
+      if (performance.now() - t0 > budgetMs) { free.add(e.id); continue; }
+      const r0 = ref.get(e.id)?.[0]; if (r0 == null) continue;
+      moved(run([{ id: "probe#r", type: "circle_radius", c_id: e.id, radius: r0 + h, temporary: true } as any]));
+    }
+  }
+  return { dof, free, redundant };
+}
