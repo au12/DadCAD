@@ -286,6 +286,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Pan | two-finger drag | right- or middle-drag, Shift+drag |
 | Zoom | pinch | wheel (zooms to cursor), trackpad pinch |
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
+| Sketch on a face or plane | double-tap a flat face or a construction plane | double-click a flat face or a construction plane |
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |

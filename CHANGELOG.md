@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Double-click to sketch** — double-click (or double-tap) a flat face of the part, or a construction plane, and a sketch opens on it straight away. On a round face it says sketches go on flat faces.
+
 ### Changed
 - **The timeline starts hidden** — the model gets the whole view; tap the history-clock button at the bottom right to show the timeline (and again to hide it). Whichever you pick is remembered on that device.
 

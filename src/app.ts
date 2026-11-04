@@ -611,6 +611,11 @@ export class App {
     if (this.mode === "measure") { this.onMeasurePick(p); return; }
     if (this.mode === "section") return;
     if (this.mode === "print") { this.onPrintPick(p); return; }
+    // a double click / double tap on a flat face or a construction plane: sketch on it
+    if (this.mode === "model" && this.isDoubleTap(p, e)) {
+      if (p && this.planeFromPick(p)) { this.selection = [p]; this.startSketch(); return; }
+      if (p?.kind === "face") { this.toast("Sketches go on flat faces — double-click a flat face or a plane", "info"); return; }
+    }
     // model mode selection
     const additive = e.pointerType !== "mouse" || e.shiftKey || e.ctrlKey || e.metaKey;
     if (!p) { this.selection = []; }
@@ -624,6 +629,17 @@ export class App {
     }
     this.updateSelectionHighlight();
     this.renderContext();
+  }
+  /** the last tap in the model: when, where, and on what (to spot a double click / double tap) */
+  private lastTap: { t: number; x: number; y: number; key: string } | null = null;
+  private isDoubleTap(p: Pick | null, e: PointerEvent): boolean {
+    const key = !p ? "" : p.kind === "face" ? `f:${p.body}:${p.index}` : p.kind === "construct" ? `c:${p.id}` : p.kind === "stdPlane" ? `s:${p.name}` : "";
+    const now = performance.now(), touch = e?.pointerType !== "mouse";
+    const last = this.lastTap;
+    const hit = !!key && !!last && last.key === key && now - last.t < (touch ? 450 : 400) && Math.hypot(e.clientX - last.x, e.clientY - last.y) < (touch ? 30 : 12);
+    // (a third tap starts over rather than counting as another double)
+    this.lastTap = hit ? null : { t: now, x: e?.clientX ?? 0, y: e?.clientY ?? 0, key };
+    return hit;
   }
   private onLongPress(p: Pick | null, e?: PointerEvent) {
     if (this.mode !== "model" || !p) return;
