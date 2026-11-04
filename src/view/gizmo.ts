@@ -67,6 +67,8 @@ export class GizmoLayer {
   /** the turning ring is drawn flat on screen (seen nearly edge-on) — with a little hysteresis so it doesn't flicker */
   private ringFlat = false;
   private ringMid = 0;
+  /** where round its circle the waiting arrow sits (degrees in the part-fixed frame), kept while you orbit */
+  private rest: { axis: string; angle: number } | null = null;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     ringGhost: SVGPathElement; spindle: SVGGElement; spindleNeg: SVGPathElement; spindlePos: SVGPathElement; spindleEnd: SVGCircleElement; spindleOn: SVGGElement;
@@ -346,6 +348,7 @@ export class GizmoLayer {
     E.turnBtn.style.transform = `translate(${tb.x.toFixed(1)}px, ${tb.y.toFixed(1)}px) translate(-50%, -50%)`;
     E.axisBtns.style.transform = `translate(${tb.x.toFixed(1)}px, ${(tb.y + 30).toFixed(1)}px) translate(-50%, 0)`;
     // turning: one curved arrow lying in the turning plane — two-headed while waiting, then following the finger
+    if (!this.turning) this.rest = null; // (placed afresh next time)
     E.ring.style.display = this.turning ? "" : "none";
     E.spindle.style.display = this.turning ? "" : "none";
     if (this.turning && g.rotate) {
@@ -358,7 +361,7 @@ export class GizmoLayer {
       // the arrow lies flat in the turning plane on the very circle drawn dashed below, so it turns exactly as it shows.
       // While waiting it's centred where it reads best: the ring's top on screen, sliding toward its nearest point as
       // the plane turns edge-on (so it never folds back on itself); while dragging it runs from where you grabbed it
-      const mid = this.showAngle(fr);
+      const mid = d ? this.ringMid : this.restAngle(g, fr, at);
       this.ringMid = mid;
       let a0: number, a1: number, both = true;
       if (d && d.moved) { a0 = d.a0; a1 = d.a0 + Math.max(-350, Math.min(350, d.turned)); both = false; }
@@ -415,13 +418,27 @@ export class GizmoLayer {
   private frame(g: GizmoGeom, center: THREE.Vector3): Frame {
     const n = v3(g.rotate!.axis).normalize();
     const cam = this.vp.camera;
-    const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
-    let u = right.clone().addScaledVector(n, -right.dot(n));
-    if (u.length() < 0.2) { const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1); u = up.addScaledVector(n, -up.dot(n)); }
-    u.normalize();
+    // fixed to the part, not the camera (as the move arrows are): the arrow then stays put on its circle while you
+    // orbit, instead of sliding round to keep to one side of the screen. For Z, u is X and v is Y
+    const ref = Math.abs(n.z) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    const u = ref.addScaledVector(n, -ref.dot(n)).normalize();
     const v = n.clone().cross(u);
     const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(center).normalize();
     return { n, u, v, R: RING * this.mmPerPx(center), facing: n.dot(toCam) };
+  }
+  /**
+   * Where the waiting arrow sits: placed where it reads best when turning starts (or the axis changes), then left
+   * there — on the part, so it turns with the view like everything else — unless the view swings round until it's
+   * seen nearly end-on, when it moves to where it reads best again.
+   */
+  private restAngle(g: GizmoGeom, fr: Frame, at: (a: number) => [number, number]): number {
+    const axis = `${g.rotate!.axis.map((x) => x.toFixed(3))}`;
+    const ok = (a: number) => {
+      const p = at(a - 12), q = at(a + 12);
+      return Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.3 * 2 * RING * Math.sin((12 * Math.PI) / 180);
+    };
+    if (!this.rest || this.rest.axis !== axis || !ok(this.rest.angle)) this.rest = { axis, angle: this.showAngle(fr) };
+    return this.rest.angle;
   }
   /** where round the ring to centre the waiting arrow: its highest point on screen when the plane faces you,
    *  easing toward its nearest point as the plane turns edge-on (where "highest" would sit at one end of a line) */
