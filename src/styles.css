@@ -584,10 +584,9 @@ body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px); }
 
 /* sketch mode: the same bar as a tool — [red ✕][the sketch tool's name] … [Finish] [undo][redo] */
 body[data-mode="sketch"] .topbar { gap: 6px; padding: 0 10px 0 6px; padding-top: env(safe-area-inset-top, 0px); position: relative; }
-body[data-mode="sketch"] .topbar .brand, body[data-mode="sketch"] .topbar .doc-name, body[data-mode="sketch"] .topbar .grow { display: none; }
+body[data-mode="sketch"] .topbar .brand, body[data-mode="sketch"] .topbar .doc-name { display: none; }
 body[data-mode="sketch"] .topbar .tool-cancel { display: inline-grid; }
-body[data-mode="sketch"] .topbar .tool-title { display: inline-flex; flex: 1 1 auto; }
-body[data-mode="sketch"] .topbar .busy { position: absolute; left: 40px; top: calc(env(safe-area-inset-top, 0px) + 6px); width: 13px; height: 13px; border-width: 2px; pointer-events: none; }
+body[data-mode="sketch"] .topbar .tool-title { display: inline-flex; flex: 0 1 auto; }
 body[data-mode="sketch"] .topbar .finish { height: 46px; padding: 0 18px; font-size: 16px; flex-shrink: 0; margin: 0; }
 @media (max-width: 560px) {
   body[data-mode="sketch"] .topbar { gap: 4px; padding-left: 6px; padding-right: 6px; }
@@ -782,9 +781,9 @@ body[data-mode="feature"] .topbar .params-btn { display: inline-grid; }
 body[data-mode="feature"] .topbar .confirm { display: inline-flex; }
 body[data-mode="feature"] .topbar { gap: 6px; position: relative; }
 /* the title takes all the room there is; the busy spinner tucks into the cancel button's corner */
-body[data-mode="feature"] .topbar .grow { display: none; }
-body[data-mode="feature"] .topbar .tool-title { flex: 1 1 auto; }
-body[data-mode="feature"] .topbar .busy { position: absolute; left: 40px; top: calc(env(safe-area-inset-top, 0px) + 6px); width: 13px; height: 13px; border-width: 2px; pointer-events: none; }
+body[data-mode="feature"] .topbar .tool-title { flex: 0 1 auto; } /* (only as wide as its name: the loading spinner sits just after it) */
+/* in a tool or the sketcher the spinner sits just after the tool's name, as it does after the part's name */
+body[data-mode="feature"] .topbar .busy, body[data-mode="sketch"] .topbar .busy { flex: none; width: 15px; height: 15px; border-width: 2px; margin-left: -4px; pointer-events: none; }
 .tool-cancel { width: 46px; height: 46px; border-radius: 50%; color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); flex: none; }
 .tool-cancel:hover { background: color-mix(in srgb, var(--red) 20%, transparent); }
 .tool-cancel svg { stroke-width: 2.4; }
