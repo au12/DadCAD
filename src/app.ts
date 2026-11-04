@@ -3,8 +3,8 @@ import * as THREE from "three";
 import { evaluate, fmt, fmtBare, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
-  activeFeatures, BODY_COLORS, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
-  type BodyMeta, type CadDoc, type EdgeRef, type FaceRef, type Feature, type FeatureType, type PlaneDef, type SketchFeature, type V2, type Vec3,
+  activeFeatures, BODY_COLORS, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
+  type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
@@ -14,7 +14,7 @@ import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, ty
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
-import { FEATURES, PRIMITIVES, defaultSeeds, getPath, isTurn, renderFields, setPath, type Field } from "./ui/features";
+import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
@@ -325,6 +325,7 @@ export class App {
     const ghost = this.mode === "feature" && this.draft && !this.draftIsNew;
     void ghost;
     this.vp.setBodies(res.bodies, (id) => this.bodyVisual(id));
+    this.renderConstructs();
     this.renderSketchDisplays();
     this.renderTimeline();
     this.renderBrowser();
@@ -352,9 +353,23 @@ export class App {
   private keepDraftInView(res: EvalResult) {
     if (this.vp.handles?.dragging || this.vp.gizmo?.dragging) return; // never move the camera under a finger; reframe once it lets go
     const st = this.draft && res.status.find((s) => s.id === this.draft!.id);
-    if (!st || st.error || !st.bodies?.length) return;
     const box = new THREE.Box3();
-    for (const b of res.bodies) if (st.bodies.includes(b.id) && this.bodyVisual(b.id).visible) box.union(new THREE.Box3(new THREE.Vector3(...b.bbox[0]), new THREE.Vector3(...b.bbox[1])));
+    const cg = this.draft?.type === "construct" ? res.constructs?.find((c) => c.id === this.draft!.id)?.geom : null;
+    if (cg) {
+      // a construction plane / axis / point: its drawn extent
+      if (cg.kind === "point") box.expandByPoint(new THREE.Vector3(...cg.p)).expandByScalar(2);
+      else {
+        const c = new THREE.Vector3(...cg.at), h = cg.size / 2;
+        if (cg.kind === "axis") { const d = new THREE.Vector3(...cg.dir).normalize(); box.expandByPoint(c.clone().addScaledVector(d, h)).expandByPoint(c.clone().addScaledVector(d, -h)); }
+        else {
+          const x = new THREE.Vector3(...cg.plane.xDir).normalize(), y = new THREE.Vector3(...cg.plane.normal).normalize().cross(x);
+          for (const [i, j] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) box.expandByPoint(c.clone().addScaledVector(x, i * h).addScaledVector(y, j * h));
+        }
+      }
+    } else {
+      if (!st || st.error || !st.bodies?.length) return;
+      for (const b of res.bodies) if (st.bodies.includes(b.id) && this.bodyVisual(b.id).visible) box.union(new THREE.Box3(new THREE.Vector3(...b.bbox[0]), new THREE.Vector3(...b.bbox[1])));
+    }
     if (box.isEmpty()) return;
     const prev = this.draftFitBox;
     if (prev) {
@@ -478,12 +493,76 @@ export class App {
   selectedEdges(): EdgeRef[] { return this.selection.filter((p) => p.kind === "edge").map((p) => ({ body: (p as any).body, p: this.edgeMid(p) })); }
   selectedFaces(): FaceRef[] { return this.selection.filter((p) => p.kind === "face").map((p: any) => ({ body: p.body, p: p.point, n: p.normal })); }
   selectedBodies(): string[] { return [...new Set(this.selection.filter((p) => "body" in p).map((p: any) => p.body as string))]; }
+  /** where a construction feature worked out to in the last evaluation */
+  constructGeom(id: string): ConstructGeom | null { return this.lastResult?.constructs?.find((c) => c.id === id)?.geom ?? null; }
+  /** draw the construction geometry that's shown (and the one being edited, always) */
+  renderConstructs() {
+    const draftId = this.mode === "feature" && this.draft?.type === "construct" ? this.draft.id : null;
+    const items = (this.lastResult?.constructs ?? []).filter((c) => {
+      if (c.id === draftId) return true;
+      const f = this.feature(c.id) as ConstructFeature | undefined;
+      return !!f && f.visible !== false;
+    });
+    this.vp.setConstructs(items);
+  }
+  setConstructVisible(ids: string[], on: boolean) {
+    for (const id of ids) { const f = this.feature(id) as ConstructFeature | undefined; if (f?.type === "construct") f.visible = on; }
+    this.selection = this.selection.filter((s) => !(s.kind === "construct" && ids.includes(s.id)));
+    this.commit("Construction visibility", false);
+    this.renderConstructs(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser();
+  }
+  /** delete construction features — asking first if later steps are built on them */
+  deleteConstructs(ids: string[]) {
+    const fs = ids.map((id) => this.feature(id)).filter((f): f is ConstructFeature => f?.type === "construct");
+    if (!fs.length) return;
+    const go = () => {
+      for (const f of fs) {
+        const i = this.doc.features.indexOf(f); if (i < 0) continue;
+        this.doc.features.splice(i, 1);
+        if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+      }
+      this.selection = this.selection.filter((s) => !(s.kind === "construct" && ids.includes(s.id)));
+      this.commit(fs.length > 1 ? `Delete ${fs.length} construction items` : `Delete ${fs[0].name}`);
+      this.updateSelectionHighlight(); this.renderContext();
+    };
+    const users = this.doc.features.filter((f) => !fs.includes(f as ConstructFeature) && constructsUsedBy(f).some((c) => ids.includes(c)));
+    if (!users.length) { go(); return; }
+    const what = fs.length > 1 ? "these" : fs[0].name;
+    this.modal(`Delete ${what}?`, h("div", null,
+      h("p", null, `${users.map((f) => f.name).join(", ")} ${users.length > 1 ? "are" : "is"} built on ${what}, and will stop working without it. You can hide it instead, or Undo afterwards.`),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn ghost", onclick: () => this.closeModal() }, "Cancel"),
+        h("button", { class: "btn", onclick: () => { this.closeModal(); this.setConstructVisible(ids, false); } }, "Hide instead"),
+        h("button", { class: "btn danger", onclick: () => { this.closeModal(); go(); } }, "Delete"))));
+  }
+  /** context menu for a construction plane, axis or point */
+  constructMenu(id: string, at: DOMRect) {
+    const f = this.feature(id) as ConstructFeature | undefined; if (!f || f.type !== "construct") return;
+    const shape = CONSTRUCT_SHAPE[f.kind];
+    this.selection = [{ kind: "construct", id, shape, point: [0, 0, 0] }];
+    this.updateSelectionHighlight(); this.renderContext();
+    const run = (fn: () => void) => () => { this.closePopMenu(false); this.closeBrowser(); fn(); };
+    const hide = menuItem("eyeOff", "Hide", run(() => this.setConstructVisible([id], false)));
+    if (this.readOnly) { this.popMenu(f.name, at, [hide], () => this.clearSelection()); return; }
+    this.popMenu(f.name, at, [
+      shape === "plane" ? menuItem("sketch", "Sketch on it", run(() => this.startSketch())) : null,
+      menuItem("edit", "Edit", run(() => { this.selection = []; this.editFeature(f); })),
+      hide,
+      menuItem("edit", "Rename", run(() => { this.clearSelection(); this.renameFeature(f); })),
+      menuItem("trash", "Delete", run(() => this.deleteConstructs([id])), true),
+    ], () => this.clearSelection());
+  }
   selectedPlane(): PlaneDef | null {
     const p = this.selection[0];
     return p ? this.planeFromPick(p) : null;
   }
   planeFromPick(p: Pick): PlaneDef | null {
     if (p.kind === "stdPlane") return { ...STD_PLANES[p.name] };
+    if (p.kind === "construct" && p.shape === "plane") {
+      // a construction plane: whatever's made on it follows the plane wherever it goes
+      const g = this.constructGeom(p.id);
+      return g?.kind === "plane" ? { ...g.plane, label: this.feature(p.id)?.name ?? "Plane", construct: p.id } : null;
+    }
     if (p.kind === "face" && p.faceType === "PLANE") {
       const pl = planeFromNormal(this.snapPoint(p.point), p.normal, "face");
       // put the origin where the face plane meets the projection of the world origin (keeps coords sane)
@@ -497,6 +576,8 @@ export class App {
     return null;
   }
   private snapPoint(p: Vec3): Vec3 { return p.map((v) => Math.round(v * 1e5) / 1e5) as Vec3; }
+  /** the middle of a picked edge (what an edge reference stores) */
+  edgeMidPoint(p: Pick): Vec3 { return this.edgeMid(p); }
   private edgeMid(p: Pick): Vec3 {
     if (p.kind !== "edge") return [0, 0, 0];
     const m = this.vp.getBodyMesh(p.body); if (!m) return p.point;
@@ -519,7 +600,7 @@ export class App {
     if (this.mode === "pickPlane") {
       if (!p) return;
       const pl = this.planeFromPick(p);
-      if (!pl) { this.toast("Pick a flat face or one of the origin planes", "warn"); return; }
+      if (!pl) { this.toast("Pick a flat face, an origin plane or a construction plane", "warn"); return; }
       this.vp.showPlanes(false);
       this.createSketch(pl);
       return;
@@ -544,6 +625,11 @@ export class App {
   }
   private onLongPress(p: Pick | null, e?: PointerEvent) {
     if (this.mode !== "model" || !p) return;
+    if (p.kind === "construct") {
+      if (e?.pointerType !== "mouse") navigator.vibrate?.(15);
+      this.constructMenu(p.id, new DOMRect(e?.clientX ?? innerWidth / 2, e?.clientY ?? innerHeight / 2, 0, 0));
+      return;
+    }
     const isSketch = p.kind === "profile" || p.kind === "sketch";
     if (!isSketch && !("body" in p)) return;
     if (e?.pointerType !== "mouse") navigator.vibrate?.(15);
@@ -621,6 +707,8 @@ export class App {
   }
   /** the Delete key: picked bodies, and the sketches picked shapes or lines belong to */
   deleteSelection() {
+    const cons = [...new Set(this.selection.filter((p) => p.kind === "construct").map((p) => (p as any).id as string))];
+    if (cons.length && !this.selectedBodies().length) { this.deleteConstructs(cons); return; }
     const sketches = [...new Set(this.selection.filter((p) => p.kind === "profile" || p.kind === "sketch").map((p) => (p as any).sketch as string))];
     if (sketches.length) this.deleteSketches(sketches, this.selectedBodies());
     else this.deleteSelectionBodies();
@@ -667,7 +755,7 @@ export class App {
     const menu = h("div", { class: "pop-menu", role: "menu", "aria-label": title },
       h("div", { class: "pop-title" }, title), ...items.filter(Boolean).map((b) => { b!.setAttribute("role", "menuitem"); return b!; }));
     const scrim = h("div", { class: "pop-scrim" }, menu);
-    scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) { e.preventDefault(); this.closePopMenu(true); } });
+    scrim.addEventListener("pointerdown", (e) => { if (e.target === scrim) { e.preventDefault(); this.popDismissedAt = performance.now(); this.closePopMenu(true); } });
     scrim.addEventListener("contextmenu", (e) => e.preventDefault());
     document.body.append(scrim);
     // (offset sizes: unaffected by the opening animation's scale; in the menu's own pixels, so times the UI size)
@@ -692,7 +780,8 @@ export class App {
     const ids = new Set(this.bodyIds());
     this.selection = this.selection.filter((p) => !("body" in p) || ids.has((p as any).body));
     // …and for sketch shapes that are no longer on screen (hidden, used up, or redrawn without that region)
-    if (this.mode === "model") this.selection = this.selection.filter((p) => (p.kind !== "profile" || !!this.regionMesh(p)) && (p.kind !== "sketch" || this.sketchDisplays.some((g) => g.userData.sketch === p.sketch)));
+    if (this.mode === "model") this.selection = this.selection.filter((p) => (p.kind !== "profile" || !!this.regionMesh(p)) && (p.kind !== "sketch" || this.sketchDisplays.some((g) => g.userData.sketch === p.sketch))
+      && (p.kind !== "construct" || ((this.feature(p.id) as ConstructFeature | undefined)?.visible !== false && !!this.constructGeom(p.id))));
     this.vp.setSelection(this.selection.filter((p) => p.kind !== "profile" && p.kind !== "sketch"));
     this.paintRegions();
   }
@@ -1006,7 +1095,7 @@ export class App {
     if (this.mode !== "model") this.exitMode(false);
     const f = def.create(this, opt);
     if (!f) return;
-    f.name = `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
+    f.name = f.type === "construct" ? constructName(this, f.kind) : `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
     const round = type === "text" ? this.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") : undefined;
     this.openFeature(f, true);
     // text started with a round face picked: wrap it round that face straight away
@@ -1142,6 +1231,17 @@ export class App {
     for (const k of ["bodies", "targets", "tools"]) if (Array.isArray(f[k])) for (const b of f[k]) out.push({ kind: "body", body: b, point: [0, 0, 0] });
     if (typeof f.body === "string" && f.type === "split") out.push({ kind: "body", body: f.body, point: [0, 0, 0] });
     if (typeof f.target === "string" && f.target) out.push({ kind: "body", body: f.target, point: [0, 0, 0] });
+    if (f.type === "construct") {
+      for (const r of (f as ConstructFeature).refs) {
+        if (!r) continue;
+        if (r.kind === "face") addFace(r);
+        else if (r.kind === "edge") addEdge(r);
+        else if (r.kind === "vertex") out.push({ kind: "vertex", body: r.body, point: r.p });
+        else if (r.kind === "construct") { const c = this.feature(r.id) as ConstructFeature | undefined; if (c) out.push({ kind: "construct", id: r.id, shape: CONSTRUCT_SHAPE[c.kind], point: [0, 0, 0] }); }
+        else if (r.kind === "std") out.push({ kind: "stdPlane", name: r.name, point: [0, 0, 0] });
+      }
+      out.push({ kind: "construct", id: f.id, shape: CONSTRUCT_SHAPE[(f as ConstructFeature).kind], point: [0, 0, 0] });
+    }
     return out;
   }
   /** find the displayed edge whose sampled points pass closest to a stored reference point */
@@ -1194,6 +1294,13 @@ export class App {
       return;
     }
     if (!fld || fld.kind !== "pick") return;
+    if (f.type === "construct") {
+      if (p.kind === "construct" && p.id === f.id) return; // (itself)
+      const r = geoFromPick(this, p, fld.filter);
+      if (!r) { this.toast(`Tap ${fld.what.replace(/ \(optional\)$/, "")}`, "warn"); return; }
+      this.setGeoInput(fld.key, r);
+      return;
+    }
     if (fld.multi && !Array.isArray(getPath(f, fld.key))) setPath(f, fld.key, []); // (a list older parts don't have)
     if (fld.key === "profile") {
       if (p.kind !== "profile") return;
@@ -1251,6 +1358,15 @@ export class App {
     } else return;
     this.draftChanged(true);
   }
+  /** fill one of a construction tool's inputs, then move on to the next one still empty */
+  setGeoInput(key: string, r: GeoRef) {
+    const f = this.draft as ConstructFeature | null; if (!f || f.type !== "construct") return;
+    setPath(f, key, r);
+    const fields = FEATURES.construct.fields(f, this).filter((x) => x.kind === "pick") as Extract<Field, { kind: "pick" }>[];
+    const next = fields.find((x) => !getPath(f, x.key) && !/ \(optional\)$/.test(x.what));
+    if (next) this.setActivePick(next.key, false);
+    this.draftChanged(true);
+  }
   togglePickValue(f: any, fld: Extract<Field, { kind: "pick" }>, id: string) {
     const cur = getPath(f, fld.key);
     if (fld.multi) { const arr = Array.isArray(cur) ? (cur as string[]) : (setPath(f, fld.key, []), getPath(f, fld.key) as string[]); const i = arr.indexOf(id); if (i >= 0) arr.splice(i, 1); else arr.push(id); }
@@ -1271,7 +1387,7 @@ export class App {
     const f = this.draft; if (!f) return;
     const def = FEATURES[f.type];
     const t = this.el.toolTitle; clear(t);
-    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : null;
+    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : f.type === "construct" ? constructTool(f.kind) : null;
     t.append(h("span", { class: "tt-icon" }, icon(prim?.icon ?? def.icon, 20)), h("span", { class: "tt-name" }, prim?.label ?? def.label));
     if (!this.draftIsNew) t.append(h("span", { class: "tt-sub" }, f.name));
     t.title = `${prim?.label ?? def.label} — hold for help`;
@@ -1374,6 +1490,11 @@ export class App {
         summary = ids.length ? ids.map((id: string) => this.bodyName(id)).join(", ") : (fld.what.includes("optional") ? "None (optional)" : "None yet");
         items.push(h("div", { class: "chips" }, ...this.bodyIds().map((id) => h("button", { class: "chip" + (ids.includes(id) ? " on" : ""), onclick: () => this.togglePickValue(f, fld, id) },
           h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))));
+      } else if (f.type === "construct") {
+        summary = describeGeo(this, v);
+        const choices = geoChoices(this, f, fld.filter);
+        if (choices.length) items.push(h("div", { class: "chips" }, ...choices.map((c) => h("button", { class: "chip" + (sameGeo(v, c.ref) ? " on" : ""), onclick: () => this.setGeoInput(fld.key, c.ref) }, c.label))));
+        if (v && / \(optional\)$/.test(fld.what)) items.push(h("button", { class: "chip", onclick: () => { setPath(f, fld.key, null); changed(); } }, icon("close", 16), "Clear"));
       } else if (fld.filter === "plane" || fld.filter === "surface") {
         summary = f.wrap ? `A round face (⌀${fmt(f.wrap.radius * 2, this.doc.units)})` : v ? (v.label === "face" ? "A face of the part" : v.label ?? "A plane") : "None yet";
       } else if (Array.isArray(v)) {
@@ -1410,6 +1531,14 @@ export class App {
       const n = this.pickCount(fld);
       const optional = fld.kind === "pick" && / \(optional\)$/.test(fld.what);
       const what = fld.kind === "holePoints" ? "a flat face to place a hole" : fld.what.replace(/ \(optional\)$/, "");
+      if (f.type === "construct" && fld.kind === "pick") {
+        // what isn't on the model to tap (origin axes, the origin, construction geometry) as quick choices
+        const choices = geoChoices(this, f, fld.filter).filter((c) => !(fld.filter === "plane" || fld.filter === "surface") || c.ref.kind !== "std");
+        const cur = getPath(f, fld.key);
+        this.setBanner(cur ? `${fld.label}: ${describeGeo(this, cur)} · tap the model to change it, or Confirm` : `Tap ${what}${optional ? ", or Confirm" : ""}${choices.length ? ", or pick:" : ""}`, "info",
+          choices.slice(0, 6).map((c) => ({ label: (sameGeo(cur, c.ref) ? "✓ " : "") + c.label, run: () => this.setGeoInput(fld.key, c.ref) })));
+        return;
+      }
       const text = fld.kind === "holePoints" ? (n ? `${n} hole${n === 1 ? "" : "s"} · tap the face again for more, then Confirm` : "Tap a flat face to place a hole")
         : fld.key === "profile" ? "Tap shapes in the sketch to leave them out or put them back"
         : fld.multi ? (n ? `${n} picked · tap more ${what}, or Confirm` : optional ? `Tap ${what} if you want to limit it to them, or Confirm` : `Tap ${what}`)
@@ -1417,7 +1546,7 @@ export class App {
       this.setBanner(text, "info");
       return;
     }
-    this.setBanner(def1(FEATURES[f.type].help), "info");
+    this.setBanner(def1(f.type === "construct" ? constructTool(f.kind).help : FEATURES[f.type].help), "info");
   }
   /** the banner under the top bar: instructions (and a Cancel where there's something to cancel), warnings, errors */
   private setBanner(text: string | null, kind: "info" | "warn" | "err" = "info", actions?: { label: string; run: () => void }[]) {
@@ -1437,7 +1566,7 @@ export class App {
     const show = () => {
       let text: string;
       if (this.mode === "sketch") text = SKETCH_HELP[this.sketcher?.tool ?? "select"] ?? SKETCH_HELP.select;
-      else { const f = this.draft; if (!f) return; text = FEATURES[f.type].help; }
+      else { const f = this.draft; if (!f) return; text = f.type === "construct" ? constructTool(f.kind).help : FEATURES[f.type].help; }
       clear(help);
       help.append(h("strong", null, t.querySelector(".tt-name")?.textContent ?? ""), h("p", null, text));
       const r = t.getBoundingClientRect();
@@ -2065,6 +2194,7 @@ export class App {
     this.rebuild();
   }
   deleteFeature(f: Feature) {
+    if (f.type === "construct") { this.deleteConstructs([f.id]); return; }
     const i = this.doc.features.indexOf(f); if (i < 0) return;
     this.doc.features.splice(i, 1);
     if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
@@ -2496,7 +2626,8 @@ export class App {
     E.confirm = h("button", { class: "btn primary confirm", title: "Confirm (Enter)", onclick: () => this.okFeature() }, icon("check", 18), h("span", null, "Confirm"));
     this.wireToolTitle();
     E.top = h("header", { class: "topbar" },
-      h("button", { class: "icon-btn brand", "aria-label": "Your parts", title: "Your parts", onclick: () => { if (!this.readOnly) this.projectsDialog(); } }, logo(26)),
+      // the logo is the File menu (your parts, new, import / export, share, tutorials)
+      h("button", { class: "icon-btn brand", "aria-label": "File menu", title: "File", "aria-haspopup": "menu", onclick: () => this.fileMenu() }, logo(26)),
       E.toolCancel,
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.toolTitle, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
@@ -2665,6 +2796,11 @@ export class App {
           { label: "Delete Body", icon: "trash", run: () => this.startFeature("delete") },
         ] },
       ] },
+      // construction planes, axes and points: references to build on (not part of the solid)
+      { id: "construct", label: "Construct", icon: "construct", big: true, tools: (["Planes", "Axes", "Points"] as const).map((g) => ({
+        label: g, icon: g === "Planes" ? "cPlaneOffset" : g === "Axes" ? "cAxis" : "cPoint",
+        sub: CONSTRUCT_TOOLS.filter((t) => t.group === g).map((t) => ({ label: t.label, icon: t.icon, run: () => this.startFeature("construct", t.kind) })),
+      })) },
       inspect(true),
       settings,
     ];
@@ -2682,6 +2818,11 @@ export class App {
       "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
+      "Offset Plane": "construction plane datum workplane reference parallel distance", "Plane at Angle": "construction plane datum tilted sloped inclined hinge",
+      Midplane: "construction plane datum middle centre center symmetric halfway mirror", "Plane Through 3 Points": "construction plane datum three points corners slope",
+      "Tangent Plane": "construction plane datum touching round cylinder flat", "Axis Along Edge / Hole": "construction axis datum line centre center hole shaft edge",
+      "Axis Through 2 Points": "construction axis datum line corners", "Axis Square to Face": "construction axis datum normal perpendicular",
+      "Axis Where Planes Meet": "construction axis datum intersection line", Point: "construction point datum vertex corner centre center", Midpoint: "construction point datum middle halfway",
     };
     const walk = (tools: DockTool[], path: string) => {
       for (const t of tools) {
@@ -2738,10 +2879,21 @@ export class App {
     this.closeTray();
     openPalette(this.commands(), this.mode === "sketch" ? "Search sketch tools and commands…" : "Search tools and commands…");
   }
+  /** the File menu, dropping down from the logo */
+  private popDismissedAt = 0;
+  fileMenu() {
+    // a second tap on the logo closes it (on a touch screen that tap closes it through the backdrop, then lands here)
+    if (this.closePopMenu(false) || performance.now() - this.popDismissedAt < 500) return;
+    this.closeTray();
+    const g = this.dockGroups().find((x) => x.id === "file"); if (!g) return;
+    const at = this.el.top.querySelector(".brand")!.getBoundingClientRect();
+    this.popMenu("File", at, g.tools.map((t) => menuItem(t.icon, t.label, () => { this.closePopMenu(false); t.run!(); })));
+  }
   private renderDock() {
     const dock = this.el.dock; clear(dock);
     const sketching = this.mode === "sketch";
     for (const g of this.dockGroups()) {
+      if (g.id === "file") continue; // under the logo, not on the rail
       // while sketching, the Sketch button finishes the sketch; Settings stays usable (snapping lives there);
       // the others wait until you're done. Cancel sits beside Finish in the top bar.
       const finish = g.id === "sketch" && sketching;
@@ -2974,6 +3126,17 @@ export class App {
       const bodies = sel.filter((p) => p.kind === "body");
       const shapes = sel.filter((p) => p.kind === "profile") as Extract<Pick, { kind: "profile" }>[];
       const wholeSketches = sel.filter((p) => p.kind === "sketch") as Extract<Pick, { kind: "sketch" }>[];
+      const cons = sel.filter((p) => p.kind === "construct") as Extract<Pick, { kind: "construct" }>[];
+      if (cons.length && !this.readOnly) {
+        const ids = cons.map((c) => c.id);
+        const one = cons.length === 1 ? this.feature(cons[0].id) as ConstructFeature | undefined : undefined;
+        if (one && cons[0].shape === "plane" && sel.length === 1) acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() });
+        if (cons.some((c) => c.shape === "plane") && this.bodyIds().length) acts.push({ label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") }, { label: "Split", icon: "split", run: () => this.startFeature("split") });
+        if (cons.some((c) => c.shape === "axis") && this.bodyIds().length) acts.push({ label: "Pattern round", icon: "pattern", run: () => this.startFeature("pattern") });
+        if (one) acts.push({ label: "Edit", icon: "edit", run: () => { this.selection = []; this.editFeature(one); } });
+        acts.push({ label: "Hide", icon: "eyeOff", run: () => this.setConstructVisible(ids, false) });
+        acts.push({ label: "Delete", icon: "trash", run: () => this.deleteConstructs(ids) });
+      }
       if (wholeSketches.length && !this.readOnly) {
         const sk = this.feature(wholeSketches[0].sketch) as SketchFeature | undefined;
         if (sk && wholeSketches.length === 1) acts.push({ label: "Edit sketch", icon: "sketch", primary: true, run: () => { this.selection = []; this.editFeature(sk); } });
@@ -3115,7 +3278,7 @@ export class App {
       if (i > 0 || rb === 0) tl.append(gap(i));
       const st = this.status.get(f.id);
       const def = FEATURES[f.type];
-      const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : def?.icon ?? "dot";
+      const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : f.type === "construct" ? constructTool(f.kind).icon : def?.icon ?? "dot";
       const chip = h("button", {
         class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
         role: "listitem", title: `${f.name}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
@@ -3213,6 +3376,16 @@ export class App {
           h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, s.name));
       })));
     }
+    const cons = this.activeFeatures().filter((f) => f.type === "construct") as ConstructFeature[];
+    if (cons.length) {
+      b.append(h("h3", { class: "browser-sub" }, "Construction"), h("ul", { class: "tree" }, ...cons.map((c) => {
+        const vis = c.visible !== false;
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": vis ? "Hide" : "Show", onclick: () => this.setConstructVisible([c.id], !vis) }, icon(vis ? "eye" : "eyeOff", 18)),
+          h("span", { class: "tree-icon", "aria-hidden": "true" }, icon(constructTool(c.kind).icon, 18)),
+          h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.constructMenu(c.id, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, c.name));
+      })));
+    }
     b.append(h("h3", { class: "browser-sub" }, "Variables"), h("button", { class: "chip", onclick: () => { this.closeBrowser(); this.variablesDialog(); } }, icon("params", 18), `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"}`));
   }
 
@@ -3252,6 +3425,8 @@ function samePick(a: Pick, b: Pick) {
   if (a.kind === "body") return a.body === (b as any).body;
   if (a.kind === "stdPlane") return a.name === (b as any).name;
   if (a.kind === "sketch") return a.sketch === (b as any).sketch;
+  if (a.kind === "construct") return a.id === (b as any).id;
+  if (a.kind === "vertex") return a.body === (b as any).body && Math.hypot(a.point[0] - (b as any).point[0], a.point[1] - (b as any).point[1], a.point[2] - (b as any).point[2]) < 1e-6;
   return false;
 }
 function describeSelection(sel: Pick[]) {
@@ -3259,6 +3434,11 @@ function describeSelection(sel: Pick[]) {
   for (const p of sel) c[p.kind] = (c[p.kind] ?? 0) + 1;
   const word: Record<string, string> = { profile: "shape" };
   if (sel.some((p) => p.kind === "sketch")) return sel.length === 1 ? "Sketch" : `${sel.length} picked`;
+  if (sel.every((p) => p.kind === "construct")) {
+    const sh = new Set(sel.map((p) => (p as any).shape as string));
+    return sh.size === 1 ? `${sel.length} ${[...sh][0] === "axis" ? (sel.length > 1 ? "axes" : "axis") : [...sh][0] + (sel.length > 1 ? "s" : "")}` : `${sel.length} construction items`;
+  }
+  delete c.construct; delete c.vertex;
   return Object.entries(c).filter(([, n]) => n).map(([k, n]) => `${n} ${word[k] ?? k}${n > 1 ? "s" : ""}`).join(", ");
 }
 const dot3 = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];

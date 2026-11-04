@@ -8,8 +8,11 @@ export type V2 = [number, number];
 /** Numeric field: a number or an expression string ("20", "w/2", "3/8in"). */
 export type Expr = string;
 
-/** `face`: the model face it was made on (a sketch on it follows the face when it moves) */
-export interface PlaneDef { origin: Vec3; xDir: Vec3; normal: Vec3; label?: string; face?: { body: string; p: Vec3; n: Vec3 } }
+/**
+ * `face`: the model face it was made on (a sketch on it follows the face when it moves); `construct`: the
+ * construction plane it was made on (it follows that plane, wherever the plane ends up)
+ */
+export interface PlaneDef { origin: Vec3; xDir: Vec3; normal: Vec3; label?: string; face?: { body: string; p: Vec3; n: Vec3 }; construct?: string }
 
 export const STD_PLANES: Record<"XY" | "XZ" | "YZ", PlaneDef> = {
   XY: { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" },
@@ -56,6 +59,37 @@ export interface EdgeRef { body: string; p: Vec3 }          // point on (middle 
 export interface FaceRef { body: string; p: Vec3; n?: Vec3 } // point on face (+ normal hint)
 
 export type BoolOp = "new" | "join" | "cut" | "intersect";
+
+// ---------- construction geometry ----------
+/** what a construction plane, axis or point is built from (model refs are geometric, so they follow the model) */
+export type GeoRef =
+  | { kind: "std"; name: "XY" | "XZ" | "YZ" }       // an origin plane
+  | { kind: "stdAxis"; name: "X" | "Y" | "Z" }      // an origin axis
+  | { kind: "origin" }                              // the origin point
+  | { kind: "face"; body: string; p: Vec3; n?: Vec3 }
+  | { kind: "edge"; body: string; p: Vec3 }
+  | { kind: "vertex"; body: string; p: Vec3 }        // a corner of the model
+  | { kind: "construct"; id: string };               // another construction plane / axis / point
+
+export type ConstructKind =
+  | "offsetPlane" | "anglePlane" | "midPlane" | "pointsPlane" | "tangentPlane"
+  | "lineAxis" | "pointsAxis" | "normalAxis" | "planesAxis"
+  | "point" | "midPoint";
+
+/** what a construction feature works out to (world coordinates) */
+export type ConstructGeom =
+  | { kind: "plane"; plane: PlaneDef; at: Vec3; size: number }   // `at`, `size`: where and how big to draw it
+  | { kind: "axis"; origin: Vec3; dir: Vec3; at: Vec3; size: number }
+  | { kind: "point"; p: Vec3 };
+
+export const CONSTRUCT_SHAPE: Record<ConstructKind, "plane" | "axis" | "point"> = {
+  offsetPlane: "plane", anglePlane: "plane", midPlane: "plane", pointsPlane: "plane", tangentPlane: "plane",
+  lineAxis: "axis", pointsAxis: "axis", normalAxis: "axis", planesAxis: "axis",
+  point: "point", midPoint: "point",
+};
+/** construction features' ids start with this, so a plane or axis field can hold one in place of X / Y / Z */
+export const CONSTRUCT_PREFIX = "con_";
+export const isConstructId = (v: unknown): v is string => typeof v === "string" && v.startsWith(CONSTRUCT_PREFIX);
 
 export interface ProfileRef { sketch: string; seeds: V2[] | "all" }
 
@@ -117,7 +151,7 @@ export interface ExtrudeFeature extends FeatureBase {
 export interface RevolveFeature extends FeatureBase {
   type: "revolve";
   profile: ProfileRef;
-  axis: "X" | "Y" | string; // sketch axis or sketch line id
+  axis: "X" | "Y" | string; // sketch axis, sketch line id, or a construction axis's id
   angle: Expr;
   op: BoolOp;
   targets: string[];
@@ -191,7 +225,7 @@ export interface MoveFeature extends FeatureBase {
   type: "move";
   bodies: string[];
   translate: [Expr, Expr, Expr];
-  axis: "X" | "Y" | "Z";
+  axis: "X" | "Y" | "Z" | string; // or a construction axis's id: turns round that line (the pivot isn't used)
   angle: Expr;
   pivot: [Expr, Expr, Expr];
   copy: boolean;
@@ -201,10 +235,11 @@ export interface PatternFeature extends FeatureBase {
   type: "pattern";
   bodies: string[];
   kind: "linear" | "circular";
-  dir: "X" | "Y" | "Z";
+  /** directions and axes: X / Y / Z, or a construction axis's id (circular: copies turn round that line) */
+  dir: "X" | "Y" | "Z" | string;
   count: Expr; spacing: Expr;
-  count2: Expr; spacing2: Expr; dir2: "X" | "Y" | "Z" | "none";
-  axis: "X" | "Y" | "Z";
+  count2: Expr; spacing2: Expr; dir2: "X" | "Y" | "Z" | "none" | string;
+  axis: "X" | "Y" | "Z" | string;
   center: [Expr, Expr, Expr];
   angle: Expr;               // total angle for circular
   join: boolean;
@@ -213,7 +248,7 @@ export interface PatternFeature extends FeatureBase {
 export interface MirrorFeature extends FeatureBase {
   type: "mirror";
   bodies: string[];
-  plane: "XY" | "XZ" | "YZ";
+  plane: "XY" | "XZ" | "YZ" | string; // an origin plane, or a construction plane's id
   offset: Expr;
   join: boolean;
 }
@@ -229,7 +264,7 @@ export interface CombineFeature extends FeatureBase {
 export interface SplitFeature extends FeatureBase {
   type: "split";
   body: string;
-  plane: "XY" | "XZ" | "YZ";
+  plane: "XY" | "XZ" | "YZ" | string; // an origin plane, or a construction plane's id
   offset: Expr;
 }
 
@@ -307,6 +342,17 @@ export interface TeardropFeature extends FeatureBase {
   flat?: boolean;            // cut the point off level with the top of the hole (a short bridge instead)
 }
 
+/** a construction plane, axis or point: no solid, just a reference to build other things from */
+export interface ConstructFeature extends FeatureBase {
+  type: "construct";
+  kind: ConstructKind;
+  refs: (GeoRef | null)[];   // inputs, in order (what each one means depends on the kind)
+  distance?: Expr;           // offsetPlane
+  angle?: Expr;              // anglePlane, tangentPlane
+  flip?: boolean;            // turn a plane to face the other way
+  visible?: boolean;         // shown in the view (default true)
+}
+
 export interface OrientFeature extends FeatureBase {
   type: "orient";
   bodies: string[];
@@ -359,7 +405,7 @@ export type Feature =
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
-  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature;
+  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -421,8 +467,21 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction",
 };
+
+/** construction planes / axes / points a feature is built on */
+export function constructsUsedBy(f: Feature): string[] {
+  const out = new Set<string>();
+  const a = f as any;
+  if (a.plane?.construct) out.add(a.plane.construct);
+  if (f.type === "construct") for (const r of f.refs) if (r?.kind === "construct") out.add(r.id);
+  const named = (v: unknown) => { if (isConstructId(v)) out.add(v); };
+  if (f.type === "mirror" || f.type === "split") named(f.plane);
+  if (f.type === "pattern") { named(f.axis); named(f.dir); named(f.dir2); }
+  if (f.type === "move" || f.type === "revolve") named(f.axis);
+  return [...out];
+}
 
 /** sketches a feature consumes (profiles, sweep paths, loft sections) */
 export function sketchesUsedBy(f: Feature): string[] {

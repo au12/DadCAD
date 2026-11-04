@@ -121,6 +121,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Construction planes, axes and points (offset, angled, mid, 3-point and tangent planes; axes along edges, holes, through points, square to faces, where planes meet; points and midpoints) to sketch on, mirror, split, pattern, move and revolve round; the File menu under the logo | Unreleased |
 | Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps — threads matched to the nearest ISO / UNC / UNF size; flat-bottomed holes; much faster hole patterns | v0.6.0 |
 | Move arrows drawn as they really lie in space (foreshortened, darker pointing away, fading end-on); the move dot is the rotate button, with Done / Esc to finish a move in other tools; a smooth rotate arrow while orbiting, coloured for its axis with its circle and axis drawn in 3D | v0.5.2 |
 | A labelled, polished timeline with dots to tap between steps, jump-to-end, and ◀ ▶ (and ← →) stepping while rolled back; undo on a freshly opened part | v0.5.1 |

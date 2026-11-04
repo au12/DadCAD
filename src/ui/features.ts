@@ -5,9 +5,9 @@ import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../co
 import { findRegions, type Region } from "../core/regions";
 import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "../core/threads";
 import type {
-  BoolOp, Feature, FeatureType, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
+  BoolOp, ConstructFeature, ConstructKind, Feature, FeatureType, GeoRef, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
 } from "../core/types";
-import { STD_PLANES, uid } from "../core/types";
+import { CONSTRUCT_PREFIX, CONSTRUCT_SHAPE, STD_PLANES, isConstructId, uid } from "../core/types";
 import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
@@ -53,6 +53,114 @@ const OPS: { value: BoolOp; label: string }[] = [
 const AXES = [{ value: "X", label: "X" }, { value: "Y", label: "Y" }, { value: "Z", label: "Z" }];
 const PLANES3 = [{ value: "XY", label: "XY" }, { value: "XZ", label: "XZ" }, { value: "YZ", label: "YZ" }];
 
+// ------------------------------------------------------------------ construction geometry
+/** the construction tools, as the Construct menu lists them */
+export const CONSTRUCT_TOOLS: { kind: ConstructKind; label: string; icon: string; group: "Planes" | "Axes" | "Points"; help: string }[] = [
+  { kind: "offsetPlane", label: "Offset Plane", icon: "cPlaneOffset", group: "Planes", help: "A plane a set distance from a flat face, an origin plane or another construction plane — to sketch on, mirror across or split along." },
+  { kind: "anglePlane", label: "Plane at Angle", icon: "cPlaneAngle", group: "Planes", help: "A plane hinged on an edge or axis, turned to an angle — for sloped faces, angled cuts and features that lean." },
+  { kind: "midPlane", label: "Midplane", icon: "cPlaneMid", group: "Planes", help: "A plane exactly halfway between two flat faces or planes (or splitting the angle between them) — ideal for mirroring." },
+  { kind: "pointsPlane", label: "Plane Through 3 Points", icon: "cPlane3", group: "Planes", help: "A plane through three corners or points — for sketching on a slope that no face lies on." },
+  { kind: "tangentPlane", label: "Tangent Plane", icon: "cPlaneTangent", group: "Planes", help: "A flat plane touching a round face (a shaft or a hole), turned round it by an angle — for flats, labels and side holes on round parts." },
+  { kind: "lineAxis", label: "Axis Along Edge / Hole", icon: "cAxis", group: "Axes", help: "An axis along a straight edge, or down the middle of a hole, shaft or round edge — to pattern or turn things round." },
+  { kind: "pointsAxis", label: "Axis Through 2 Points", icon: "cAxis2", group: "Axes", help: "An axis through two corners or points." },
+  { kind: "normalAxis", label: "Axis Square to Face", icon: "cAxisNormal", group: "Axes", help: "An axis standing straight out of a face or plane, where you tap it (or through a point you pick)." },
+  { kind: "planesAxis", label: "Axis Where Planes Meet", icon: "cAxisPlanes", group: "Axes", help: "An axis along the line where two planes or flat faces meet." },
+  { kind: "point", label: "Point", icon: "cPoint", group: "Points", help: "A point at a corner, at the middle of an edge, or at the centre of a round edge — to build planes and axes from." },
+  { kind: "midPoint", label: "Midpoint", icon: "cPointMid", group: "Points", help: "A point halfway between two corners or points." },
+];
+export const constructTool = (k: ConstructKind) => CONSTRUCT_TOOLS.find((t) => t.kind === k)!;
+const SHAPE_NAME = { plane: "Plane", axis: "Axis", point: "Point" } as const;
+/** a name for a new construction feature: Plane 1, Axis 2… */
+export function constructName(app: App, kind: ConstructKind): string {
+  const shape = CONSTRUCT_SHAPE[kind];
+  return `${SHAPE_NAME[shape]} ${app.doc.features.filter((x) => x.type === "construct" && CONSTRUCT_SHAPE[x.kind] === shape).length + 1}`;
+}
+/** construction features that come before this one in the timeline (what it can be built on), of one shape */
+export function constructsBefore(app: App, f: Feature | null, shape?: "plane" | "axis" | "point"): ConstructFeature[] {
+  const all = app.doc.features;
+  const i = f ? all.findIndex((x) => x.id === f.id) : -1;
+  const pool = i >= 0 ? all.slice(0, i) : app.activeFeatures();
+  return pool.filter((x): x is ConstructFeature => x.type === "construct" && !x.suppressed && (!shape || CONSTRUCT_SHAPE[x.kind] === shape));
+}
+/** a plane choice (Mirror, Split): the three origin planes, plus any construction planes */
+function planeChoice(key: string, label: string): Field {
+  return { kind: "select", key, label, options: (f, app) => [...PLANES3.map((o) => ({ value: o.value, label: `${o.label} plane` })), ...constructsBefore(app, f, "plane").map((c) => ({ value: c.id, label: c.name }))] };
+}
+/** an axis choice (Pattern, Move): X / Y / Z, plus any construction axes */
+function axisChoice(key: string, label: string, extra: { value: string; label: string }[] = [], show?: (f: any) => boolean): Field {
+  return { kind: "select", key, label, show, options: (f, app) => [...extra, ...AXES.map((o) => ({ value: o.value, label: `${o.label} axis` })), ...constructsBefore(app, f, "axis").map((c) => ({ value: c.id, label: c.name }))] };
+}
+/** a construction plane / axis picked before the tool was opened */
+function selectedConstruct(app: App, shape: "plane" | "axis"): string | undefined {
+  const p = app.selection.find((x) => x.kind === "construct" && x.shape === shape);
+  return p?.kind === "construct" ? p.id : undefined;
+}
+
+/** a tap as something a construction feature can be built on (null: not a kind that field takes) */
+export function geoFromPick(app: App, p: Pick, filter: PickFilter): GeoRef | null {
+  switch (p.kind) {
+    case "stdPlane": return filter === "plane" || filter === "surface" ? { kind: "std", name: p.name } : null;
+    case "construct":
+      if ((filter === "plane" || filter === "surface") && p.shape === "plane") return { kind: "construct", id: p.id };
+      if (filter === "line" && p.shape === "axis") return { kind: "construct", id: p.id };
+      if (filter === "point" && p.shape === "point") return { kind: "construct", id: p.id };
+      return null;
+    case "face":
+      if (filter === "plane" && p.faceType !== "PLANE") return null;
+      if (filter === "cylFace" && p.faceType !== "CYLINDRE") return null;
+      if (filter === "point") return null;
+      return { kind: "face", body: p.body, p: p.point.map((v) => +v.toFixed(5)) as Vec3, n: p.normal };
+    case "edge":
+      return filter === "line" || filter === "point" ? { kind: "edge", body: p.body, p: app.edgeMidPoint(p) } : null;
+    case "vertex": return filter === "point" ? { kind: "vertex", body: p.body, p: p.point } : null;
+  }
+  return null;
+}
+/** what a construction input is, in a word or two */
+export function describeGeo(app: App, r: GeoRef | null | undefined): string {
+  if (!r) return "None yet";
+  switch (r.kind) {
+    case "std": return `${r.name} plane`;
+    case "stdAxis": return `${r.name} axis`;
+    case "origin": return "The origin";
+    case "face": return `A face of ${app.bodyName(r.body)}`;
+    case "edge": return `An edge of ${app.bodyName(r.body)}`;
+    case "vertex": return `A corner of ${app.bodyName(r.body)}`;
+    case "construct": return app.feature(r.id)?.name ?? "Construction (gone)";
+  }
+}
+/** quick choices for an input that aren't on the model to tap: origin axes / planes, the origin, construction geometry */
+export function geoChoices(app: App, f: ConstructFeature, filter: PickFilter): { label: string; ref: GeoRef }[] {
+  const out: { label: string; ref: GeoRef }[] = [];
+  if (filter === "line") for (const a of ["X", "Y", "Z"] as const) out.push({ label: `${a} axis`, ref: { kind: "stdAxis", name: a } });
+  if (filter === "plane" || filter === "surface") for (const a of ["XY", "XZ", "YZ"] as const) out.push({ label: `${a} plane`, ref: { kind: "std", name: a } });
+  if (filter === "point") out.push({ label: "Origin", ref: { kind: "origin" } });
+  const shape = filter === "line" ? "axis" : filter === "point" ? "point" : filter === "plane" || filter === "surface" ? "plane" : null;
+  if (shape) for (const c of constructsBefore(app, f, shape)) if (c.id !== f.id) out.push({ label: c.name, ref: { kind: "construct", id: c.id } });
+  return out;
+}
+const sameGeo = (a: GeoRef | null | undefined, b: GeoRef) => !!a && JSON.stringify(a) === JSON.stringify(b);
+export { sameGeo };
+
+/** the inputs each construction tool takes, in order */
+function constructInputs(kind: ConstructKind): { label: string; filter: PickFilter; what: string; optional?: boolean }[] {
+  const plane = (label: string, what: string) => ({ label, filter: "plane" as PickFilter, what });
+  const pt = (label: string, what: string, optional = false) => ({ label, filter: "point" as PickFilter, what, optional });
+  switch (kind) {
+    case "offsetPlane": return [plane("From", "a flat face or a plane")];
+    case "anglePlane": return [{ label: "Hinge", filter: "line", what: "an edge or axis to hinge it on" }];
+    case "midPlane": return [plane("First", "the first flat face or plane"), plane("Second", "the second flat face or plane")];
+    case "pointsPlane": return [pt("Point 1", "a corner or point"), pt("Point 2", "a second corner or point"), pt("Point 3", "a third corner or point")];
+    case "tangentPlane": return [{ label: "Round face", filter: "cylFace", what: "a round face (a shaft or a hole)" }];
+    case "lineAxis": return [{ label: "Along", filter: "line", what: "a straight edge, a hole or a shaft" }];
+    case "pointsAxis": return [pt("Point 1", "a corner or point"), pt("Point 2", "a second corner or point")];
+    case "normalAxis": return [{ label: "Square to", filter: "surface", what: "a face or a plane" }, pt("Through", "a point for it to pass through (optional)", true)];
+    case "planesAxis": return [plane("First", "the first flat face or plane"), plane("Second", "the second flat face or plane")];
+    case "point": return [pt("At", "a corner, an edge or a round edge")];
+    case "midPoint": return [pt("Point 1", "a corner or point"), pt("Point 2", "a second corner or point")];
+  }
+}
+
 function lastSketch(app: App): SketchFeature | undefined {
   const fs = app.activeFeatures();
   for (let i = fs.length - 1; i >= 0; i--) if (fs[i].type === "sketch" && !fs[i].suppressed) return fs[i] as SketchFeature;
@@ -85,6 +193,34 @@ function threadSpecDefault(app: App): ThreadSpec {
 }
 
 export const FEATURES: Record<string, FeatureDef> = {
+  construct: {
+    type: "construct", label: "Construction", icon: "cPlaneOffset",
+    help: "A construction plane, axis or point: a reference to sketch on, mirror across, split along, or pattern and turn things round. It isn't part of the solid.",
+    create: (app, kind: ConstructKind = "offsetPlane") => {
+      const f: ConstructFeature = { id: uid(CONSTRUCT_PREFIX), name: "", type: "construct", kind, refs: [], visible: true };
+      const ins = constructInputs(kind);
+      f.refs = ins.map(() => null);
+      if (kind === "offsetPlane") f.distance = LEN(app.doc.units, 10);
+      if (kind === "anglePlane") f.angle = "45";
+      if (kind === "tangentPlane") f.angle = "0";
+      // what was picked before opening the tool fills its inputs, in order
+      let i = 0;
+      for (const p of app.selection) {
+        while (i < ins.length && f.refs[i]) i++;
+        if (i >= ins.length) break;
+        const r = geoFromPick(app, p, ins[i].filter);
+        if (r) f.refs[i++] = r;
+      }
+      return f;
+    },
+    fields: (f: ConstructFeature) => {
+      const out: Field[] = constructInputs(f.kind).map((x, i) => ({ kind: "pick", key: `refs.${i}`, label: x.label, filter: x.filter, multi: false, what: x.optional ? x.what.replace(" (optional)", "") + " (optional)" : x.what }));
+      if (f.kind === "offsetPlane") out.push({ kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true });
+      if (f.kind === "anglePlane" || f.kind === "tangentPlane") out.push({ kind: "expr", key: "angle", label: f.kind === "anglePlane" ? "Angle" : "Turned round", unit: "angle", signed: true });
+      if (CONSTRUCT_SHAPE[f.kind] === "plane") out.push({ kind: "toggle", key: "flip", label: "Flip (face the other way)" });
+      return out;
+    },
+  },
   extrude: {
     type: "extrude", label: "Extrude", icon: "extrude",
     help: "Pull a closed sketch shape into 3D. Tap shapes in the sketch to include or exclude them.",
@@ -119,7 +255,8 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "select", key: "axis", label: "Axis", options: (f, app) => {
         const sk = app.feature(f.profile.sketch) as SketchFeature | undefined;
         const lines = sk ? sk.entities.filter((e) => e.kind === "line" && !["axX", "axY"].includes(e.id)) : [];
-        return [{ value: "X", label: "Sketch X axis" }, { value: "Y", label: "Sketch Y axis" }, ...lines.map((l, i) => ({ value: l.id, label: `${(l as any).construction ? "Construction line" : "Line"} ${i + 1}` }))];
+        return [{ value: "X", label: "Sketch X axis" }, { value: "Y", label: "Sketch Y axis" }, ...lines.map((l, i) => ({ value: l.id, label: `${(l as any).construction ? "Construction line" : "Line"} ${i + 1}` })),
+          ...constructsBefore(app, f, "axis").map((c) => ({ value: c.id, label: c.name }))];
       } },
       { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
       { kind: "segment", key: "op", options: OPS },
@@ -240,31 +377,31 @@ export const FEATURES: Record<string, FeatureDef> = {
   move: {
     type: "move", label: "Move", icon: "move",
     help: "Move, rotate or copy bodies.",
-    create: (app) => ({ id: uid("f"), name: "", type: "move", bodies: app.selectedBodies(), translate: ["0", "0", "0"], axis: "Z", angle: "0", pivot: ["0", "0", "0"], copy: false } as Feature),
-    fields: () => [
+    create: (app) => ({ id: uid("f"), name: "", type: "move", bodies: app.selectedBodies(), translate: ["0", "0", "0"], axis: selectedConstruct(app, "axis") ?? "Z", angle: "0", pivot: ["0", "0", "0"], copy: false } as Feature),
+    fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "vec", key: "translate", label: "Move X, Y, Z", n: 3, unit: "len" },
-      { kind: "segment", key: "axis", label: "Rotate about", options: AXES },
+      constructsBefore(app, f, "axis").length || isConstructId(f.axis) ? axisChoice("axis", "Rotate about") : { kind: "segment", key: "axis", label: "Rotate about", options: AXES },
       { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
-      { kind: "vec", key: "pivot", label: "Pivot point", n: 3, unit: "len" },
+      { kind: "vec", key: "pivot", label: "Pivot point", n: 3, unit: "len", show: (g) => !isConstructId(g.axis) },
       { kind: "toggle", key: "copy", label: "Keep original (copy)" },
     ],
   },
   pattern: {
     type: "pattern", label: "Pattern", icon: "pattern",
     help: "Repeat bodies in a row, grid or circle.",
-    create: (app) => ({ id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), kind: "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature),
-    fields: () => [
+    create: (app) => { const ax = selectedConstruct(app, "axis"); return { id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), kind: ax ? "circular" : "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: ax ?? "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature; },
+    fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "segment", key: "kind", options: [{ value: "linear", label: "Row / grid" }, { value: "circular", label: "Circular" }] },
-      { kind: "segment", key: "dir", label: "Direction", options: AXES, show: (f) => f.kind === "linear" },
+      constructsBefore(app, f, "axis").length || isConstructId(f.dir) ? axisChoice("dir", "Direction", [], (g) => g.kind === "linear") : { kind: "segment", key: "dir", label: "Direction", options: AXES, show: (g) => g.kind === "linear" },
       { kind: "expr", key: "count", label: "Count", unit: "count" },
       { kind: "expr", key: "spacing", label: "Spacing", unit: "len", signed: true, show: (f) => f.kind === "linear" },
-      { kind: "segment", key: "dir2", label: "Second direction", options: [{ value: "none", label: "None" }, ...AXES], show: (f) => f.kind === "linear" },
+      constructsBefore(app, f, "axis").length || isConstructId(f.dir2) ? axisChoice("dir2", "Second direction", [{ value: "none", label: "None" }], (g) => g.kind === "linear") : { kind: "segment", key: "dir2", label: "Second direction", options: [{ value: "none", label: "None" }, ...AXES], show: (g) => g.kind === "linear" },
       { kind: "expr", key: "count2", label: "Count", unit: "count", show: (f) => f.kind === "linear" && f.dir2 !== "none" },
       { kind: "expr", key: "spacing2", label: "Spacing", unit: "len", signed: true, show: (f) => f.kind === "linear" && f.dir2 !== "none" },
-      { kind: "segment", key: "axis", label: "Axis", options: AXES, show: (f) => f.kind === "circular" },
-      { kind: "vec", key: "center", label: "Axis through", n: 3, unit: "len", show: (f) => f.kind === "circular" },
+      constructsBefore(app, f, "axis").length || isConstructId(f.axis) ? axisChoice("axis", "Axis", [], (g) => g.kind === "circular") : { kind: "segment", key: "axis", label: "Axis", options: AXES, show: (g) => g.kind === "circular" },
+      { kind: "vec", key: "center", label: "Axis through", n: 3, unit: "len", show: (g) => g.kind === "circular" && !isConstructId(g.axis) },
       { kind: "expr", key: "angle", label: "Total angle", unit: "angle", show: (f) => f.kind === "circular" },
       { kind: "toggle", key: "join", label: "Join into one body" },
     ],
@@ -272,10 +409,10 @@ export const FEATURES: Record<string, FeatureDef> = {
   mirror: {
     type: "mirror", label: "Mirror", icon: "mirror",
     help: "Mirror bodies across a plane. Model half, mirror the rest.",
-    create: (app) => ({ id: uid("f"), name: "", type: "mirror", bodies: app.selectedBodies(), plane: "YZ", offset: "0", join: true } as Feature),
-    fields: () => [
+    create: (app) => ({ id: uid("f"), name: "", type: "mirror", bodies: app.selectedBodies(), plane: selectedConstruct(app, "plane") ?? "YZ", offset: "0", join: true } as Feature),
+    fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
-      { kind: "segment", key: "plane", label: "Mirror plane", options: PLANES3 },
+      constructsBefore(app, f, "plane").length || isConstructId(f.plane) ? planeChoice("plane", "Mirror plane") : { kind: "segment", key: "plane", label: "Mirror plane", options: PLANES3 },
       { kind: "expr", key: "offset", label: "Plane offset", unit: "len", signed: true },
       { kind: "toggle", key: "join", label: "Join with original" },
     ],
@@ -294,10 +431,10 @@ export const FEATURES: Record<string, FeatureDef> = {
   split: {
     type: "split", label: "Split Body", icon: "split",
     help: "Cut a body into two separate bodies along a plane — handy for printing big parts in pieces.",
-    create: (app) => ({ id: uid("f"), name: "", type: "split", body: app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: "XY", offset: LEN(app.doc.units, 5) } as Feature),
-    fields: () => [
+    create: (app) => { const pl = selectedConstruct(app, "plane"); return { id: uid("f"), name: "", type: "split", body: app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: pl ?? "XY", offset: pl ? "0" : LEN(app.doc.units, 5) } as Feature; },
+    fields: (f, app) => [
       { kind: "pick", key: "body", label: "Body", filter: "body", multi: false, what: "a body" },
-      { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
+      constructsBefore(app, f, "plane").length || isConstructId(f.plane) ? planeChoice("plane", "Plane") : { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
       { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true },
     ],
   },

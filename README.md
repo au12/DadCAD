@@ -103,6 +103,20 @@ The tools, roughly in the order you'll reach for them:
 - **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces, and **Split Face** along a sketch to push/pull just part of it.
 - **Draft** walls a few degrees; **Teardrop** sideways holes; **Delete body** (it's a step, so it can come back).
 
+### Construction planes, axes and points
+
+<p align="center">
+  <img src="docs/screenshots/desk-construct.png" width="74%" alt="Construction geometry on the shelf bracket: a midplane between its sides, an axis down a screw hole, and a plane hinged on the shelf's far edge being set to 30° with its turn arrow">
+  <img src="docs/screenshots/phone-construct.png" width="24%" alt="The Construct menu on a phone: Planes, Axes and Points, over the bracket with its construction geometry">
+</p>
+
+References to build on, from the **Construct** button. They aren't part of the solid, and they follow the model when it changes.
+
+- **Planes:** **Offset Plane** (a set distance from a face or plane), **Plane at Angle** (hinged on an edge or axis — positive opens it like a lid), **Midplane** (halfway between two faces, or splitting the angle between them), **Plane Through 3 Points** and **Tangent Plane** (touching a shaft or hole).
+- **Axes:** along a straight edge or **down the middle of a hole or shaft**, through two points, square to a face, or where two planes meet.
+- **Points:** at a corner, an edge's middle or a round edge's centre, or halfway between two points.
+- **Use them** to sketch on (and place shapes, text and holes), to **Mirror** across or **Split** along, and to **Pattern**, **Move** or **Revolve** round. Tap one for Sketch, Mirror, Split or Pattern round; hide or show them in Bodies & Sketches.
+
 ### Change anything later
 
 - **Timeline** along the bottom: tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
@@ -179,7 +193,7 @@ Import an STL, 3MF or OBJ — a part someone shared, an old print, a download �
 - **Autosaves** to the device and syncs to your server in the background; the cloud icon shows the status (tap it to save now).
 - **Import** STEP (exact), STL / 3MF / OBJ (rebuilt, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part.
 - **Thumbnails:** every part gets a clean ¾-view picture in the parts grid, and exported 3MF files carry it, so slicers and file browsers show what's inside.
-- **Share link** (File → Share link): anyone can open the part on a phone, without an account — orbit, measure, section, print check, download STL / 3MF / STEP, or **Copy to my parts**. They can't change yours; it shows your latest saved version, and **Stop sharing** turns it off.
+- **Share link** (tap the logo → Share link): anyone can open the part on a phone, without an account — orbit, measure, section, print check, download STL / 3MF / STEP, or **Copy to my parts**. They can't change yours; it shows your latest saved version, and **Stop sharing** turns it off.
 
 ---
 
@@ -254,7 +268,7 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 3. Draw a **Circle** inside it if you want a hole. It's a hole automatically.
 4. Tap **Finish**, then **Extrude** in the action bar. Drag the arrow, or tap its value and key in the distance. Tap **Confirm**.
 5. Tap an edge → **Fillet**. Tap the top face → **Hole**. Tap a round face → **Thread**.
-6. **File → Export → 3MF** and send it to your slicer.
+6. Tap the **DadCAD logo** (top left) → **Export** → **3MF**, and send it to your slicer.
 
 ### Working with a tool
 While a tool is open the top bar is its bar: the red **✕** cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button opens its Parameters and **Confirm** applies it. The banner under the bar says what to tap next, or what's wrong.

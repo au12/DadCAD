@@ -365,6 +365,32 @@ if (want("mech")) {
   await page.context().close();
 }
 
+// ---- construction geometry on the bracket: a midplane between its sides, an axis down a screw hole, and a plane
+// hinged on the shelf's far edge being set (its angle on the model); on a phone, the Construct menu
+function bracketConstructed() {
+  const b = bracket(), base = "base";
+  b.features.push(
+    { id: "con_mid", name: "Middle", type: "construct", kind: "midPlane", refs: [{ kind: "face", body: base, p: [-20, 35, 2.5], n: [-1, 0, 0] }, { kind: "face", body: base, p: [20, 35, 2.5], n: [1, 0, 0] }], visible: true },
+    { id: "con_axis", name: "Screw axis", type: "construct", kind: "lineAxis", refs: [{ kind: "face", body: base, p: [-9.75, 56, 1.5] }], visible: true },
+    { id: "con_tilt", name: "Shelf tilt", type: "construct", kind: "anglePlane", refs: [{ kind: "edge", body: base, p: [0, 70, 5] }], angle: "30", visible: true },
+  );
+  return b;
+}
+if (want("construct")) {
+  const page = await open(SMALL);
+  await part(page, bracketConstructed());
+  await edit(page, "Shelf tilt");
+  await look(page, [1.25, 1.1, 0.75], [0, 40, 22], 1.05);
+  await shot(page, "desk-construct");
+  await page.context().close();
+  const ph = await open(PHONE);
+  await part(ph, bracketConstructed());
+  await look(ph, [1.25, 1.1, 0.75], [0, 40, 22], 1.25);
+  await ph.click(".dock .construct-btn"); await ph.waitForTimeout(500);
+  await shot(ph, "phone-construct");
+  await ph.context().close();
+}
+
 // ---- printing: print check and avoid supports on the bracket
 if (want("print")) {
   const page = await open(SMALL);

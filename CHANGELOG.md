@@ -2,17 +2,20 @@
 
 ## Unreleased
 
+### Added
+- **Construct: construction planes, axes and points** — a new **Construct** button on the rail with three groups. *Planes:* Offset Plane (from a flat face, an origin plane or another construction plane), Plane at Angle (hinged on an edge or axis; a positive angle opens it like a lid off the face the edge borders), Midplane (halfway between two faces, or splitting the angle between two that meet), Plane Through 3 Points and Tangent Plane (touching a shaft or hole, turned round it). *Axes:* along a straight edge or down the middle of a hole, shaft or round edge; through two points; square to a face (where you tap it, or through a point); where two planes meet. *Points:* at a corner, an edge's middle or a round edge's centre; halfway between two points. Pick what they're built on in the model (corners can be picked now too), or from quick choices in the banner (X / Y / Z axes, the origin, other construction geometry); an offset's distance and an angle are on the model as drag arrows. They're drawn in violet, follow the model when it changes (a plane on a face moves with the face), and can be hidden or shown in Bodies & Sketches.
+- **Building on construction geometry** — sketch on a construction plane (and put shapes, text, holes, gears, hinges and snap-fits on one): they follow the plane wherever it goes. **Mirror** and **Split Body** take a construction plane as well as XY / XZ / YZ; **Pattern** (rows and circles), **Move**'s turn and **Revolve** take a construction axis. Tap a construction plane or axis for Sketch, Mirror, Split or Pattern round; deleting one that other steps are built on asks first (or hides it instead).
+
 ### Changed
+- **The File menu is under the logo** — tap the DadCAD logo at the top left for Your parts, New part, Export, Share link, Import and Tutorials. The File button is gone from the rail and the bar, so the others move up, with Construct in its place.
 - **Rotations wrap round at a full turn** — turning past 360° with the curved arrow carries on from 0° (370° reads 10°), and the same going the other way (−370° reads −10°); a whole turn either way is 0°. The curved arrow starts over at the same moment, growing again from 0° the way you're turning. Typed rotations and the + / − steppers wrap the same way, in Move and in the Rotate of shapes, text, gears, hinges and snap-fits, and Print orientation's Turn by. A rotation written with a variable (`ang*2`) is left as written, and angles that mean a full circle — Revolve, a circular pattern's total angle — are unchanged.
+- **A tidier README** — features grouped and ordered from what everyone uses first to the specialist tools, each group with its own screenshots of real parts (a Raspberry Pi case, a shelf bracket, an M10 bolt and nut, gears and a hinge), made by one script, `scripts/screenshots.mjs`.
 
 ### Fixed
 - **The loading spinner in a tool or the sketcher** — it was pinned to a fixed spot that landed it on the edge of the red ✕ in the top-left corner. It now sits just after the tool's name, the way it sits after the part's name the rest of the time.
 - **The curved rotate arrow no longer flips across its circle** — it keeps to the top of its circle as you orbit, but tilting the view past the turning plane used to make it jump from one side of the circle to the other. It now glides smoothly round the circle to its new spot instead. Its value tag also keeps clear of the X / Y / Z buttons under the dot.
 - **The rotate value's tag no longer jitters while you orbit** — it hung off one of the curved arrow's sample points, and rounding could add a sample from one frame to the next, so it hopped a pixel or two along the ring. It now sits on the arrow's exact middle (or tip), as steady as the move arrows' tags.
 - **Section view through holes, posts and threads** — a cut straight through a hole's or post's axis, or through the middle of a symmetric part (where the slider starts), could fill in the whole outline, hollow inside and all; and a cut along a thread could leave a wedge sticking out of it. The cut faces now come out right wherever the plane sits, and the cut area with them.
-
-### Changed
-- **A tidier README** — features grouped and ordered from what everyone uses first to the specialist tools, each group with its own screenshots of real parts (a Raspberry Pi case, a shelf bracket, an M10 bolt and nut, gears and a hinge), made by one script, `scripts/screenshots.mjs`.
 
 ## v0.6.0 — 2026-11-03
 

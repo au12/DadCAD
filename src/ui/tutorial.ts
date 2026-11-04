@@ -112,6 +112,11 @@ function menuTarget(a: A, group: string, cat: string | null, item: string): HTML
   }
   return findBtn(tray, ".tray-cat", cat);
 }
+/** an item in the File menu (it drops down from the logo) — or the logo, to open it */
+function fileTarget(item: string): HTMLElement | null {
+  const m = document.querySelector<HTMLElement>(".pop-menu[aria-label='File']");
+  return m ? findBtn(m, ".menu-item", item) : q(".topbar .brand");
+}
 /** inside Parameters — or the button that opens it */
 const inParams = (sel: string): HTMLElement | null => {
   const p = document.querySelector(".params-panel.open");
@@ -203,8 +208,8 @@ function exportStep(): TutStep {
     title: "Export it for printing",
     body: (a) => (exportOpen()
       ? "Tap 3MF (or STL) to save the file, then open it in your slicer to print. Close this window when you're done."
-      : `Last step: save a file your 3D printer's slicer can open. ${document.querySelector(".modal") ? "Close the window, then " : ""}${desktop() ? "open File → Export." : "tap File, then Export."}`.replace(/\. (open|tap)/, (_m, w: string) => ". " + w[0].toUpperCase() + w.slice(1))),
-    target: (a) => (exportOpen() ? exportCard("3MF") : document.querySelector(".modal") ? q(".modal .panel-head .icon-btn") : menuTarget(a, "file", null, "Export")),
+      : `Last step: save a file your 3D printer's slicer can open. ${document.querySelector(".modal") ? "Close the window, then " : ""}tap the DadCAD logo at the top left, then Export.`.replace(/\. (open|tap)/, (_m, w: string) => ". " + w[0].toUpperCase() + w.slice(1))),
+    target: (a) => (exportOpen() ? exportCard("3MF") : document.querySelector(".modal") ? q(".modal .panel-head .icon-btn") : fileTarget("Export")),
     // done once the export window has been open and is closed again (saved or not)
     stages: true,
     watch: (_a, fl) => { if (exportOpen()) fl.exportSeen = true; else if (fl.exportSeen) fl.exportDone = true; },

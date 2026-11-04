@@ -4,7 +4,7 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { BodyMesh } from "../kernel/engine";
-import type { PlaneDef, V2, Vec3 } from "../core/types";
+import type { ConstructGeom, PlaneDef, V2, Vec3 } from "../core/types";
 import type { HandleLayer } from "./handles";
 import type { GizmoLayer } from "./gizmo";
 import { layoutPills } from "./pills";
@@ -12,7 +12,8 @@ import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
 
 /** "surface": like "plane", but round (cylindrical) faces count too — for things that can wrap round them */
-export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "surface" | "profile" | "cylFace";
+/** `line`: straight / round edges, round faces and construction axes; `point`: corners, edges and construction points */
+export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "surface" | "profile" | "cylFace" | "line" | "point";
 
 export type Pick =
   | { kind: "face"; body: string; index: number; point: Vec3; normal: Vec3; faceType: string }
@@ -21,7 +22,11 @@ export type Pick =
   | { kind: "stdPlane"; name: "XY" | "XZ" | "YZ"; point: Vec3 }
   | { kind: "profile"; sketch: string; seed: V2; point: Vec3 }
   /** a sketch as a whole (one of its lines or curves was picked, not a shape it encloses) */
-  | { kind: "sketch"; sketch: string; point: Vec3 };
+  | { kind: "sketch"; sketch: string; point: Vec3 }
+  /** a construction plane, axis or point */
+  | { kind: "construct"; id: string; shape: "plane" | "axis" | "point"; point: Vec3 }
+  /** a corner of a body */
+  | { kind: "vertex"; body: string; point: Vec3 };
 
 export interface InputHandler {
   /** return true to consume the gesture */
@@ -54,6 +59,7 @@ const C = {
   edge: new THREE.Color("#26323b"), edgeDark: new THREE.Color("#0c1014"),
   hover: new THREE.Color("#f2b33d"), select: new THREE.Color("#f2b33d"),
   cap: new THREE.Color("#c8473f"),
+  construct: new THREE.Color("#8a63d2"),
 };
 
 export class Viewport {
@@ -72,6 +78,8 @@ export class Viewport {
   readonly overlayGroup = new THREE.Group();
   readonly helpers = new THREE.Group();
   private planesGroup = new THREE.Group();
+  /** construction planes, axes and points */
+  private constructGroup = new THREE.Group();
   private grid = new THREE.Group();
   private bodies = new Map<string, BodyObj>();
   private hoverObj: THREE.Object3D | null = null;
@@ -129,7 +137,7 @@ export class Viewport {
     key.position.set(0.6, -0.4, 1);
     this.persp.add(key); this.ortho.add(key.clone());
     this.scene.add(this.persp, this.ortho);
-    this.scene.add(this.helpers, this.bodiesGroup, this.sketchGroup, this.overlayGroup);
+    this.scene.add(this.helpers, this.bodiesGroup, this.sketchGroup, this.constructGroup, this.overlayGroup);
     this.helpers.add(this.grid, this.planesGroup);
     this.buildGrid(10, 400);
     this.buildPlanes();
@@ -234,6 +242,126 @@ export class Viewport {
     const s = Math.max(20, Math.min(200, this.sceneRadius() * 0.8)) / 40;
     this.planesGroup.scale.setScalar(s);
     this.requestRender();
+  }
+
+  // ------------------------------------------------------------------ construction geometry
+  /** draw the construction planes, axes and points (the ones that are shown) */
+  setConstructs(items: { id: string; geom: ConstructGeom }[]) {
+    for (const o of [...this.constructGroup.children]) { this.constructGroup.remove(o); disposeObj(o); }
+    for (const it of items) { const o = this.constructObj(it.geom, C.construct, false); o.userData.construct = it.id; o.userData.geom = it.geom; this.constructGroup.add(o); }
+    this.requestRender();
+  }
+  private static dotTex: THREE.CanvasTexture | null = null;
+  private constructObj(g: ConstructGeom, color: THREE.Color, strong: boolean): THREE.Object3D {
+    if (g.kind === "plane") {
+      const x = new THREE.Vector3(...g.plane.xDir).normalize(), n = new THREE.Vector3(...g.plane.normal).normalize();
+      const y = n.clone().cross(x).normalize();
+      const geo = new THREE.PlaneGeometry(g.size, g.size);
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: strong ? 0.32 : 0.12, side: THREE.DoubleSide, depthWrite: false }));
+      const edge = new THREE.LineSegments(new THREE.EdgesGeometry(geo), new THREE.LineBasicMaterial({ color, transparent: true, opacity: strong ? 1 : 0.85 }));
+      edge.raycast = () => {};
+      m.add(edge);
+      m.matrixAutoUpdate = false;
+      m.matrix.makeBasis(x, y, n).setPosition(new THREE.Vector3(...g.at));
+      m.matrixWorldNeedsUpdate = true;
+      m.renderOrder = 1;
+      return m;
+    }
+    if (g.kind === "axis") {
+      const d = new THREE.Vector3(...g.dir).normalize(), c = new THREE.Vector3(...g.at);
+      const a = c.clone().addScaledVector(d, -g.size / 2), b = c.clone().addScaledVector(d, g.size / 2);
+      const geo = new LineSegmentsGeometry().setPositions([a.x, a.y, a.z, b.x, b.y, b.z]);
+      const mat = new LineMaterial({ color: color.getHex(), linewidth: strong ? 4 : 2.5, dashed: !strong, dashSize: g.size / 24, gapSize: g.size / 48, transparent: true });
+      mat.resolution.set(this.el.clientWidth, this.el.clientHeight);
+      const l = new LineSegments2(geo, mat);
+      l.computeLineDistances();
+      l.raycast = () => {};
+      l.renderOrder = 2;
+      return l;
+    }
+    if (!Viewport.dotTex) {
+      const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+      const cx = cv.getContext("2d")!;
+      cx.fillStyle = "#fff"; cx.beginPath(); cx.arc(32, 32, 26, 0, Math.PI * 2); cx.fill();
+      Viewport.dotTex = new THREE.CanvasTexture(cv);
+    }
+    const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(g.p, 3));
+    const pts = new THREE.Points(geo, new THREE.PointsMaterial({ color, size: strong ? 15 : 11, sizeAttenuation: false, map: Viewport.dotTex, alphaTest: 0.5, transparent: true, depthTest: false }));
+    pts.raycast = () => {};
+    pts.renderOrder = 12;
+    return pts;
+  }
+  /**
+   * The construction geometry under a tap: a point or axis within `tolPx` of it on screen (points first), else a
+   * plane the ray goes through (with how far along the ray, to weigh against the model's faces).
+   */
+  private pickConstruct(x: number, y: number, ray: THREE.Ray, accept: ("plane" | "axis" | "point")[], tolPx: number): { pick: Pick; dist: number; border?: boolean } | null {
+    const w = this.el.clientWidth, h = this.el.clientHeight;
+    const scr = (v: THREE.Vector3) => { const q = v.clone().project(this.camera); return { x: ((q.x + 1) / 2) * w, y: ((1 - q.y) / 2) * h, z: q.z }; };
+    let best: { pick: Pick; d: number; dist: number } | null = null;
+    for (const o of this.constructGroup.children) {
+      const g = o.userData.geom as ConstructGeom, id = o.userData.construct as string;
+      if (g.kind === "point" && accept.includes("point")) {
+        const p = new THREE.Vector3(...g.p), q = scr(p);
+        if (q.z > 1) continue;
+        const d = Math.hypot(q.x - x, q.y - y);
+        if (d <= tolPx + 4 && (!best || d < best.d)) best = { pick: { kind: "construct", id, shape: "point", point: g.p }, d: d - 100, dist: ray.origin.distanceTo(p) };
+      }
+      if (g.kind === "axis" && accept.includes("axis")) {
+        const dd = new THREE.Vector3(...g.dir).normalize(), c = new THREE.Vector3(...g.at);
+        const a3 = c.clone().addScaledVector(dd, -g.size / 2), b3 = c.clone().addScaledVector(dd, g.size / 2);
+        const a = scr(a3), b = scr(b3);
+        if (a.z > 1 || b.z > 1) continue;
+        const vx = b.x - a.x, vy = b.y - a.y, l2 = vx * vx + vy * vy || 1e-9;
+        const t = Math.max(0, Math.min(1, ((x - a.x) * vx + (y - a.y) * vy) / l2));
+        const d = Math.hypot(a.x + vx * t - x, a.y + vy * t - y);
+        const p = a3.clone().lerp(b3, t);
+        if (d <= tolPx && (!best || d < best.d)) best = { pick: { kind: "construct", id, shape: "axis", point: p.toArray() as Vec3 }, d, dist: ray.origin.distanceTo(p) };
+      }
+    }
+    if (best) return { pick: best.pick, dist: best.dist };
+    if (!accept.includes("plane")) return null;
+    // where the ray crosses each plane, within its square (plus a few pixels, so its outline is easy to hit)
+    let hit: { o: THREE.Object3D; pt: THREE.Vector3; dist: number; border: boolean } | null = null;
+    const ps = this.pixelSize() * (tolPx + 2);
+    for (const o of this.constructGroup.children) {
+      const g = o.userData.geom as ConstructGeom;
+      if (g.kind !== "plane") continue;
+      const pl = new THREE.Plane().setFromNormalAndCoplanarPoint(new THREE.Vector3(...g.plane.normal).normalize(), new THREE.Vector3(...g.at));
+      const pt = ray.intersectPlane(pl, new THREE.Vector3());
+      if (!pt) continue;
+      const x = new THREE.Vector3(...g.plane.xDir).normalize(), y = new THREE.Vector3(...g.plane.normal).normalize().cross(x);
+      const rel = pt.clone().sub(new THREE.Vector3(...g.at)), lx = Math.abs(rel.dot(x)), ly = Math.abs(rel.dot(y)), half = g.size / 2;
+      if (lx > half + ps || ly > half + ps) continue;
+      const border = Math.abs(lx - half) < ps || Math.abs(ly - half) < ps;
+      const dist = ray.origin.distanceTo(pt);
+      if (!hit || dist < hit.dist) hit = { o, pt, dist, border };
+    }
+    if (!hit) return null;
+    return { pick: { kind: "construct", id: hit.o.userData.construct, shape: "plane", point: hit.pt.toArray() as Vec3 }, dist: hit.dist, border: hit.border };
+  }
+  /** the body corner nearest a tap on screen (the ends of its edges), within `tolPx` */
+  private pickVertex(x: number, y: number, tolPx: number): Pick | null {
+    const w = this.el.clientWidth, h = this.el.clientHeight, v = new THREE.Vector3();
+    const cands: { d: number; body: string; p: THREE.Vector3 }[] = [];
+    for (const b of this.bodies.values()) {
+      if (!b.group.visible) continue;
+      const pos = b.mesh.edges, eg = b.mesh.edgeGroups;
+      for (let gi = 0; gi < eg.length / 2; gi++) {
+        const s0 = eg[gi * 2], c = eg[gi * 2 + 1];
+        if (c < 2) continue;
+        for (const k of [s0, s0 + c - 1]) {
+          v.set(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]);
+          const q = v.clone().project(this.camera);
+          if (q.z > 1) continue;
+          const d = Math.hypot(((q.x + 1) / 2) * w - x, ((1 - q.y) / 2) * h - y);
+          if (d <= tolPx) cands.push({ d, body: b.id, p: v.clone() });
+        }
+      }
+    }
+    cands.sort((p, q) => p.d - q.d);
+    for (const c of cands) if (this.isVisible(c.p)) return { kind: "vertex", body: c.body, point: c.p.toArray() as Vec3 };
+    return null;
   }
 
   // ------------------------------------------------------------------ bodies
@@ -527,6 +655,11 @@ export class Viewport {
       (m.geometry as THREE.BufferGeometry).setIndex(new THREE.BufferAttribute(b.mesh.triangles, 1));
       void n; g.add(m); return g;
     }
+    if (p.kind === "construct") {
+      const o = this.constructGroup.children.find((c) => c.userData.construct === p.id);
+      return o ? this.constructObj(o.userData.geom, color, true) : null;
+    }
+    if (p.kind === "vertex") return this.constructObj({ kind: "point", p: p.point }, color, true);
     if (p.kind === "stdPlane") {
       const pl = this.planesGroup.children.find((c) => c.userData.stdPlane === p.name) as THREE.Mesh | undefined;
       if (!pl) return null;
@@ -763,9 +896,29 @@ export class Viewport {
       // ignore hits on the clipped-away side
     }
     if (filter === "profile") return this.profilePicker?.(ray) ?? null;
-    if ((filter === "plane" || filter === "surface") && this.planesGroup.visible) {
-      const hits = rc.intersectObjects(this.planesGroup.children, false);
+    const tol = touch ? 16 : 8;
+    if (filter === "line") {
+      // a construction axis, an edge (straight, or a hole's rim), or a round face
+      const c = this.pickConstruct(x, y, ray, ["axis"], tol);
+      if (c) return c.pick;
+      const e = this.pickEdge(x, y, touch ? 20 : 8);
+      if (e) return e;
+      return this.pickFace(rc, "any")?.pick ?? null;
+    }
+    if (filter === "point") {
+      // a corner, a construction point, else an edge (its middle — or a round edge's centre)
+      const v = this.pickVertex(x, y, tol + 4);
+      const c = this.pickConstruct(x, y, ray, ["point"], tol);
+      if (c && (!v || ray.origin.distanceTo(new THREE.Vector3(...c.pick.point)) <= ray.origin.distanceTo(new THREE.Vector3(...v.point)) + this.pixelSize() * 4)) return c.pick;
+      if (v) return v;
+      return this.pickEdge(x, y, touch ? 20 : 8);
+    }
+    if (filter === "plane" || filter === "surface") {
+      const cp = this.pickConstruct(x, y, ray, ["plane"], tol);
+      const hits = this.planesGroup.visible ? rc.intersectObjects(this.planesGroup.children, false) : [];
       const faceHit = this.pickFace(rc, filter === "surface" ? "surface" : "planarFace");
+      // a construction plane in front of the model (or with nothing behind it) — unless an origin plane is nearer
+      if (cp && (!faceHit || cp.dist < faceHit.dist) && !hits.some((hh) => hh.distance < cp.dist && this.isVisible(hh.point))) return cp.pick;
       const front = hits.filter((hh) => !faceHit || hh.distance < faceHit.dist && this.isVisible(hh.point));
       if (front.length) {
         // several translucent planes overlap on screen: prefer the one facing the camera clearly more squarely
@@ -779,6 +932,13 @@ export class Viewport {
         return { kind: "stdPlane", name: h.object.userData.stdPlane, point: h.point.toArray() as Vec3 };
       }
       return faceHit?.pick ?? null;
+    }
+    if (filter === "any") {
+      // construction points and axes are thin: right under the finger, they win; a construction plane only by
+      // its outline, or where there's no model behind it
+      const c = this.pickConstruct(x, y, ray, ["point", "axis", "plane"], tol);
+      if (c && c.pick.kind === "construct" && c.pick.shape !== "plane") return c.pick;
+      if (c && (c.border || !this.pickFace(rc, "any"))) return c.pick;
     }
     const region = filter === "any" ? this.regionPicker?.(ray) ?? null : null;
     if (region) {
@@ -800,7 +960,7 @@ export class Viewport {
       }
       if (filter === "edge") return null;
     }
-    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "surface" ? "surface" : filter === "cylFace" ? "cylFace" : "any");
+    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
     if (!fh) return null;
     if (filter === "body") { const p = fh.pick as any; return { kind: "body", body: p.body, point: p.point }; }
     return fh.pick;
@@ -1076,6 +1236,7 @@ export class Viewport {
     }
     this.lastH = h;
     this.renderer.setSize(w, h, false);
+    this.constructGroup.traverse((o: any) => { if (o.material instanceof LineMaterial) o.material.resolution.set(w, h); });
     this.updateProjection();
     this.requestRender();
   }
@@ -1125,7 +1286,7 @@ export class Viewport {
     cam.lookAt(sphere.center);
     const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(0.6, -0.4, 1);
     cam.add(light); this.scene.add(cam);
-    const hide = [this.helpers, this.sketchGroup, this.overlayGroup, this.capGroup].filter((o) => o.visible);
+    const hide = [this.helpers, this.sketchGroup, this.constructGroup, this.overlayGroup, this.capGroup].filter((o) => o.visible);
     for (const o of hide) o.visible = false;
     const bg = this.scene.background; this.scene.background = null;
     const clip = this.renderer.localClippingEnabled; this.renderer.localClippingEnabled = false;

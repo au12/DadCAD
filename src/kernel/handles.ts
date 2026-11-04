@@ -4,8 +4,10 @@
 import * as R from "replicad";
 import { evaluate, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds } from "../core/regions";
-import type { Feature, PlaneDef, SketchFeature, Vec3 } from "../core/types";
-import { add, cross, dot, norm, scale, sub, toWorld } from "../core/vec";
+import type { ConstructGeom, Feature, PlaneDef, SketchFeature, Vec3 } from "../core/types";
+import { isConstructId } from "../core/types";
+import { namedOrConstructAxis, namedOrConstructPlane } from "./construct";
+import { add, cross, dot, norm, scale, sub, toLocal, toWorld } from "../core/vec";
 import { anyPerp, bboxOf, cylinderIsInternal, faceNormal, nearestEdge, nearestFace, type BodyState } from "./engine";
 
 export interface HandleGeom {
@@ -63,6 +65,8 @@ export interface HandleInput {
   ctx: EvalCtx;
   /** local (pre-placement) bounding boxes of generated shapes, by feature id */
   localBox: Map<string, [Vec3, Vec3]>;
+  /** construction geometry, as worked out in this evaluation */
+  constructs: Map<string, ConstructGeom>;
 }
 
 const X: Vec3 = [1, 0, 0], Y: Vec3 = [0, 1, 0], Z: Vec3 = [0, 0, 1];
@@ -168,8 +172,9 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
       const bx0 = unionBox(before, f.bodies); if (!bx0) return null;
       const t = f.translate.map(E) as Vec3;
       const ang = A(f.angle);
-      const piv = f.pivot.map(E) as Vec3;
-      const ax: Vec3 = f.axis === "X" ? X : f.axis === "Y" ? Y : Z;
+      const ma = namedOrConstructAxis(f.axis, inp.constructs);
+      const piv = ma.origin ?? (f.pivot.map(E) as Vec3);
+      const ax: Vec3 = ma.dir;
       const C0 = mid(bx0);
       const c = add(piv, scale(ax, dot(sub(C0, piv), ax)));
       const C = add(add(c, rotateAbout(sub(C0, c), ax, ang)), t);
@@ -177,7 +182,8 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
         center: C,
         axes: [{ key: "translate.0", label: "X", dir: X, value: t[0] }, { key: "translate.1", label: "Y", dir: Y, value: t[1] }, { key: "translate.2", label: "Z", dir: Z, value: t[2] }],
         free: [0, 1],
-        rotate: { key: "angle", axis: ax, value: ang, axisKey: "axis", axisValue: f.axis },
+        // (round a construction axis there's no X / Y / Z to choose between)
+        rotate: { key: "angle", axis: ax, value: ang, ...(isConstructId(f.axis) ? {} : { axisKey: "axis", axisValue: f.axis }) },
         primary: true,
       };
     }
@@ -232,7 +238,11 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       if (!regs.length) break;
       const r = regs.reduce((a, b) => (Math.abs(b.area) > Math.abs(a.area) ? b : a));
       let o2: [number, number] = [0, 0], d2: [number, number] = [1, 0];
-      if (f.axis === "Y") d2 = [0, 1];
+      if (isConstructId(f.axis)) {
+        const g = inp.constructs.get(f.axis); if (g?.kind !== "axis") break;
+        const a = toLocal(sk.plane, g.origin), b = toLocal(sk.plane, add(g.origin, g.dir));
+        o2 = [a[0], a[1]]; d2 = [b[0] - a[0], b[1] - a[1]];
+      } else if (f.axis === "Y") d2 = [0, 1];
       else if (f.axis !== "X") {
         const ln = sk.entities.find((e) => e.id === f.axis);
         if (!ln || ln.kind !== "line") break;
@@ -428,7 +438,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       if (f.kind !== "linear") break;
       const bx0 = unionBox(before, f.bodies); if (!bx0) break;
       const C0 = mid(bx0);
-      const ax = (k: string): Vec3 => (k === "X" ? X : k === "Y" ? Y : Z);
+      const ax = (k: string): Vec3 => { try { return namedOrConstructAxis(k, inp.constructs).dir; } catch { return Z; } };
       const n1 = Math.max(1, Math.round(evaluate(f.count, { ...ctx, angle: true }))), sp = E(f.spacing || "0");
       if (n1 > 1) { const s = Math.sign(sp) || 1; lin("spacing", sp, add(C0, scale(ax(f.dir), sp * (n1 - 1))), scale(ax(f.dir), s), s * (n1 - 1)); }
       if (f.dir2 !== "none") {
@@ -440,10 +450,28 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     case "mirror": case "split": {
       const ids = f.type === "mirror" ? f.bodies : [f.body];
       const bx0 = unionBox(before, ids); if (!bx0) break;
-      const nv: Vec3 = f.plane === "XY" ? Z : f.plane === "XZ" ? Y : X;
+      let mp: { origin: Vec3; normal: Vec3 };
+      try { mp = namedOrConstructPlane(f.plane, inp.constructs); } catch { break; }
+      const nv = mp.normal;
       const off = E(f.offset || "0");
       const C0 = mid(bx0);
-      lin("offset", off, add(sub(C0, scale(nv, dot(C0, nv))), scale(nv, off)), nv, 1);
+      lin("offset", off, add(sub(C0, scale(nv, dot(sub(C0, mp.origin), nv))), scale(nv, off)), nv, 1);
+      break;
+    }
+    case "construct": {
+      const g = inp.constructs.get(f.id);
+      if (!g || g.kind !== "plane") break;
+      const n = norm(g.plane.normal);
+      if (f.kind === "offsetPlane") {
+        // the distance runs along the plane it started from (before any flip)
+        const base = f.flip ? neg(n) : n;
+        const d = E(f.distance || "0");
+        lin("distance", d, g.at, scale(base, Math.sign(d) || 1), Math.sign(d) || 1);
+      } else if (f.kind === "anglePlane") {
+        const d = norm(g.plane.xDir), w = norm(cross(n, d));
+        const at = add(g.at, scale(w, g.size * 0.45));
+        out.push({ key: "angle", value: A(f.angle || "0"), unit: "angle", at, axis: norm(cross(d, w)), rate: 1, min: -360, max: 360, turn: { center: g.at, axis: d } });
+      }
       break;
     }
     case "text": {

@@ -9,9 +9,9 @@ import { findThread, minorDiameter, fundamentalH } from "../core/threads";
 import { installFastTopology } from "./fasttopo";
 installFastTopology(); // shape.faces / shape.edges in linear time (see fasttopo.ts)
 import type {
-  BoolOp, CadDoc, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
+  BoolOp, CadDoc, ConstructGeom, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
-import { activeFeatures } from "../core/types";
+import { activeFeatures, isConstructId } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { entityBeziers } from "../core/spline";
@@ -19,6 +19,7 @@ import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./gener
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
+import { namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
 
 type Shape = R.Shape3D;
 /**
@@ -61,6 +62,8 @@ export interface EvalResult {
   handles?: HandleGeom[];
   /** the position control for the open tool (things it places or moves) */
   gizmo?: GizmoGeom | null;
+  /** construction planes, axes and points, where they work out to */
+  constructs: { id: string; geom: ConstructGeom }[];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -257,7 +260,7 @@ export function threadedSolid(d: ThreadDims, len: number, radialOffset: number, 
 
 // ---------------------------------------------------------------- engine
 const meshCache = new WeakMap<object, BodyMesh>();
-interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature }
+interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature; construct?: ConstructGeom }
 
 /**
  * A feature's result as stored between sessions: the bodies it added or changed (as BRep text), the ones it removed,
@@ -313,6 +316,8 @@ export class Engine {
   ctx: EvalCtx = {};
   /** local (pre-placement) bounding boxes of generated shapes, by feature id — for drag handles */
   localBox = new Map<string, [Vec3, Vec3]>();
+  /** construction geometry worked out so far in the evaluation running now (features read their planes / axes here) */
+  private cons = new Map<string, ConstructGeom>();
 
   async evaluate(doc: CadDoc): Promise<EvalResult> {
     const t0 = performance.now();
@@ -325,18 +330,21 @@ export class Engine {
     const status: FeatureStatus[] = [];
     const sketches = new Map<string, SketchFeature>();
     const sketchUpdates: EvalResult["sketchUpdates"] = {};
+    const constructs = (this.cons = new Map<string, ConstructGeom>());
     const newChain: CacheEntry[] = [];
     let reuse = true;
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
       // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
-      const json = JSON.stringify(f, (k, v) => (k === "underlay" ? undefined : v));
+      // (nor does showing or hiding a construction plane)
+      const json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (k === "visible" && this === f && f.type === "construct") ? undefined : v; });
       key = hashStr(json, parseInt(key, 36)); key2 = hash2(json, parseInt(key2, 36));
       const long = `${key}.${key2}`;
       const cached = this.chain[i];
       if (reuse && cached && cached.key === long) {
         state = cached.state; status.push(cached.status);
         if (cached.sketch) sketches.set(f.id, cached.sketch);
+        if (cached.construct) constructs.set(f.id, cached.construct);
         newChain.push(cached);
         continue;
       }
@@ -347,11 +355,12 @@ export class Engine {
         this.recent.delete(long); this.recent.set(long, hit);
         state = hit.state; status.push(hit.status);
         if (hit.sketch) sketches.set(f.id, hit.sketch);
+        if (hit.construct) constructs.set(f.id, hit.construct);
         newChain.push(hit);
         continue;
       }
       // built in an earlier session: read it back rather than building it again
-      if (this.store && f.type !== "sketch" && !f.suppressed && f.type !== "import") {
+      if (this.store && f.type !== "sketch" && f.type !== "construct" && !f.suppressed && f.type !== "import") {
         try {
           const snap = await this.store.get(long);
           if (snap) {
@@ -367,9 +376,21 @@ export class Engine {
       const ts = performance.now();
       const st: FeatureStatus = { id: f.id, ms: 0 };
       let sketchCopy: SketchFeature | undefined;
+      let consGeom: ConstructGeom | undefined;
       if (f.suppressed) { /* skip */ }
-      else if (f.type === "sketch") {
+      else if (f.type === "construct") {
+        try { consGeom = resolveConstruct(f, state, constructs, ctx); constructs.set(f.id, consGeom); }
+        catch (e) { st.error = errMsg(e); }
+      } else if (f.type === "sketch") {
         sketchCopy = JSON.parse(JSON.stringify(f)) as SketchFeature;
+        // a sketch on a construction plane goes wherever that plane is now
+        if (sketchCopy.plane.construct) {
+          const g = constructs.get(sketchCopy.plane.construct);
+          if (g?.kind === "plane") {
+            const pl: PlaneDef = { ...g.plane, label: sketchCopy.plane.label, construct: sketchCopy.plane.construct };
+            if (JSON.stringify(pl) !== JSON.stringify(sketchCopy.plane)) { sketchCopy.plane = pl; sketchUpdates[f.id] = { points: [], plane: pl }; }
+          } else st.warning = "The construction plane this sketch was drawn on is gone, so the sketch stays where it was";
+        }
         // a sketch made on a model face moves with that face (say the part below it got taller)
         if (sketchCopy.plane.face) {
           const fl = followFace(sketchCopy.plane, state);
@@ -401,7 +422,15 @@ export class Engine {
       } else {
         const before = state;
         try {
-          state = f.type === "import" ? await this.importFeature(f, new Map(state)) : this.apply(f, new Map(state), sketches, ctx);
+          // placed on a construction plane: wherever that plane is now
+          let ff: Feature = f;
+          const pc = (f as any).plane?.construct as string | undefined;
+          if (pc) {
+            const g = constructs.get(pc);
+            if (g?.kind !== "plane") throw new Error("The construction plane it was placed on is gone");
+            ff = { ...f, plane: { ...g.plane, label: (f as any).plane.label, construct: pc } } as Feature;
+          }
+          state = ff.type === "import" ? await this.importFeature(ff, new Map(state)) : this.apply(ff, new Map(state), sketches, ctx);
         } catch (e: any) {
           if (e instanceof Warning) { state = e.state; st.warning = e.message; }
           else st.error = errMsg(e);
@@ -421,11 +450,11 @@ export class Engine {
       }
       st.ms = Math.round(performance.now() - ts);
       status.push(st);
-      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy };
+      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy, construct: consGeom };
       newChain.push(entry);
       this.remember(entry);
       // slow to build: keep it for next time (written after the reply, so it never holds anything up)
-      if (this.store && f.type !== "sketch" && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
+      if (this.store && f.type !== "sketch" && f.type !== "construct" && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
         const after = state, box = this.localBox.get(f.id);
         this.toSave.push({ key: long, snap: () => makeSnapshot(prev, after, st, box) });
       }
@@ -436,7 +465,7 @@ export class Engine {
     let gizmo: GizmoGeom | null = null;
     const fi = doc.focus ? feats.findIndex((x) => x.id === doc.focus) : -1;
     if (fi >= 0 && !feats[fi].suppressed) { // even when the feature fails, so the arrow stays to drag back from a bad value
-      const inp = { f: feats[fi], before: fi > 0 ? newChain[fi - 1].state : new Map(), after: newChain[fi].state, sketches, ctx, localBox: this.localBox };
+      const inp = { f: feats[fi], before: fi > 0 ? newChain[fi - 1].state : new Map(), after: newChain[fi].state, sketches, ctx, localBox: this.localBox, constructs };
       try { handles = featureHandles(inp); } catch (e) { console.warn("handles", e); }
       try { gizmo = featureGizmo(inp); } catch (e) { console.warn("gizmo", e); }
     }
@@ -448,7 +477,7 @@ export class Engine {
         bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic) });
       } catch (e) { /* skip broken mesh */ }
     }
-    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo };
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })) };
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -520,15 +549,24 @@ export class Engine {
         if (!sk) throw new Error("Sketch missing");
         const drawing = profileDrawing(sk, f.profile.seeds);
         let o2: [number, number] = [0, 0], d2: [number, number] = [1, 0];
-        if (f.axis === "Y") d2 = [0, 1];
-        else if (f.axis !== "X") {
-          const ln = sk.entities.find((e) => e.id === f.axis);
-          if (!ln || ln.kind !== "line") throw new Error("Pick a line as the axis");
-          const p1 = sk.points.find((p) => p.id === ln.p1)!, p2 = sk.points.find((p) => p.id === ln.p2)!;
-          o2 = [p1.x, p1.y]; d2 = [p2.x - p1.x, p2.y - p1.y];
+        let origin: Vec3, dir: Vec3;
+        if (isConstructId(f.axis)) {
+          // round a construction axis: where it crosses (or comes nearest) the sketch, in sketch coordinates
+          const ax = namedOrConstructAxis(f.axis, this.cons);
+          origin = ax.origin!; dir = ax.dir;
+          const a = toLocal(sk.plane, origin), b = toLocal(sk.plane, add(origin, dir));
+          o2 = [a[0], a[1]]; d2 = [b[0] - a[0], b[1] - a[1]];
+        } else {
+          if (f.axis === "Y") d2 = [0, 1];
+          else if (f.axis !== "X") {
+            const ln = sk.entities.find((e) => e.id === f.axis);
+            if (!ln || ln.kind !== "line") throw new Error("Pick a line as the axis");
+            const p1 = sk.points.find((p) => p.id === ln.p1)!, p2 = sk.points.find((p) => p.id === ln.p2)!;
+            o2 = [p1.x, p1.y]; d2 = [p2.x - p1.x, p2.y - p1.y];
+          }
+          origin = toWorld(sk.plane, o2[0], o2[1]);
+          dir = norm(sub(toWorld(sk.plane, o2[0] + d2[0], o2[1] + d2[1]), origin));
         }
-        const origin = toWorld(sk.plane, o2[0], o2[1]);
-        const dir = norm(sub(toWorld(sk.plane, o2[0] + d2[0], o2[1] + d2[1]), origin));
         const ang = A(f.angle);
         const sketch = drawing.sketchOnPlane(rPlane(sk.plane));
         let solid: Shape;
@@ -845,8 +883,10 @@ export class Engine {
       case "move": {
         const t = f.translate.map((x) => E(x || "0")) as Vec3;
         const ang = A(f.angle || "0");
-        const piv = f.pivot.map((x) => E(x || "0")) as Vec3;
-        const axis: Vec3 = f.axis === "X" ? [1, 0, 0] : f.axis === "Y" ? [0, 1, 0] : [0, 0, 1];
+        const ma = namedOrConstructAxis(f.axis, this.cons);
+        // round a construction axis: about that line itself
+        const piv = ma.origin ?? (f.pivot.map((x) => E(x || "0")) as Vec3);
+        const axis: Vec3 = ma.dir;
         f.bodies.forEach((bid, i) => {
           const b = this.body(state, bid);
           let s = b.shape.clone() as Shape;
@@ -862,7 +902,7 @@ export class Engine {
       case "pattern": {
         const n1 = Math.max(1, Math.round(N(f.count))), sp1 = E(f.spacing || "0");
         if (n1 > 200) throw new Error("That's a lot of copies — 200 max");
-        const ax = (k: string): Vec3 => (k === "X" ? [1, 0, 0] : k === "Y" ? [0, 1, 0] : [0, 0, 1]);
+        const ax = (k: string): Vec3 => namedOrConstructAxis(k, this.cons).dir;
         f.bodies.forEach((bid, bi) => {
           const b = this.body(state, bid);
           const xfs: ((s: Shape) => Shape)[] = [];
@@ -877,7 +917,8 @@ export class Engine {
             }
           } else {
             const total = A(f.angle || "360");
-            const c = f.center.map((x) => E(x || "0")) as Vec3;
+            // round a construction axis: about that line (the centre isn't used)
+            const c = namedOrConstructAxis(f.axis, this.cons).origin ?? (f.center.map((x) => E(x || "0")) as Vec3);
             const step = Math.abs(total) >= 359.999 ? total / n1 : total / Math.max(1, n1 - 1);
             for (let i = 1; i < n1; i++) xfs.push((x) => x.clone().rotate(step * i, c, ax(f.axis)) as Shape);
           }
@@ -893,10 +934,10 @@ export class Engine {
       }
       case "mirror": {
         const off = E(f.offset || "0");
-        const normal: Vec3 = f.plane === "XY" ? [0, 0, 1] : f.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
+        const mp = namedOrConstructPlane(f.plane, this.cons), normal = mp.normal;
         f.bodies.forEach((bid, i) => {
           const b = this.body(state, bid);
-          const mx = (x: Shape) => x.clone().mirror(normal as any, scale(normal, off)) as Shape;
+          const mx = (x: Shape) => x.clone().mirror(normal as any, add(mp.origin, scale(normal, off))) as Shape;
           const m = mx(b.shape), mc = b.cosmetic?.map(mx);
           if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape, cosmetic: joinCos(b.cosmetic, mc) });
           else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: undefined, cosmetic: mc });
@@ -951,8 +992,24 @@ export class Engine {
       case "split": {
         const b = this.body(state, f.body);
         const off = E(f.offset || "0");
-        const res: any = (b.shape as any).split(namedPlane(f.plane, off));
-        const pos = res.positive as Shape | null, neg = res.negative as Shape | null;
+        const sp = namedOrConstructPlane(f.plane, this.cons);
+        const po = add(sp.origin, scale(sp.normal, off));
+        const res: any = (b.shape as any).split(new R.Plane(po, sp.xDir, sp.normal));
+        let pos = res.positive as Shape | null, neg = res.negative as Shape | null;
+        if (!isEmpty(res.on) || isEmpty(pos) || isEmpty(neg)) {
+          // replicad sorts the pieces by the middle of their bounding box, which can land on the wrong side of
+          // (or right on) a slanted plane: sort them by their centre of mass instead — a piece lies wholly on
+          // one side of the cut, so its centre of mass does too
+          const pieces: Shape[] = [];
+          for (const r of [res.positive, res.negative, res.on] as (Shape | null)[]) if (!isEmpty(r)) pieces.push(...((r as any).solids?.length ? (r as any).solids : [r]));
+          const P: Shape[] = [], N: Shape[] = [];
+          for (const pc of pieces) {
+            let c: Vec3; try { c = R.measureShapeVolumeProperties(pc).centerOfMass as Vec3; } catch { c = mid3(bboxOf(pc)); }
+            (dot(sub(c, po), sp.normal) > 0 ? P : N).push(pc);
+          }
+          const one = (l: Shape[]) => (!l.length ? null : l.length === 1 ? l[0] : (R.makeCompound(l as any) as unknown as Shape));
+          pos = one(P); neg = one(N);
+        }
         if (isEmpty(pos) || isEmpty(neg)) throw new Error("The plane doesn't cut through this body");
         state.set(f.body, { ...b, shape: neg! });
         state.set(f.id, { ...b, shape: pos!, source: f.id });
@@ -1034,6 +1091,7 @@ export class Engine {
         return state;
       }
       case "sketch":
+      case "construct":
         return state;
       case "pressPull": {
         const d = E(f.distance);
@@ -1794,11 +1852,6 @@ function pointInPoly(p: [number, number], poly: [number, number][]) {
   return inside;
 }
 
-function namedPlane(name: "XY" | "XZ" | "YZ", offset: number): R.Plane {
-  const n: Vec3 = name === "XY" ? [0, 0, 1] : name === "XZ" ? [0, 1, 0] : [1, 0, 0];
-  const x: Vec3 = name === "YZ" ? [0, 1, 0] : [1, 0, 0];
-  return new R.Plane(scale(n, offset), x, n);
-}
 
 export function anyPerp(d: Vec3): Vec3 {
   const a: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
