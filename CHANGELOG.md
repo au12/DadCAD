@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.0 — 2026-11-04
 
 ### Added
 - **How constrained a sketch is**: what's fixed in place turns green, and a chip by Undo says how many ways the sketch can still move ("3 free") — tap it to light up in blue whatever can still move. "Fully defined" when nothing can; "1 repeated" when a constraint says again what others already fix (tap to select it for deleting).

@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.7.2 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.8.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -115,7 +115,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
-| Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | Unreleased |
+| Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | v0.8.0 |
 | Double-click (double-tap) a flat face or construction plane to sketch on it; the timeline starts hidden | v0.7.2 |
 | Show / hide the timeline from a history-clock button at the bottom right of the view | v0.7.1 |
 | Construction planes, axes and points (offset, angled, mid, 3-point and tangent planes; axes along edges, holes, through points, square to faces, where planes meet; points and midpoints) to sketch on, mirror, split, pattern, move and revolve round, and project into sketches; points as Move's pivot and a circular pattern's centre; the File menu under the logo | v0.7.0 |
