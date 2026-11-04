@@ -19,6 +19,8 @@ async function open(viewport, dark = false) {
   page.on("pageerror", (e) => console.log("pageerror", e.message));
   await page.goto(url);
   await page.waitForFunction(() => document.querySelector(".splash") == null, null, { timeout: 120000 });
+  // (the timeline starts hidden; the README shows it, so each part's steps are in the pictures)
+  await page.evaluate(() => window.dadcad.setTimelineShown(true, false));
   return page;
 }
 const idle = async (page) => { await page.waitForTimeout(300); await page.waitForFunction(() => window.dadcad.kernel.busy === 0, null, { timeout: 240000 }); await page.waitForTimeout(500); };

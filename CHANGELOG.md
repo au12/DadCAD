@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **The timeline starts hidden** — the model gets the whole view; tap the history-clock button at the bottom right to show the timeline (and again to hide it). Whichever you pick is remembered on that device.
+
 ## v0.7.1 — 2026-11-03
 
 ### Added
