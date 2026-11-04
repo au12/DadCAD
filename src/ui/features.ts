@@ -1,5 +1,6 @@
 // Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
 import { BEARINGS, DOWELS, FITS, INSERTS, MAGNETS, NUTS, SELF_TAP } from "../core/fasteners";
+import { BOARDS, LIBRARY_KINDS, SCREW_LENGTHS, defaultSize, sizeLabel, type LibraryKind } from "../core/library";
 import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
@@ -502,6 +503,24 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true, show: (f: any) => !f.wrap },
       { kind: "expr", key: "spacing", label: "Extra letter spacing", unit: "len", signed: true, step: 0.1 },
       { kind: "note", text: (f, app) => textNote(f, app) },
+    ],
+  },
+  library: {
+    type: "library", label: "Library part", icon: "libBoard",
+    help: "Drop in a real part to design round — a screw, nut, washer, insert, magnet, bearing or a board like a Raspberry Pi. It comes in as a reference body: drawn ghosted, there to measure and fit against, never printed. Boards can stand on standoffs (those are printed).",
+    create: (app, opt?: { item?: LibraryKind }) => {
+      const sel = app.selectedPlane(), item = opt?.item ?? "board";
+      return { id: uid("f"), name: "", type: "library", item, size: defaultSize(item), length: "10", standoffs: item === "board", standoffH: LEN(app.doc.units, 5), plane: sel ?? STD_PLANES.XY, offset: [...tappedOffset(app, sel), "0"], rotate: "0" } as Feature;
+    },
+    fields: (f) => [
+      { kind: "select", key: "size", label: LIBRARY_KINDS.find((k) => k.kind === f.item)?.label ?? "Size", options: (g) => LIBRARY_KINDS.find((k) => k.kind === g.item)!.sizes().map((sz) => ({ value: sz, label: sizeLabel(g.item, sz) })) },
+      { kind: "select", key: "length", label: "Length (under the head)", show: (g) => g.item === "screw", options: () => SCREW_LENGTHS.map((l) => ({ value: String(l), label: `${l} mm` })) },
+      { kind: "toggle", key: "standoffs", label: "On standoffs (printed, with pilot holes)", show: (g) => g.item === "board" && (BOARDS.find((b) => b.id === g.size)?.holes.length ?? 0) > 0 },
+      { kind: "expr", key: "standoffH", label: "Standoff height", unit: "len", show: (g) => g.item === "board" && g.standoffs && (BOARDS.find((b) => b.id === g.size)?.holes.length ?? 0) > 0 },
+      { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
+      { kind: "note", text: (g) => g.item === "board"
+        ? `${BOARDS.find((b) => b.id === g.size)?.note ?? ""} The board is a reference body — ghosted, never exported. ${g.standoffs ? "Its standoffs are real: they join whatever they stand on, each with a pilot hole for the board's screws." : ""}`.trim()
+        : g.item === "screw" ? "The head sits on the face and the screw goes in — make its hole round it, then delete or hide it. It's a reference body: never printed." : "A reference body: ghosted, there to fit things round, never printed." },
     ],
   },
   printRound: {

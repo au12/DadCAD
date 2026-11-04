@@ -16,6 +16,7 @@ import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { projectConstruct } from "./sketcher/ops";
+import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
@@ -329,8 +330,11 @@ export class App {
       if (!this.doc.bodies[b.id]) {
         const src = b.id.split(":")[0];
         // copies inherit their parent's colour; a hinge's second leaf is its own part, so it gets a fresh one
-        const parent = this.feature(src)?.type === "hinge" ? undefined : Object.entries(this.doc.bodies).find(([k]) => k === src);
-        this.doc.bodies[b.id] = { name: `Body ${++n}`, color: parent?.[1].color ?? BODY_COLORS[(n - 1) % BODY_COLORS.length], visible: true, component: "root" };
+        const sf = this.feature(src) ?? (this.draft?.id === src ? this.draft : undefined);
+        // a library part: a reference body, named after what it is, in a neutral grey (its standoffs are printed)
+        if (sf?.type === "library" && b.id === src) { this.doc.bodies[b.id] = { name: partName(sf.item, sf.size, sf.length), color: "#9aa5ad", visible: true, component: "root", reference: true }; continue; }
+        const parent = sf?.type === "hinge" ? undefined : Object.entries(this.doc.bodies).find(([k]) => k === src);
+        this.doc.bodies[b.id] = { name: sf?.type === "library" ? "Standoffs" : `Body ${++n}`, color: parent?.[1].color ?? BODY_COLORS[(n - 1) % BODY_COLORS.length], visible: true, component: "root" };
       }
     }
     const ghost = this.mode === "feature" && this.draft && !this.draftIsNew;
@@ -1151,7 +1155,7 @@ export class App {
     if (this.mode !== "model") this.exitMode(false);
     const f = def.create(this, opt);
     if (!f) return;
-    f.name = f.type === "construct" ? constructName(this, f.kind) : f.type === "text" && f.stamp ? "Version stamp" : `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
+    f.name = f.type === "construct" ? constructName(this, f.kind) : f.type === "text" && f.stamp ? "Version stamp" : f.type === "library" ? partName(f.item, f.size, f.length) : `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
     const round = type === "text" ? this.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") : undefined;
     this.openFeature(f, true);
     // text started with a round face picked: wrap it round that face straight away
@@ -1200,6 +1204,18 @@ export class App {
   /** called whenever a field changes */
   draftChanged(rerender: boolean, delay = 220) {
     if (!this.draft) return;
+    // a library part keeps the name of what it is (M3 × 12 screw) as its size changes — unless it's been renamed
+    const d = this.draft;
+    if (d.type === "library") {
+      const fresh = partName(d.item, d.size, d.length), body = this.doc.bodies[d.id];
+      for (const old of [d.name]) {
+        if (old === fresh) break;
+        const auto = LIBRARY_KINDS.some((k) => old.endsWith(k.kind) || old.endsWith("bearing")) || /^(Raspberry|Arduino|ESP32|Wemos|LM2596)/.test(old);
+        if (!auto) break;
+        d.name = fresh;
+        if (body && body.name === old) body.name = fresh;
+      }
+    }
     if (rerender) {
       // a box in the panel still has focus (this is its change event, as you move to the next box): redraw once the
       // focus has landed, so it can be kept — redrawing now would throw away the box you just tapped (and on a
@@ -1443,7 +1459,7 @@ export class App {
     const f = this.draft; if (!f) return;
     const def = FEATURES[f.type];
     const t = this.el.toolTitle; clear(t);
-    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : f.type === "construct" ? constructTool(f.kind) : f.type === "text" && f.stamp ? { label: "Version stamp", icon: "stamp" } : null;
+    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : f.type === "construct" ? constructTool(f.kind) : f.type === "text" && f.stamp ? { label: "Version stamp", icon: "stamp" } : f.type === "library" ? LIBRARY_KINDS.find((k) => k.kind === f.item) : null;
     t.append(h("span", { class: "tt-icon" }, icon(prim?.icon ?? def.icon, 20)), h("span", { class: "tt-name" }, prim?.label ?? def.label));
     if (!this.draftIsNew) t.append(h("span", { class: "tt-sub" }, f.name));
     t.title = `${prim?.label ?? def.label} — hold for help`;
@@ -3012,6 +3028,7 @@ export class App {
           { label: "Text", icon: "text", run: () => this.startFeature("text") },
           { label: "Version stamp", icon: "stamp", run: () => this.startFeature("text", { stamp: true }) },
         ] },
+        { label: "Library", icon: "libBoard", sub: LIBRARY_KINDS.map((k) => ({ label: k.kind === "board" ? "Boards (Pi, Arduino…)" : k.label, icon: k.icon, run: () => this.startFeature("library", { item: k.kind }) })) },
         { label: "Generators", icon: "gear", sub: [
           { label: "Gear", icon: "gear", run: () => this.startFeature("gear") },
           { label: "Hinge", icon: "hinge", run: () => this.startFeature("hinge") },
@@ -3063,6 +3080,9 @@ export class App {
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
       "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print",
+      "Socket head screw": "library bolt screw cap reference hardware", "Hex nut": "library nut reference hardware", Washer: "library reference hardware",
+      "Heat-set insert": "library brass threaded insert reference", "Disc magnet": "library neodymium magnet reference", "Ball bearing": "library bearing 608 625 reference",
+      "Boards (Pi, Arduino…)": "library raspberry pi pico arduino uno nano esp32 wemos d1 buck converter pcb board standoffs mounting holes reference",
       "Thin walls & details": "wall thickness thin fragile perimeter nozzle line width gap fuse small text engraving too fine detail",
       "Round for printing": "print friendly fillet chamfer bottom overhang vertical edges elephant foot bed soften", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",

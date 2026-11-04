@@ -149,7 +149,7 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
   const ff = f as any;
   const axesOf = (pl: PlaneDef) => { const x = norm(pl.xDir), n = norm(pl.normal); return { x, y: norm(cross(n, x)), n }; };
   switch (f.type) {
-    case "primitive": case "gear": case "hinge": case "snapfit": case "text": {
+    case "primitive": case "gear": case "hinge": case "snapfit": case "text": case "library": {
       if (f.type === "text" && f.wrap) {
         // wrapped round a cylinder: X moves it round (along the surface), Y along the axis; no turning
         const off = f.offset.map(E), W = wrapFrame(f.wrap, off[0]);

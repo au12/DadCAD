@@ -389,6 +389,19 @@ export interface PrintRoundFeature extends FeatureBase {
   bed: Expr;                 // chamfer on the edges touching the bed (0 = the same as the other downward edges)
 }
 
+/**
+ * A part from the hardware and board library, placed like a shape: a reference body (drawn ghosted, never printed),
+ * and for a board, optionally standoffs under its holes (a real, printed body joined to whatever they stand on).
+ */
+export interface LibraryFeature extends FeatureBase, Placed {
+  type: "library";
+  item: "screw" | "nut" | "washer" | "insert" | "magnet" | "bearing" | "board";
+  size: string;
+  length?: Expr;             // screws
+  standoffs?: boolean;       // boards: stand it on standoffs, this tall
+  standoffH?: Expr;
+}
+
 /** a construction plane, axis or point: no solid, just a reference to build other things from */
 export interface ConstructFeature extends FeatureBase {
   type: "construct";
@@ -452,7 +465,7 @@ export type Feature =
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
-  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature;
+  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature | LibraryFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -523,7 +536,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part",
 };
 
 /** today's date as a stamp shows it (YYYY-MM-DD, local time) */

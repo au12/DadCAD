@@ -20,6 +20,7 @@ import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
+import { librarySolid } from "./library";
 
 type Shape = R.Shape3D;
 /**
@@ -1167,6 +1168,17 @@ export class Engine {
       case "sketch":
       case "construct":
         return state;
+      case "library": {
+        const lift = f.item === "board" && f.standoffs ? Math.max(0, E(f.standoffH || "5")) : 0;
+        const r = librarySolid(f.item, f.size, f.item === "screw" ? Math.max(1, E(f.length || "10")) : 0, lift);
+        this.localBox.set(f.id, bboxOf(r.body));
+        // standoffs are printed: joined to what they stand on, else a body of their own (before the board is in,
+        // so they can't be joined to it)
+        if (r.standoffs) state = this.applyOp(state, f.id + ":stand", placeGen(r.standoffs, f, E, A), "join", []);
+        state.set(f.id, { shape: placeGen(r.body, f, E, A), source: f.id });
+        if (r.note) throw new Warning(r.note, state);
+        return state;
+      }
       case "printRound": {
         const ids = f.bodies.filter((id) => state.has(id));
         if (!ids.length) throw new Error("Pick the body to round");

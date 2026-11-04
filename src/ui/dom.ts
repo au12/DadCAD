@@ -80,6 +80,13 @@ export const ICONS: Record<string, string> = {
   printRound: `<path d="M3.5 16.5V10a4.5 4.5 0 0 1 4.5-4.5h8a4.5 4.5 0 0 1 4.5 4.5v6.5L18 19H6z"/><path d="M2 21.5h20" opacity=".55"/>`,
   // thin walls: a wall section, thin, between calipers
   thin: `<path d="M10.5 4v16M13.5 4v16"/><path d="M3 12h4.5M16.5 12H21"/><path d="M5.5 10 7.5 12l-2 2M18.5 10l-2 2 2 2"/>`,
+  libScrew: `<path d="M7 4h10v4H7z"/><path d="M10.5 5.5h3"/><path d="M10 8v12.5h4V8"/><path d="M10 11.5l4 1M10 14.5l4 1M10 17.5l4 1"/>`,
+  libNut: `<path d="M12 3.5l7.4 4.25v8.5L12 20.5l-7.4-4.25v-8.5z"/><circle cx="12" cy="12" r="3.2"/>`,
+  libWasher: `<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/>`,
+  libInsert: `<path d="M7.5 4h9v16h-9z"/><path d="M7.5 8h9M7.5 12h9M7.5 16h9" opacity=".6"/><circle cx="12" cy="4" r="1.6"/>`,
+  libMagnet: `<path d="M6 4h4v8a2 2 0 0 0 4 0V4h4v8a6 6 0 0 1-12 0z"/><path d="M6 8h4M14 8h4"/>`,
+  libBearing: `<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="5.5" r="1.3"/><circle cx="18.5" cy="12" r="1.3"/><circle cx="12" cy="18.5" r="1.3"/><circle cx="5.5" cy="12" r="1.3"/>`,
+  libBoard: `<rect x="3" y="5" width="18" height="14" rx="1.5"/><circle cx="5.8" cy="7.8" r="1"/><circle cx="18.2" cy="7.8" r="1"/><circle cx="5.8" cy="16.2" r="1"/><circle cx="18.2" cy="16.2" r="1"/><path d="M9 9.5h6v5H9z"/>`,
   stamp: `<path d="M9.5 3.5h5v4a2 2 0 0 1-1 1.7V12h4.5a1.5 1.5 0 0 1 1.5 1.5V16H4.5v-2.5A1.5 1.5 0 0 1 6 12h4.5V9.2a2 2 0 0 1-1-1.7z"/><path d="M5 20h14"/>`,
   // a reference body: a box drawn dashed (there for designing around, not printed)
   reference: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z" stroke-dasharray="2.6 2.2"/><path d="M4 8l8 4 8-4M12 12v8" stroke-dasharray="2.6 2.2"/>`,
