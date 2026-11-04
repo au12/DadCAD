@@ -3655,7 +3655,7 @@ export class App {
           h("button", { class: "icon-btn sm see-btn" + (m?.seeThrough ? " on" : ""), "aria-label": m?.seeThrough ? "Make solid" : "Make see-through", "aria-pressed": String(!!m?.seeThrough), title: m?.seeThrough ? "See-through (tap for solid)" : "Solid (tap for see-through)", onclick: () => this.toggleSeeThrough(id) }, icon("xray", 18)),
           color,
           h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
-            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id,
+            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.reference ? h("span", { class: "tree-label" }, m?.name ?? id) : (m?.name ?? id),
             m?.reference ? h("span", { class: "ref-tag", title: "Reference: shown for designing around, never printed" }, "ref") : null),
           compSel,
           h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => { this.closeBrowser(); this.renameBody(id); } }, icon("edit", 16)));

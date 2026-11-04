@@ -77,6 +77,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Size it as you go:** after the last tap the size box is ready — type the numbers (the preview follows) and ✓, or just tap where the next shape starts.
 - **Edit like you'd expect:** *Trim* back to the nearest crossings, *Fillet* a corner (tangency and radius added for you), *Offset* a whole outline, *Mirror* (copies stay tied to the originals), *Pattern* in a row or round a centre, and *Project* model edges or a face's outline as linked reference geometry that follows the model.
 - **Real constraints and dimensions:** coincident, horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, point-on-curve, symmetric, lock; lengths, distances, radius, diameter and angle. Shared points and horizontal/vertical are added while you draw. Solved by FreeCAD's *planegcs*, so dragging moves everything that's tied to it.
+- **See how constrained it is:** whatever's fixed in place turns green, and a chip by Undo counts how many ways the sketch can still move (*4 free*). Tap it and everything that can still move lights up blue; add dimensions or constraints until it reads *Fully defined* — or don't, a sketch works either way. A constraint that only repeats others is flagged (*1 repeated*) and one tap selects it for deleting.
 - **Trace a photo:** take a picture of the part on a sheet of paper, tap the paper's corners, and DadCAD straightens the photo and sets its scale in one go (or set the scale with two points on a ruler). A magnifier follows your finger.
 - **Profiles found for you:** overlapping shapes and crossing lines become separate tappable regions, and a circle inside a rectangle is a hole.
 - **Sketch on any flat face** or an origin plane. A sketch on a face moves with that face when an earlier step changes it.
@@ -93,12 +94,15 @@ The tools, roughly in the order you'll reach for them:
 
 - **Extrude** a sketch: one side, both sides or symmetric; as a new body, joined, cut or intersected.
 - **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
-- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose).
+- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**.
+- **Embed hardware with an automatic pause:** tick *Embed* on a nut, magnet or bearing pocket and the part is closed over it; the exported 3MF tells PrusaSlicer to pause on the layer before the pocket is covered, so you drop the part in and print on.
+- **Round for printing:** one step that rounds the vertical edges, chamfers the bottom edges (no elephant's foot, no support) and rounds the top — each part optional.
+- **Version stamp:** engraves the project name, revision and date (`{name} r{rev} {date}`); the revision goes up by itself each time you export a changed design.
 - **Push/Pull** a flat face in or out; **Shell** a solid open; **Add shape**: box, cylinder, tube, sphere, cone, torus, prism or wedge.
 - **Text:** emboss or engrave, multi-line, on any flat face or **wrapped round a cylinder**.
 - **Move / rotate / copy**, **Pattern** (row, grid or circle) and **Mirror** bodies.
 - **Revolve** around a sketch line or axis; **Sweep** a profile along a path or edges; **Loft** between sketches.
-- **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces, and **Split Face** along a sketch to push/pull just part of it.
+- **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces — with **pegs or dowel holes** placed across the cut for you, where there's wall round them — and **Split Face** along a sketch to push/pull just part of it.
 - **Draft** walls a few degrees; **Teardrop** sideways holes; **Delete body** (it's a step, so it can come back).
 
 ### Construction planes, axes and points
@@ -137,6 +141,9 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Best orientation** ranks the ways up (least support, then most bed contact, then lowest height), and **Lay flat on a face** turns a part onto the face you tap.
 - **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
 - **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
+- **Calibrated for your printer:** turn on *Compensate holes for my printer* when exporting and every round hole in the STL or 3MF is widened by the amount you measured from a test print — your design keeps its true sizes, and STEP stays exact.
+- **Thin walls & small details** (Inspect): paints walls too thin to print red, walls only one line wide orange and gaps that will close up magenta, for your nozzle size, with the area of each and a tap to look at the worst spot.
+- **Reference bodies** are drawn ghosted and never exported — a board, a motor or the thing your part clips onto, there to design round. Any body can be made one (long-press → *Reference*).
 
 ### Threads, gears, hinges and more
 
@@ -152,6 +159,17 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Hinges** that print flat and already assembled, with countersunk screw holes.
 - **Snap-fits** that tell you whether the hook bends too far for your material (PLA ≈ 2 %, PETG ≈ 4 %, ABS/ASA ≈ 5 %, nylon ≈ 8 %).
 - **Knurling** for knobs and thumb screws, diamond or straight.
+
+### Hardware and boards
+
+<p align="center">
+  <img src="docs/screenshots/desk-library.png" width="49%" alt="A Raspberry Pi 4 from the library standing on printed standoffs on a base plate, with a 608 bearing and an M4 screw — all ghosted, tagged REF in Bodies &amp; Sketches">
+  <img src="docs/screenshots/phone-sketch-dof.png" width="24%" alt="On a phone: a sketch with its fixed edge green and what can still move lit up blue, the chip reading 4 free">
+  <img src="docs/screenshots/phone-export-fit.png" width="24%" alt="Exporting on a phone: Compensate holes for my printer turned on at 0.2 mm, and a pause before the layer at 10.2 mm for a magnet pocket">
+</p>
+
+- **Create › Library** drops in the real thing to design round: socket head screws, hex nuts and washers (ISO, M2–M8), heat-set inserts, disc magnets, ball bearings, and boards — Raspberry Pi 4, 5, Zero 2 W and Pico, Arduino Uno and Nano, ESP32-DevKitC, Wemos D1 mini and an LM2596 buck converter, sized from the makers' drawings.
+- They come in as **reference bodies**: ghosted, measurable, never printed. A board can stand on **printed standoffs** that join the face below, each with a pilot hole for the board's screws.
 
 > Tip: for heat-set inserts pick **Hole → Insert** and the size (M2–M6): the hole is sized for standard CNC Kitchen / ruthex inserts, flat-bottomed and a millimetre deeper than the insert. **Nut trap** sinks a hex pocket for an ISO nut over its bolt hole.
 
