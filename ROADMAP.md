@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.7.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.7.1 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -122,6 +122,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Show / hide the timeline from a history-clock button at the bottom right of the view | v0.7.1 |
 | Construction planes, axes and points (offset, angled, mid, 3-point and tangent planes; axes along edges, holes, through points, square to faces, where planes meet; points and midpoints) to sketch on, mirror, split, pattern, move and revolve round, and project into sketches; points as Move's pivot and a circular pattern's centre; the File menu under the logo | v0.7.0 |
 | Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps — threads matched to the nearest ISO / UNC / UNF size; flat-bottomed holes; much faster hole patterns | v0.6.0 |
 | Move arrows drawn as they really lie in space (foreshortened, darker pointing away, fading end-on); the move dot is the rotate button, with Done / Esc to finish a move in other tools; a smooth rotate arrow while orbiting, coloured for its axis with its circle and axis drawn in 3D | v0.5.2 |
