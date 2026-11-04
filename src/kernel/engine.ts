@@ -1036,9 +1036,37 @@ export class Engine {
           const one = (l: Shape[]) => (!l.length ? null : l.length === 1 ? l[0] : (R.makeCompound(l as any) as unknown as Shape));
           pos = one(P); neg = one(N);
         }
+        let connWarn = "";
+        if (f.connectors && f.connectors !== "none" && !isEmpty(pos) && !isEmpty(neg)) {
+          // pegs / dowel holes across the cut, where there's wall round them, as far apart as the cut allows
+          const dia = E(f.connSize || "5"), dep = E(f.connDepth || "6"), clr = Math.max(0, E(f.connClear || "0.2"));
+          const count = Math.max(1, Math.min(8, Math.round(N(f.connCount || "2"))));
+          if (!(dia > 0) || !(dep > 0)) throw new Error("Connector size and depth must be more than zero");
+          const n = sp.normal, x = norm(sp.xDir), y = norm(cross(n, x));
+          const spots = connectorSpots(b.shape, po, n, x, dia / 2 + Math.max(1.2, dia * 0.3), count);
+          if (!spots.length) connWarn = "There's no room for connectors on this cut (they need a little wall round them) — try a smaller size";
+          else {
+            if (spots.length < count) connWarn = `Room for ${spots.length} connector${spots.length === 1 ? "" : "s"} on this cut, not ${count}`;
+            const at = (s: [number, number]) => add(add(po, scale(x, s[0])), scale(y, s[1]));
+            const holeR = dia / 2 + clr / 2;
+            // holes into the positive piece (along the normal); and into the negative one too for dowels
+            const intoPos = spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, -0.01)), n) as Shape);
+            pos = cutTogether(pos!, intoPos);
+            if (f.connectors === "dowels") {
+              const intoNeg = spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, 0.01)), scale(n, -1)) as Shape);
+              neg = cutTogether(neg!, intoNeg);
+            } else {
+              // pegs on the negative piece, a little shorter than their holes so the cut faces close up
+              let s0 = neg!;
+              for (const s of spots) s0 = s0.fuse(R.makeCylinder(dia / 2, Math.max(0.5, dep - 0.4) + 0.01, add(at(s), scale(n, -0.01)), n) as Shape) as Shape;
+              neg = s0;
+            }
+          }
+        }
         if (isEmpty(pos) || isEmpty(neg)) throw new Error("The plane doesn't cut through this body");
         state.set(f.body, { ...b, shape: neg! });
         state.set(f.id, { ...b, shape: pos!, source: f.id });
+        if (connWarn) throw new Warning(connWarn, state);
         return state;
       }
       case "text": {
@@ -1703,6 +1731,58 @@ function copyHandle(s: Shape): Shape {
  * Cut several (possibly overlapping) tools out of a shape in one boolean, tidied like replicad's own cut. If that
  * fails, falls back to fusing the tools one by one and cutting once — slower, but what it always did.
  */
+/**
+ * Where to put connectors across a cut: the cut's outline (a thin slab through the plane, traced as 2D segments in
+ * the plane's x / y), then points inside it with at least `need` to the outline, spread as far apart as they'll go.
+ */
+function connectorSpots(shape: Shape, o: Vec3, n: Vec3, x: Vec3, need: number, count: number): [number, number][] {
+  const y = norm(cross(n, x));
+  const L = diag(bboxOf(shape)) * 2 + 10;
+  const slab = placeOnPlane(R.makeBaseBox(L, L, 0.02).translate(0, 0, -0.01) as Shape, { origin: o, xDir: x, normal: n });
+  let sec: Shape;
+  try { sec = shape.intersect(slab) as Shape; } catch { return []; }
+  if (isEmpty(sec)) return [];
+  const segs: [number, number, number, number][] = [];
+  const loc = (p: Vec3): [number, number] => { const d = sub(p, o); return [dot(d, x), dot(d, y)]; };
+  for (const fc of sec.faces) {
+    let fn: Vec3; try { fn = faceNormal(fc); } catch { continue; }
+    if (dot(fn, n) < 0.99) continue; // the slab's face on the far side of the cut
+    for (const e of fc.edges) {
+      const k = e.geomType === "LINE" ? 1 : 24;
+      let prev = loc(e.pointAt(0).toTuple() as Vec3);
+      for (let i = 1; i <= k; i++) { const q = loc(e.pointAt(i / k).toTuple() as Vec3); segs.push([prev[0], prev[1], q[0], q[1]]); prev = q; }
+    }
+  }
+  if (!segs.length) return [];
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const s of segs) { x0 = Math.min(x0, s[0], s[2]); x1 = Math.max(x1, s[0], s[2]); y0 = Math.min(y0, s[1], s[3]); y1 = Math.max(y1, s[1], s[3]); }
+  const inside = (px: number, py: number) => { let c = false; for (const [ax, ay, bx, by] of segs) if ((ay > py) !== (by > py) && px < ((bx - ax) * (py - ay)) / (by - ay) + ax) c = !c; return c; };
+  const clearance = (px: number, py: number) => {
+    let d = Infinity;
+    for (const [ax, ay, bx, by] of segs) { const vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy || 1e-12; const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / l2)); d = Math.min(d, Math.hypot(ax + vx * t - px, ay + vy * t - py)); }
+    return d;
+  };
+  const step = Math.max(x1 - x0, y1 - y0) / 48;
+  const ok: { p: [number, number]; c: number }[] = [];
+  for (let px = x0 + step / 2; px < x1; px += step) for (let py = y0 + step / 2; py < y1; py += step) {
+    if (!inside(px, py)) continue;
+    const c = clearance(px, py);
+    if (c >= need) ok.push({ p: [px, py], c });
+  }
+  if (!ok.length) return [];
+  if (count === 1) return [ok.reduce((a, b) => (b.c > a.c ? b : a)).p];
+  // spread out: start from the point furthest from the middle of them all, then keep adding the one furthest from
+  // those already chosen (each needs room for its own wall, too)
+  const cx = ok.reduce((s, q) => s + q.p[0], 0) / ok.length, cy = ok.reduce((s, q) => s + q.p[1], 0) / ok.length;
+  const chosen: [number, number][] = [ok.reduce((a, b) => (Math.hypot(b.p[0] - cx, b.p[1] - cy) > Math.hypot(a.p[0] - cx, a.p[1] - cy) ? b : a)).p];
+  while (chosen.length < count) {
+    let best: [number, number] | null = null, bd = 0;
+    for (const q of ok) { const d = Math.min(...chosen.map((c) => Math.hypot(c[0] - q.p[0], c[1] - q.p[1]))); if (d > bd) { bd = d; best = q.p; } }
+    if (!best || bd < need * 2) break;
+    chosen.push(best);
+  }
+  return chosen;
+}
 /** how an edge sits as the part is printed (Z up), for Round for printing */
 interface EdgeClass { e: R.Edge; kind: "vertical" | "bed" | "bottom" | "top" | "other" }
 function classifyPrintEdges(shape: Shape): EdgeClass[] {

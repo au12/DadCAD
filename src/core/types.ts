@@ -286,6 +286,15 @@ export interface SplitFeature extends FeatureBase {
   body: string;
   plane: "XY" | "XZ" | "YZ" | string; // an origin plane, or a construction plane's id
   offset: Expr;
+  /**
+   * connectors across the cut, so the pieces line up when they're glued: pegs on one piece into holes in the other,
+   * or holes in both for separate dowel pins. Placed automatically, as far apart as the cut allows with wall round them.
+   */
+  connectors?: "none" | "pegs" | "dowels";
+  connSize?: Expr;           // peg / pin diameter
+  connDepth?: Expr;          // how far into each piece
+  connCount?: Expr;
+  connClear?: Expr;          // added to the holes' diameter
 }
 
 /** divide faces along a sketch's lines (pushed along the sketch's facing direction); each body stays one piece */

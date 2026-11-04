@@ -455,6 +455,15 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "pick", key: "body", label: "Body", filter: "body", multi: false, what: "a body" },
       constructsBefore(app, f, "plane").length || isConstructId(f.plane) ? planeChoice("plane", "Plane") : { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
       { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true },
+      { kind: "segment", key: "connectors", label: "Connectors", options: [{ value: "none", label: "None" }, { value: "pegs", label: "Pegs" }, { value: "dowels", label: "Dowel holes" }],
+        onChange: (g, app) => { const u = app.doc.units; g.connSize ??= LEN(u, 5); g.connDepth ??= LEN(u, 6); g.connCount ??= "2"; g.connClear ??= "0.2mm"; } },
+      { kind: "expr", key: "connSize", label: "Peg / pin Ø", unit: "len", show: (g) => g.connectors && g.connectors !== "none" },
+      { kind: "expr", key: "connDepth", label: "Depth into each piece", unit: "len", show: (g) => g.connectors && g.connectors !== "none" },
+      { kind: "expr", key: "connCount", label: "How many", unit: "count", show: (g) => g.connectors && g.connectors !== "none" },
+      { kind: "expr", key: "connClear", label: "Hole clearance", unit: "len", step: 0.05, show: (g) => g.connectors && g.connectors !== "none" },
+      { kind: "note", show: (g) => g.connectors && g.connectors !== "none", text: (g, app) => g.connectors === "pegs"
+        ? "Pegs stand on one piece and fit holes in the other (the holes get the clearance; pegs are 0.4 mm shorter so the faces close). They're placed where the cut has wall round them, as far apart as it allows."
+        : `Holes in both pieces for separate pins — cut a pin (or a length of filament for small ones) about ${(() => { try { return `${trimNum(evaluate(g.connDepth, { ...app.evalCtx(), units: app.doc.units }) * 2 - 0.5, 1)} mm`; } catch { return "twice the depth"; } })()} long. Placed where the cut has wall round them, as far apart as it allows.` },
     ],
   },
   splitFace: {
