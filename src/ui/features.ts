@@ -1,7 +1,7 @@
 // Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
 import { FITS, INSERTS, NUTS } from "../core/fasteners";
 import type { App } from "../app";
-import { evaluate, fmtBare, trimNum, type Units } from "../core/expr";
+import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
 import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "../core/threads";
 import type {
@@ -726,16 +726,25 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
 }
 
 /** a value in a feature that opens the keypad: shows live in the preview as you type, back as it was if you close it */
+/** the rotation of each tool that turns what it makes (a turn past a full circle wraps round to 0°) */
+const TURN_KEYS: Partial<Record<string, string>> = { primitive: "rotate", move: "angle", text: "rotate", gear: "rotate", hinge: "rotate", snapfit: "rotate", orient: "angle" };
+export const isTurn = (f: any, key: string) => !!f && TURN_KEYS[f.type] === key;
+
 export function valueBox(app: App, f: any, key: string, label: string, kind: "len" | "angle" | "count", signed = false, u: Units = app.doc.units, onSet?: () => void) {
   const ctx = { ...app.evalCtx(), units: u, angle: kind !== "len" };
   const valid = (s: string) => { try { evaluate(s, ctx); return true; } catch { return false; } };
   const cur = String(getPath(f, key) ?? "");
-  return numBox({
+  const box = numBox({
     value: cur, label, kind, units: u, vars: app.doc.params.map((p) => p.name), key, valid,
     onLive: (s) => { if (valid(s)) { setPath(f, key, s); app.draftChanged(false, 150); } },
-    onDone: (s) => { setPath(f, key, s || (signed ? "0" : cur)); onSet?.(); app.valueChanged(); },
+    onDone: (s) => {
+      let v = s || (signed ? "0" : cur);
+      if (isTurn(f, key)) { const w = wrapTurn(v); if (w !== v) { v = w; queueMicrotask(() => box.set(w)); } }
+      setPath(f, key, v); onSet?.(); app.valueChanged();
+    },
     onCancel: () => { setPath(f, key, cur); app.draftChanged(false, 0); },
   });
+  return box;
 }
 
 function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: Units) {
@@ -751,6 +760,7 @@ function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: U
     const s = (fld.step ?? (fld.unit === "angle" ? 15 : fld.unit === "count" ? 1 : u === "in" ? 0.0625 : stepFor(display))) * mult;
     let nv = Math.round((display + dir * s) / s) * s;
     if (!fld.signed && fld.unit !== "angle") nv = Math.max(fld.unit === "count" ? 1 : s, nv);
+    if (isTurn(f, fld.key)) nv = wrapDeg(nv);
     const str = trimNum(nv, 4);
     inp.set(str); setPath(f, fld.key, str); app.valueChanged();
   };

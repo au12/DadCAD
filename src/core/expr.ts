@@ -132,3 +132,21 @@ export function trimNum(v: number, digits = 3): string {
   const s = v.toFixed(digits);
   return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
 }
+
+/**
+ * A turn past a full circle is the same turn: rotations stay within ±360° — 370° is 10°, −370° is −10°, and a whole
+ * turn either way is 0°.
+ */
+export function wrapDeg(v: number): number {
+  const w = v % 360;
+  return Math.abs(w) < 1e-9 ? 0 : +w.toFixed(6);
+}
+/** a typed rotation, wrapped the same way when it's a plain number or sum; one with a name in it is kept as written */
+export function wrapTurn(src: string): string {
+  const s = src.trim();
+  if (!s || /[a-z_]/i.test(s.replace(/(?<![a-z_])(deg|rad)(?![a-z_0-9])|°/gi, ""))) return src;
+  let v: number;
+  try { v = evaluate(s, { angle: true }); } catch { return src; }
+  if (!Number.isFinite(v) || (v > -360 && v < 360)) return src;
+  return trimNum(wrapDeg(v), 4);
+}

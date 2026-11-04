@@ -11,6 +11,7 @@ import { placePill } from "./pills";
 import * as THREE from "three";
 import type { GizmoGeom } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
+import { wrapDeg } from "../core/expr";
 import type { Viewport } from "./viewport";
 
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -513,7 +514,7 @@ export class GizmoLayer {
         d.last = a; d.turned += da;
         raw = g.rotate.value + d.turned; // u → v is a positive turn about the axis
       }
-      d.vals = { [g.rotate.key]: this.snap(raw, true, 0, fine) };
+      d.vals = { [g.rotate.key]: wrapDeg(this.snap(raw, true, 0, fine)) }; // past a full turn, back round from 0°
     } else if (d.kind === "free" && this.turning) {
       return; // the dot is the way back to the arrows while turning: it doesn't slide
     }

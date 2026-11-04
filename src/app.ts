@@ -1,6 +1,6 @@
 // DadCAD application controller: document, history, modes, selection and all chrome.
 import * as THREE from "three";
-import { evaluate, fmt, fmtBare, trimNum, type EvalCtx, type Units } from "./core/expr";
+import { evaluate, fmt, fmtBare, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
   activeFeatures, BODY_COLORS, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
@@ -14,7 +14,7 @@ import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, ty
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
-import { FEATURES, PRIMITIVES, defaultSeeds, getPath, renderFields, setPath, type Field } from "./ui/features";
+import { FEATURES, PRIMITIVES, defaultSeeds, getPath, isTurn, renderFields, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
 import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
@@ -414,7 +414,7 @@ export class App {
     const inch = this.doc.units === "in";
     const rot = f.type === "move" ? "angle" : "rotate";
     for (const [k, v] of Object.entries(vals)) {
-      const str = k === rot ? trimNum(v, 2) : trimNum(inch ? v / 25.4 : v, inch ? 4 : 3);
+      const str = k === rot ? trimNum(wrapDeg(v), 2) : trimNum(inch ? v / 25.4 : v, inch ? 4 : 3);
       setPath(f, k, str);
       this.setFieldText(k, str);
     }
@@ -443,7 +443,11 @@ export class App {
       fields: [{ label: label ?? this.fieldLabel(key), value: was }], kind, units: this.doc.units, vars: this.doc.params.map((p) => p.name), anchor, key,
       valid,
       onLive: (_i, s) => { show?.(s); if (valid(s) && this.draft === f) { setPath(f, key, s); this.draftChanged(false, 150); } },
-      onDone: ([s]) => { show?.(null); if (this.draft !== f) return; setPath(f, key, s.trim()); this.setFieldText(key, s.trim()); this.valueChanged(); },
+      onDone: ([s]) => {
+        show?.(null); if (this.draft !== f) return;
+        const v = isTurn(f, key) ? wrapTurn(s.trim()) : s.trim(); // a turn past a full circle wraps round
+        setPath(f, key, v); this.setFieldText(key, v); this.valueChanged();
+      },
       onCancel: () => { show?.(null); if (this.draft !== f) return; setPath(f, key, was); this.draftChanged(false, 0); },
     });
   }

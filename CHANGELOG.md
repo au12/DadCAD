@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- **Rotations wrap round at a full turn** — turning past 360° with the curved arrow carries on from 0° (370° reads 10°), and the same going the other way (−370° reads −10°); a whole turn either way is 0°. Typed rotations and the + / − steppers wrap the same way, in Move and in the Rotate of shapes, text, gears, hinges and snap-fits, and Print orientation's Turn by. A rotation written with a variable (`ang*2`) is left as written, and angles that mean a full circle — Revolve, a circular pattern's total angle — are unchanged.
+
 ### Fixed
 - **Section view through holes, posts and threads** — a cut straight through a hole's or post's axis, or through the middle of a symmetric part (where the slider starts), could fill in the whole outline, hollow inside and all; and a cut along a thread could leave a wedge sticking out of it. The cut faces now come out right wherever the plane sits, and the cut area with them.
 
