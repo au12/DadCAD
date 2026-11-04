@@ -67,8 +67,8 @@ export class GizmoLayer {
   /** the turning ring is drawn flat on screen (seen nearly edge-on) — with a little hysteresis so it doesn't flicker */
   private ringFlat = false;
   private ringMid = 0;
-  /** where round its circle the waiting arrow sits (degrees in the part-fixed frame), kept while you orbit */
-  private rest: { axis: string; angle: number } | null = null;
+  /** where round its circle the waiting arrow sits (degrees in the part-fixed frame), and when it was last placed */
+  private rest: { axis: string; angle: number; t: number; gliding: boolean } | null = null;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     ringGhost: SVGPathElement; spindle: SVGGElement; spindleNeg: SVGPathElement; spindlePos: SVGPathElement; spindleEnd: SVGCircleElement; spindleOn: SVGGElement;
@@ -361,7 +361,7 @@ export class GizmoLayer {
       // the arrow lies flat in the turning plane on the very circle drawn dashed below, so it turns exactly as it shows.
       // While waiting it's centred where it reads best: the ring's top on screen, sliding toward its nearest point as
       // the plane turns edge-on (so it never folds back on itself); while dragging it runs from where you grabbed it
-      const mid = d ? this.ringMid : this.restAngle(g, fr, at);
+      const mid = d ? this.ringMid : this.restAngle(g, fr);
       this.ringMid = mid;
       let a0: number, a1: number, both = true;
       if (d && d.moved) { a0 = d.a0; a1 = d.a0 + Math.max(-350, Math.min(350, d.turned)); both = false; }
@@ -427,19 +427,28 @@ export class GizmoLayer {
     return { n, u, v, R: RING * this.mmPerPx(center), facing: n.dot(toCam) };
   }
   /**
-   * Where the waiting arrow sits: placed where it reads best when turning starts (or the axis changes), then left
-   * there — on the part, so it turns with the view like everything else — unless the view swings round until it's
-   * seen nearly end-on, when it moves to where it reads best again.
+   * Where the waiting arrow sits: at the top of its circle on screen, following it exactly as you orbit. When the
+   * top jumps round the circle — orbiting past the turning plane's horizon puts it on the other side in one step —
+   * the arrow glides round to it instead (the short way, in about a third of a second).
    */
-  private restAngle(g: GizmoGeom, fr: Frame, at: (a: number) => [number, number]): number {
+  private restAngle(g: GizmoGeom, fr: Frame): number {
+    // The waiting arrow keeps to the top of the ring. Small changes (an ordinary orbit) follow
+    // exactly; a big jump (orbiting past the horizon flips which side is "top") glides round the
+    // ring with an ease-out instead of popping across.
     const axis = `${g.rotate!.axis.map((x) => x.toFixed(3))}`;
-    const ok = (a: number) => {
-      const p = at(a - 12), q = at(a + 12);
-      return Math.hypot(q[0] - p[0], q[1] - p[1]) > 0.3 * 2 * RING * Math.sin((12 * Math.PI) / 180);
-    };
-    if (!this.rest || this.rest.axis !== axis || !ok(this.rest.angle)) this.rest = { axis, angle: this.showAngle(fr) };
-    return this.rest.angle;
+    const want = this.showAngle(fr), now = performance.now();
+    const r = this.rest;
+    if (!r || r.axis !== axis) { this.rest = { axis, angle: want, t: now, gliding: false }; return want; }
+    const dt = r.gliding ? Math.min(0.05, Math.max(0, (now - r.t) / 1000)) : 1 / 60; r.t = now;
+    const off = ((((want - r.angle) % 360) + 540) % 360) - 180;
+    if (Math.abs(off) <= (r.gliding ? 0.5 : 12)) { r.angle = want; r.gliding = false; return want; }
+    r.gliding = true;
+    const step = Math.min(Math.abs(off), Math.max(120 * dt, Math.abs(off) * (1 - Math.exp(-9 * dt))));
+    r.angle += Math.sign(off) * step;
+    this.vp.requestRender();
+    return r.angle;
   }
+
   /** where round the ring to centre the waiting arrow: its highest point on screen when the plane faces you,
    *  easing toward its nearest point as the plane turns edge-on (where "highest" would sit at one end of a line) */
   private showAngle(f: Frame): number {
