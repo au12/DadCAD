@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Show or hide the timeline** — a timeline button at the bottom right of the view folds the timeline away so the model gets the room, and brings it back (it turns marigold while the timeline is hidden). It's remembered on each device, keeps clear of the action bar and side panels, and is in the command search too (*Hide timeline* / *Show timeline*).
+
 ## v0.7.0 — 2026-11-03
 
 ### Added

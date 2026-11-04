@@ -119,7 +119,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 
 ### Change anything later
 
-- **Timeline** along the bottom: tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
+- **Timeline** along the bottom (the button at the bottom right of the view hides it for more room, and brings it back): tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
 - **Variables** (Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`.
 - **Undo / redo** for everything — the big buttons at the bottom left of the view, or Ctrl/⌘+Z and Ctrl/⌘+Y.

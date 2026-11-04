@@ -91,6 +91,13 @@ svg { flex: none; }
 .icon-btn.hist:hover { background: var(--surface); }
 .icon-btn.hist:active { transform: scale(0.94); }
 .icon-btn.hist:disabled { color: color-mix(in srgb, var(--fg) 35%, transparent); }
+/* show / hide the timeline: bottom right of the view, lifted clear of bars along the bottom, beside side panels;
+   marigold while the timeline is hidden, so it's clear where it went */
+.tl-toggle { position: absolute; right: calc(8px + var(--tl-r, 0px)); bottom: calc(8px + var(--tl-b, 0px)); z-index: 13; transition: bottom .2s, right .2s; }
+.icon-btn.hist.tl-toggle:not(.on) { background: var(--marigold); color: var(--marigold-ink); }
+body.tl-hidden .tl-section { display: none !important; }
+body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
+@media (max-width: 819.98px) { body[data-mode="sketch"] .tl-toggle { display: none; } }
 /* touch-sized chrome buttons — same footprint as undo/redo */
 .icon-btn.big { width: 52px; height: 46px; border-radius: 14px; }
 .icon-btn.big:active { transform: scale(0.94); }

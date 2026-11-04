@@ -77,6 +77,7 @@ export const ICONS: Record<string, string> = {
   modify: `<path d="M4 20h7a9 9 0 0 0 9-9V4"/><path d="M4 16h5a7 7 0 0 0 7-7V4"/>`,
   inspect: `<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>`,
   file: `<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>`,
+  timeline: `<rect x="2.5" y="8" width="5" height="8" rx="1.6"/><rect x="9.5" y="8" width="5" height="8" rx="1.6"/><rect x="16.5" y="8" width="5" height="8" rx="1.6"/><path d="M7.5 12h2M14.5 12h2"/><path d="M5 19.5h14" opacity=".5"/>`,
   // construction geometry: planes are parallelograms, axes dashed lines, points filled dots
   construct: `<path d="M2.5 16.5 7 11h14.5L17 16.5z"/><path d="M12 2.5v19" stroke-dasharray="2.4 2.2"/><circle cx="12" cy="6" r="1.9" fill="currentColor" stroke="none"/>`,
   cPlaneOffset: `<path d="M2.5 19 6.5 15h15l-4 4z"/><path d="M2.5 9.5 6.5 5.5h15l-4 4z" stroke-dasharray="2.4 2"/><path d="M12 15.5v-4.5M10 13l2-2 2 2"/>`,

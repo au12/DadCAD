@@ -63,7 +63,7 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: true };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -113,6 +113,7 @@ export class App {
     this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
     this.applyTheme();
     this.applyUiSize(false);
+    this.setTimelineShown(this.settings.timeline !== false, false);
     this.vp.setOrtho(this.settings.ortho);
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
@@ -2592,9 +2593,10 @@ export class App {
     const go = () => {
       const hb = this.el.histBtns as HTMLElement | undefined; if (!hb) return;
       const sr = this.el.stage.getBoundingClientRect();
+      const blockers = [".sketchbar.open .sk-tools", ".sketchbar.open .sk-context > *", ".stage > .context-bar.on", ".stage > .params-panel.open"];
       const l = sr.left + 8, r = l + hb.offsetWidth + 8;
       let lift = 0;
-      for (const sel of [".sketchbar.open .sk-tools", ".sketchbar.open .sk-context > *", ".stage > .context-bar.on", ".stage > .params-panel.open"]) {
+      for (const sel of blockers) {
         for (const el of document.querySelectorAll<HTMLElement>(sel)) {
           const b = el.getBoundingClientRect();
           if (b.width < 2 || b.height < 2 || b.right <= l || b.left >= r || b.top >= sr.bottom) continue;
@@ -2602,10 +2604,41 @@ export class App {
         }
       }
       hb.style.setProperty("--hist-b", zpx(Math.round(lift)));
+      // the timeline button, bottom right: above anything low along the bottom; beside a tall panel on the right
+      const tb = this.el.tlBtn as HTMLElement | undefined; if (!tb) return;
+      const w = (tb.offsetWidth || 52) * uiZoom();
+      let tLift = 0, shift = 0;
+      for (const sel of [...blockers, ".stage > .panel.open", ".stage > .sheet.open", ".stage > .browser.open"]) {
+        for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+          const b = el.getBoundingClientRect();
+          if (b.width < 2 || b.height < 2 || b.top >= sr.bottom || b.bottom <= sr.top) continue;
+          const tall = b.height > sr.height * 0.45;
+          const rr = sr.right - 8 - shift, ll = rr - w - 8;
+          if (b.right <= ll || b.left >= rr) continue;
+          if (tall) shift = Math.max(shift, sr.right - b.left);
+          else tLift = Math.max(tLift, sr.bottom - b.top);
+        }
+      }
+      tb.style.setProperty("--tl-b", zpx(Math.round(tLift)));
+      tb.style.setProperty("--tl-r", zpx(Math.round(shift)));
     };
     go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
   }
   private histTimer = 0;
+  /** show or hide the timeline along the bottom (the 3D view takes the room) */
+  setTimelineShown(on: boolean, save = true) {
+    this.settings.timeline = on;
+    document.body.classList.toggle("tl-hidden", !on);
+    const b = this.el.tlBtn;
+    if (b) {
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", on ? "Hide the timeline" : "Show the timeline");
+      b.title = on ? "Hide the timeline" : "Show the timeline";
+    }
+    if (save) this.saveSettings();
+    requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); });
+  }
   updateInsets(fit = false) {
     this.placeHist();
     const desktop = window.matchMedia("(min-width: 820px)").matches;
@@ -2652,6 +2685,8 @@ export class App {
       // command search, at the far right
       h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
     E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
+    // bottom right of the view: show or hide the timeline (remembered on this device)
+    E.tlBtn = h("button", { class: "icon-btn hist tl-toggle", onclick: () => this.setTimelineShown(!this.settings.timeline) }, icon("timeline", 28));
     // the timeline is rolled back: one tap brings every step back (at the timeline's right end)
     E.endBtn = h("button", { class: "end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 20));
     E.viewport = h("div", { class: "viewport", id: "viewport" });
@@ -2691,7 +2726,7 @@ export class App {
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
         TUTORIALS_PAUSED ? comingSoon(h("button", { class: "btn ghost" }, icon("learn", 18), "Tutorial")) : h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.tlBtn, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
     // the timeline's section: its name (and where the slider is) above, the steps, and jump-to-end at the right
     E.tlStatus = h("span", { class: "tl-status" });
     E.tlSection = h("section", { class: "tl-section", "aria-label": "Timeline" },
@@ -2869,6 +2904,7 @@ export class App {
     view("Right view", "3", "box", "side right", () => this.vp.setView([1, 0, 0]));
     view("Top view", "7", "box", "top plan", () => this.vp.setView([0, 0, 1], [0, 1, 0]));
     view("Bodies & Sketches", undefined, "layers", "list hide show bodies sketches", () => this.toggleBrowser());
+    view(this.settings.timeline ? "Hide timeline" : "Show timeline", undefined, "timeline", "history steps bottom bar", () => this.setTimelineShown(!this.settings.timeline));
     view(this.xray ? "X-ray off" : "X-ray", "X", "xray", "see through transparent ghost inside hidden translucent", () => this.setXray(!this.xray));
     const one = this.selectedBodies();
     if (one.length) {
