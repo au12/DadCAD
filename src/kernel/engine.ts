@@ -709,7 +709,8 @@ export class Engine {
         // nothing tapped yet: leave the part as it is (the panel already says to tap a face)
         if (!f.plane || !f.points.length) return state;
         // room for what goes in: plain holes, counterbores and nut pockets (an insert's hole is sized for the insert)
-        const room = !f.tapped && f.kind !== "insert" ? fitAdd(f.fit) : 0;
+        const press = f.kind === "crushRibs" || f.kind === "hexPress";
+        const room = !f.tapped && f.kind !== "insert" && !press ? fitAdd(f.fit) : 0;
         const d = E(f.diameter) + room;
         const through = f.through;
         // "through" depth = how far the bodies extend below the hole plane (+ margin)
@@ -737,6 +738,26 @@ export class Engine {
             helixR = threadRadii(tDims, Math.max(0, clr)).minor;
             proto = R.makeCylinder(helixR, tl + 0.02).translate(0, 0, -tl) as Shape;
           } else proto = threadedSolid(tDims, tl + 0.02, Math.max(0, clr), f.thread.leftHand).translate(0, 0, -tl) as Shape;
+        } else if (f.kind === "crushRibs") {
+          // a hole a little roomy for the part, with ribs standing in from its wall that the part crushes on the way
+          // in: they grip without splitting the wall like a tight round hole would
+          const n = Math.max(3, Math.min(8, Math.round(N(f.ribs || "4"))));
+          const rh = d / 2 + 0.25, tip = d / 2 - 0.1, rr = Math.max(0.4, Math.min(1, d * 0.1));
+          proto = R.makeCylinder(rh, depth + 0.02).translate(0, 0, -depth) as Shape;
+          const ribs: Shape[] = [];
+          for (let i = 0; i < n; i++) { const a = (2 * Math.PI * i) / n; ribs.push(R.makeCylinder(rr, depth + 0.1).translate((tip + rr) * Math.cos(a), (tip + rr) * Math.sin(a), -depth - 0.05) as Shape); }
+          proto = proto.cut(compoundOf(ribs)) as Shape;
+        } else if (f.kind === "hexPress") {
+          // a hexagon the round part fits across its flats (a touch tight): the flats grip, the corners leave the
+          // wall room to give
+          const af = d - 0.15;
+          proto = R.drawPolysides(af / Math.sqrt(3), 6).rotate(30, [0, 0]).sketchOnPlane("XY").extrude(depth + 0.02).translate(0, 0, -depth) as Shape;
+        } else if (f.kind === "slot") {
+          // an oblong hole for adjustment: the width across, the length centre to centre, turned on the face
+          const L = Math.max(0, E(f.slotLength || "10"));
+          proto = (L > 1e-6 ? R.drawRoundedRectangle(L + d, d, d / 2 - 1e-4) : R.drawCircle(d / 2)).sketchOnPlane("XY").extrude(depth + 0.02).translate(0, 0, -depth) as Shape;
+          const ang = A(f.slotAngle || "0");
+          if (Math.abs(ang) > 1e-9) proto = proto.rotate(ang, [0, 0, 0], [0, 0, 1]) as Shape;
         } else {
           proto = R.makeCylinder(d / 2, depth + 0.02).translate(0, 0, -depth) as Shape;
           // (an insert sits on a flat bottom, and so does a hole asked for one)
@@ -747,7 +768,8 @@ export class Engine {
             proto = proto.fuse(tip) as Shape;
           }
         }
-        if (f.kind === "counterbore") {
+        if (f.kind === "counterbore" || f.kind === "bearing") {
+          // (a bearing seat is a counterbore the bearing's size, with a hole through that clears its inner race)
           const cd = E(f.cbDiameter), ch = E(f.cbDepth);
           if (cd > d && ch > 0) proto = proto.fuse(R.makeCylinder(cd / 2, ch + 0.01).translate(0, 0, -ch) as Shape) as Shape;
         } else if (f.kind === "nutTrap") {

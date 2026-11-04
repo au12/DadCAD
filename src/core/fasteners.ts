@@ -40,3 +40,30 @@ export const FITS: { value: Fit; label: string; add: number; about: string }[] =
   { value: "loose", label: "Loose", add: 0.6, about: "drops in easily (bolts, rough alignment)" },
 ];
 export const fitAdd = (f: Fit | undefined) => FITS.find((x) => x.value === f)?.add ?? 0;
+
+/** round neodymium disc magnets makers use most: diameter × thickness (mm) */
+export const MAGNETS: { label: string; d: number; t: number }[] = [
+  { label: "5 × 2", d: 5, t: 2 }, { label: "6 × 2", d: 6, t: 2 }, { label: "6 × 3", d: 6, t: 3 }, { label: "8 × 2", d: 8, t: 2 },
+  { label: "8 × 3", d: 8, t: 3 }, { label: "10 × 2", d: 10, t: 2 }, { label: "10 × 3", d: 10, t: 3 }, { label: "12 × 3", d: 12, t: 3 },
+  { label: "15 × 3", d: 15, t: 3 }, { label: "20 × 3", d: 20, t: 3 },
+];
+
+/** deep-groove ball bearings: bore d, outside D, width B (ISO 15 dimensions, mm) */
+export const BEARINGS: { label: string; d: number; D: number; B: number }[] = [
+  { label: "MR105", d: 5, D: 10, B: 4 }, { label: "623", d: 3, D: 10, B: 4 }, { label: "625", d: 5, D: 16, B: 5 },
+  { label: "688", d: 8, D: 16, B: 5 }, { label: "608", d: 8, D: 22, B: 7 }, { label: "6800", d: 10, D: 19, B: 5 },
+  { label: "6801", d: 12, D: 21, B: 5 }, { label: "6802", d: 15, D: 24, B: 5 }, { label: "6900", d: 10, D: 22, B: 6 },
+  { label: "6001", d: 12, D: 28, B: 8 },
+];
+
+/** steel dowel pins (ISO 8734 / ISO 2338 diameters) */
+export const DOWELS = [2, 3, 4, 5, 6, 8];
+
+/**
+ * Pilot holes for screws driven straight into printed plastic (no insert): a little under the screw's size so the
+ * thread cuts its own way in. A starting point — softer plastics take a smaller pilot.
+ */
+export const SELF_TAP: { label: string; pilot: number; depth: number }[] = [
+  { label: "M2", pilot: 1.6, depth: 8 }, { label: "M2.5", pilot: 2.0, depth: 8 }, { label: "M3", pilot: 2.5, depth: 10 },
+  { label: "M4", pilot: 3.4, depth: 12 }, { label: "M5", pilot: 4.2, depth: 14 },
+];

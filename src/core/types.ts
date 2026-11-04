@@ -197,7 +197,19 @@ export interface HoleFeature extends FeatureBase {
   plane: PlaneDef;              // hole axis = -normal (drills into the face)
   points: [Expr, Expr][];       // positions in plane coords
   /** insert: a flat-bottomed hole sized for a heat-set insert; nutTrap: a hex pocket for a nut over a bolt hole */
-  kind: "simple" | "counterbore" | "countersink" | "insert" | "nutTrap";
+  /**
+   * crushRibs / hexPress: press-fit holes that grip without stretching (ribs that crush, or a hexagon whose flats
+   * grip and corners give); selfTap: a pilot for a screw straight into plastic; magnet / bearing / dowel: pockets
+   * sized for them; slot: an oblong hole for adjustment
+   */
+  kind: "simple" | "counterbore" | "countersink" | "insert" | "nutTrap" | "crushRibs" | "hexPress" | "selfTap" | "magnet" | "bearing" | "dowel" | "slot";
+  ribs?: Expr;                // crush ribs: how many (3–6)
+  screwSize?: string;         // selfTap: "M3"
+  magnetSize?: string;        // magnet: "6 × 3"
+  bearingSize?: string;       // bearing: "608"
+  dowelSize?: string;         // dowel: "3"
+  slotLength?: Expr;          // slot: centre to centre
+  slotAngle?: Expr;           // slot: turned on the face (degrees)
   insertSize?: string;        // "M3" — sets the diameter and depth (see core/fasteners)
   nutSize?: string;           // "M3" — sets the bolt hole, nutAF and nutDepth
   nutAF?: Expr; nutDepth?: Expr; // the nut pocket: width across the flats, and how deep

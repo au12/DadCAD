@@ -1,5 +1,5 @@
 // Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
-import { FITS, INSERTS, NUTS } from "../core/fasteners";
+import { BEARINGS, DOWELS, FITS, INSERTS, MAGNETS, NUTS, SELF_TAP } from "../core/fasteners";
 import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
@@ -337,21 +337,33 @@ export const FEATURES: Record<string, FeatureDef> = {
     },
     fields: () => [
       { kind: "holePoints", key: "points" },
-      { kind: "segment", key: "kind", options: [{ value: "simple", label: "Simple" }, { value: "counterbore", label: "Counterbore" }, { value: "countersink", label: "Countersink" }, { value: "insert", label: "Insert" }, { value: "nutTrap", label: "Nut trap" }],
-        onChange: (f) => { if (f.kind === "insert") { f.tapped = false; setInsert(f, f.insertSize ?? "M3"); } else if (f.kind === "nutTrap") { f.tapped = false; setNut(f, f.nutSize ?? "M3"); } } },
+      { kind: "select", key: "kind", label: "Kind", options: () => HOLE_KINDS.map((k) => ({ value: k.value, label: k.label })), onChange: (f) => setHoleKind(f) },
+      { kind: "select", key: "screwSize", label: "Screw", show: (f) => f.kind === "selfTap", options: () => SELF_TAP.map((x) => ({ value: x.label, label: `${x.label} — pilot Ø${x.pilot}` })), onChange: (f) => setSelfTap(f, f.screwSize) },
+      { kind: "select", key: "magnetSize", label: "Magnet (Ø × thick)", show: (f) => f.kind === "magnet", options: () => MAGNETS.map((x) => ({ value: x.label, label: `${x.label} mm` })), onChange: (f) => setMagnet(f, f.magnetSize) },
+      { kind: "select", key: "bearingSize", label: "Bearing", show: (f) => f.kind === "bearing", options: () => BEARINGS.map((x) => ({ value: x.label, label: `${x.label} — ${x.d}×${x.D}×${x.B}` })), onChange: (f) => setBearing(f, f.bearingSize) },
+      { kind: "select", key: "dowelSize", label: "Dowel pin", show: (f) => f.kind === "dowel", options: () => DOWELS.map((x) => ({ value: String(x), label: `Ø${x} mm` })), onChange: (f) => setDowel(f, f.dowelSize) },
+      { kind: "expr", key: "ribs", label: "Ribs", unit: "count", show: (f) => f.kind === "crushRibs" },
+      { kind: "expr", key: "slotLength", label: "Slot length (centre to centre)", unit: "len", show: (f) => f.kind === "slot" },
+      { kind: "expr", key: "slotAngle", label: "Slot turned", unit: "angle", signed: true, show: (f) => f.kind === "slot" },
       { kind: "select", key: "insertSize", label: "Heat-set insert", show: (f) => f.kind === "insert", options: () => INSERTS.map((i) => ({ value: i.label, label: `${i.label} — hole Ø${i.hole}, ${i.length} mm long` })), onChange: (f) => setInsert(f, f.insertSize) },
       { kind: "select", key: "nutSize", label: "Nut", show: (f) => f.kind === "nutTrap", options: () => NUTS.map((n) => ({ value: n.label, label: `${n.label} hex nut — ${n.af} mm across flats` })), onChange: (f) => setNut(f, f.nutSize) },
-      { kind: "toggle", key: "tapped", label: "Threaded (tapped)", show: (f) => f.kind !== "insert" && f.kind !== "nutTrap" },
+      { kind: "toggle", key: "tapped", label: "Threaded (tapped)", show: (f) => f.kind === "simple" || f.kind === "counterbore" || f.kind === "countersink" },
       { kind: "thread", key: "thread", show: (f) => f.tapped },
-      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && f.kind !== "insert" && f.kind !== "nutTrap" },
+      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && ["simple", "counterbore", "countersink", "slot"].includes(f.kind) },
+      { kind: "expr", key: "diameter", label: "Part Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "crushRibs" || f.kind === "hexPress" },
+      { kind: "expr", key: "diameter", label: "Pilot Ø", unit: "len", show: (f) => f.kind === "selfTap" },
+      { kind: "expr", key: "diameter", label: "Pocket Ø", unit: "len", show: (f) => f.kind === "magnet" || f.kind === "dowel" },
+      { kind: "expr", key: "diameter", label: "Hole through Ø (clears the inner race)", unit: "len", show: (f) => f.kind === "bearing" },
+      { kind: "expr", key: "cbDiameter", label: "Seat Ø", unit: "len", show: (f) => f.kind === "bearing" },
+      { kind: "expr", key: "cbDepth", label: "Seat depth", unit: "len", show: (f) => f.kind === "bearing" },
       { kind: "expr", key: "diameter", label: "Hole Ø (for the insert)", unit: "len", show: (f) => f.kind === "insert" },
       { kind: "expr", key: "diameter", label: "Bolt hole Ø", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "expr", key: "nutAF", label: "Nut across flats", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
-      { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && f.kind !== "insert", options: FITS.map((x) => ({ value: x.value, label: x.label })) },
+      { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
-      { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && f.kind !== "insert" && !f.tapped },
+      { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap"].includes(f.kind) && !f.tapped },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
@@ -757,6 +769,45 @@ function timelineOrder(app: App, ids: string[]): string[] {
 }
 
 /** a heat-set insert's hole: its size, a flat bottom a millimetre deeper than the insert */
+/** the kinds of hole, in the order the list shows them */
+export const HOLE_KINDS = [
+  { value: "simple", label: "Simple" }, { value: "counterbore", label: "Counterbore" }, { value: "countersink", label: "Countersink" },
+  { value: "insert", label: "Heat-set insert" }, { value: "nutTrap", label: "Nut trap" }, { value: "selfTap", label: "Self-tapping screw (pilot)" },
+  { value: "crushRibs", label: "Press fit — crush ribs" }, { value: "hexPress", label: "Press fit — hexagon" }, { value: "dowel", label: "Dowel pin" },
+  { value: "magnet", label: "Magnet pocket" }, { value: "bearing", label: "Bearing seat" }, { value: "slot", label: "Slot" },
+];
+/** switching kind: fill in that kind's sizes */
+function setHoleKind(f: any) {
+  if (f.kind !== "simple" && f.kind !== "counterbore" && f.kind !== "countersink") f.tapped = false;
+  switch (f.kind) {
+    case "insert": setInsert(f, f.insertSize ?? "M3"); break;
+    case "nutTrap": setNut(f, f.nutSize ?? "M3"); break;
+    case "selfTap": setSelfTap(f, f.screwSize ?? "M3"); break;
+    case "magnet": setMagnet(f, f.magnetSize ?? "6 × 3"); break;
+    case "bearing": setBearing(f, f.bearingSize ?? "608"); break;
+    case "dowel": setDowel(f, f.dowelSize ?? "3"); break;
+    case "crushRibs": case "hexPress": f.ribs ??= "4"; f.fit = "exact"; break;
+    case "slot": f.slotLength ??= "10"; f.slotAngle ??= "0"; break;
+  }
+}
+function setSelfTap(f: any, label: string) {
+  const s = SELF_TAP.find((x) => x.label === label) ?? SELF_TAP[2];
+  f.screwSize = s.label; f.diameter = `${s.pilot}mm`; f.depth = `${s.depth}mm`; f.through = false; f.fit = "exact";
+}
+/** a pocket the magnet's size (the fit's room on top), a hair deeper than the magnet so it sits flush */
+function setMagnet(f: any, label: string) {
+  const m = MAGNETS.find((x) => x.label === label) ?? MAGNETS[2];
+  f.magnetSize = m.label; f.diameter = `${m.d}mm`; f.depth = `${+(m.t + 0.1).toFixed(1)}mm`; f.through = false; f.flat = true; if (!f.fit || f.fit === "exact") f.fit = "press";
+}
+/** a seat the bearing's outside size and width (a press fit), and a hole through that clears its inner race */
+function setBearing(f: any, label: string) {
+  const b = BEARINGS.find((x) => x.label === label) ?? BEARINGS.find((x) => x.label === "608")!;
+  f.bearingSize = b.label; f.cbDiameter = `${+(b.D + 0.1).toFixed(2)}mm`; f.cbDepth = `${b.B}mm`; f.diameter = `${+((b.d + b.D) / 2).toFixed(1)}mm`; f.through = true; f.fit = "exact";
+}
+function setDowel(f: any, size: string) {
+  const d = DOWELS.includes(+size) ? +size : 3;
+  f.dowelSize = String(d); f.diameter = `${d}mm`; f.depth = `${d * 2}mm`; f.through = false; f.flat = true; f.fit = "press";
+}
 function setInsert(f: any, label: string) {
   const i = INSERTS.find((x) => x.label === label) ?? INSERTS[2];
   f.insertSize = i.label; f.diameter = `${i.hole}mm`; f.depth = `${+(i.length + 1).toFixed(1)}mm`; f.through = false;
@@ -775,6 +826,14 @@ function holeNote(f: any, app: App): string {
     return `${f.points.length} hole${f.points.length === 1 ? "" : "s"} for ${i?.label ?? ""} heat-set inserts: press each in with a soldering iron about 10 °C hotter than you printed. Leave at least ${i ? +(i.outer * 0.5).toFixed(1) : 1.5} mm of wall round it. Sizes suit CNC Kitchen / ruthex standard inserts — check the chart for other makes.`;
   }
   if (f.kind === "nutTrap") return `${f.points.length} nut trap${f.points.length === 1 ? "" : "s"}: drop the nut in from this face, the bolt comes through from the other side.${fitTxt} Printing the pocket face up needs no support.`;
+  const n = `${f.points.length} hole${f.points.length === 1 ? "" : "s"}`;
+  if (f.kind === "crushRibs") return `${n} with ribs that crush as the part goes in — they grip without splitting the wall the way a tight round hole does. The hole is 0.5 mm roomier than the part and the ribs stand 0.1 mm into it.`;
+  if (f.kind === "hexPress") return `${n} shaped as a hexagon the part fits across its flats (0.15 mm tight): the flats grip and the corners leave the wall room to give, so it doesn't crack.`;
+  if (f.kind === "selfTap") return `${n} for screws driven straight into the plastic: the pilot is a little under the screw so its thread cuts its own way in. Softer plastics (PETG, TPU) take a smaller pilot; leave about 2 screw-widths of wall round it.`;
+  if (f.kind === "magnet") return `${n} for ${f.magnetSize ?? ""} mm magnets, 0.1 mm deeper than the magnet so it sits flush.${fitTxt} Press fit holds them on its own; choose Loose for a drop of glue.`;
+  if (f.kind === "bearing") return `${n} seating ${f.bearingSize ?? ""} bearings: a seat 0.1 mm over the bearing's outside (a press fit) and its width deep, with a hole through wide enough that the inner race turns without rubbing.`;
+  if (f.kind === "dowel") return `${n} for Ø${f.dowelSize ?? ""} mm dowel pins, twice the pin's diameter deep.${fitTxt}`;
+  if (f.kind === "slot") return `${n} as slots: the width across, the length centre to centre — a screw through it can slide that far for adjustment.`;
   if (fitTxt && !f.tapped) return `${f.points.length} hole${f.points.length === 1 ? "" : "s"}.${fitTxt} Tap the face again to add more.`;
   if (f.tapped) {
     try {
