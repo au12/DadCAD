@@ -68,7 +68,9 @@ export class App {
     /** export: widen round holes by `holes` mm (on the diameter) to make up for the printer printing them small */
     fit: { on: false, holes: "0.2" },
     /** the nozzle the thin-wall check measures against (mm) */
-    nozzle: "0.4" };
+    nozzle: "0.4",
+    /** layer height, for where embedded parts' pauses go (mm) */
+    layer: "0.2" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -2369,7 +2371,9 @@ export class App {
           else {
             let thumb: Uint8Array | undefined;
             try { const t = this.vp.renderThumbnail(256, 256, "image/png"); if (t) thumb = dataUrlBytes(t); } catch { /* optional */ }
-            downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+            const pauses = this.pausePlan().map((p) => ({ z: p.printZ, note: `Insert: ${p.names.join(", ")}` }));
+            downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+            if (pauses.length) this.toast(`${pauses.length} pause${pauses.length === 1 ? "" : "s"} written for PrusaSlicer — open the 3MF as a project`);
           }
         }
         this.closeModal();
@@ -2383,6 +2387,7 @@ export class App {
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
         this.fitField(render),
+        this.pauseField(render),
         h("div", { class: "export-grid" },
           exportCard("3MF", "Best for slicers — keeps each body as its own part, with colours.", () => go("3mf")),
           exportCard("STL", "Works with every slicer and printer.", () => go("stl")),
@@ -2407,6 +2412,40 @@ export class App {
     this.lastSnapshot = this.snap();
     await this.rebuild();
     this.toast(`Stamped revision ${this.doc.revision}`);
+  }
+  /**
+   * Embedded parts: where the print pauses — before the first layer that starts at or above each pocket's top (so
+   * the pocket is printed right up to its top first), for the layer height you print at. Pockets at one height share
+   * a pause.
+   */
+  pausePlan(): { printZ: number; top: number; names: string[]; covered: boolean }[] {
+    const lh = (() => { const v = +(this.settings.layer ?? 0.2); return v > 0 ? v : 0.2; })();
+    const ids = new Set(this.printableIds());
+    const partTop = Math.max(-Infinity, ...(this.lastResult?.bodies ?? []).filter((b) => ids.has(b.id)).map((b) => b.bbox[1][2]));
+    const out = new Map<number, { printZ: number; top: number; names: string[]; covered: boolean }>();
+    for (const p of this.lastResult?.pauses ?? []) {
+      const f = this.feature(p.id); if (!f || f.suppressed) continue;
+      const printZ = +((Math.ceil(p.z / lh - 1e-6) + 1) * lh).toFixed(3);
+      const e = out.get(printZ) ?? { printZ, top: p.z, names: [], covered: p.z < partTop - 1e-3 };
+      e.names.push(f.name); out.set(printZ, e);
+    }
+    return [...out.values()].sort((a, b) => a.printZ - b.printZ);
+  }
+  private pauseField(redraw: () => void): HTMLElement | null {
+    const plan = this.pausePlan();
+    if (!plan.length) return null;
+    const lh = this.settings.layer ?? "0.2";
+    const heights = ["0.08", "0.12", "0.16", "0.2", "0.24", "0.28"];
+    const fmtZ = (z: number) => `${trimNum(z, 3)} mm`;
+    return h("div", { class: "field pause-field" },
+      h("div", { class: "field-label" }, "Pauses for embedded parts"),
+      h("div", { class: "field-label sub" }, "Layer height", h("span", { class: "unit" }, "mm")),
+      h("div", { class: "segmented" }, ...heights.map((x) => h("button", { class: "seg" + (lh === x ? " on" : ""), onclick: () => { this.settings.layer = x; this.saveSettings(); redraw(); } }, x))),
+      h("ul", { class: "pause-list" }, ...plan.map((p) => h("li", null,
+        h("strong", null, `Pause before the layer at ${fmtZ(p.printZ)}`),
+        h("span", { class: "sub" }, `${p.names.join(", ")} — pocket top ${fmtZ(p.top)}`),
+        p.covered ? null : h("span", { class: "warn-text" }, "Nothing is printed over this pocket yet, so it won't be sealed in.")))),
+      h("p", { class: "note" }, "3MF: written into the file for PrusaSlicer — open it as a project and the pauses come with it. Bambu Studio and OrcaSlicer only read pauses from their own project files: add one at each height above (right-click the layer slider). STL files can't carry pauses."));
   }
   /**
    * Export: make up for the printer printing holes small. Off, a single switch; on, what it does and how much —

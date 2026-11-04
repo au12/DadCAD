@@ -362,6 +362,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
+      { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => !f.through || ["nutTrap", "magnet", "bearing"].includes(f.kind) },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
       { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap"].includes(f.kind) && !f.tapped },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
@@ -828,6 +829,7 @@ function setNut(f: any, label: string) {
 }
 function holeNote(f: any, app: App): string {
   if (!f.plane) return "Tap a flat face to place the first hole.";
+  if (f.embed) return `${f.points.length} pocket${f.points.length === 1 ? "" : "s"} for something sealed inside: the print pauses when it reaches the top of the pocket so you can drop it in, then prints over it. The pause goes into the 3MF for PrusaSlicer; Export lists the height for other slicers. Something has to print over it (a later step), or there's nothing to seal it in.`;
   const fit = FITS.find((x) => x.value === f.fit);
   const fitTxt = fit && fit.add ? ` Fit ${fit.label.toLowerCase()} adds ${fit.add} mm to the size — ${fit.about}.` : "";
   if (f.kind === "insert") {

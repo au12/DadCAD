@@ -37,7 +37,13 @@ export function toSTL(meshes: BodyMesh[]): ArrayBuffer {
 }
 
 /** 3MF with one object per body (slicers keep them as separate, arrangeable parts). */
-export function to3MF(meshes: BodyMesh[], names: string[], colors: string[], thumbnailPng?: Uint8Array): Uint8Array {
+/**
+ * `pauses`: pause the print before the layer whose top is at each height (mm) — written the way PrusaSlicer keeps
+ * them in a project 3MF (Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml, type 1 = pause), with the message the
+ * printer shows. It takes effect when the 3MF is opened as a project; the pause command itself comes from the
+ * printer profile.
+ */
+export function to3MF(meshes: BodyMesh[], names: string[], colors: string[], thumbnailPng?: Uint8Array, pauses: { z: number; note: string }[] = []): Uint8Array {
   const esc = (s: string) => s.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]!);
   let objects = "", items = "";
   const mats = colors.map((c, i) => `<base name="${esc(names[i] ?? "Body")}" displaycolor="${c.toUpperCase()}FF"/>`).join("");
@@ -70,6 +76,10 @@ export function to3MF(meshes: BodyMesh[], names: string[], colors: string[], thu
   const types = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>${thumbnailPng ? `<Default Extension="png" ContentType="image/png"/>` : ""}</Types>`;
   const files: Record<string, Uint8Array> = { "[Content_Types].xml": strToU8(types), "_rels/.rels": strToU8(rels), "3D/3dmodel.model": strToU8(model) };
   if (thumbnailPng) files["Metadata/thumbnail.png"] = thumbnailPng;
+  if (pauses.length) {
+    const codes = [...pauses].sort((a, b) => a.z - b.z).map((p) => `<code print_z="${+p.z.toFixed(3)}" type="1" extruder="1" color="" extra="${esc(p.note)}" gcode="M601"/>`).join("\n");
+    files["Metadata/Prusa_Slicer_custom_gcode_per_print_z.xml"] = strToU8(`<?xml version="1.0" encoding="utf-8"?>\n<custom_gcodes_per_print_z bed_idx="0">\n${codes}\n<mode value="SingleExtruder"/>\n</custom_gcodes_per_print_z>\n`);
+  }
   return zipSync(files, { level: 6 });
 }
 

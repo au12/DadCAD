@@ -344,6 +344,11 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .thin-swatch.red { background: #e3433a; } .thin-swatch.orange { background: #f99e2e; } .thin-swatch.magenta { background: #c74dbf; }
 .thin-text-issue { display: flex; flex-direction: column; gap: 4px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
 .thin-text-issue .chip { align-self: flex-start; }
+.pause-field .field-label.sub { margin-top: 2px; font-size: 12px; }
+.pause-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pause-list li { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: var(--r-sm); background: var(--chip); }
+.pause-list .sub { color: var(--muted); font-size: 13px; }
+.pause-list .warn-text { color: var(--red); font-size: 13px; font-weight: 700; }
 .fit-field .toggle-row { margin: 0; }
 .fit-field .note { margin: 6px 2px 8px; }
 .fit-row { display: flex; align-items: center; gap: 10px; font-weight: 700; }

@@ -210,6 +210,8 @@ export interface HoleFeature extends FeatureBase {
   dowelSize?: string;         // dowel: "3"
   slotLength?: Expr;          // slot: centre to centre
   slotAngle?: Expr;           // slot: turned on the face (degrees)
+  /** something dropped in mid-print and printed over (a magnet, a nut, a bearing): the printer pauses above it */
+  embed?: boolean;
   insertSize?: string;        // "M3" — sets the diameter and depth (see core/fasteners)
   nutSize?: string;           // "M3" — sets the bolt hole, nutAF and nutDepth
   nutAF?: Expr; nutDepth?: Expr; // the nut pocket: width across the flats, and how deep

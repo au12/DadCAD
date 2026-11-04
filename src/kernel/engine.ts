@@ -66,6 +66,8 @@ export interface EvalResult {
   gizmo?: GizmoGeom | null;
   /** construction planes, axes and points, where they work out to */
   constructs: { id: string; geom: ConstructGeom }[];
+  /** embedded pockets (Hole → embed): the top of each, in Z as the part sits — where the print has to pause */
+  pauses: { id: string; z: number }[];
 }
 
 // ---------------------------------------------------------------- helpers
@@ -262,7 +264,7 @@ export function threadedSolid(d: ThreadDims, len: number, radialOffset: number, 
 
 // ---------------------------------------------------------------- engine
 const meshCache = new WeakMap<object, BodyMesh>();
-interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature; construct?: ConstructGeom }
+interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?: SketchFeature; construct?: ConstructGeom; pauseZ?: number }
 
 /**
  * A feature's result as stored between sessions: the bodies it added or changed (as BRep text), the ones it removed,
@@ -320,6 +322,8 @@ export class Engine {
   localBox = new Map<string, [Vec3, Vec3]>();
   /** construction geometry worked out so far in the evaluation running now (features read their planes / axes here) */
   private cons = new Map<string, ConstructGeom>();
+  /** the top (Z) of the last hole built, where it's in the part (for embedded pockets) */
+  private lastTool: number | null = null;
 
   async evaluate(doc: CadDoc): Promise<EvalResult> {
     const t0 = performance.now();
@@ -333,6 +337,7 @@ export class Engine {
     const sketches = new Map<string, SketchFeature>();
     const sketchUpdates: EvalResult["sketchUpdates"] = {};
     const constructs = (this.cons = new Map<string, ConstructGeom>());
+    const pauses: EvalResult["pauses"] = [];
     const newChain: CacheEntry[] = [];
     let reuse = true;
     for (let i = 0; i < feats.length; i++) {
@@ -349,6 +354,7 @@ export class Engine {
         state = cached.state; status.push(cached.status);
         if (cached.sketch) sketches.set(f.id, cached.sketch);
         if (cached.construct) constructs.set(f.id, cached.construct);
+        if (cached.pauseZ != null) pauses.push({ id: f.id, z: cached.pauseZ });
         newChain.push(cached);
         continue;
       }
@@ -360,11 +366,12 @@ export class Engine {
         state = hit.state; status.push(hit.status);
         if (hit.sketch) sketches.set(f.id, hit.sketch);
         if (hit.construct) constructs.set(f.id, hit.construct);
+        if (hit.pauseZ != null) pauses.push({ id: f.id, z: hit.pauseZ });
         newChain.push(hit);
         continue;
       }
       // built in an earlier session: read it back rather than building it again
-      if (this.store && f.type !== "sketch" && f.type !== "construct" && !f.suppressed && f.type !== "import") {
+      if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && !f.suppressed && f.type !== "import") {
         try {
           const snap = await this.store.get(long);
           if (snap) {
@@ -454,11 +461,15 @@ export class Engine {
       }
       st.ms = Math.round(performance.now() - ts);
       status.push(st);
-      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy, construct: consGeom };
+      // an embedded pocket: where its top is (the print pauses there)
+      let pauseZ: number | undefined;
+      if (f.type === "hole" && f.embed && !f.suppressed && !st.error && this.lastTool) { pauseZ = +this.lastTool.toFixed(4); pauses.push({ id: f.id, z: pauseZ }); }
+      this.lastTool = null;
+      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy, construct: consGeom, pauseZ };
       newChain.push(entry);
       this.remember(entry);
       // slow to build: keep it for next time (written after the reply, so it never holds anything up)
-      if (this.store && f.type !== "sketch" && f.type !== "construct" && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
+      if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
         const after = state, box = this.localBox.get(f.id);
         this.toSave.push({ key: long, snap: () => makeSnapshot(prev, after, st, box) });
       }
@@ -481,7 +492,7 @@ export class Engine {
         bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic) });
       } catch (e) { /* skip broken mesh */ }
     }
-    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })) };
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses };
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -794,6 +805,13 @@ export class Engine {
           tools.push(placeOnPlane((f.points.length > 1 ? copyHandle(proto) : proto).translate(x, y, 0) as Shape, f.plane));
         }
         if (!tools.length) throw new Error("Place at least one hole");
+        if (f.embed) {
+          // the pocket's top, as far as it's inside the part (its own little overshoot above the face doesn't count)
+          let top = -Infinity, partTop = -Infinity;
+          for (const t of tools) top = Math.max(top, bboxOf(t)[1][2]);
+          for (const b of state.values()) partTop = Math.max(partTop, bboxOf(b.shape)[1][2]);
+          this.lastTool = Math.min(top - 0.02, partTop);
+        }
         // several holes go in with one cut (fusing them into one tool first costs a boolean per hole)
         const tool = tools.length === 1 ? tools[0] : compoundOf(tools);
         return this.applyOp(state, f.id, tool, "cut", f.targets, !!tDims && !quick, helices.length ? helices : undefined, tools.length > 1 ? tools : undefined);
