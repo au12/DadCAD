@@ -5,6 +5,7 @@
 ### Added
 - **Reference bodies** — mark any body *Reference (don't print)* from its menu (or the command search): it's drawn ghosted with fainter edges and a *ref* tag in Bodies & Sketches, and it's still there to design around, snap to, measure and check overlaps and print-in-place gaps against — but it's never exported, and Print check, orientation and Avoid supports leave it out.
 - **Compensate holes for my printer** — a switch in Export: turn it on and set how much printed holes come out small (0.2 mm to start). Every round hole in the STL or 3MF is widened by that much on its diameter — through holes, blind holes and both sizes of a counterbore, across faces split by the model — while the design keeps its true sizes and STEP files stay exact. Bosses, shafts and rounded inside corners are left alone. It's remembered on each device.
+- **Version stamp** (Create › Features) — engraves the part's name, revision and date on the face you pick, e.g. *Bracket r2 2026-11-03*, so printed revisions can be told apart. Each export after the part has changed moves it to the next revision, dated that day, and the stamp is rebuilt before the file is made; exporting the same design again keeps its revision, and undo doesn't take a revision back. The text is ordinary — `{name}`, `{rev}` and `{date}` can be moved around or mixed with your own words.
 
 ## v0.7.2 — 2026-11-03
 

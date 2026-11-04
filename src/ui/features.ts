@@ -7,7 +7,7 @@ import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "
 import type {
   BoolOp, ConstructFeature, ConstructKind, Feature, FeatureType, GeoRef, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
 } from "../core/types";
-import { CONSTRUCT_PREFIX, CONSTRUCT_SHAPE, STD_PLANES, isConstructId, uid } from "../core/types";
+import { CONSTRUCT_PREFIX, CONSTRUCT_SHAPE, STD_PLANES, fillStamp, isConstructId, uid } from "../core/types";
 import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
@@ -462,8 +462,10 @@ export const FEATURES: Record<string, FeatureDef> = {
   text: {
     type: "text", label: "Text", icon: "text",
     help: "Emboss or engrave text — labels, names, version numbers. Tap a flat face to put it there, or a round one (a bottle, a knob, a pot) to wrap it round; tap again to move it.",
-    create: (app) => {
+    create: (app, opt?: { stamp?: boolean }) => {
       const sel = app.selectedPlane();
+      // a version stamp: the part's name, revision and date, small and lightly engraved
+      if (opt?.stamp) return { id: uid("f"), name: "", type: "text", stamp: true, text: "{name} r{rev} {date}", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 3.5), depth: LEN(app.doc.units, 0.5), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
       return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
     },
     fields: () => [
@@ -708,7 +710,9 @@ function edgeSetFields(sizeKey: string, sizeLabel: string): Field[] {
 }
 
 function textNote(f: any, app: App): string {
-  const tips: string[] = ["Letter height is the height of a capital letter."];
+  const tips: string[] = f.stamp
+    ? [`A version stamp: {name} is the part's name, {rev} its revision and {date} the day it was exported — now "${fillStamp(f.text, app.doc)}". The revision goes up by one each time you export after changing the part.`]
+    : ["Letter height is the height of a capital letter."];
   try {
     const ctx = { ...app.evalCtx(), units: app.doc.units };
     const size = evaluate(f.size, ctx), depth = Math.abs(evaluate(f.depth, ctx));

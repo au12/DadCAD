@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { evaluate, fmt, fmtBare, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
-  activeFeatures, BODY_COLORS, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
+  activeFeatures, BODY_COLORS, stampToday, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
   type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
@@ -233,6 +233,8 @@ export class App {
   private restore(json: string) {
     const doc = JSON.parse(json) as CadDoc;
     if (this.doc.assets) doc.assets = this.doc.assets;
+    // (the version stamp's revision counts exports: undo doesn't take it back)
+    doc.revision = this.doc.revision; doc.stampDate = this.doc.stampDate; doc.stampKey = this.doc.stampKey;
     this.doc = doc; this.lastSnapshot = json;
     if (this.mode === "sketch" && this.editingSketch) {
       const sk = doc.features.find((f) => f.id === this.editingSketch!.id) as SketchFeature | undefined;
@@ -1141,7 +1143,7 @@ export class App {
     if (this.mode !== "model") this.exitMode(false);
     const f = def.create(this, opt);
     if (!f) return;
-    f.name = f.type === "construct" ? constructName(this, f.kind) : `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
+    f.name = f.type === "construct" ? constructName(this, f.kind) : f.type === "text" && f.stamp ? "Version stamp" : `${def.label} ${this.doc.features.filter((x) => x.type === type).length + 1}`;
     const round = type === "text" ? this.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") : undefined;
     this.openFeature(f, true);
     // text started with a round face picked: wrap it round that face straight away
@@ -1433,7 +1435,7 @@ export class App {
     const f = this.draft; if (!f) return;
     const def = FEATURES[f.type];
     const t = this.el.toolTitle; clear(t);
-    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : f.type === "construct" ? constructTool(f.kind) : null;
+    const prim = f.type === "primitive" ? PRIMITIVES.find((p) => p.shape === (f as any).shape) : f.type === "construct" ? constructTool(f.kind) : f.type === "text" && f.stamp ? { label: "Version stamp", icon: "stamp" } : null;
     t.append(h("span", { class: "tt-icon" }, icon(prim?.icon ?? def.icon, 20)), h("span", { class: "tt-name" }, prim?.label ?? def.label));
     if (!this.draftIsNew) t.append(h("span", { class: "tt-sub" }, f.name));
     t.title = `${prim?.label ?? def.label} — hold for help`;
@@ -2261,6 +2263,7 @@ export class App {
       const base = safeName(this.doc.name);
       try {
         if (fmtName !== "dadcad") {
+          await this.bumpStamp();
           // threads and knurls the view only drew are built for real now (it can take a while, more on a phone)
           if (this.lastResult?.bodies.some((b) => b.cosmetic?.length)) this.toast("Building the threads and knurling in full for export — this can take a little while…");
           const prep = await this.kernel.prepareExport();
@@ -2309,6 +2312,22 @@ export class App {
       this.modal("Export", body, true);
     };
     render();
+  }
+  /**
+   * A part with a version stamp: exporting it after it's changed moves it to the next revision, dated today (the
+   * stamp is rebuilt before the file is made). Exporting the same design again keeps its revision.
+   */
+  private async bumpStamp() {
+    if (!this.activeFeatures().some((f) => f.type === "text" && f.stamp && !f.suppressed)) return;
+    const key = hashText(JSON.stringify({ f: this.doc.features, p: this.doc.params, u: this.doc.units }, (k, v) => (k === "name" || k === "underlay" || k === "visible" ? undefined : v)));
+    if (this.doc.revision && this.doc.stampKey === key) return;
+    this.doc.revision = (this.doc.revision ?? 0) + 1;
+    this.doc.stampDate = stampToday();
+    this.doc.stampKey = key;
+    this.doc.modified = Date.now(); this.scheduleSave();
+    this.lastSnapshot = this.snap();
+    await this.rebuild();
+    this.toast(`Stamped revision ${this.doc.revision}`);
   }
   /**
    * Export: make up for the printer printing holes small. Off, a single switch; on, what it does and how much —
@@ -2872,6 +2891,7 @@ export class App {
           { label: "Hole", icon: "hole", key: "H", run: () => this.startFeature("hole") },
           { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
           { label: "Text", icon: "text", run: () => this.startFeature("text") },
+          { label: "Version stamp", icon: "stamp", run: () => this.startFeature("text", { stamp: true }) },
         ] },
         { label: "Generators", icon: "gear", sub: [
           { label: "Gear", icon: "gear", run: () => this.startFeature("gear") },
@@ -2922,7 +2942,7 @@ export class App {
       Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
       "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
-      Import: "open stl 3mf step file", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
+      Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
       "Offset Plane": "construction plane datum workplane reference parallel distance", "Plane at Angle": "construction plane datum tilted sloped inclined hinge",
       Midplane: "construction plane datum middle centre center symmetric halfway mirror", "Plane Through 3 Points": "construction plane datum three points corners slope",
@@ -3518,6 +3538,12 @@ export class App {
 }
 
 // ================================================================ small helpers
+/** a short fingerprint of some text (FNV-1a) */
+function hashText(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(36);
+}
 /** the first sentence of a help text (for the banner) */
 const def1 = (t: string) => (t.match(/^.*?[.!?](\s|$)/)?.[0] ?? t).trim();
 const VARIABLES_ABOUT = "A variable is a size with a name. Type its name into any size box — in a feature or on a sketch dimension — instead of a number, and that size follows the variable. You can do sums with them too.";

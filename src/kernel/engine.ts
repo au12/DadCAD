@@ -11,7 +11,7 @@ installFastTopology(); // shape.faces / shape.edges in linear time (see fasttopo
 import type {
   BoolOp, CadDoc, ConstructGeom, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
-import { activeFeatures, isConstructId } from "../core/types";
+import { activeFeatures, fillStamp, isConstructId } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { entityBeziers } from "../core/spline";
@@ -339,7 +339,9 @@ export class Engine {
       const f = feats[i];
       // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
       // (nor does showing or hiding a construction plane)
-      const json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (k === "visible" && this === f && f.type === "construct") ? undefined : v; });
+      let json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (k === "visible" && this === f && f.type === "construct") ? undefined : v; });
+      // a version stamp's text comes from the part (its name, revision and date): a new revision is a new result
+      if (f.type === "text" && f.stamp) json += "|" + fillStamp(f.text, doc);
       key = hashStr(json, parseInt(key, 36)); key2 = hash2(json, parseInt(key2, 36));
       const long = `${key}.${key2}`;
       const cached = this.chain[i];
@@ -1018,6 +1020,8 @@ export class Engine {
         return state;
       }
       case "text": {
+        // a version stamp: {name}, {rev} and {date} filled in from the part
+        const txt = f.stamp && this.doc ? fillStamp(f.text, this.doc) : f.text;
         // parts made before v0.2.1 meant "em size, sitting on the position"; new ones mean "cap height, centred on it"
         const legacy = f.layout !== 2;
         const size = legacy ? E(f.size) * capRatio() : E(f.size), depth = Math.abs(E(f.depth));
@@ -1036,7 +1040,7 @@ export class Engine {
           const rLo = R0 + span[0], rHi = R0 + span[1];
           if (!(rLo > 0)) throw new Error("That's deeper than the round face's radius");
           const off = f.offset.map((x) => E(x || "0")) as [number, number];
-          const tw = wrappedTextSolids({ text: f.text, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, w, off, rLo, rHi);
+          const tw = wrappedTextSolids({ text: txt, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, w, off, rLo, rHi);
           const tools = tw.parts;
           // (makeCompound consumes what it's given: hand it copies, the letters are still the boolean's tools)
           const whole = (tools.length === 1 ? tools[0] : R.makeCompound(tools.map((t) => t.clone()))) as Shape;
@@ -1053,7 +1057,7 @@ export class Engine {
           if (tw.missing.length) throw new Warning(`Left out characters the font doesn't have: ${tw.missing.join(" ")}`, state);
           return state;
         }
-        const tr = textSolid({ text: f.text, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, depth + lift);
+        const tr = textSolid({ text: txt, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, depth + lift);
         let s = tr.solid;
         const z0 = cut ? -depth : join ? -lift : 0;
         if (Math.abs(z0) > 0) s = s.translate(0, 0, z0) as Shape;

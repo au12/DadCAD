@@ -294,6 +294,8 @@ export interface TextFeature extends FeatureBase {
   align: "left" | "center" | "right";
   spacing?: Expr;      // extra space between letters
   layout?: 2;          // 2 = size is the cap height and the text is centred on its position (older parts: em size, sitting on it)
+  /** a version stamp: {name}, {rev} and {date} in the text are filled in from the part (see fillStamp) */
+  stamp?: boolean;
   /** wrapped round a cylinder instead of lying on `plane`: offset is then [distance round the surface, along the axis] */
   wrap?: { origin: Vec3; axis: Vec3; radius: number; ref: Vec3; inside?: boolean } | null;
   op: BoolOp;
@@ -441,6 +443,10 @@ export interface CadDoc {
   params: Param[];
   material: { name: string; density: number }; // g/cm³ for print weight
   thumbnail?: string;
+  /** version stamps: the revision (goes up on an export after the part changed), its date, and what it was stamped from */
+  revision?: number;
+  stampDate?: string;
+  stampKey?: string;
   /** pictures used by sketches (photo underlays), as data URLs — kept out of undo snapshots and kernel payloads */
   assets?: Record<string, string>;
   /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
@@ -482,6 +488,15 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
   knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction",
 };
+
+/** today's date as a stamp shows it (YYYY-MM-DD, local time) */
+export function stampToday(d = new Date()): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+/** a version stamp's text: {name} the part's name, {rev} its revision, {date} when that revision was exported */
+export function fillStamp(text: string, doc: Pick<CadDoc, "name" | "revision" | "stampDate">): string {
+  return text.replace(/\{name\}/gi, doc.name).replace(/\{rev\}/gi, String(doc.revision ?? 1)).replace(/\{date\}/gi, doc.stampDate ?? stampToday());
+}
 
 /** construction planes / axes / points a feature is built on */
 export function constructsUsedBy(f: Feature): string[] {
