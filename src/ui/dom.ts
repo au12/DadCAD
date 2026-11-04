@@ -77,6 +77,8 @@ export const ICONS: Record<string, string> = {
   modify: `<path d="M4 20h7a9 9 0 0 0 9-9V4"/><path d="M4 16h5a7 7 0 0 0 7-7V4"/>`,
   inspect: `<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>`,
   file: `<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>`,
+  // a reference body: a box drawn dashed (there for designing around, not printed)
+  reference: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z" stroke-dasharray="2.6 2.2"/><path d="M4 8l8 4 8-4M12 12v8" stroke-dasharray="2.6 2.2"/>`,
   // the timeline (the part's history): a clock face with the hand of time turning back round it
   timeline: `<path d="M3.6 12a8.4 8.4 0 1 0 2.5-6"/><path d="M3.5 3.6v3.6h3.6"/><path d="M12 7.6V12l3 1.9"/>`,
   // construction geometry: planes are parallelograms, axes dashed lines, points filled dots

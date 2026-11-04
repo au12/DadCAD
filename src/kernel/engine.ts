@@ -51,6 +51,8 @@ export interface BodyMesh {
   bbox: [Vec3, Vec3];
   /** quick-look thread / knurl lines (segment pairs), drawn on the body */
   cosmetic?: Float32Array;
+  /** export with printer compensation: how many round holes were widened */
+  widened?: number;
 }
 export interface EvalResult {
   bodies: BodyMesh[];
@@ -1583,8 +1585,17 @@ export class Engine {
     return out;
   }
 
-  exportMesh(ids: string[], quality: "draft" | "normal" | "fine") {
-    return ids.filter((id) => this.state.has(id)).map((id) => meshBody(id, this.state.get(id)!, quality, false));
+  /**
+   * `holeComp`: widen every round hole by this much (on the diameter, mm) — printers print holes small, so the
+   * exported mesh is compensated while the design keeps its true sizes
+   */
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) {
+    return ids.filter((id) => this.state.has(id)).map((id) => {
+      const b = this.state.get(id)!;
+      if (!(holeComp > 0)) return meshBody(id, b, quality, false);
+      const w = widenHoles(b.shape, holeComp);
+      return { ...meshBody(id, { ...b, shape: w.shape }, quality, false), widened: w.count };
+    });
   }
 
   exportSTEP(items: { id: string; name: string; color?: string }[]): Blob {
@@ -1638,6 +1649,47 @@ function copyHandle(s: Shape): Shape {
  * Cut several (possibly overlapping) tools out of a shape in one boolean, tidied like replicad's own cut. If that
  * fails, falls back to fusing the tools one by one and cutting once — slower, but what it always did.
  */
+/**
+ * Widen the round holes of a solid by `delta` on the diameter: each inward-facing cylinder that goes (nearly) all
+ * the way round — a real hole, not a concave fillet — gets a cylinder `delta / 2` bigger cut over exactly its own
+ * length, so floors, counterbore steps and countersinks stay where they are. Holes split into several faces count
+ * together. Threads (not plain cylinders) are left alone.
+ */
+export function widenHoles(shape: Shape, delta: number): { shape: Shape; count: number } {
+  type G = { o: Vec3; d: Vec3; r: number; area: number; lo: number; hi: number };
+  const groups: G[] = [];
+  for (const f of shape.faces) {
+    if (f.geomType !== "CYLINDRE") continue;
+    try {
+      if (!cylinderIsInternal(f)) continue;
+      const c = (f as any)._geomAdaptor().Cylinder(), ax = c.Axis();
+      const o: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
+      const d = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()] as Vec3);
+      const r = c.Radius();
+      let lo = Infinity, hi = -Infinity;
+      for (const e of f.edges) for (const t of [0, 0.5, 1]) { const q = e.pointAt(t).toTuple() as Vec3; const s = dot(sub(q, o), d); lo = Math.min(lo, s); hi = Math.max(hi, s); }
+      if (!(hi - lo > 1e-6)) continue;
+      const area = R.measureArea(f);
+      // the same hole: same radius, on the same line
+      const g = groups.find((x) => Math.abs(x.r - r) < 1e-4 && Math.abs(Math.abs(dot(x.d, d)) - 1) < 1e-6 && Math.hypot(...cross(sub(o, x.o), x.d)) < 1e-4);
+      if (g) {
+        // (this face's extent, measured along the group's axis from the group's origin)
+        const sg = dot(d, g.d) > 0 ? 1 : -1, s0 = dot(sub(o, g.o), g.d);
+        const a = sg * lo + s0, z = sg * hi + s0;
+        g.area += area; g.lo = Math.min(g.lo, a, z); g.hi = Math.max(g.hi, a, z);
+      } else groups.push({ o, d, r, area, lo, hi });
+    } catch { /* not a plain cylinder after all */ }
+  }
+  const tools: Shape[] = [];
+  for (const g of groups) {
+    const h = g.hi - g.lo;
+    // most of the way round (a full hole; a slot's rounded ends or a fillet are only part of a turn)
+    if (g.area / (2 * Math.PI * g.r * h) < 0.85) continue;
+    try { tools.push(R.makeCylinder(g.r + delta / 2, h, add(g.o, scale(g.d, g.lo)), g.d) as Shape); } catch { /* */ }
+  }
+  if (!tools.length) return { shape, count: 0 };
+  try { return { shape: cutTogether(shape, tools), count: tools.length }; } catch { return { shape, count: 0 }; }
+}
 function cutTogether(base: Shape, tools: Shape[]): Shape {
   const oc: any = R.getOC();
   const args = new oc.NCollection_List_TopoDS_Shape(); args.Append(base.wrapped);

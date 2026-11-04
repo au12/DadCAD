@@ -63,7 +63,9 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false };
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
+    /** export: widen round holes by `holes` mm (on the diameter) to make up for the printer printing them small */
+    fit: { on: false, holes: "0.2" } };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -475,7 +477,17 @@ export class App {
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
     const comp = this.doc.components.find((c) => c.id === (m?.component ?? "root"));
-    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: !!m?.seeThrough || this.xray };
+    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: !!m?.seeThrough || this.xray || !!m?.reference, reference: !!m?.reference };
+  }
+  /** is this a reference body (shown for designing around, never printed)? */
+  isReference(id: string) { return !!this.doc.bodies[id]?.reference; }
+  /** the bodies that get printed: shown, and not reference bodies */
+  printableIds() { return this.bodyIds().filter((id) => this.bodyVisual(id).visible && !this.isReference(id)); }
+  setReference(ids: string[], on: boolean) {
+    for (const id of ids) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), reference: on };
+    this.commit(on ? "Reference body" : "Printable body", false);
+    this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser();
+    this.toast(on ? `${ids.length > 1 ? `${ids.length} bodies are` : `${this.bodyName(ids[0])} is`} now reference — shown ghosted, never exported or printed` : `${ids.length > 1 ? "They'll" : `${this.bodyName(ids[0])} will`} be printed again`);
   }
   /** X-ray: every body see-through at once (a view setting, not saved with the part) */
   xray = false;
@@ -759,6 +771,7 @@ export class App {
       menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
       seeThrough,
       menuItem("fillet", "Round all edges", run(() => { this.selection = []; this.startFeature("fillet", { bodies: [id] }); })),
+      menuItem("reference", this.isReference(id) ? "Print it (not reference)" : "Reference (don't print)", run(() => { this.setReference([id], !this.isReference(id)); this.clearSelection(); })),
       menuItem("chamfer", "Bevel all edges", run(() => { this.selection = []; this.startFeature("chamfer", { bodies: [id] }); })),
       menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
       menuItem("props", "Mass & Size", run(() => this.showProperties())),
@@ -2013,15 +2026,15 @@ export class App {
   }
   /** bodies the orientation tools act on: the selection, else everything that's shown */
   private printTargets(): string[] {
-    const sel = this.selectedBodies().filter((id) => this.bodyIds().includes(id));
-    return sel.length ? sel : this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const sel = this.selectedBodies().filter((id) => this.bodyIds().includes(id) && !this.isReference(id));
+    return sel.length ? sel : this.printableIds();
   }
   private printMeshes(ids: string[]) { return ids.map((id) => this.vp.getBodyMesh(id)).filter(Boolean) as BodyMesh[]; }
   private renderPrint() {
     if (this.mode !== "print") return;
     const ps = this.printState, u = this.doc.units;
     const panel = this.el.panel; clear(panel);
-    const visible = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const visible = this.printableIds();
     const stats = analyzePrint(this.printMeshes(visible), [0, 0, -1], ps.maxAngle);
     const area = (a: number) => (u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`);
     const pct = stats.totalArea ? (stats.overhangArea / stats.totalArea) * 100 : 0;
@@ -2115,7 +2128,7 @@ export class App {
       }
     }
     st.issues = null; this.renderSupports();
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
+    const ids = this.printableIds();
     let res: PrintIssue[] = [];
     try { res = await this.kernel.printIssues(ids, this.printState.maxAngle); } catch (e: any) { if (run === st.run) this.toast("Couldn't check the part: " + (e?.message ?? e), "error"); }
     if (run !== st.run || this.mode !== "supports") return;
@@ -2237,9 +2250,11 @@ export class App {
 
   // ================================================================ files
   async exportDialog() {
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    if (!ids.length) { this.toast("Nothing to export yet — make a body first"); return; }
-    let chosen = new Set(this.selectedBodies().length ? this.selectedBodies() : ids);
+    const ids = this.printableIds();
+    const refs = this.bodyIds().filter((id) => this.bodyVisual(id).visible && this.isReference(id));
+    if (!ids.length) { this.toast(refs.length ? "Only reference bodies here — they're never exported. Make a body to print." : "Nothing to export yet — make a body first"); return; }
+    const picked = this.selectedBodies().filter((id) => ids.includes(id));
+    let chosen = new Set(picked.length ? picked : ids);
     let quality: "draft" | "normal" | "fine" = "normal";
     const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad") => {
       const list = [...chosen];
@@ -2260,7 +2275,14 @@ export class App {
           downloadBlob(buf, `${base}.step`, "model/step");
         } else {
           this.toast("Meshing for export…");
-          const meshes = await this.kernel.exportMesh(list, quality);
+          const fit = this.settings.fit;
+          let comp = 0;
+          if (fit?.on) { try { comp = evaluate(fit.holes, { units: "mm" }); } catch { comp = 0; } }
+          const meshes = await this.kernel.exportMesh(list, quality, comp > 0 ? comp : 0);
+          if (comp > 0) {
+            const n = meshes.reduce((k, m) => k + (m.widened ?? 0), 0);
+            this.toast(n ? `Widened ${n} round hole${n === 1 ? "" : "s"} by ${trimNum(comp, 3)} mm for your printer (the design keeps its true sizes)` : "No round holes to widen for your printer");
+          }
           if (fmtName === "stl") downloadBlob(toSTL(meshes), `${base}.stl`, "model/stl");
           else {
             let thumb: Uint8Array | undefined;
@@ -2274,9 +2296,11 @@ export class App {
     const render = () => {
       const body = h("div", null,
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Bodies"),
-          h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id))))),
+          h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))),
+          refs.length ? h("p", { class: "note" }, `Reference bodies aren't exported: ${refs.map((id) => this.bodyName(id)).join(", ")}.`) : null),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
+        this.fitField(render),
         h("div", { class: "export-grid" },
           exportCard("3MF", "Best for slicers — keeps each body as its own part, with colours.", () => go("3mf")),
           exportCard("STL", "Works with every slicer and printer.", () => go("stl")),
@@ -2285,6 +2309,21 @@ export class App {
       this.modal("Export", body, true);
     };
     render();
+  }
+  /**
+   * Export: make up for the printer printing holes small. Off, a single switch; on, what it does and how much —
+   * every round hole in the STL / 3MF is widened by that much on its diameter (the design keeps its true sizes).
+   */
+  private fitField(redraw: () => void): HTMLElement {
+    const fit = (this.settings.fit ??= { on: false, holes: "0.2" });
+    const sw = h("button", { class: "toggle-row" + (fit.on ? " on" : ""), role: "switch", "aria-checked": String(fit.on), onclick: () => { fit.on = !fit.on; this.saveSettings(); redraw(); } },
+      h("span", { class: "toggle-text" }, "Compensate holes for my printer", h("small", null, "STL and 3MF")), h("span", { class: "switch" }, h("span", { class: "knob" })));
+    if (!fit.on) return h("div", { class: "field fit-field" }, sw);
+    const valid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= 2; } catch { return false; } };
+    const box = numBox({ value: fit.holes, label: "Widen holes by", kind: "len", units: "mm", valid, onDone: (s) => { if (valid(s)) { fit.holes = s; this.saveSettings(); } else box.set(fit.holes); } });
+    return h("div", { class: "field fit-field" }, sw,
+      h("p", { class: "note" }, "Printed holes almost always come out a little small. Every round hole in the exported file is widened by this much on its diameter — your design keeps its true sizes, and STEP files are left exact. Print a test hole, measure it, and put the difference here; 0.1–0.3 mm is typical."),
+      h("label", { class: "fit-row" }, h("span", null, "Widen holes by"), box, h("span", { class: "unit" }, "mm")));
   }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {
@@ -2925,6 +2964,8 @@ export class App {
     const one = this.selectedBodies();
     if (one.length) {
       const st = one.every((id) => this.doc.bodies[id]?.seeThrough);
+      const refd = one.every((id) => this.isReference(id));
+      if (!this.readOnly) view(refd ? "Print it (not reference)" : "Make reference (don't print)", undefined, "reference", "reference non-printing ghost board model around exclude export", () => this.setReference(one, !refd));
       view(st ? "Make solid" : "Make see-through", undefined, "xray", "transparent ghost translucent body", () => { for (const id of one) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), seeThrough: !st }; this.commit("Body", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); });
     }
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
@@ -3429,7 +3470,8 @@ export class App {
           h("button", { class: "icon-btn sm see-btn" + (m?.seeThrough ? " on" : ""), "aria-label": m?.seeThrough ? "Make solid" : "Make see-through", "aria-pressed": String(!!m?.seeThrough), title: m?.seeThrough ? "See-through (tap for solid)" : "Solid (tap for see-through)", onclick: () => this.toggleSeeThrough(id) }, icon("xray", 18)),
           color,
           h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
-            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id),
+            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.name ?? id,
+            m?.reference ? h("span", { class: "ref-tag", title: "Reference: shown for designing around, never printed" }, "ref") : null),
           compSel,
           h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => { this.closeBrowser(); this.renameBody(id); } }, icon("edit", 16)));
       }));

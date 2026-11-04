@@ -337,6 +337,11 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .tree { list-style: none; margin: 0; padding: 0; }
 .tree-row { display: flex; align-items: center; gap: 6px; min-height: 40px; }
 .tree-icon { display: inline-flex; color: #8a63d2; flex: none; }
+.fit-field .toggle-row { margin: 0; }
+.fit-field .note { margin: 6px 2px 8px; }
+.fit-row { display: flex; align-items: center; gap: 10px; font-weight: 700; }
+.fit-row .numbox { width: 96px; }
+.ref-tag { margin-left: 6px; padding: 1px 5px; border-radius: 5px; border: 1px dashed var(--muted); color: var(--muted); font-size: 10.5px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
 .tree-name { flex: 1; text-align: left; padding: 6px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-name:hover { background: var(--chip); }
 .swatch-input { width: 22px; height: 22px; border: 0; padding: 0; background: none; border-radius: 6px; overflow: hidden; cursor: pointer; }

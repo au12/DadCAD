@@ -83,7 +83,7 @@ self.onmessage = async (ev: MessageEvent) => {
         return reply({ built, ms, problems });
       }
       case "exportMesh": {
-        const m = (await forExport()).eng.exportMesh(args.ids, args.quality);
+        const m = (await forExport()).eng.exportMesh(args.ids, args.quality, args.holeComp ?? 0);
         return reply(m, transferables(m));
       }
       case "exportSTEP": {

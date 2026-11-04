@@ -37,7 +37,7 @@ export interface InputHandler {
   cancel?(): void;
 }
 
-export interface BodyVisual { color: string; visible: boolean; ghost?: boolean }
+export interface BodyVisual { color: string; visible: boolean; ghost?: boolean; /** a reference body: ghosted, its edges dashed-looking (fainter) */ reference?: boolean }
 
 interface BodyObj {
   id: string; mesh: BodyMesh; group: THREE.Group; solid: THREE.Mesh; edges: THREE.LineSegments;
@@ -470,7 +470,9 @@ export class Viewport {
     b.solid.userData.baseColor = v.color;
     mat.color.set(this.overhang != null ? 0xffffff : v.color);
     if (b.zebra) { (b.zebra.material as THREE.MeshStandardMaterial).color.set(v.color); b.zebra.visible = !v.ghost && this.overhang == null; }
-    mat.transparent = !!v.ghost; mat.opacity = v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
+    mat.transparent = !!v.ghost; mat.opacity = v.reference ? 0.32 : v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
+    const em = b.edges.material as THREE.LineBasicMaterial;
+    em.opacity = v.reference ? 0.45 : 0.85;
   }
   private buildBody(m: BodyMesh, order: number): BodyObj {
     const g = new THREE.BufferGeometry();

@@ -71,7 +71,7 @@ export class Kernel {
   clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
   prepareExport() { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[] }>("prepareExport", {}); }
-  exportMesh(ids: string[], quality: "draft" | "normal" | "fine") { return this.call<BodyMesh[]>("exportMesh", { ids, quality }); }
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) { return this.call<BodyMesh[]>("exportMesh", { ids, quality, holeComp }); }
   exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
 }
 

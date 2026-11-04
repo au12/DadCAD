@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Reference bodies** — mark any body *Reference (don't print)* from its menu (or the command search): it's drawn ghosted with fainter edges and a *ref* tag in Bodies & Sketches, and it's still there to design around, snap to, measure and check overlaps and print-in-place gaps against — but it's never exported, and Print check, orientation and Avoid supports leave it out.
+- **Compensate holes for my printer** — a switch in Export: turn it on and set how much printed holes come out small (0.2 mm to start). Every round hole in the STL or 3MF is widened by that much on its diameter — through holes, blind holes and both sizes of a counterbore, across faces split by the model — while the design keeps its true sizes and STEP files stay exact. Bosses, shafts and rounded inside corners are left alone. It's remembered on each device.
+
 ## v0.7.2 — 2026-11-03
 
 ### Added
