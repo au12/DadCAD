@@ -987,13 +987,62 @@ export class Viewport {
    * stays put, as in Shapr3D); off the model, the middle of the view if the model is there, else the model's middle.
    */
   private orbitPivot: THREE.Vector3 | null = null;
-  private pivotAt(clientX: number, clientY: number): THREE.Vector3 | null {
-    const hit = this.surfaceAt(clientX, clientY);
-    if (hit) return hit;
+  private pivotAt(clientX: number, clientY: number, touch = false): THREE.Vector3 | null {
+    // what was grabbed: the body under the finger — or, a little off it, the nearest one (fingers aren't precise)
+    let hit = this.bodyHitAt(clientX, clientY);
+    if (!hit) {
+      // drawn sketches and construction geometry pick with their own tolerance: turn round their middle
+      const pk = this.pick(clientX, clientY, "any", touch);
+      if (pk && (pk.kind === "sketch" || pk.kind === "profile")) {
+        const box = new THREE.Box3();
+        this.sketchGroup.updateMatrixWorld(true);
+        for (const g of this.sketchGroup.children) if (g.userData.sketch === pk.sketch && g.visible) box.expandByObject(g);
+        if (!box.isEmpty() && this.onScreenEnough(box, 1.2)) return box.getCenter(new THREE.Vector3());
+      }
+      if (pk?.kind === "construct") {
+        const o = this.constructGroup.children.find((c) => c.userData.construct === pk.id);
+        const g = o?.userData.geom as ConstructGeom | undefined;
+        if (g) return new THREE.Vector3(...(g.kind === "point" ? g.p : g.at));
+      }
+      const reach = touch ? [16, 32] : [10, 20];
+      search: for (const rr of reach) for (let k = 0; k < 8; k++) {
+        const a = (k / 8) * Math.PI * 2;
+        hit = this.bodyHitAt(clientX + Math.cos(a) * rr, clientY + Math.sin(a) * rr);
+        if (hit) break search;
+      }
+    }
+    if (hit) {
+      // the whole object is in view: turn round its middle, like turning it in your hand
+      const bb = this.bodyBox(hit.body);
+      if (bb && this.onScreenEnough(bb, 1.15)) return bb.getCenter(new THREE.Vector3());
+      // zoomed in on part of a bigger object: turn round the feature grabbed — a hole, a boss, a face — if it's in view
+      const fi = hit.face >= 0 ? this.faceInfo(hit.body, hit.face) : null;
+      if (fi && !fi.box.isEmpty() && this.onScreenEnough(fi.box, 0.9)) return fi.box.getCenter(new THREE.Vector3());
+      // a face that runs off screen too: the point itself
+      return hit.point;
+    }
     const sb = this.sceneBox();
     if (sb.isEmpty() || sb.distanceToPoint(this.target) <= sb.getSize(new THREE.Vector3()).length() * 0.15) return null;
     const c = sb.getCenter(new THREE.Vector3());
     return this.pointsOnScreen([c], this.state(), 0).inView ? c : null;
+  }
+  /** a box is on screen well enough to turn round its middle: its middle is in view and it isn't much bigger than the view */
+  private onScreenEnough(box: THREE.Box3, maxFrac: number): boolean {
+    const st = this.state();
+    const on = this.pointsOnScreen(boxCorners(box), st, 0);
+    return on.frac <= maxFrac && this.pointsOnScreen([box.getCenter(new THREE.Vector3())], st, 0).inView;
+  }
+  /** the body, face and point under a screen point */
+  private bodyHitAt(clientX: number, clientY: number): { body: string; face: number; point: THREE.Vector3 } | null {
+    const r = this.el.getBoundingClientRect();
+    const rc = new THREE.Raycaster(); rc.ray.copy(this.rayAt(clientX - r.left, clientY - r.top));
+    const solids: THREE.Object3D[] = [];
+    for (const b of this.bodies.values()) if (b.group.visible) solids.push(b.solid);
+    let hits = rc.intersectObjects(solids, false);
+    if (this.section) hits = hits.filter((h) => this.clip.distanceToPoint(h.point) >= 0);
+    const h = hits[0]; if (!h) return null;
+    const b = [...this.bodies.values()].find((x) => x.solid === h.object); if (!b) return null;
+    return { body: b.id, face: h.faceIndex != null ? findGroup(b.mesh.faceGroups, h.faceIndex) : -1, point: h.point.clone() };
   }
   /** the first point of a shown body under a screen point (null: nothing there) */
   surfaceAt(clientX: number, clientY: number): THREE.Vector3 | null {
@@ -1348,7 +1397,7 @@ export class Viewport {
       if (this.gesture === "handler") this.handler?.cancel?.();
       const [a, b] = [...this.pointers.values()];
       this.pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), mid: [(a.x + b.x) / 2, (a.y + b.y) / 2], dist: this.distance, target: this.target.clone() };
-      this.gesture = "pinch"; this.zoomAnchor = null; this.userNav();
+      this.gesture = "pinch"; this.zoomAnchor = null; this.userNav(); this.orbitPivot = null; this.hidePivot();
       return;
     }
     if (this.pointers.size > 2) return;
@@ -1395,7 +1444,8 @@ export class Viewport {
         this.clearLong();
         this.gesture = e.shiftKey || !this.rotateEnabled ? "pan" : "orbit";
         this.userNav();
-        this.orbitPivot = this.gesture === "orbit" ? this.pivotAt(p.sx, p.sy) : null;
+        this.orbitPivot = this.gesture === "orbit" ? this.pivotAt(p.sx, p.sy, p.type !== "mouse") : null;
+        if (this.orbitPivot) this.showPivot(this.orbitPivot);
       } else return;
     }
     if (this.panStart && this.gesture === "pan") { this.panStart = false; this.userNav(); }
@@ -1418,15 +1468,29 @@ export class Viewport {
     // right-click without dragging = context menu (right-drag still pans)
     if (this.gesture === "pan" && p && p.button === 2 && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 5)
       this.onLongPress(this.pick(e.clientX, e.clientY, this.filter, false), e);
-    if (!this.pointers.size) { this.gesture = "none"; this.orbitPivot = null; }
+    if (!this.pointers.size) { this.gesture = "none"; this.orbitPivot = null; this.hidePivot(); }
   }
   private onCancel(e: PointerEvent) {
     this.pointers.delete(e.pointerId);
     this.clearLong();
     if (this.gesture === "handler") this.handler?.cancel?.();
-    if (!this.pointers.size) { this.gesture = "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; }
+    if (!this.pointers.size) { this.gesture = "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; this.orbitPivot = null; this.hidePivot(); }
   }
   private panStart = false;
+  /** a small mark where the view is turning round, while it turns */
+  private pivotMark: { el: HTMLElement; lbl: { set: (p: Vec3) => void; remove: () => void } } | null = null;
+  private showPivot(p: THREE.Vector3) {
+    this.hidePivot();
+    const el = document.createElement("div"); el.className = "orbit-pivot";
+    this.pivotMark = { el, lbl: this.addLabel(el, p.toArray() as Vec3) };
+    requestAnimationFrame(() => el.classList.add("on"));
+  }
+  private hidePivot() {
+    const m = this.pivotMark; if (!m) return;
+    this.pivotMark = null;
+    m.el.classList.remove("on");
+    setTimeout(() => m.lbl.remove(), 220);
+  }
   /** the person is moving the view: any automatic move stops where it is, and framing knows they've taken over */
   userNav() {
     this.navCount++;

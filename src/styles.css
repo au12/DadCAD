@@ -1062,3 +1062,7 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* dark mode: the step icons wear the step buttons' colours — a marigold tile with a dark icon, toned down toward the
    panel so a long timeline doesn't glare */
 :root[data-theme="dark"] .tl-item:not(.rolled):not(.err):not(.warn) .tl-icon { background: color-mix(in srgb, var(--marigold) 62%, var(--surface)); color: var(--marigold-ink); }
+
+/* where the view is turning round, while it turns */
+.orbit-pivot { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--marigold, #f2b33d); background: color-mix(in srgb, var(--marigold, #f2b33d) 35%, transparent); box-shadow: 0 0 0 2px rgba(255,255,255,.7); pointer-events: none; opacity: 0; transform-origin: center; transition: opacity .18s; }
+.orbit-pivot.on { opacity: .9; }
