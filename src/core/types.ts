@@ -78,7 +78,8 @@ export type ConstructKind =
 
 /** what a construction feature works out to (world coordinates) */
 export type ConstructGeom =
-  | { kind: "plane"; plane: PlaneDef; at: Vec3; size: number }   // `at`, `size`: where and how big to draw it
+  /** `at`, `size`: where and how big to draw it; `hinge`: the line it turns round (Plane at Angle, Tangent Plane) */
+  | { kind: "plane"; plane: PlaneDef; at: Vec3; size: number; hinge?: { o: Vec3; d: Vec3 } }
   | { kind: "axis"; origin: Vec3; dir: Vec3; at: Vec3; size: number }
   | { kind: "point"; p: Vec3 };
 
@@ -114,8 +115,11 @@ export interface Underlay {
  */
 export interface ProjLink {
   id: string;
-  /** where it came from: a point on the edge / face (updated as it moves), its geometry type, a face's normal */
-  src: { body: string; kind: "edge" | "face"; p: Vec3; geom: string; n?: Vec3 };
+  /**
+   * where it came from: a point on the edge / face (updated as it moves), its geometry type, a face's normal — or a
+   * construction plane, axis or point
+   */
+  src: { body: string; kind: "edge" | "face"; p: Vec3; geom: string; n?: Vec3 } | { kind: "construct"; id: string };
   /** what the projection produced (kinds in order) — if that changes, the link is broken rather than guessed */
   sig: string;
   /** per projected primitive: its points in order (line a,b · circle c · arc c,s,e · polyline points) and entities */
@@ -228,6 +232,8 @@ export interface MoveFeature extends FeatureBase {
   axis: "X" | "Y" | "Z" | string; // or a construction axis's id: turns round that line (the pivot isn't used)
   angle: Expr;
   pivot: [Expr, Expr, Expr];
+  /** a construction point to turn about instead of the typed pivot */
+  pivotPoint?: string;
   copy: boolean;
 }
 
@@ -241,6 +247,8 @@ export interface PatternFeature extends FeatureBase {
   count2: Expr; spacing2: Expr; dir2: "X" | "Y" | "Z" | "none" | string;
   axis: "X" | "Y" | "Z" | string;
   center: [Expr, Expr, Expr];
+  /** circular: a construction point the axis runs through, instead of the typed centre */
+  centerPoint?: string;
   angle: Expr;               // total angle for circular
   join: boolean;
 }
@@ -478,8 +486,10 @@ export function constructsUsedBy(f: Feature): string[] {
   if (f.type === "construct") for (const r of f.refs) if (r?.kind === "construct") out.add(r.id);
   const named = (v: unknown) => { if (isConstructId(v)) out.add(v); };
   if (f.type === "mirror" || f.type === "split") named(f.plane);
-  if (f.type === "pattern") { named(f.axis); named(f.dir); named(f.dir2); }
+  if (f.type === "pattern") { named(f.axis); named(f.dir); named(f.dir2); named(f.centerPoint); }
   if (f.type === "move" || f.type === "revolve") named(f.axis);
+  if (f.type === "move") named(f.pivotPoint);
+  if (f.type === "sketch") for (const l of f.links ?? []) if (l.src.kind === "construct") out.add(l.src.id);
   return [...out];
 }
 

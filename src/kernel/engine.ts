@@ -13,13 +13,13 @@ import type {
 } from "../core/types";
 import { activeFeatures, isConstructId } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
-import { chainFrom, primSig, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
+import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
-import { namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
+import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
 
 type Shape = R.Shape3D;
 /**
@@ -401,7 +401,7 @@ export class Engine {
         let linkMoved = false;
         if (sketchCopy.links?.length) {
           try {
-            const lu = updateLinks(sketchCopy, state);
+            const lu = updateLinks(sketchCopy, state, constructs);
             linkMoved = lu.changed;
             if (lu.warnings.length) st.warning = `${lu.warnings.length === 1 ? "A projection" : `${lu.warnings.length} projections`} lost ${lu.warnings.length === 1 ? "its" : "their"} link to the model: ${lu.warnings[0]}`;
           } catch (e) { st.warning = "Couldn't update projected edges: " + errMsg(e); }
@@ -885,7 +885,7 @@ export class Engine {
         const ang = A(f.angle || "0");
         const ma = namedOrConstructAxis(f.axis, this.cons);
         // round a construction axis: about that line itself
-        const piv = ma.origin ?? (f.pivot.map((x) => E(x || "0")) as Vec3);
+        const piv = ma.origin ?? (f.pivotPoint ? constructPoint(f.pivotPoint, this.cons) : (f.pivot.map((x) => E(x || "0")) as Vec3));
         const axis: Vec3 = ma.dir;
         f.bodies.forEach((bid, i) => {
           const b = this.body(state, bid);
@@ -918,7 +918,7 @@ export class Engine {
           } else {
             const total = A(f.angle || "360");
             // round a construction axis: about that line (the centre isn't used)
-            const c = namedOrConstructAxis(f.axis, this.cons).origin ?? (f.center.map((x) => E(x || "0")) as Vec3);
+            const c = namedOrConstructAxis(f.axis, this.cons).origin ?? (f.centerPoint ? constructPoint(f.centerPoint, this.cons) : (f.center.map((x) => E(x || "0")) as Vec3));
             const step = Math.abs(total) >= 359.999 ? total / n1 : total / Math.max(1, n1 - 1);
             for (let i = 1; i < n1; i++) xfs.push((x) => x.clone().rotate(step * i, c, ax(f.axis)) as Shape);
           }
@@ -2296,7 +2296,7 @@ function subSource(body: string, kind: "edge" | "face", x: R.Edge | R.Face): Pro
   return { body, kind, p: c, geom: f.geomType, n };
 }
 /** find a link's source again in the current model: same kind of geometry, nearest to where it was */
-function resolveSource(state: State, src: ProjLink["src"]): { x: R.Edge | R.Face } | { why: string } {
+function resolveSource(state: State, src: Extract<ProjLink["src"], { body: string }>): { x: R.Edge | R.Face } | { why: string } {
   const b = state.get(src.body);
   if (!b) return { why: "the part it came from is gone (deleted, suppressed or no longer made before this sketch)" };
   const list: (R.Edge | R.Face)[] = src.kind === "face" ? b.shape.faces : b.shape.edges;
@@ -2315,26 +2315,35 @@ function resolveSource(state: State, src: ProjLink["src"]): { x: R.Edge | R.Face
   if (!best || bd > tol) return { why: other <= tol ? `the ${src.kind} it came from changed shape` : `the ${src.kind} it came from is gone` };
   return { x: best };
 }
-/** points of a primitive in slot order */
-const primPts = (p: ProjPrim): [number, number][] => (p.kind === "line" ? [p.a, p.b] : p.kind === "circle" ? [p.c] : p.kind === "arc" ? [p.c, p.s, p.e] : p.pts);
 /**
  * Bring a sketch's linked projections up to date with the model before it. Returns warnings; the sketch copy is
  * updated in place (fixed reference points, radii, the links' remembered positions).
  */
-function updateLinks(sk: SketchFeature, state: State): { changed: boolean; warnings: string[] } {
+function updateLinks(sk: SketchFeature, state: State, cons: Map<string, ConstructGeom>): { changed: boolean; warnings: string[] } {
   const warnings: string[] = [];
   let changed = false;
   const pts = new Map(sk.points.map((p) => [p.id, p]));
   const ents = new Map(sk.entities.map((e) => [e.id, e]));
   for (const link of sk.links ?? []) {
-    const r = resolveSource(state, link.src);
     const fail = (why: string) => { if (link.broken !== why) { link.broken = why; changed = true; } warnings.push(why); };
-    if ("why" in r) { fail(r.why); continue; }
-    const edges = link.src.kind === "face" ? (r.x as R.Face).edges : [r.x as R.Edge];
+    const src = link.src;
     let prims: ProjPrim[];
-    try { prims = projectEdges(edges, sk.plane); } catch { fail(`the ${link.src.kind} it came from can't be projected any more`); continue; }
-    if (!prims.length) { fail(`the ${link.src.kind} it came from now points straight at the sketch`); continue; }
-    if (primSig(prims) !== link.sig) { fail(`the ${link.src.kind} it came from changed shape — project it again`); continue; }
+    let found: R.Edge | R.Face | null = null;
+    if (src.kind === "construct") {
+      // construction geometry: wherever it is now
+      const g = cons.get(src.id);
+      if (!g) { fail("the construction geometry it came from is gone (deleted, suppressed or after this sketch)"); continue; }
+      try { prims = projectConstruct(g, sk.plane); } catch (e) { fail(`the construction ${g.kind} it came from ${errMsg(e).replace(/^That \w+ /, "")}`); continue; }
+      if (primSig(prims) !== link.sig) { fail(`the construction ${g.kind} it came from now ${prims[0]?.kind === "point" ? "goes straight through" : "lies across"} the sketch — project it again`); continue; }
+    } else {
+      const r = resolveSource(state, src);
+      if ("why" in r) { fail(r.why); continue; }
+      found = r.x;
+      const edges = src.kind === "face" ? (r.x as R.Face).edges : [r.x as R.Edge];
+      try { prims = projectEdges(edges, sk.plane); } catch { fail(`the ${src.kind} it came from can't be projected any more`); continue; }
+      if (!prims.length) { fail(`the ${src.kind} it came from now points straight at the sketch`); continue; }
+      if (primSig(prims) !== link.sig) { fail(`the ${src.kind} it came from changed shape — project it again`); continue; }
+    }
     prims.forEach((p, i) => {
       const slot = link.slots[i]; if (!slot) return;
       primPts(p).forEach((q, k) => {
@@ -2346,8 +2355,10 @@ function updateLinks(sk: SketchFeature, state: State): { changed: boolean; warni
         if (e && (e.kind === "circle" || e.kind === "arc") && Math.abs(e.r - p.r) > 1e-9) { e.r = p.r; changed = true; }
       }
     });
-    const ns = subSource(link.src.body, link.src.kind, r.x);
-    if (Math.hypot(ns.p[0] - link.src.p[0], ns.p[1] - link.src.p[1], ns.p[2] - link.src.p[2]) > 1e-9) { link.src = { ...link.src, p: ns.p, n: ns.n ?? link.src.n }; changed = true; }
+    if (found && src.kind !== "construct") {
+      const ns = subSource(src.body, src.kind, found) as Extract<ProjLink["src"], { body: string }>;
+      if (Math.hypot(ns.p[0] - src.p[0], ns.p[1] - src.p[1], ns.p[2] - src.p[2]) > 1e-9) { link.src = { ...src, p: ns.p, n: ns.n ?? src.n }; changed = true; }
+    }
     if (link.broken) { delete link.broken; changed = true; }
   }
   return { changed, warnings };

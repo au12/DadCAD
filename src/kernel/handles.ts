@@ -53,6 +53,8 @@ export interface GizmoGeom {
   rotate?: { key: string; axis: Vec3; value: number; /** a field choosing the axis (Move): X / Y / Z */ axisKey?: string; axisValue?: string };
   /** moving is what the tool is for (Move): the arrows are always out. Otherwise they wait behind the dot. */
   primary?: boolean;
+  /** only turning (an angled construction plane): the curved arrow is out from the start, and there's no dot */
+  turnOnly?: boolean;
 }
 
 type Shape = R.Shape3D;
@@ -173,7 +175,7 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
       const t = f.translate.map(E) as Vec3;
       const ang = A(f.angle);
       const ma = namedOrConstructAxis(f.axis, inp.constructs);
-      const piv = ma.origin ?? (f.pivot.map(E) as Vec3);
+      const piv = ma.origin ?? (f.pivotPoint && inp.constructs.get(f.pivotPoint)?.kind === "point" ? (inp.constructs.get(f.pivotPoint) as { p: Vec3 }).p : (f.pivot.map(E) as Vec3));
       const ax: Vec3 = ma.dir;
       const C0 = mid(bx0);
       const c = add(piv, scale(ax, dot(sub(C0, piv), ax)));
@@ -186,6 +188,12 @@ export function featureGizmo(inp: HandleInput): GizmoGeom | null {
         rotate: { key: "angle", axis: ax, value: ang, ...(isConstructId(f.axis) ? {} : { axisKey: "axis", axisValue: f.axis }) },
         primary: true,
       };
+    }
+    case "construct": {
+      // Plane at Angle / Tangent Plane: turned round their hinge with the curved arrow, as rotations are
+      const g = inp.constructs.get(f.id);
+      if (!g || g.kind !== "plane" || !g.hinge || (f.kind !== "anglePlane" && f.kind !== "tangentPlane")) return null;
+      return { center: g.hinge.o, axes: [], rotate: { key: "angle", axis: g.hinge.d, value: A(f.angle ?? "0") }, primary: true, turnOnly: true };
     }
     case "hole": {
       if (!f.plane || !f.points.length) return null;
@@ -467,11 +475,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         const base = f.flip ? neg(n) : n;
         const d = E(f.distance || "0");
         lin("distance", d, g.at, scale(base, Math.sign(d) || 1), Math.sign(d) || 1);
-      } else if (f.kind === "anglePlane") {
-        const d = norm(g.plane.xDir), w = norm(cross(n, d));
-        const at = add(g.at, scale(w, g.size * 0.45));
-        out.push({ key: "angle", value: A(f.angle || "0"), unit: "angle", at, axis: norm(cross(d, w)), rate: 1, min: -360, max: 360, turn: { center: g.at, axis: d } });
-      }
+      } // (an angle is turned with the position control's curved arrow: featureGizmo)
       break;
     }
     case "text": {

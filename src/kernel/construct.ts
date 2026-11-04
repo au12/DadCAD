@@ -172,7 +172,8 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
         const d = len(sub(q, r.p)); if (d < bd) { bd = d; best = q; }
       }
       const [lo, hi] = bboxOf(s);
-      if (!best || bd > Math.max(0.5, len(sub(hi, lo)) * 0.05)) throw new Error("A corner it was built on was not found (the model changed?)");
+      // (corners move when the part is resized: the nearest one within a quarter of the part's size)
+      if (!best || bd > Math.max(2, len(sub(hi, lo)) * 0.25)) throw new Error("A corner it was built on was not found (the model changed?)");
       return best;
     }
     if (r.kind === "edge") {
@@ -216,7 +217,8 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       if (L.side && len(L.side) > 0.5 && dot(cross(d, L.side), n0) < 0) d = scale(d, -1);
       const n = rot(n0, d, A(f.angle));
       const at = L.at ?? add(L.o, scale(d, dot(sub(centre, L.o), d)));
-      return planeGeom(L.o, d, n, at, L.size ? Math.max(L.size, S * 0.6) : S);
+      const g = planeGeom(L.o, d, n, at, L.size ? Math.max(L.size, S * 0.6) : S) as Extract<ConstructGeom, { kind: "plane" }>;
+      return { ...g, hinge: { o: r6(add(L.o, scale(d, dot(sub(at, L.o), d)))), d: r6(d) } };
     }
     case "midPlane": {
       const a = plane(need(0, "the first plane or flat face")), b = plane(need(1, "the second plane or flat face"));
@@ -261,7 +263,8 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       const radial = rot(r0, d, A(f.angle));
       const at = add(foot, scale(radial, cyl.Radius()));
       const [lo, hi] = bboxOf(fc as any);
-      return planeGeom(at, d, radial, at, Math.max(10, len(sub(hi, lo)) * 0.9));
+      const g = planeGeom(at, d, radial, at, Math.max(10, len(sub(hi, lo)) * 0.9)) as Extract<ConstructGeom, { kind: "plane" }>;
+      return { ...g, hinge: { o: r6(foot), d: r6(d) } };
     }
     case "lineAxis": {
       const L = line(need(0, "a straight edge, a round face or an axis"));
@@ -327,4 +330,11 @@ export function namedOrConstructAxis(name: string, cons: Cons): { origin: Vec3 |
   if (!g) throw new Error("Its construction axis is gone (or comes later in the timeline)");
   if (g.kind !== "axis") throw new Error("That's not a construction axis");
   return { origin: g.origin, dir: norm(g.dir) };
+}
+/** a construction point's position (Move's pivot, a circular pattern's centre) */
+export function constructPoint(id: string, cons: Cons): Vec3 {
+  const g = cons.get(id);
+  if (!g) throw new Error("Its construction point is gone (or comes later in the timeline)");
+  if (g.kind !== "point") throw new Error("That's not a construction point");
+  return g.p;
 }

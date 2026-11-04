@@ -90,8 +90,13 @@ function planeChoice(key: string, label: string): Field {
 function axisChoice(key: string, label: string, extra: { value: string; label: string }[] = [], show?: (f: any) => boolean): Field {
   return { kind: "select", key, label, show, options: (f, app) => [...extra, ...AXES.map((o) => ({ value: o.value, label: `${o.label} axis` })), ...constructsBefore(app, f, "axis").map((c) => ({ value: c.id, label: c.name }))] };
 }
-/** a construction plane / axis picked before the tool was opened */
-function selectedConstruct(app: App, shape: "plane" | "axis"): string | undefined {
+/** a point choice (Move's pivot, a circular pattern's centre): typed coordinates, or a construction point */
+function pointChoice(key: string, label: string, show: (f: any) => boolean): Field {
+  return { kind: "select", key, label, show, options: (f, app) => [{ value: "", label: "Typed X, Y, Z" }, ...constructsBefore(app, f, "point").map((c) => ({ value: c.id, label: c.name }))],
+    onChange: (f) => { if (!f[key]) delete f[key]; } };
+}
+/** a construction plane / axis / point picked before the tool was opened */
+function selectedConstruct(app: App, shape: "plane" | "axis" | "point"): string | undefined {
   const p = app.selection.find((x) => x.kind === "construct" && x.shape === shape);
   return p?.kind === "construct" ? p.id : undefined;
 }
@@ -377,20 +382,21 @@ export const FEATURES: Record<string, FeatureDef> = {
   move: {
     type: "move", label: "Move", icon: "move",
     help: "Move, rotate or copy bodies.",
-    create: (app) => ({ id: uid("f"), name: "", type: "move", bodies: app.selectedBodies(), translate: ["0", "0", "0"], axis: selectedConstruct(app, "axis") ?? "Z", angle: "0", pivot: ["0", "0", "0"], copy: false } as Feature),
+    create: (app) => { const pt = selectedConstruct(app, "point"); return { id: uid("f"), name: "", type: "move", bodies: app.selectedBodies(), translate: ["0", "0", "0"], axis: selectedConstruct(app, "axis") ?? "Z", angle: "0", pivot: ["0", "0", "0"], ...(pt ? { pivotPoint: pt } : {}), copy: false } as Feature; },
     fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "vec", key: "translate", label: "Move X, Y, Z", n: 3, unit: "len" },
       constructsBefore(app, f, "axis").length || isConstructId(f.axis) ? axisChoice("axis", "Rotate about") : { kind: "segment", key: "axis", label: "Rotate about", options: AXES },
       { kind: "expr", key: "angle", label: "Angle", unit: "angle", signed: true },
-      { kind: "vec", key: "pivot", label: "Pivot point", n: 3, unit: "len", show: (g) => !isConstructId(g.axis) },
+      ...(constructsBefore(app, f, "point").length || f.pivotPoint ? [pointChoice("pivotPoint", "Pivot", (g) => !isConstructId(g.axis))] : []),
+      { kind: "vec", key: "pivot", label: "Pivot point", n: 3, unit: "len", show: (g) => !isConstructId(g.axis) && !g.pivotPoint },
       { kind: "toggle", key: "copy", label: "Keep original (copy)" },
     ],
   },
   pattern: {
     type: "pattern", label: "Pattern", icon: "pattern",
     help: "Repeat bodies in a row, grid or circle.",
-    create: (app) => { const ax = selectedConstruct(app, "axis"); return { id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), kind: ax ? "circular" : "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: ax ?? "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature; },
+    create: (app) => { const ax = selectedConstruct(app, "axis"), pt = selectedConstruct(app, "point"); return { id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), ...(pt ? { centerPoint: pt } : {}), kind: ax || pt ? "circular" : "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: ax ?? "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature; },
     fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "segment", key: "kind", options: [{ value: "linear", label: "Row / grid" }, { value: "circular", label: "Circular" }] },
@@ -401,7 +407,8 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "count2", label: "Count", unit: "count", show: (f) => f.kind === "linear" && f.dir2 !== "none" },
       { kind: "expr", key: "spacing2", label: "Spacing", unit: "len", signed: true, show: (f) => f.kind === "linear" && f.dir2 !== "none" },
       constructsBefore(app, f, "axis").length || isConstructId(f.axis) ? axisChoice("axis", "Axis", [], (g) => g.kind === "circular") : { kind: "segment", key: "axis", label: "Axis", options: AXES, show: (g) => g.kind === "circular" },
-      { kind: "vec", key: "center", label: "Axis through", n: 3, unit: "len", show: (g) => g.kind === "circular" && !isConstructId(g.axis) },
+      ...(constructsBefore(app, f, "point").length || f.centerPoint ? [pointChoice("centerPoint", "Axis through", (g) => g.kind === "circular" && !isConstructId(g.axis))] : []),
+      { kind: "vec", key: "center", label: "Axis through", n: 3, unit: "len", show: (g) => g.kind === "circular" && !isConstructId(g.axis) && !g.centerPoint },
       { kind: "expr", key: "angle", label: "Total angle", unit: "angle", show: (f) => f.kind === "circular" },
       { kind: "toggle", key: "join", label: "Join into one body" },
     ],
@@ -864,7 +871,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
 
 /** a value in a feature that opens the keypad: shows live in the preview as you type, back as it was if you close it */
 /** the rotation of each tool that turns what it makes (a turn past a full circle wraps round to 0°) */
-const TURN_KEYS: Partial<Record<string, string>> = { primitive: "rotate", move: "angle", text: "rotate", gear: "rotate", hinge: "rotate", snapfit: "rotate", orient: "angle" };
+const TURN_KEYS: Partial<Record<string, string>> = { primitive: "rotate", move: "angle", text: "rotate", gear: "rotate", hinge: "rotate", snapfit: "rotate", orient: "angle", construct: "angle" };
 export const isTurn = (f: any, key: string) => !!f && TURN_KEYS[f.type] === key;
 
 export function valueBox(app: App, f: any, key: string, label: string, kind: "len" | "angle" | "count", signed = false, u: Units = app.doc.units, onSet?: () => void) {

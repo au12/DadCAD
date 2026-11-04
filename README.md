@@ -115,7 +115,9 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Planes:** **Offset Plane** (a set distance from a face or plane), **Plane at Angle** (hinged on an edge or axis — positive opens it like a lid), **Midplane** (halfway between two faces, or splitting the angle between them), **Plane Through 3 Points** and **Tangent Plane** (touching a shaft or hole).
 - **Axes:** along a straight edge or **down the middle of a hole or shaft**, through two points, square to a face, or where two planes meet.
 - **Points:** at a corner, an edge's middle or a round edge's centre, or halfway between two points.
-- **Use them** to sketch on (and place shapes, text and holes), to **Mirror** across or **Split** along, and to **Pattern**, **Move** or **Revolve** round. Tap one for Sketch, Mirror, Split or Pattern round; hide or show them in Bodies & Sketches.
+- **Use them** to sketch on (and place shapes, text and holes), to **Mirror** across or **Split** along, and to **Pattern**, **Move** or **Revolve** round — a point can be Move's pivot or the centre of a circular pattern. Tap one for Sketch, Mirror, Split or Pattern round; hide or show them in Bodies & Sketches.
+- **Project them into a sketch** with the sketcher's Project tool: a point comes in as a point, an axis as a line (or a point where it goes straight through), a plane as the line where it cuts the sketch — linked, so they follow when the construction moves.
+- Angled and tangent planes turn with the same **curved arrow** as rotations: drag it round, or tap its value to type.
 
 ### Change anything later
 

@@ -1118,7 +1118,7 @@ export class Sketcher {
         ],
       };
     }
-    if (t === "project") return { hint: this.construction ? "Tap model edges or faces — they come in as construction lines" : "Tap model edges, or a face to project its whole outline", actions: [] };
+    if (t === "project") return { hint: this.construction ? "Tap model edges, faces or construction geometry — they come in as construction lines" : "Tap model edges, a face for its whole outline, or a construction plane, axis or point", actions: [] };
     return null;
   }
 

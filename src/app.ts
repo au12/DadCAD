@@ -14,6 +14,7 @@ import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, ty
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
+import { projectConstruct } from "./sketcher/ops";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
@@ -102,7 +103,7 @@ export class App {
       commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
       project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
-      hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face") ? p : null); },
+      hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face" || (p.kind === "construct" && this.constructBeforeSketch(p.id))) ? p : null); },
       asset: (id) => this.doc.assets?.[id],
       addAsset: (url) => { const id = uid("img"); (this.doc.assets ??= {})[id] = url; return id; },
     });
@@ -427,7 +428,7 @@ export class App {
   private gizmoChange(vals: Record<string, number>) {
     const f = this.draft; if (!f) return;
     const inch = this.doc.units === "in";
-    const rot = f.type === "move" ? "angle" : "rotate";
+    const rot = f.type === "move" || f.type === "construct" ? "angle" : "rotate";
     for (const [k, v] of Object.entries(vals)) {
       const str = k === rot ? trimNum(wrapDeg(v), 2) : trimNum(inch ? v / 25.4 : v, inch ? 4 : 3);
       setPath(f, k, str);
@@ -1004,9 +1005,24 @@ export class App {
     this.toast("Nothing was drawn, so the empty sketch was removed", "info");
     return true;
   }
+  /** construction geometry that comes before the sketch being edited (so the sketch can use it) */
+  private constructBeforeSketch(id: string): boolean {
+    const sk = this.editingSketch; if (!sk) return false;
+    const i = this.doc.features.findIndex((f) => f.id === id), j = this.doc.features.indexOf(sk);
+    return i >= 0 && (j < 0 || i < j) && !this.doc.features[i].suppressed;
+  }
   private async projectIntoSketch(x: number, y: number, touch: boolean) {
     const p = this.vp.pick(x, y, "any", touch);
-    if (!p || (p.kind !== "edge" && p.kind !== "face")) { this.toast("Tap an edge or a face of the model", "info"); return null; }
+    if (p?.kind === "construct") {
+      // construction geometry: a point comes in as a point, an axis as a line (or a point, standing straight up out
+      // of the sketch), a plane as the line where it cuts the sketch — linked, so it follows the construction
+      if (!this.constructBeforeSketch(p.id)) { this.toast(`${this.feature(p.id)?.name ?? "That"} comes after this sketch in the timeline, so the sketch can't use it`, "warn"); return null; }
+      const g = this.constructGeom(p.id);
+      if (!g) { this.toast("That construction geometry isn't working right now — fix it first", "warn"); return null; }
+      try { return { prims: projectConstruct(g, this.sketcher.sk.plane), src: { kind: "construct" as const, id: p.id } }; }
+      catch (e: any) { this.toast(String(e?.message ?? e), "info"); return null; }
+    }
+    if (!p || (p.kind !== "edge" && p.kind !== "face")) { this.toast("Tap an edge or a face of the model, or construction geometry", "info"); return null; }
     try {
       const pl = this.sketcher.sk.plane;
       let res = await this.kernel.project([{ body: p.body, kind: p.kind, index: p.index, point: p.point }], pl);
@@ -3132,7 +3148,7 @@ export class App {
         const one = cons.length === 1 ? this.feature(cons[0].id) as ConstructFeature | undefined : undefined;
         if (one && cons[0].shape === "plane" && sel.length === 1) acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() });
         if (cons.some((c) => c.shape === "plane") && this.bodyIds().length) acts.push({ label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") }, { label: "Split", icon: "split", run: () => this.startFeature("split") });
-        if (cons.some((c) => c.shape === "axis") && this.bodyIds().length) acts.push({ label: "Pattern round", icon: "pattern", run: () => this.startFeature("pattern") });
+        if (cons.some((c) => c.shape === "axis" || c.shape === "point") && this.bodyIds().length) acts.push({ label: "Pattern round", icon: "pattern", run: () => this.startFeature("pattern") });
         if (one) acts.push({ label: "Edit", icon: "edit", run: () => { this.selection = []; this.editFeature(one); } });
         acts.push({ label: "Hide", icon: "eyeOff", run: () => this.setConstructVisible(ids, false) });
         acts.push({ label: "Delete", icon: "trash", run: () => this.deleteConstructs(ids) });

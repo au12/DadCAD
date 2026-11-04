@@ -2,10 +2,10 @@
 // Pure functions on a SketchFeature so they can be previewed on a clone and unit-tested.
 // Each operation throws an Error with a friendly message when it can't do what was asked;
 // the sketcher's mutate() rolls the sketch back and shows that message.
-import type { SketchFeature, SkConstraint, SkConstraintType, SkEntity, V2 } from "../core/types";
+import type { ConstructGeom, PlaneDef, SketchFeature, SkConstraint, SkConstraintType, SkEntity, V2, Vec3 } from "../core/types";
 import { uid } from "../core/types";
 import { isSystem } from "../core/solver";
-import { d2, normAngle } from "../core/vec";
+import { cross, d2, dot, norm, normAngle, toLocal } from "../core/vec";
 import { bezAt, bezDeriv, entityBeziers, splineAt, splineBeziers, splinePoly, type Bez } from "../core/spline";
 import { splineCrossings } from "../core/regions";
 
@@ -433,10 +433,13 @@ export type ProjPrim =
   | { kind: "line"; a: V2; b: V2 }
   | { kind: "circle"; c: V2; r: number }
   | { kind: "arc"; c: V2; r: number; s: V2; e: V2 } // CCW s → e
-  | { kind: "poly"; pts: V2[]; closed: boolean };
+  | { kind: "poly"; pts: V2[]; closed: boolean }
+  | { kind: "point"; p: V2 };
 
 /** a projection's shape, e.g. "line|arc|poly12c" — a linked projection only updates while this stays the same */
 export const primSig = (ps: ProjPrim[]) => ps.map((p) => (p.kind === "poly" ? `poly${p.pts.length}${p.closed ? "c" : ""}` : p.kind)).join("|");
+/** points of a primitive in slot order */
+export const primPts = (p: ProjPrim): V2[] => (p.kind === "line" ? [p.a, p.b] : p.kind === "circle" ? [p.c] : p.kind === "arc" ? [p.c, p.s, p.e] : p.kind === "point" ? [p.p] : p.pts);
 
 /**
  * add projected (fixed reference) geometry; endpoints that land on existing reference points are shared.
@@ -470,6 +473,11 @@ export function addProjected(sk: Sk, prims: ProjPrim[], construction: boolean): 
       const id = ok ? addEnt(sk, { kind: "arc", c, s, e, r: pr.r, construction, ref: true } as any) : null;
       if (id) made.push(id);
       slots.push({ pts: [c, s, e], ents: [id] });
+    } else if (pr.kind === "point") {
+      const p = pointAt(pr.p);
+      const id = sk.entities.some((e) => e.kind === "point" && e.p === p) ? null : addEnt(sk, { kind: "point", p, construction, ref: true } as any);
+      if (id) made.push(id);
+      slots.push({ pts: [p], ents: [id] });
     } else {
       const ids = pr.pts.map(pointAt);
       const n = pr.closed ? ids.length : ids.length - 1;
@@ -485,6 +493,38 @@ export function addProjected(sk: Sk, prims: ProjPrim[], construction: boolean): 
   }
   if (!made.length) throw new Error("That's already projected");
   return { made, slots };
+}
+
+/**
+ * Construction geometry flattened onto a sketch plane: a point as a point; an axis as a line (or, standing straight
+ * up out of the sketch, the point where it goes through); a plane as the line where it cuts the sketch. The lines
+ * run as far as the axis / plane is drawn in the view. Throws (with a friendly message) when there's nothing to show.
+ */
+export function projectConstruct(g: ConstructGeom, pl: PlaneDef): ProjPrim[] {
+  const n = norm(pl.normal);
+  const L = (p: Vec3): V2 => { const l = toLocal(pl, p); return [l[0], l[1]]; };
+  const along = (a: Vec3, d: Vec3, k: number): Vec3 => [a[0] + d[0] * k, a[1] + d[1] * k, a[2] + d[2] * k];
+  if (g.kind === "point") return [{ kind: "point", p: L(g.p) }];
+  if (g.kind === "axis") {
+    const d = norm(g.dir);
+    if (Math.abs(dot(d, n)) > 0.9999) {
+      // straight through the sketch: where it crosses it
+      const t = dot([pl.origin[0] - g.origin[0], pl.origin[1] - g.origin[1], pl.origin[2] - g.origin[2]], n) / dot(d, n);
+      return [{ kind: "point", p: L(along(g.origin, d, t)) }];
+    }
+    const a = L(along(g.at, d, -g.size / 2)), b = L(along(g.at, d, g.size / 2));
+    return [{ kind: "line", a, b }];
+  }
+  const m = norm(g.plane.normal);
+  const u = cross(m, n);
+  const uu = dot(u, u);
+  if (uu < 1e-8) throw new Error("That plane lies flat to the sketch, so it doesn't cross it");
+  // a point on both planes, nearest the plane's drawn middle; the line runs along both
+  const d1 = dot(m, g.plane.origin), d2_ = dot(n, pl.origin);
+  const q0 = cross(n, u), q1 = cross(u, m);
+  const p0: Vec3 = [(q0[0] * d1 + q1[0] * d2_) / uu, (q0[1] * d1 + q1[1] * d2_) / uu, (q0[2] * d1 + q1[2] * d2_) / uu];
+  const ud = norm(u), c = along(p0, ud, dot([g.at[0] - p0[0], g.at[1] - p0[1], g.at[2] - p0[2]], ud));
+  return [{ kind: "line", a: L(along(c, ud, -g.size / 2)), b: L(along(c, ud, g.size / 2)) }];
 }
 
 /** forget links whose geometry has all been deleted; deleted entities leave a gap in their link's slots */

@@ -175,6 +175,7 @@ export class GizmoLayer {
     if (!g) this.turning = false;
     this.g = g;
     if (g && !g.rotate) this.turning = false;
+    if (g?.turnOnly) this.turning = true;
     this.syncMode();
     this.vp.requestRender();
   }
@@ -199,6 +200,8 @@ export class GizmoLayer {
     E.dot.setAttribute("aria-label", folded ? "Move" : this.turning ? "Back to moving" : rotates ? "Rotate" : "Slide");
     E.dot.setAttribute("title", folded ? "Move" : this.turning ? "Back to moving" : rotates ? "Rotate (drag to slide)" : "Drag to slide");
     E.turnBtn.style.display = "none"; // (the dot is the rotate button now)
+    // only turning (an angled construction plane): no dot to tap back to the arrows — just the curved arrow
+    E.dot.style.display = on && this.g!.turnOnly ? "none" : "";
     E.turnBtn.classList.toggle("on", this.turning);
     E.turnBtn.setAttribute("aria-pressed", String(this.turning));
     E.turnBtn.title = this.turning ? "Back to moving" : "Rotate";
@@ -566,6 +569,7 @@ export class GizmoLayer {
     // a tap (no drag) on the dot: turning, back to the arrows; otherwise out come the move arrows — or, on the ✕,
     // away they go
     if (!d.moved && !cancel && d.kind === "free") {
+      if (d.base.turnOnly) { this.ev.end(false); return; }
       if (this.turning) { this.turning = false; this.syncMode(); this.ev.end(false); this.vp.requestRender(); return; }
       if (!d.base.primary && !this.open) { this.setOpen(true); this.ev.end(false); return; }
       if (d.base.rotate) { this.turning = true; this.syncMode(); this.ev.end(false); this.vp.requestRender(); return; }
