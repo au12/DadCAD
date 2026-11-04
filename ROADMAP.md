@@ -115,6 +115,7 @@ Rough order within each group: most useful for printing first.
 |---|---|---|
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
 | Printer bed profiles in Print check (bed-fit warning, plate arrangement) | Bundled with the slicer hand-off work (a plain bed-size setting comes forward with *Split with connectors*) | Alongside the slicer hand-off |
+| Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
 
 ## Shipped

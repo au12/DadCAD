@@ -421,13 +421,15 @@ if (want("import")) {
   await ph.context().close();
 }
 
-// ---- getting started: templates and tutorials
+// ---- getting started: templates (the tutorials are paused: their shots only when asked for by name, "tutorial")
 if (want("start")) {
   const page = await open(SMALL);
   await page.evaluate(() => window.dadcad.newProject()); await idle(page);
   await page.evaluate(() => window.dadcad.makeDialog()); await page.waitForTimeout(600);
   await shot(page, "desk-templates");
   await page.context().close();
+}
+if (only?.has("tutorial")) {
   for (const phone of [false, true]) {
     const p = await open(phone ? { width: 390, height: 780, isMobile: true } : SMALL);
     await p.evaluate(() => window.dadcad.tutorial.start("intermediate")); await p.waitForTimeout(1500);

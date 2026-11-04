@@ -477,6 +477,10 @@ button.tl-gap:active i { transform: scale(1.9); }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 10px; border-radius: var(--r-md); font-weight: 700; text-align: left; }
 .menu-item:hover { background: var(--chip); }
 .menu-item.danger { color: var(--red); }
+/* not ready yet: greyed, with "Coming soon" on hover (or tap) */
+.soon { opacity: .45; cursor: not-allowed; }
+.menu-item.soon:hover { background: none; }
+.soon-tip { position: fixed; z-index: 120; padding: 6px 10px; border-radius: var(--r-sm); background: var(--fg); color: var(--bg); font-size: 13px; font-weight: 700; pointer-events: none; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.18); animation: pop .12s ease-out; }
 /* anchored context menu */
 .pop-scrim { position: fixed; inset: 0; z-index: 90; }
 .pop-menu {

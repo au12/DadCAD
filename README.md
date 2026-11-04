@@ -47,7 +47,6 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
   <img src="docs/screenshots/phone-keypad.png" width="24%" alt="DadCAD's own keypad on a phone: typing the cut's depth, with units, sums and the part's variables as keys">
   <img src="docs/screenshots/phone-move.png" width="24%" alt="Move on a phone: a dot at the bracket's middle with X, Y and Z arrows, each with its value in a tag; the dot turns it">
   <img src="docs/screenshots/phone-sketch-fillet.png" width="24%" alt="Rounding a sketch corner on a phone: tap the corner, the radius is ready to type, the preview follows">
-  <img src="docs/screenshots/phone-tutorial.png" width="24%" alt="A tutorial on a phone: numbered spots show where to tap to draw a centred rectangle">
 </p>
 
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
@@ -61,12 +60,11 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ### Start in seconds
 
 <p align="center">
-  <img src="docs/screenshots/desk-templates.png" width="49%" alt="Templates: box with lid, project enclosure, spacer, L-bracket, wall hook, knob and cable clip">
-  <img src="docs/screenshots/desk-tutorial.png" width="49%" alt="A tutorial on desktop: the card asks for the four upright corner edges of a mounting plate, with numbered spots on the edges still to pick">
+  <img src="docs/screenshots/desk-templates.png" width="74%" alt="Templates: box with lid, project enclosure, spacer, L-bracket, wall hook, knob and cable clip">
 </p>
 
 - **Templates:** a box with a press-on lid, a project enclosure with screw posts and a screw-down lid, a spacer, an L-bracket, a wall hook, a knob for a D-shaft and a cable clip. Pick one, change a few sizes in its panel, and everything else follows — they're ordinary steps you can keep editing.
-- **Tutorials for people who've never used CAD:** three guided walk-throughs each make a real, printable part — **Basics** (a keyring tag, ~5 min), **Basics + intermediate** (a mounting plate, ~12 min) and **Everything** (a desk organiser, ~20 min). A ring points at the button to tap, numbered spots show where to tap on the model, it checks your work as you go, and **Do it for me** does any step for you.
+- **Guided tutorials** for people who've never used CAD are **coming soon** — they're paused while the rest of DadCAD settles.
 
 ### Sketch
 

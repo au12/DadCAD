@@ -145,8 +145,8 @@ export class App {
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
     this.el.splash?.classList.add("gone");
-    // a tutorial left part-way through carries on where it was
-    if (!this.readOnly) this.tutorial.resumeIfAny();
+    // a tutorial left part-way through carries on where it was (while they're paused, it waits)
+    if (!this.readOnly && !TUTORIALS_PAUSED) this.tutorial.resumeIfAny();
     setTimeout(() => this.el.splash?.remove(), 600);
   }
 
@@ -2690,7 +2690,7 @@ export class App {
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Make Sketch"),
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
-        h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
+        TUTORIALS_PAUSED ? comingSoon(h("button", { class: "btn ghost" }, icon("learn", 18), "Tutorial")) : h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
     // the timeline's section: its name (and where the slider is) above, the steps, and jump-to-end at the right
     E.tlStatus = h("span", { class: "tl-status" });
@@ -2762,7 +2762,7 @@ export class App {
         { label: "Export", icon: "export", run: () => this.exportDialog() },
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
-        { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser() },
+        { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser(), soon: TUTORIALS_PAUSED },
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       // five big categories, each opening its own short list — easy to hit with a thumb
@@ -2844,7 +2844,7 @@ export class App {
       for (const t of tools) {
         if (t.sub) { walk(t.sub, `${path} › ${t.label}`); continue; }
         if (!t.run) continue;
-        out.push({ label: t.label, path, icon: t.icon, keys: t.key, words: SYN[t.label], run: t.run, disabled: busy });
+        out.push({ label: t.label, path, icon: t.icon, keys: t.key, words: SYN[t.label], run: t.run, disabled: t.soon ? "Coming soon" : busy });
       }
     };
     if (this.mode === "sketch") {
@@ -2903,7 +2903,7 @@ export class App {
     this.closeTray();
     const g = this.dockGroups().find((x) => x.id === "file"); if (!g) return;
     const at = this.el.top.querySelector(".brand")!.getBoundingClientRect();
-    this.popMenu("File", at, g.tools.map((t) => menuItem(t.icon, t.label, () => { this.closePopMenu(false); t.run!(); })));
+    this.popMenu("File", at, g.tools.map((t) => t.soon ? comingSoon(menuItem(t.icon, t.label, () => {})) : menuItem(t.icon, t.label, () => { this.closePopMenu(false); t.run!(); })));
   }
   private renderDock() {
     const dock = this.el.dock; clear(dock);
@@ -3433,7 +3433,42 @@ function inTriangle(p: [number, number], a: [number, number], b: [number, number
   return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
 }
 /** a rail menu entry: an action, or a category that opens its own list */
-type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[] };
+type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[]; /** shown greyed, with "Coming soon" */ soon?: boolean };
+/** the guided tutorials are paused for now: their buttons are greyed with a "Coming soon" note (the tutorial code stays) */
+const TUTORIALS_PAUSED = true;
+/**
+ * Grey out a button that isn't ready yet: hovering it (or tapping it, on a touch screen) shows "Coming soon" beside
+ * it, and it does nothing else.
+ */
+function comingSoon<T extends HTMLElement>(b: T): T {
+  b.classList.add("soon");
+  b.setAttribute("aria-disabled", "true");
+  b.title = "";
+  b.setAttribute("aria-label", `${b.textContent?.trim() ?? ""} — coming soon`);
+  let tip: HTMLElement | null = null, timer = 0;
+  const show = () => {
+    clearTimeout(timer);
+    if (!tip) { tip = h("div", { class: "soon-tip", role: "tooltip" }, "Coming soon"); document.body.append(tip); }
+    const r = b.getBoundingClientRect(), z = uiZoom();
+    const tw = tip.offsetWidth * z, th = tip.offsetHeight * z;
+    // in a menu: beside it (above would cover the item over it); elsewhere above the button (below if no room)
+    const menu = b.closest(".pop-menu")?.getBoundingClientRect();
+    if (menu && menu.right + tw + 16 < innerWidth) { tip.style.left = zpx(menu.right + 8); tip.style.top = zpx(r.top + r.height / 2 - th / 2); }
+    else {
+      const above = r.top - th - 8 > 8;
+      tip.style.left = zpx(Math.min(innerWidth - tw - 8, Math.max(8, r.left + r.width / 2 - tw / 2)));
+      tip.style.top = zpx(above ? r.top - th - 8 : r.bottom + 8);
+    }
+    requestAnimationFrame(watch);
+  };
+  const hide = () => { clearTimeout(timer); tip?.remove(); tip = null; };
+  // (gone with the button: a menu closing, the start screen hiding — checked only while it's showing)
+  const watch = () => { if (!tip) return; if (!b.isConnected || !b.offsetParent) hide(); else requestAnimationFrame(watch); };
+  b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") show(); });
+  b.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+  b.addEventListener("click", (e) => { e.preventDefault(); e.stopImmediatePropagation(); show(); timer = window.setTimeout(hide, 1600); }, true);
+  return b;
+}
 function samePick(a: Pick, b: Pick) {
   if (a.kind !== b.kind) return false;
   if (a.kind === "profile") return a.sketch === (b as any).sketch && Math.hypot(a.seed[0] - (b as any).seed[0], a.seed[1] - (b as any).seed[1]) < 1e-6;
