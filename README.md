@@ -51,6 +51,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts.
 - **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*.
+- **The view follows your work.** Open a tool and the view frames what it's working on — the edge you're rounding, the face you're pushing, the sketch you're extruding — with room round it for the arrows, and turns to face it if it's hidden or edge-on (a bottom face gets looked at from below). It only moves when it has to, never while you fine-tune a size, and Cancel puts it back where it was. A sketch opens square-on and centred on its face; finishing one tilts back to 3D at an angle that shows the sketch, ready to extrude. The Fit button frames what you're working on (or what's selected); tap it again for everything.
 - **Sizes live on the model.** Every size in a tool has an arrow with its value in a tag: drag the arrow, or tap the tag to key in a number. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
@@ -308,7 +309,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |
-| Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit |
+| Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit to what you're working on (again: everything) |
 
 **Anywhere:** `Ctrl/⌘+K` or `/` command search.
 

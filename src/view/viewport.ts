@@ -801,18 +801,107 @@ export class Viewport {
     const { c, dist } = this.framing(box);
     this.setView(this.viewDir(), this.persp.up.toArray() as Vec3, animate, c, dist);
   }
+  /** where the camera is, to come back to later (Cancel puts the view back as it was) */
+  saveView(): { target: Vec3; dir: Vec3; up: Vec3; dist: number } {
+    return { target: this.target.toArray() as Vec3, dir: this.viewDir(), up: this.persp.up.toArray() as Vec3, dist: this.distance };
+  }
+  restoreView(v: { target: Vec3; dir: Vec3; up: Vec3; dist: number }, animate = true) { this.setView(v.dir, v.up, animate, v.target, v.dist); }
+  /** the part of the view no panel covers, in px */
+  private visibleSize(): [number, number] {
+    return [Math.max(1, this.el.clientWidth - this.insets.right), Math.max(1, this.el.clientHeight - this.insets.bottom)];
+  }
+  /**
+   * How a box sits on screen now: whether all of it is in the uncovered view (with a margin), and how much of the
+   * view it spans (its larger on-screen side over the view's matching side, 0–1+).
+   */
+  boxOnScreen(box: THREE.Box3, marginPx = 16): { inView: boolean; frac: number } {
+    const [w, hgt] = this.visibleSize();
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, behind = false;
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+      const v = new THREE.Vector3(x, y, z).project(this.camera);
+      if (v.z > 1) behind = true;
+      const sx = ((v.x + 1) / 2) * this.el.clientWidth, sy = ((1 - v.y) / 2) * this.el.clientHeight;
+      x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
+    }
+    const inView = !behind && x0 >= marginPx && y0 >= marginPx && x1 <= w - marginPx && y1 <= hgt - marginPx;
+    return { inView, frac: behind ? Infinity : Math.max((x1 - x0) / w, (y1 - y0) / hgt) };
+  }
+  /**
+   * Frame a box from a given direction (default: the current one) so it spans `fill` of the uncovered view — the
+   * rest is room round it to work in. The distance is worked out for the box as it looks from that direction.
+   */
+  frameBox(box: THREE.Box3, opts: { dir?: Vec3; up?: Vec3; fill?: number; animate?: boolean } = {}) {
+    if (box.isEmpty()) return;
+    const d = new THREE.Vector3(...(opts.dir ?? this.viewDir())).normalize();
+    let up = new THREE.Vector3(...(opts.up ?? (this.persp.up.toArray() as Vec3)));
+    if (Math.abs(up.clone().normalize().dot(d)) > 0.98) up = Math.abs(d.z) < 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+    // the box's extent across the screen, seen from `d`
+    const right = new THREE.Vector3().crossVectors(up, d).normalize(), upS = new THREE.Vector3().crossVectors(d, right).normalize();
+    const c = box.getCenter(new THREE.Vector3());
+    let hw = 0, hh = 0, hd = 0;
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) {
+      const q = new THREE.Vector3(x, y, z).sub(c);
+      hw = Math.max(hw, Math.abs(q.dot(right))); hh = Math.max(hh, Math.abs(q.dot(upS))); hd = Math.max(hd, Math.abs(q.dot(d)));
+    }
+    this.frameRect(c.toArray() as Vec3, hw * 2, hh * 2, d.toArray() as Vec3, upS.toArray() as Vec3, opts.fill ?? 0.62, opts.animate ?? true, hd);
+  }
+  /**
+   * Look along `-dir` at `center` from far enough that a w × h rectangle (across and up the screen) spans `fill` of
+   * the uncovered view. `depth`: how far the subject comes towards the camera (perspective makes it look bigger).
+   */
+  frameRect(center: Vec3, w: number, h: number, dir: Vec3, up: Vec3, fill = 0.7, animate = true, depth = 0) {
+    const [vw, vh] = this.visibleSize(), H = Math.max(1, this.el.clientHeight);
+    const t = Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2);
+    // world size of one pixel at distance D is 2·D·t/H: the rectangle needs w/(vw·fill) and h/(vh·fill) per pixel
+    const per = Math.max(Math.max(w, 1) / (vw * fill), Math.max(h, 1) / (vh * fill));
+    const dist = Math.min(50000, Math.max(2, (per * H) / (2 * t) + (this.isOrtho ? 0 : depth)));
+    this.setView(dir, up, animate, center, dist);
+  }
+  /** a body's face or edge as drawn: its box (and a face's outward normal, area-weighted) */
+  faceInfo(body: string, index: number): { box: THREE.Box3; normal: THREE.Vector3 } | null {
+    const m = this.bodies.get(body)?.mesh; if (!m || index < 0 || index * 2 >= m.faceGroups.length) return null;
+    const s = m.faceGroups[index * 2], n = m.faceGroups[index * 2 + 1];
+    const box = new THREE.Box3(), nrm = new THREE.Vector3(), v = m.vertices, t = m.triangles;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    for (let i = s; i < s + n; i++) {
+      a.fromArray(v, t[i * 3] * 3); b.fromArray(v, t[i * 3 + 1] * 3); c.fromArray(v, t[i * 3 + 2] * 3);
+      box.expandByPoint(a).expandByPoint(b).expandByPoint(c);
+      // which way is out: the mesh's own normals (whatever way the triangle winds)
+      const cr = new THREE.Vector3().crossVectors(b.clone().sub(a), c.clone().sub(a));
+      const vn = new THREE.Vector3(m.normals[t[i * 3] * 3], m.normals[t[i * 3] * 3 + 1], m.normals[t[i * 3] * 3 + 2]);
+      nrm.addScaledVector(cr, cr.dot(vn) < 0 ? -1 : 1);
+    }
+    return { box, normal: nrm.lengthSq() > 1e-12 ? nrm.normalize() : nrm };
+  }
+  edgeInfo(body: string, index: number): { box: THREE.Box3; normal: THREE.Vector3 } | null {
+    const m = this.bodies.get(body)?.mesh; if (!m || index < 0 || index * 2 >= m.edgeGroups.length) return null;
+    const s = m.edgeGroups[index * 2], n = m.edgeGroups[index * 2 + 1];
+    const box = new THREE.Box3();
+    for (let k = s; k < s + n; k++) box.expandByPoint(new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]));
+    // the faces either side face roughly this way: the normals of the mesh points along the edge
+    const nrm = new THREE.Vector3(), tol = Math.max(1e-3, box.getSize(new THREE.Vector3()).length() * 1e-3) + 1e-3;
+    const v = m.vertices, q = new THREE.Vector3();
+    const near = (p: THREE.Vector3) => { for (let k = s; k + 1 < s + n; k += 2) { const a = new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]), b = new THREE.Vector3(m.edges[k * 3 + 3], m.edges[k * 3 + 4], m.edges[k * 3 + 5]); if (new THREE.Line3(a, b).closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < tol) return true; } return false; };
+    const bx = box.clone().expandByScalar(tol);
+    for (let i = 0; i < v.length; i += 3) { q.fromArray(v, i); if (bx.containsPoint(q) && near(q)) nrm.add(new THREE.Vector3(m.normals[i], m.normals[i + 1], m.normals[i + 2])); }
+    return { box, normal: nrm.lengthSq() > 1e-12 ? nrm.normalize() : nrm };
+  }
+  bodyBox(body: string): THREE.Box3 | null {
+    const m = this.bodies.get(body)?.mesh; if (!m) return null;
+    return new THREE.Box3(new THREE.Vector3(...m.bbox[0]), new THREE.Vector3(...m.bbox[1]));
+  }
   /** the isometric Home view, framing everything (or the origin planes in an empty part) */
   home(animate = true) {
     const { c, dist } = this.framing();
     this.setView(HOME_VIEW, [0, 0, 1], animate, c, dist);
   }
+  /** look straight at a plane, keeping what's in the middle of the view in the middle (projected onto the plane) */
   lookAtPlane(pl: PlaneDef, animate = true) {
     const n = new THREE.Vector3(...pl.normal);
     const x = new THREE.Vector3(...pl.xDir);
     const y = new THREE.Vector3().crossVectors(n, x).normalize();
-    const tgt = new THREE.Vector3(...pl.origin);
-    // keep current target projected onto the plane if it is close, otherwise plane origin
-    this.setView(n.toArray() as Vec3, y.toArray() as Vec3, animate, tgt.toArray() as Vec3, Math.max(60, this.distance));
+    const tgt = new THREE.Plane().setFromNormalAndCoplanarPoint(n, new THREE.Vector3(...pl.origin)).projectPoint(this.target, new THREE.Vector3());
+    this.setView(n.toArray() as Vec3, y.toArray() as Vec3, animate, tgt.toArray() as Vec3, this.distance);
   }
   orbit(dxPx: number, dyPx: number) {
     if (!this.rotateEnabled) return;

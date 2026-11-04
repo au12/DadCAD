@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **The view frames what you're working on, not everything.** Opening a tool (or editing a step from the timeline) frames what it works on — the edges, faces and sketch it was given, where it adds or cuts material, its arrows — with room round them, turning to face it when it's hidden, edge-on or (for depth, like an extrusion) seen straight on. It moves only when it needs to, and Cancel puts the view back as it was.
+- **Sketching:** a sketch opens square-on and centred on the face it's on (double-tap a face and it's in the middle), or on what's already drawn; finishing tilts back to 3D from where you were, framed on the sketch, instead of jumping to the Home view of everything. Cancel puts the view back.
+- **Fit** (button and Shift+F) frames what you're working on — the open tool, the sketch or the selection — and fits everything on a second tap. Stepping through the timeline only reframes when the model leaves the view.
+
+### Fixed
+- The sketch's constraint chip no longer stays by Undo after leaving the sketch.
+
 ## v0.8.0 — 2026-11-04
 
 ### Added

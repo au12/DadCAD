@@ -42,7 +42,11 @@ export type Detail = "full" | "preview";
 type State = Map<string, BodyState>;
 
 /** `bodies`: the bodies this feature added or reshaped (what the camera keeps in view while it's being edited) */
-export interface FeatureStatus { id: string; error?: string; warning?: string; ms: number; bodies?: string[] }
+export interface FeatureStatus {
+  id: string; error?: string; warning?: string; ms: number; bodies?: string[];
+  /** where the feature did its work: the box of what it added or cut away (a cut only where it met the part) — the view frames this while the feature is open */
+  box?: [Vec3, Vec3];
+}
 export interface BodyMesh {
   id: string;
   vertices: Float32Array; normals: Float32Array; triangles: Uint32Array;
@@ -325,6 +329,13 @@ export class Engine {
   private cons = new Map<string, ConstructGeom>();
   /** the top (Z) of the last hole built, where it's in the part (for embedded pockets) */
   private lastTool: number | null = null;
+  /** the box of the tools the feature being built used (see FeatureStatus.box) */
+  private toolBox: [Vec3, Vec3] | null = null;
+  private noteTool(b: [Vec3, Vec3] | null) {
+    if (!b || b.some((p) => p.some((x) => !isFinite(x)))) return;
+    const t = this.toolBox;
+    this.toolBox = t ? [[0, 1, 2].map((i) => Math.min(t[0][i], b[0][i])) as Vec3, [0, 1, 2].map((i) => Math.max(t[1][i], b[1][i])) as Vec3] : b;
+  }
 
   async evaluate(doc: CadDoc): Promise<EvalResult> {
     const t0 = performance.now();
@@ -461,6 +472,8 @@ export class Engine {
         }
       }
       st.ms = Math.round(performance.now() - ts);
+      if (this.toolBox && !st.error) st.box = this.toolBox.map((p) => p.map((x) => +x.toFixed(4))) as [Vec3, Vec3];
+      this.toolBox = null;
       status.push(st);
       // an embedded pocket: where its top is (the print pauses there)
       let pauseZ: number | undefined;
@@ -509,8 +522,18 @@ export class Engine {
   /** `parts`: the tool as separate pieces (that may overlap), cut together in one boolean */
   private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[], parts?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
-    if (op === "new") { state.set(id, { shape: tool, threaded, source: id }); return state; }
+    let tb: [Vec3, Vec3] | null = null;
+    try { tb = bboxOf(tool); } catch { /* */ }
+    if (op === "new") { this.noteTool(tb); state.set(id, { shape: tool, threaded, source: id }); return state; }
     const tg = this.autoTargets(state, tool, op, targets);
+    // a cut or intersect only did its work where it met the part (a "through all" tool runs off far beyond it)
+    if (tb && (op === "cut" || op === "intersect") && tg.length) {
+      let lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (const t of tg) { const b = bboxOf(state.get(t)!.shape); lo = lo.map((v, i) => Math.min(v, b[0][i])) as Vec3; hi = hi.map((v, i) => Math.max(v, b[1][i])) as Vec3; }
+      const a = tb[0].map((v, i) => Math.max(v, lo[i])) as Vec3, b = tb[1].map((v, i) => Math.min(v, hi[i])) as Vec3;
+      tb = a.every((v, i) => v <= b[i]) ? [a, b] : null;
+    }
+    this.noteTool(tb);
     if (!tg.length) {
       if (op === "join") { state.set(id, { shape: tool, threaded, source: id }); return state; }
       throw new Error(op === "cut" ? "Nothing to cut — the tool doesn't touch any body" : "No body to intersect");
@@ -544,6 +567,14 @@ export class Engine {
     const E = (x: string) => evaluate(x, ctx);
     const A = (x: string) => evaluate(x, { ...ctx, angle: true });
     const N = (x: string) => evaluate(x, { ...ctx, angle: true }); // counts are unitless
+    // the edges and faces it works on, as they were before it (a fillet takes its edge away): where the view looks
+    {
+      const fa = f as any, edges: { body: string; p: Vec3 }[] = Array.isArray(fa.edges) ? fa.edges : [];
+      const faces: { body: string; p: Vec3 }[] = [...(Array.isArray(fa.faces) ? fa.faces : []), ...(fa.face?.body ? [fa.face] : [])];
+      const step = (n: number) => Math.max(1, Math.ceil(n / 12)); // a dozen is enough to see where the work is
+      for (let i = 0; i < edges.length; i += step(edges.length)) { const b = state.get(edges[i].body); const e = b && nearestEdge(b.shape, edges[i].p); if (e) try { this.noteTool(bboxOf(e)); } catch { /* */ } }
+      for (let i = 0; i < faces.length; i += step(faces.length)) { const b = state.get(faces[i].body); const s = b && nearestFace(b.shape, faces[i].p); if (s) try { this.noteTool(bboxOf(s)); } catch { /* */ } }
+    }
     switch (f.type) {
       case "extrude": {
         const sk = sketches.get(f.profile.sketch);
