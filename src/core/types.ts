@@ -352,6 +352,20 @@ export interface TeardropFeature extends FeatureBase {
   flat?: boolean;            // cut the point off level with the top of the hole (a short bridge instead)
 }
 
+/**
+ * Round a body for printing, as it sits on the bed (Z up): vertical edges filleted, edges along downward-facing faces
+ * chamfered at 45° (a fillet there would be an overhang), top edges filleted, and the edges touching the bed given
+ * their own small chamfer (against elephant's foot). A size of 0 leaves those edges alone.
+ */
+export interface PrintRoundFeature extends FeatureBase {
+  type: "printRound";
+  bodies: string[];
+  vertical: Expr;            // fillet radius, upright edges
+  top: Expr;                 // fillet radius, edges along upward-facing faces
+  bottom: Expr;              // 45° chamfer, edges along downward-facing faces
+  bed: Expr;                 // chamfer on the edges touching the bed (0 = the same as the other downward edges)
+}
+
 /** a construction plane, axis or point: no solid, just a reference to build other things from */
 export interface ConstructFeature extends FeatureBase {
   type: "construct";
@@ -415,7 +429,7 @@ export type Feature =
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
-  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature;
+  | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature;
 
 export type FeatureType = Feature["type"];
 
@@ -486,7 +500,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing",
 };
 
 /** today's date as a stamp shows it (YYYY-MM-DD, local time) */

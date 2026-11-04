@@ -77,6 +77,7 @@ export const ICONS: Record<string, string> = {
   modify: `<path d="M4 20h7a9 9 0 0 0 9-9V4"/><path d="M4 16h5a7 7 0 0 0 7-7V4"/>`,
   inspect: `<path d="M3 17l14-14 4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/>`,
   file: `<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>`,
+  printRound: `<path d="M3.5 16.5V10a4.5 4.5 0 0 1 4.5-4.5h8a4.5 4.5 0 0 1 4.5 4.5v6.5L18 19H6z"/><path d="M2 21.5h20" opacity=".55"/>`,
   stamp: `<path d="M9.5 3.5h5v4a2 2 0 0 1-1 1.7V12h4.5a1.5 1.5 0 0 1 1.5 1.5V16H4.5v-2.5A1.5 1.5 0 0 1 6 12h4.5V9.2a2 2 0 0 1-1-1.7z"/><path d="M5 20h14"/>`,
   // a reference body: a box drawn dashed (there for designing around, not printed)
   reference: `<path d="M4 8l8-4 8 4v8l-8 4-8-4z" stroke-dasharray="2.6 2.2"/><path d="M4 8l8 4 8-4M12 12v8" stroke-dasharray="2.6 2.2"/>`,

@@ -775,6 +775,7 @@ export class App {
       menuItem("fillet", "Round all edges", run(() => { this.selection = []; this.startFeature("fillet", { bodies: [id] }); })),
       menuItem("reference", this.isReference(id) ? "Print it (not reference)" : "Reference (don't print)", run(() => { this.setReference([id], !this.isReference(id)); this.clearSelection(); })),
       menuItem("chamfer", "Bevel all edges", run(() => { this.selection = []; this.startFeature("chamfer", { bodies: [id] }); })),
+      menuItem("printRound", "Round for printing", run(() => { this.selection = []; this.startFeature("printRound", { bodies: [id] }); })),
       menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
       menuItem("props", "Mass & Size", run(() => this.showProperties())),
       menuItem("trash", "Delete", run(() => this.deleteSelectionBodies()), true),
@@ -2904,6 +2905,7 @@ export class App {
         { label: "Edges", icon: "fillet", sub: [
           { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
           { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
+          { label: "Round for printing", icon: "printRound", run: () => this.startFeature("printRound") },
         ] },
         { label: "Faces", icon: "pressPull", sub: [
           { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
@@ -2942,7 +2944,8 @@ export class App {
       Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
       "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
       "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
-      Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
+      Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print",
+      "Round for printing": "print friendly fillet chamfer bottom overhang vertical edges elephant foot bed soften", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
       "Offset Plane": "construction plane datum workplane reference parallel distance", "Plane at Angle": "construction plane datum tilted sloped inclined hinge",
       Midplane: "construction plane datum middle centre center symmetric halfway mirror", "Plane Through 3 Points": "construction plane datum three points corners slope",

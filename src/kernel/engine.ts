@@ -1099,6 +1099,34 @@ export class Engine {
       case "sketch":
       case "construct":
         return state;
+      case "printRound": {
+        const ids = f.bodies.filter((id) => state.has(id));
+        if (!ids.length) throw new Error("Pick the body to round");
+        const v = Math.max(0, E(f.vertical || "0")), top = Math.max(0, E(f.top || "0")), bot = Math.max(0, E(f.bottom || "0")), bed = Math.max(0, E(f.bed || "0"));
+        if (!(v + top + bot + bed > 0)) throw new Error("Give at least one of the sizes");
+        let skipped = 0, done = 0;
+        for (const bid of ids) {
+          const b = this.body(state, bid);
+          let s = b.shape;
+          // each pass on the shape as the last one left it (rounding the corners changes the edges round them)
+          const pass = (kind: "fillet" | "chamfer", size: number, which: (c: EdgeClass) => boolean) => {
+            if (!(size > 0)) return;
+            const list = classifyPrintEdges(s).filter((c) => which(c)).map((c) => c.e);
+            if (!list.length) return;
+            const r = roundEdges(s, list, kind, size);
+            s = r.shape; skipped += r.skipped; done += list.length - r.skipped;
+          };
+          pass("fillet", v, (c) => c.kind === "vertical");
+          // edges along the bed, then the other downward-facing ones (the bed chamfer can be smaller)
+          if (bed > 0) { pass("chamfer", bed, (c) => c.kind === "bed"); pass("chamfer", bot, (c) => c.kind === "bottom"); }
+          else pass("chamfer", bot, (c) => c.kind === "bottom" || c.kind === "bed");
+          pass("fillet", top, (c) => c.kind === "top");
+          state.set(bid, { ...b, shape: s });
+        }
+        if (!done) throw new Error("None of the edges would take those sizes — try smaller ones");
+        if (skipped) throw new Warning(`Rounded ${done} edge${done === 1 ? "" : "s"}; ${skipped} couldn't take the size (too short, or too close to another rounding) and were left sharp`, state);
+        return state;
+      }
       case "pressPull": {
         const d = E(f.distance);
         if (Math.abs(d) < 1e-6) throw new Error("Distance can't be zero");
@@ -1653,6 +1681,55 @@ function copyHandle(s: Shape): Shape {
  * Cut several (possibly overlapping) tools out of a shape in one boolean, tidied like replicad's own cut. If that
  * fails, falls back to fusing the tools one by one and cutting once — slower, but what it always did.
  */
+/** how an edge sits as the part is printed (Z up), for Round for printing */
+interface EdgeClass { e: R.Edge; kind: "vertical" | "bed" | "bottom" | "top" | "other" }
+function classifyPrintEdges(shape: Shape): EdgeClass[] {
+  const [lo] = bboxOf(shape);
+  const zmin = lo[2], tol = 1e-3;
+  const faces = shape.faces;
+  const out: EdgeClass[] = [];
+  for (const e of shape.edges) {
+    try {
+      if (oc().BRep_Tool.Degenerated(e.wrapped) || isSeam(shape, e)) continue;
+      const mid = e.pointAt(0.5).toTuple() as Vec3;
+      const adj = faces.filter((fc) => fc.edges.some((x) => x.isSame(e)));
+      if (adj.length < 2) continue;
+      const ns = adj.map((fc) => { try { return faceNormal(fc, mid); } catch { return null; } }).filter(Boolean) as Vec3[];
+      if (ns.length < 2) continue;
+      // smooth (tangent) edges between faces that run on into each other: nothing to round
+      if (dot(ns[0], ns[1]) > 0.9998) continue;
+      let kind: EdgeClass["kind"] = "other";
+      const a = e.startPoint.toTuple() as Vec3, b = e.endPoint.toTuple() as Vec3;
+      if (e.geomType === "LINE" && Math.abs(norm(sub(b, a))[2]) > 0.97) kind = "vertical";
+      else if (Math.abs(a[2] - zmin) < tol && Math.abs(b[2] - zmin) < tol && Math.abs(mid[2] - zmin) < tol) kind = "bed";
+      // along a face that points (nearly) straight down / up — not the slope of a chamfer or rounding just made
+      else if (ns.some((n) => n[2] < -0.9)) kind = "bottom";
+      else if (ns.some((n) => n[2] > 0.9)) kind = "top";
+      out.push({ e, kind });
+    } catch { /* */ }
+  }
+  return out;
+}
+/**
+ * Fillet or chamfer a list of edges as fully as it'll go: all at once if it can, else one by one and then in small
+ * batches, leaving out (and counting) any edge that won't take the size.
+ */
+function roundEdges(shape: Shape, list: R.Edge[], kind: "fillet" | "chamfer", size: number): { shape: Shape; skipped: number } {
+  const op = (s0: Shape, l: R.Edge[]) => (kind === "fillet" ? s0.fillet(size, (e) => e.inList(l)) : s0.chamfer(size, (e) => e.inList(l))) as Shape;
+  const ok = (s0: Shape, l: R.Edge[]) => { try { const r = op(s0, l); return isEmpty(r) || !(R.measureVolume(r) > 0) ? null : r; } catch { return null; } };
+  const all = ok(shape, list);
+  if (all) return { shape: all, skipped: 0 };
+  const usable = list.filter((e) => ok(shape, [e]));
+  const keep: R.Edge[] = [];
+  let skipped = list.length - usable.length;
+  for (let i = 0; i < usable.length; i += 6) {
+    const chunk = usable.slice(i, i + 6);
+    if (ok(shape, [...keep, ...chunk])) { keep.push(...chunk); continue; }
+    for (const e of chunk) { if (ok(shape, [...keep, e])) keep.push(e); else skipped++; }
+  }
+  const res = keep.length ? ok(shape, keep) : null;
+  return res ? { shape: res, skipped } : { shape, skipped: list.length };
+}
 /**
  * Widen the round holes of a solid by `delta` on the diameter: each inward-facing cylinder that goes (nearly) all
  * the way round — a real hole, not a concave fillet — gets a cylinder `delta / 2` bigger cut over exactly its own

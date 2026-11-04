@@ -482,6 +482,23 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "note", text: (f, app) => textNote(f, app) },
     ],
   },
+  printRound: {
+    type: "printRound", label: "Round for printing", icon: "printRound",
+    help: "Round a body the way it prints best, in one go: upright edges filleted, edges along faces that point down chamfered at 45° (a fillet there would be an overhang), top edges filleted, and a small chamfer where it sits on the bed against elephant's foot. Set a size to 0 to leave those edges sharp.",
+    create: (app, opt?: { bodies?: string[] }) => {
+      const u = app.doc.units;
+      const bodies = opt?.bodies ?? (app.selectedBodies().length ? app.selectedBodies() : app.bodyIds().length === 1 ? app.bodyIds() : []);
+      return { id: uid("f"), name: "", type: "printRound", bodies, vertical: LEN(u, 2), top: LEN(u, 1), bottom: LEN(u, 1), bed: LEN(u, 0.4) } as Feature;
+    },
+    fields: () => [
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "the bodies to round" },
+      { kind: "expr", key: "vertical", label: "Upright edges (fillet)", unit: "len", step: 0.5 },
+      { kind: "expr", key: "top", label: "Top edges (fillet)", unit: "len", step: 0.5 },
+      { kind: "expr", key: "bottom", label: "Downward edges (45° chamfer)", unit: "len", step: 0.5 },
+      { kind: "expr", key: "bed", label: "Edges on the bed (chamfer)", unit: "len", step: 0.1, hint: "against elephant's foot" },
+      { kind: "note", text: () => "It works on the part as it sits now — Z is up. Turn it for printing first (Print check) if it'll print another way up. A size of 0 leaves those edges sharp; the bed chamfer at 0 uses the downward chamfer instead." },
+    ],
+  },
   pressPull: {
     type: "pressPull", label: "Push/Pull", icon: "pressPull",
     help: "Move flat faces in or out. Positive adds material, negative carves it away — quick resizing without a sketch.",
