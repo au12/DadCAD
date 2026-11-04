@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.0 — 2026-11-03
 
 ### Added
 - **Construct: construction planes, axes and points** — a new **Construct** button on the rail with three groups. *Planes:* Offset Plane (from a flat face, an origin plane or another construction plane), Plane at Angle (hinged on an edge or axis; a positive angle opens it like a lid off the face the edge borders), Midplane (halfway between two faces, or splitting the angle between two that meet), Plane Through 3 Points and Tangent Plane (touching a shaft or hole, turned round it). *Axes:* along a straight edge or down the middle of a hole, shaft or round edge; through two points; square to a face (where you tap it, or through a point); where two planes meet. *Points:* at a corner, an edge's middle or a round edge's centre; halfway between two points. Pick what they're built on in the model (corners can be picked now too, and are found again when the part is resized), or from quick choices in the banner (X / Y / Z axes, the origin, other construction geometry); an offset's distance is on the model as a drag arrow, and Plane at Angle and Tangent Plane turn with the same curved arrow as rotations (dashed circle round the hinge or the round face's axis, value tag to tap and type). They're drawn in violet, follow the model when it changes (a plane on a face moves with the face), and can be hidden or shown in Bodies & Sketches.
