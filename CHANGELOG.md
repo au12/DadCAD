@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.7.2 — 2026-11-03
 
 ### Added
 - **Double-click to sketch** — double-click (or double-tap) a flat face of the part, or a construction plane, and a sketch opens on it straight away. On a round face it says sketches go on flat faces.
