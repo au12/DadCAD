@@ -46,6 +46,8 @@ export interface FeatureStatus {
   id: string; error?: string; warning?: string; ms: number; bodies?: string[];
   /** where the feature did its work: the box of what it added or cut away (a cut only where it met the part) — the view frames this while the feature is open */
   box?: [Vec3, Vec3];
+  /** which way the faces and edges it works on faced, before it changed them (the view looks at them from there) */
+  normals?: Vec3[];
 }
 export interface BodyMesh {
   id: string;
@@ -331,6 +333,7 @@ export class Engine {
   private lastTool: number | null = null;
   /** the box of the tools the feature being built used (see FeatureStatus.box) */
   private toolBox: [Vec3, Vec3] | null = null;
+  private toolNormals: Vec3[] = [];
   private noteTool(b: [Vec3, Vec3] | null) {
     if (!b || b.some((p) => p.some((x) => !isFinite(x)))) return;
     const t = this.toolBox;
@@ -473,7 +476,8 @@ export class Engine {
       }
       st.ms = Math.round(performance.now() - ts);
       if (this.toolBox && !st.error) st.box = this.toolBox.map((p) => p.map((x) => +x.toFixed(4))) as [Vec3, Vec3];
-      this.toolBox = null;
+      if (this.toolNormals.length) st.normals = this.toolNormals.map((n) => n.map((x) => +x.toFixed(4)) as Vec3);
+      this.toolBox = null; this.toolNormals = [];
       status.push(st);
       // an embedded pocket: where its top is (the print pauses there)
       let pauseZ: number | undefined;
@@ -572,8 +576,20 @@ export class Engine {
       const fa = f as any, edges: { body: string; p: Vec3 }[] = Array.isArray(fa.edges) ? fa.edges : [];
       const faces: { body: string; p: Vec3 }[] = [...(Array.isArray(fa.faces) ? fa.faces : []), ...(fa.face?.body ? [fa.face] : [])];
       const step = (n: number) => Math.max(1, Math.ceil(n / 12)); // a dozen is enough to see where the work is
-      for (let i = 0; i < edges.length; i += step(edges.length)) { const b = state.get(edges[i].body); const e = b && nearestEdge(b.shape, edges[i].p); if (e) try { this.noteTool(bboxOf(e)); } catch { /* */ } }
-      for (let i = 0; i < faces.length; i += step(faces.length)) { const b = state.get(faces[i].body); const s = b && nearestFace(b.shape, faces[i].p); if (s) try { this.noteTool(bboxOf(s)); } catch { /* */ } }
+      for (let i = 0; i < edges.length; i += step(edges.length)) {
+        const b = state.get(edges[i].body); const e = b && nearestEdge(b.shape, edges[i].p); if (!e) continue;
+        try {
+          this.noteTool(bboxOf(e));
+          // an edge faces the way between the faces either side of it
+          const v = R.makeVertex(edges[i].p); let sum: Vec3 = [0, 0, 0], k = 0;
+          for (const fc of b!.shape.faces) { let d = Infinity; try { d = R.measureDistanceBetween(v, fc); } catch { /* */ } if (d < 1e-3) { const n = faceNormal(fc, edges[i].p); sum = sum.map((x, j) => x + n[j]) as Vec3; k++; } }
+          if (k && Math.hypot(...sum) > 1e-6) this.toolNormals.push(norm(sum));
+        } catch { /* */ }
+      }
+      for (let i = 0; i < faces.length; i += step(faces.length)) {
+        const b = state.get(faces[i].body); const s = b && nearestFace(b.shape, faces[i].p); if (!s) continue;
+        try { this.noteTool(bboxOf(s)); this.toolNormals.push(faceNormal(s, faces[i].p)); } catch { /* */ }
+      }
     }
     switch (f.type) {
       case "extrude": {

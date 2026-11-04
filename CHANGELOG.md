@@ -3,9 +3,14 @@
 ## Unreleased
 
 ### Changed
-- **The view frames what you're working on, not everything.** Opening a tool (or editing a step from the timeline) frames what it works on — the edges, faces and sketch it was given, where it adds or cuts material, its arrows — with room round them, turning to face it when it's hidden, edge-on or (for depth, like an extrusion) seen straight on. It moves only when it needs to, and Cancel puts the view back as it was.
-- **Sketching:** a sketch opens square-on and centred on the face it's on (double-tap a face and it's in the middle), or on what's already drawn; finishing tilts back to 3D from where you were, framed on the sketch, instead of jumping to the Home view of everything. Cancel puts the view back.
-- **Fit** (button and Shift+F) frames what you're working on — the open tool, the sketch or the selection — and fits everything on a second tap. Stepping through the timeline only reframes when the model leaves the view.
+- **The view frames what you're working on — and otherwise stays out of the way.** Opening a tool (or editing a step from the timeline) frames exactly what it works on — the edges and faces it was given as they were before it changed them, the sketch it builds from, where it adds or cuts material, its arrows and their size tags — with a little of the part round it for context. The framing is worked out precisely for the camera's perspective and the part of the view no panel covers.
+- **It turns only when it has to, and as little as it can:** when the work is hidden, edge-on, or — for depth, like an extrusion or a hole — seen dead on, the view turns to a comfortable three-quarter angle, leaning the way you were already looking and keeping the world the right way up (it only looks up from below at something facing down). If the work is already in view at a workable size, nothing moves; if it's just off to one side, the view slides without zooming.
+- **It backs off when you take over.** Once you orbit, pan or zoom during a tool, it stops following the preview, and Cancel leaves the view where you put it (otherwise Cancel puts it back exactly as it was). It never moves under a finger, and a preview that grows out of view is followed by zooming out — never in.
+- **Sketching:** a sketch opens square-on, centred on what's drawn in it, or on the face it's on. Double-tapping part of a big face while zoomed in keeps your zoom and centres where you tapped (kept on the face), rather than throwing you out to the whole face. Finishing a sketch goes back to exactly where you were when the sketch shows well from there; otherwise it turns and frames the sketch, ready to extrude.
+- **Orbit turns round what you grab** (the point of the model under your finger or pointer stays put), and **zooming goes towards the point of the model under the pointer**, so navigating feels anchored to the part.
+- **Smoother moves:** camera moves take as long as they need (short for a nudge, longer for a turn), zoom at an even rate, and the model glides aside as a panel opens instead of jumping.
+- **Fit** (button and Shift+F) frames what you're working on — the open tool, the sketch or the selection — and fits everything on a second tap. Undo, redo and the timeline slider only reframe when the model has gone from the view.
+- **The timeline opens scrolled to the latest steps.**
 
 ### Fixed
 - The sketch's constraint chip no longer stays by Undo after leaving the sketch.

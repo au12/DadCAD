@@ -20,7 +20,7 @@ import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
-import { HOME_VIEW, Viewport, type Pick, type PickFilter } from "./view/viewport";
+import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
@@ -209,6 +209,7 @@ export class App {
     const prev = this.undoStack.pop();
     if (!prev) { this.undoFromTimeline(); return; }
     this.redoStack.push(this.snap());
+    this.showOnNextResult = true; // if what came back (or went) is out of view, bring the model back into view
     this.restore(prev);
   }
   /**
@@ -234,6 +235,7 @@ export class App {
     if (this.stepping()) { this.step(1); return; }
     const next = this.redoStack.pop(); if (!next) return;
     this.undoStack.push(this.snap());
+    this.showOnNextResult = true;
     this.restore(next);
   }
   private restore(json: string) {
@@ -295,9 +297,14 @@ export class App {
     if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
     else if (this.fitOnNextResult) { this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.fit(true), 30); }
     else if (this.showOnNextResult) {
-      // only reframe when the model has (partly) left the view or shrunk to a speck — not on every step
+      // only reframe when the model has gone from the view (or shrunk to a speck) — zoomed in on a detail, you stay there
       this.showOnNextResult = false;
-      if (this.mode === "model") setTimeout(() => { const sb = this.vp.sceneBox(); if (sb.isEmpty()) return; const on = this.vp.boxOnScreen(sb, 8); if (!on.inView || on.frac < 0.15) this.vp.fit(true); }, 30);
+      if (this.mode === "model") setTimeout(() => {
+        const pts = this.vp.scenePoints(); if (!pts.length) return;
+        const on = this.vp.pointsOnScreen(pts), [vw, vh] = this.vp.visibleSize(), [x0, y0, x1, y1] = on.rect;
+        const gone = !isFinite(on.frac) || x1 < 0 || y1 < 0 || x0 > vw || y0 > vh;
+        if (gone || on.frac < 0.12) this.vp.fit(true);
+      }, 30);
     }
     else if (fit) setTimeout(() => this.vp.fit(false), 30);
   }
@@ -364,194 +371,304 @@ export class App {
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
   }
-  /** last box the camera framed for the open feature (null until its first preview lands) */
+  // ---------------------------------------------------------------- the camera director
+  // DadCAD moves the view by itself only to show what you're working on, and only as much as it has to: it frames
+  // the work when a tool opens (turning to face it when it's hidden, edge-on, or — when depth matters — dead on),
+  // follows a preview that grows out of view, looks straight at a sketch and comes back from it. It never moves the
+  // view under a finger, and once you've moved the view yourself during a tool, it leaves it alone.
+
+  /** last points the camera framed for the open feature (null until its first preview lands) */
   private draftFitBox: THREE.Box3 | null = null;
   /** a tool just opened: frame what it works on once its first preview lands */
   private focusPending = false;
-  /** the view as it was when the tool opened (Cancel puts it back) */
-  private toolView: ReturnType<Viewport["saveView"]> | null = null;
+  /** the view as it was when the tool opened (Cancel puts it back), and the navigation count then */
+  private toolView: Shot | null = null;
+  private toolNav = 0;
   /**
-   * What the open tool is working on: the faces, edges and bodies it was given, the sketch it builds from, where
-   * it's placed, its drag arrows, and where it actually added or cut away material — not the whole part. Also which
-   * way the surfaces it works on face (to look at them from the front).
+   * What the open tool is working on — the faces, edges and bodies it was given, the sketch it builds from, where
+   * it's placed and its arrows, and where it actually added or cut away material (not the whole part) — as points
+   * to frame; which way the surfaces it works on face; and whether seeing depth matters (an extrusion, a hole).
    */
-  private workFocus(res: EvalResult | null): { box: THREE.Box3; normals: THREE.Vector3[] } | null {
+  private workFocus(res: EvalResult | null): Focus | null {
     const f = this.draft as any; if (!f || !res) return null;
-    const box = new THREE.Box3(), normals: THREE.Vector3[] = [];
+    const pts: THREE.Vector3[] = [], normals: THREE.Vector3[] = [];
     const st = res.status.find((s) => s.id === f.id);
+    const corners = (b: THREE.Box3) => pts.push(...boxCorners(b));
+    const bb = (b: [Vec3, Vec3]) => new THREE.Box3(new THREE.Vector3(...b[0]), new THREE.Vector3(...b[1]));
     const cg = f.type === "construct" ? res.constructs?.find((c) => c.id === f.id)?.geom : null;
     if (cg) {
       // a construction plane / axis / point: its drawn extent
-      if (cg.kind === "point") box.expandByPoint(new THREE.Vector3(...cg.p)).expandByScalar(2);
+      if (cg.kind === "point") corners(new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(...cg.p), new THREE.Vector3(4, 4, 4)));
       else {
         const c = new THREE.Vector3(...cg.at), h = cg.size / 2;
-        if (cg.kind === "axis") { const d = new THREE.Vector3(...cg.dir).normalize(); box.expandByPoint(c.clone().addScaledVector(d, h)).expandByPoint(c.clone().addScaledVector(d, -h)); }
+        if (cg.kind === "axis") { const d = new THREE.Vector3(...cg.dir).normalize(); pts.push(c.clone().addScaledVector(d, h), c.clone().addScaledVector(d, -h)); }
         else {
           const x = new THREE.Vector3(...cg.plane.xDir).normalize(), y = new THREE.Vector3(...cg.plane.normal).normalize().cross(x);
-          for (const [i, j] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) box.expandByPoint(c.clone().addScaledVector(x, i * h).addScaledVector(y, j * h));
+          for (const [i, j] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) pts.push(c.clone().addScaledVector(x, i * h).addScaledVector(y, j * h));
           normals.push(new THREE.Vector3(...cg.plane.normal));
         }
       }
     }
-    const addInfo = (inf: { box: THREE.Box3; normal: THREE.Vector3 } | null) => { if (!inf) return; box.union(inf.box); if (inf.normal.lengthSq() > 0.5) normals.push(inf.normal.clone()); };
-    const edge = (r: EdgeRef) => { const p = this.nearestEdgePick(r); if (p?.kind === "edge") addInfo(this.vp.edgeInfo(p.body, p.index)); };
-    const face = (r: FaceRef) => { const p = this.nearestFacePick(r); if (p?.kind === "face") addInfo(this.vp.faceInfo(p.body, p.index)); };
+    // which way its faces and edges face: as the engine found them before the feature changed them (a fillet's edge
+    // is gone from the preview); failing that, from the model as drawn
+    const known = (st?.normals ?? []).map((n) => new THREE.Vector3(...n));
+    normals.push(...known);
+    const addInfo = (inf: { pts: THREE.Vector3[]; normal: THREE.Vector3 } | null) => { if (!inf) return; pts.push(...inf.pts); if (!known.length && inf.normal.lengthSq() > 0.5) normals.push(inf.normal.clone()); };
+    const edge = (r: EdgeRef) => { const p = this.nearestEdgePick(r); if (p?.kind === "edge") addInfo(this.vp.edgeInfo(p.body, p.index)); else pts.push(new THREE.Vector3(...r.p)); };
+    const face = (r: FaceRef) => { const p = this.nearestFacePick(r); if (p?.kind === "face") addInfo(this.vp.faceInfo(p.body, p.index)); else pts.push(new THREE.Vector3(...r.p)); };
     if (Array.isArray(f.edges)) f.edges.forEach(edge);
     if (Array.isArray(f.faces)) f.faces.forEach(face);
     if (f.face && f.face.body) face(f.face);
-    if (f.type === "construct") for (const r of (f as ConstructFeature).refs) { if (r?.kind === "face") face(r); else if (r?.kind === "edge") edge(r); else if (r?.kind === "vertex") box.expandByPoint(new THREE.Vector3(...r.p)); }
+    if (f.type === "construct") for (const r of (f as ConstructFeature).refs) { if (r?.kind === "face") face(r); else if (r?.kind === "edge") edge(r); else if (r?.kind === "vertex") pts.push(new THREE.Vector3(...r.p)); }
     // the bodies it works on as a whole (moved, patterned, combined, split…) — not the ones it merely joins to or cuts
     const whole = [...(Array.isArray(f.bodies) ? f.bodies : []), ...(Array.isArray(f.tools) ? f.tools : []), ...(typeof f.body === "string" && f.body ? [f.body] : []), ...(typeof f.target === "string" && f.target ? [f.target] : [])];
-    for (const b of whole) { const bb = this.vp.bodyBox(b); if (bb) box.union(bb); }
+    for (const b of whole) { const x = this.vp.bodyBox(b); if (x) corners(x); }
     // what it builds from: its sketches, drawn where they are
     for (const sid of sketchesUsedBy(f)) {
       const sk = this.doc.features.find((x) => x.id === sid) as SketchFeature | undefined;
-      const sb = sk && this.sketchWorldBox(sk); if (sb) { box.union(sb); normals.push(new THREE.Vector3(...sk.plane.normal)); }
+      if (!sk) continue;
+      const sp = sketchPoints(sk); if (sp.length) { pts.push(...sp); normals.push(new THREE.Vector3(...sk.plane.normal)); }
     }
     // placed on a face or plane (a hole, text, a shape, a library part)
     if (f.plane?.normal && f.type !== "sketch") normals.push(new THREE.Vector3(...(f.plane as PlaneDef).normal));
-    if (res.gizmo?.center) box.expandByPoint(new THREE.Vector3(...res.gizmo.center));
-    for (const hd of res.handles ?? []) box.expandByPoint(new THREE.Vector3(...hd.at));
-    // where it added or cut material, and anything new it made
-    if (st?.box) box.union(new THREE.Box3(new THREE.Vector3(...st.box[0]), new THREE.Vector3(...st.box[1])));
-    for (const b of res.bodies) if ((b.id === f.id || b.id.startsWith(f.id + ":")) && this.bodyVisual(b.id).visible) box.union(new THREE.Box3(new THREE.Vector3(...b.bbox[0]), new THREE.Vector3(...b.bbox[1])));
+    if (res.gizmo?.center) pts.push(new THREE.Vector3(...res.gizmo.center));
+    const arrows: Focus["arrows"] = [];
+    for (const hd of res.handles ?? []) { pts.push(new THREE.Vector3(...hd.at)); if (!hd.turn) arrows.push({ at: new THREE.Vector3(...hd.at), axis: new THREE.Vector3(...hd.axis).normalize() }); }
+    // where it added or cut material (the engine also counts the edges and faces it worked on, as they were before)
+    if (st?.box) corners(bb(st.box));
+    for (const b of res.bodies) if ((b.id === f.id || b.id.startsWith(f.id + ":")) && this.bodyVisual(b.id).visible) corners(bb(b.bbox));
     // a feature that changes whole bodies and gave nothing else (patterns, mirrors): what it changed
-    if (box.isEmpty() && st?.bodies?.length) for (const b of res.bodies) if (st.bodies.includes(b.id)) box.union(new THREE.Box3(new THREE.Vector3(...b.bbox[0]), new THREE.Vector3(...b.bbox[1])));
-    return box.isEmpty() ? null : { box, normals };
+    if (!pts.length && st?.bodies?.length) for (const b of res.bodies) if (st.bodies.includes(b.id)) corners(bb(b.bbox));
+    if (!pts.length) return null;
+    const box = new THREE.Box3().setFromPoints(pts);
+    const depth = ["extrude", "pressPull", "hole", "text", "primitive", "library", "revolve", "thread", "knurl"].includes(f.type);
+    return { pts, box, normals, depth, arrows };
+  }
+  /**
+   * A shot that frames the work and its arrows: an arrow and its size tag reach about 110 px out from where they
+   * start, so that's added — at the scale of the shot itself (one more pass once the scale is known).
+   */
+  private workShot(foc: Focus, dir: Vec3, up: Vec3, fill: number): Shot {
+    const work = this.contextPts(foc.pts);
+    let s = this.vp.fitShot(work, dir, up, fill);
+    if (!foc.arrows?.length) return s;
+    for (let pass = 0; pass < 2; pass++) {
+      const len = this.vp.unitsPerPx(s) * 110;
+      s = this.vp.fitShot([...work, ...foc.arrows.map((a) => a.at.clone().addScaledVector(a.axis, len))], dir, up, fill);
+    }
+    return s;
   }
   /** a sketch's drawn geometry, in the model's space */
   sketchWorldBox(sk: SketchFeature): THREE.Box3 | null {
-    const b = sketchBounds(sk); if (!b) return null;
-    const box = new THREE.Box3();
-    for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]]) box.expandByPoint(new THREE.Vector3(...toWorld(sk.plane, x, y)));
-    return box;
+    const p = sketchPoints(sk); return p.length ? new THREE.Box3().setFromPoints(p) : null;
   }
   /**
-   * Turn the view direction `d` (camera side) the least it takes so the surfaces facing `normals` are seen from the
-   * front at a comfortable angle: not edge-on or from behind (more than `maxDeg` off square-on), and — where depth
-   * matters, like an extrusion — not straight on either (less than `minDeg`). Null: no turn needed, or no clear way
-   * the work faces (edges all round a part, say).
+   * Points that keep some of the part round the work in view: a 2 mm fillet framed on its own is a view of nothing.
+   * A small ball round the work's middle — a tenth of the size of the whole part across, at least 8 mm.
    */
-  private turnToFace(d: THREE.Vector3, normals: THREE.Vector3[], minDeg: number, maxDeg: number): THREE.Vector3 | null {
+  private contextPts(pts: THREE.Vector3[]): THREE.Vector3[] {
+    const box = new THREE.Box3().setFromPoints(pts), c = box.getCenter(new THREE.Vector3());
+    const sc = this.vp.sceneBox();
+    const r = Math.max(4, (sc.isEmpty() ? 0 : sc.getSize(new THREE.Vector3()).length()) * 0.075);
+    const out = [...pts];
+    if (box.getSize(new THREE.Vector3()).length() / 2 < r) for (const v of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) out.push(c.clone().add(new THREE.Vector3(...v).multiplyScalar(r)));
+    return out;
+  }
+  /** which way is up on screen for a view direction: the world's Z, unless looking straight down or up */
+  private upFor(dir: Vec3, fallback: Vec3 = this.vp.shot().up): Vec3 { return Math.abs(dir[2]) < 0.97 ? [0, 0, 1] : fallback; }
+  /**
+   * The view direction for working on surfaces facing `normals`, starting from `cur` (the camera side) and turning
+   * as little as it can: the work must be seen from the front, not edge-on (within 68° of square-on) and — where
+   * depth matters — not dead on either (at least 22° off, or an extrusion's length can't be seen). When it has to
+   * turn, it lands comfortably inside (40° / 50°), leans the way the camera already was, and keeps the world the
+   * right way up: never looking up from below unless the work faces down. Null: no turn needed, or no single way
+   * the work faces (edges all round a part).
+   */
+  private chooseDir(cur: Vec3, normals: THREE.Vector3[], depth: boolean): THREE.Vector3 | null {
     if (!normals.length) return null;
     const n = normals.reduce((a, v) => a.add(v.clone().normalize()), new THREE.Vector3());
     if (n.length() < 0.5 * normals.length) return null;
     n.normalize();
-    const ang = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(d.dot(n), -1, 1)));
-    if (ang >= minDeg - 0.5 && ang <= maxDeg + 0.5) return null;
-    const want = THREE.MathUtils.degToRad(THREE.MathUtils.clamp(ang, minDeg, maxDeg));
-    // the way to lean: towards where the camera already is; looking straight on (or from straight behind), towards
-    // the familiar corner view — above and to the front right
-    let p = d.clone().addScaledVector(n, -d.dot(n));
-    if (p.length() < 0.05) { p = new THREE.Vector3(...HOME_VIEW).normalize(); p.addScaledVector(n, -p.dot(n)); }
-    if (p.length() < 0.05) { p = new THREE.Vector3(0, -1, 0.3); p.addScaledVector(n, -p.dot(n)); }
+    const d0 = new THREE.Vector3(...cur).normalize();
+    const ang = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(d0.dot(n), -1, 1)));
+    const lo = depth ? 22 : 0, hi = 68;
+    if (ang >= lo && ang <= hi) return null;
+    const want = THREE.MathUtils.degToRad(ang < lo ? 40 : depth ? 50 : 48);
+    const perp = (v: THREE.Vector3) => v.clone().addScaledVector(n, -v.dot(n));
+    let p = perp(d0);
+    if (p.length() < 0.08) p = perp(new THREE.Vector3(...HOME_VIEW).normalize());
+    if (p.length() < 0.08) p = perp(new THREE.Vector3(0, -1, 0.35));
     p.normalize();
-    return n.multiplyScalar(Math.cos(want)).addScaledVector(p, Math.sin(want)).normalize();
+    const at = (q: THREE.Vector3) => n.clone().multiplyScalar(Math.cos(want)).addScaledVector(q, Math.sin(want)).normalize();
+    let d = at(p);
+    if (n.z > -0.35 && d.z < 0.12) {
+      const zp = perp(new THREE.Vector3(0, 0, 1));
+      if (zp.length() > 0.05) {
+        zp.normalize();
+        for (const k of [0.3, 0.6, 1, 1.6, 2.5, 4, 8]) { d = at(p.clone().addScaledVector(zp, k).normalize()); if (d.z >= 0.12) break; }
+      }
+    }
+    return d;
   }
   /**
-   * Frame what's being worked on with room round it to make changes: turned to face it if it's hidden or edge-on,
-   * and moved only when it needs to be — off screen, too small to work on, or filling the whole view.
+   * Frame what's being worked on.
+   *  - "open" (a tool's first preview): turn to face it if needed; otherwise leave the view alone when the work is
+   *    in view at a workable size, pan when only its position is off, and zoom when it's tiny or overflowing.
+   *  - "follow" (the preview changed): only if it has left the view, and never zooming in — and not at all once
+   *    you've moved the view yourself during the tool.
+   *  - "fit" (the Fit button): straight to the framed shot from where you're looking.
    */
-  private frameWork(box: THREE.Box3, normals: THREE.Vector3[], o: { orbit?: boolean; depth?: boolean; force?: boolean; fill?: number } = {}): boolean {
-    const b = box.clone();
-    // keep some of the part round it in view: a 2 mm fillet framed alone is a view of nothing
-    const scene = this.vp.sceneBox();
-    const rs = scene.isEmpty() ? 25 : scene.getSize(new THREE.Vector3()).length() / 2;
-    const side = Math.max(4, rs * 0.2) / Math.sqrt(3) * 2;
-    const sz = b.getSize(new THREE.Vector3()), c = b.getCenter(new THREE.Vector3());
-    b.setFromCenterAndSize(c, new THREE.Vector3(Math.max(sz.x, side), Math.max(sz.y, side), Math.max(sz.z, side)));
-    const d0 = new THREE.Vector3(...this.vp.viewDir());
-    const turned = o.orbit ? this.turnToFace(d0, normals, o.depth ? 25 : 0, 62) : null;
-    const on = this.vp.boxOnScreen(box);
-    if (!turned && !o.force && on.inView && on.frac >= 0.2 && on.frac <= 0.92) return false;
-    const dir = turned ?? d0;
-    this.vp.frameBox(b, { dir: dir.toArray() as Vec3, up: Math.abs(dir.z) < 0.97 ? [0, 0, 1] : undefined, fill: o.fill ?? 0.6 });
+  private frameWork(foc: Focus, how: "open" | "follow" | "fit"): boolean {
+    const cur = this.vp.shot();
+    const work = this.contextPts(foc.pts);
+    if (how === "fit") { this.vp.goTo(this.workShot(foc, cur.dir, this.upFor(cur.dir, cur.up), 0.62)); return true; }
+    if (how === "follow") {
+      if (this.vp.navCount !== this.toolNav) return false;
+      if (this.vp.pointsOnScreen(foc.pts, cur, 12).inView) return false;
+      const s = this.workShot(foc, cur.dir, cur.up, 0.7);
+      this.vp.goTo({ ...s, dist: Math.max(s.dist, cur.dist) });
+      return true;
+    }
+    const turned = this.chooseDir(cur.dir, foc.normals, foc.depth);
+    if (turned) { const d = turned.toArray() as Vec3; this.vp.goTo(this.workShot(foc, d, this.upFor(d, cur.up), 0.6)); return true; }
+    const tips = (foc.arrows ?? []).map((a) => a.at.clone().addScaledVector(a.axis, this.vp.unitsPerPx(cur) * 110));
+    const on = this.vp.pointsOnScreen([...foc.pts, ...tips], cur, 24), onW = this.vp.pointsOnScreen(work, cur, 24);
+    if (on.inView && onW.frac >= 0.3 && onW.frac <= 0.8) return false; // already well placed: don't touch it
+    const ideal = this.workShot(foc, cur.dir, cur.up, 0.6);
+    if (!on.inView && onW.frac >= 0.3 && onW.frac <= 0.85) {
+      // the right size, just off to one side: slide it into view without zooming
+      const slide = { ...ideal, dist: cur.dist };
+      const sOn = this.vp.pointsOnScreen([...foc.pts, ...tips], slide, 24);
+      if (sOn.inView) { this.vp.goTo(slide); return true; }
+    }
+    this.vp.goTo(ideal);
     return true;
   }
   /**
-   * While a feature's panel is open, keep what it's working on framed: when its first preview lands, frame it
-   * (turning to face it when it's hidden or edge-on); after that, follow it only when it grows or moves out of
-   * view — never just because a size was fine-tuned, so the camera stays put while you work.
+   * While a feature's panel is open, keep what it's working on framed: when its first preview lands, frame it;
+   * after that, follow it only when it grows or moves out of view — never because a size was fine-tuned, so the
+   * camera stays put while you work.
    */
   private keepDraftInView(res: EvalResult) {
     if (this.vp.handles?.dragging || this.vp.gizmo?.dragging) return; // never move the camera under a finger; reframe once it lets go
-    if (!this.draft || !res.status.some((s) => s.id === this.draft!.id) && this.draft.type !== "construct") return;
+    if (!this.draft || (!res.status.some((s) => s.id === this.draft!.id) && this.draft.type !== "construct")) return;
     const foc = this.workFocus(res);
     const first = this.focusPending;
     this.focusPending = false;
     if (!foc) return;
-    const box = foc.box;
-    const prev = this.draftFitBox;
+    const prev = this.draftFitBox, box = foc.box ?? new THREE.Box3().setFromPoints(foc.pts);
     if (!first && prev) {
       const tol = Math.max(0.01, box.getSize(new THREE.Vector3()).length() * 0.01);
       if (prev.min.distanceTo(box.min) < tol && prev.max.distanceTo(box.max) < tol) return;
     }
     this.draftFitBox = box;
     this.updateInsets();
-    const depth = ["extrude", "pressPull", "hole", "text", "primitive", "library", "revolve"].includes(this.draft.type);
-    if (first) { this.frameWork(box, foc.normals, { orbit: true, depth }); return; }
-    // only move the view when the preview has (partly) left it — never just because something was picked
-    if (!this.vp.boxInView(box)) this.frameWork(box, [], { force: true, fill: 0.7 });
+    // a tool opened: frame it — unless you've already moved the view yourself while its preview was building
+    if (first) { if (this.vp.navCount === this.toolNav) this.frameWork(foc, "open"); return; }
+    this.frameWork(foc, "follow");
   }
   /** the view as it was before a sketch opened (Cancel goes back to it; Finish starts from it) */
-  private preSketchView: ReturnType<Viewport["saveView"]> | null = null;
+  private preSketchView: Shot | null = null;
   /**
-   * Look straight at a sketch, centred on what's being drawn on: its own shapes, the face it's on, or — a fresh
-   * sketch on an origin plane — the part as it meets that plane.
+   * Look straight at a sketch:
+   *  - one with shapes in it: centred on them, with some of the face round them;
+   *  - a new one on a face: the whole face — unless you'd zoomed in closer than that, in which case it keeps your
+   *    zoom and centres where you tapped (sketching on part of a big face shouldn't throw you out to all of it);
+   *  - a new one on an origin plane: the part as it meets that plane (or a 100 mm patch of an empty part).
    */
-  private frameSketch(sk: SketchFeature, animate = true) {
+  private frameSketch(sk: SketchFeature, animate = true, keepZoom = true) {
     const pl = sk.plane;
+    const before = this.preSketchView ?? this.vp.shot();
     const rect = () => ({ lo: [Infinity, Infinity], hi: [-Infinity, -Infinity] });
     const add = (r: { lo: number[]; hi: number[] }, x: number, y: number) => { r.lo = [Math.min(r.lo[0], x), Math.min(r.lo[1], y)]; r.hi = [Math.max(r.hi[0], x), Math.max(r.hi[1], y)]; };
-    const addBox = (r: { lo: number[]; hi: number[] }, b: THREE.Box3) => { for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) { const q = toLocal(pl, [x, y, z]); add(r, q[0], q[1]); } };
     // the context: the face it's on, else the part as it meets this plane
     const ctx = rect();
     if (pl.face) {
       const p = this.nearestFacePick({ body: pl.face.body, p: pl.face.p, n: pl.face.n });
-      const fb = p?.kind === "face" ? this.vp.faceInfo(p.body, p.index)?.box : null;
-      if (fb) addBox(ctx, fb);
+      const fi = p?.kind === "face" ? this.vp.faceInfo(p.body, p.index) : null;
+      if (fi) for (const q of fi.pts) { const l = toLocal(pl, q.toArray() as Vec3); add(ctx, l[0], l[1]); }
     }
-    if (!isFinite(ctx.lo[0])) { const sc = this.vp.sceneBox(); if (!sc.isEmpty()) addBox(ctx, sc); }
+    if (!isFinite(ctx.lo[0])) for (const q of this.vp.scenePoints()) { const l = toLocal(pl, q.toArray() as Vec3); add(ctx, l[0], l[1]); }
+    const has = isFinite(ctx.lo[0]);
     const own = sketchBounds(sk);
+    const minW = this.doc.units === "in" ? 25.4 : 20;
+    const n = new THREE.Vector3(...pl.normal), x = new THREE.Vector3(...pl.xDir), y = new THREE.Vector3().crossVectors(n, x).normalize();
+    const upV = y.toArray() as Vec3;
     let c: [number, number], w: number, hgt: number, fill: number;
     if (own) {
       // what's drawn, with enough of the face (or part) round it to see where it sits
       c = [(own[0] + own[2]) / 2, (own[1] + own[3]) / 2];
-      const cw = isFinite(ctx.lo[0]) ? ctx.hi[0] - ctx.lo[0] : 0, ch = isFinite(ctx.lo[0]) ? ctx.hi[1] - ctx.lo[1] : 0;
-      w = Math.max(own[2] - own[0], cw * 0.35); hgt = Math.max(own[3] - own[1], ch * 0.35); fill = 0.7;
-    } else if (isFinite(ctx.lo[0])) {
+      w = Math.max(own[2] - own[0], has ? (ctx.hi[0] - ctx.lo[0]) * 0.35 : 0); hgt = Math.max(own[3] - own[1], has ? (ctx.hi[1] - ctx.lo[1]) * 0.35 : 0); fill = 0.7;
+    } else if (has) {
       c = [(ctx.lo[0] + ctx.hi[0]) / 2, (ctx.lo[1] + ctx.hi[1]) / 2]; w = ctx.hi[0] - ctx.lo[0]; hgt = ctx.hi[1] - ctx.lo[1]; fill = pl.face ? 0.8 : 0.75;
+      // zoomed in on part of a big face: keep the zoom, centre on where you tapped (kept on the face)
+      if (pl.face && keepZoom) {
+        const whole = this.vp.rectShot(toWorld(pl, c[0], c[1]), Math.max(minW, w), Math.max(minW, hgt), pl.normal, upV, fill);
+        const uWhole = this.vp.unitsPerPx(whole);
+        const tap = new THREE.Vector3(...pl.face.p);
+        const camPos = new THREE.Vector3(...before.target).addScaledVector(new THREE.Vector3(...before.dir), before.dist);
+        const depthToTap = Math.max(1e-3, camPos.clone().sub(tap).dot(new THREE.Vector3(...before.dir)));
+        const uNow = this.vp.unitsPerPx({ ...before, dist: depthToTap });
+        if (uNow < uWhole * 0.8) {
+          const u = Math.max(uNow, uWhole * 0.1), [vw, vh] = this.vp.visibleSize();
+          const hw = (vw / 2) * u * 0.9, hh = (vh / 2) * u * 0.9;
+          const t = toLocal(pl, pl.face.p);
+          const clampTo = (v: number, lo: number, hi: number, half: number) => (hi - lo <= 2 * half ? (lo + hi) / 2 : Math.min(hi - half, Math.max(lo + half, v)));
+          const cc: [number, number] = [clampTo(t[0], ctx.lo[0], ctx.hi[0], hw), clampTo(t[1], ctx.lo[1], ctx.hi[1], hh)];
+          this.vp.goTo({ target: toWorld(pl, cc[0], cc[1]), dir: pl.normal, up: upV, dist: this.vp.distForUnitsPerPx(u) }, animate);
+          return;
+        }
+      }
     } else { const q = toLocal(pl, [0, 0, 0]); c = [q[0], q[1]]; w = hgt = 100; fill = 0.8; }
-    const minW = this.doc.units === "in" ? 25.4 : 20;
-    const n = new THREE.Vector3(...pl.normal), x = new THREE.Vector3(...pl.xDir), y = new THREE.Vector3().crossVectors(n, x).normalize();
-    this.vp.frameRect(toWorld(pl, c[0], c[1]), Math.max(minW, w), Math.max(minW, hgt), pl.normal, y.toArray() as Vec3, fill, animate);
+    this.vp.frameRect(toWorld(pl, c[0], c[1]), Math.max(minW, w), Math.max(minW, hgt), pl.normal, upV, fill, animate);
+  }
+  /**
+   * Back to 3D after a sketch: exactly where you were before it, when the sketch shows well from there (in view, a
+   * workable size, seen at an angle you can extrude from) — otherwise turned and framed on the sketch, ready for
+   * the next step.
+   */
+  private leaveSketchView(sk: SketchFeature) {
+    const pre = this.preSketchView;
+    const pts = sketchPoints(sk);
+    if (!pts.length) { if (pre) this.vp.restoreView(pre); else this.vp.home(); return; }
+    const n = new THREE.Vector3(...sk.plane.normal);
+    const from: Vec3 = pre?.dir ?? HOME_VIEW;
+    const turned = this.chooseDir(from, [n], true);
+    if (pre && !turned) {
+      const on = this.vp.pointsOnScreen(pts, pre, 24);
+      if (on.inView && on.frac >= 0.12) { this.vp.restoreView(pre); return; }
+    }
+    const d = (turned ?? new THREE.Vector3(...from).normalize()).toArray() as Vec3;
+    this.vp.goTo(this.vp.fitShot(this.contextPts(pts), d, this.upFor(d, pre?.up ?? [0, 0, 1]), 0.6));
   }
   /** what the Fit button frames: what you're working on; tap it again (without moving the view) for everything */
   private smartFitKey: string | null = null;
-  private camKey() { const v = this.vp.saveView(); return JSON.stringify([v.target.map((q) => q.toFixed(2)), v.dir.map((q) => q.toFixed(3)), v.dist.toFixed(2)]); }
+  private camKey() { const v = this.vp.shot(); return JSON.stringify([v.target.map((q) => q.toFixed(2)), v.dir.map((q) => q.toFixed(3)), v.dist.toFixed(2)]); }
   fitSmart() {
     const again = this.smartFitKey != null && this.smartFitKey === this.camKey();
     this.smartFitKey = null;
     if (again) { this.vp.fit(); return; }
     let did = false;
-    if (this.mode === "sketch" && this.editingSketch) { this.frameSketch(this.editingSketch); did = true; }
+    if (this.mode === "sketch" && this.editingSketch) { this.frameSketch(this.editingSketch, true, false); did = true; }
     else {
-      let box: THREE.Box3 | null = null;
-      if (this.mode === "feature" && this.draft) box = this.workFocus(this.lastResult)?.box ?? null;
+      let foc: Focus | null = null;
+      if (this.mode === "feature" && this.draft) foc = this.workFocus(this.lastResult);
       else if (this.selection.length) {
-        box = new THREE.Box3();
+        const pts: THREE.Vector3[] = [];
         for (const p of this.selection) {
-          if (p.kind === "face") { const i = this.vp.faceInfo(p.body, p.index); if (i) box.union(i.box); }
-          else if (p.kind === "edge") { const i = this.vp.edgeInfo(p.body, p.index); if (i) box.union(i.box); }
-          else if (p.kind === "body") { const bb = this.vp.bodyBox(p.body); if (bb) box.union(bb); }
-          else if (p.kind === "sketch") { const sk = this.feature(p.sketch) as SketchFeature | undefined; const sb = sk && this.sketchWorldBox(sk); if (sb) box.union(sb); }
-          else if (p.kind === "construct") { const g = this.constructGeom(p.id); if (g) box.expandByPoint(new THREE.Vector3(...(g.kind === "point" ? g.p : g.at))).expandByScalar(g.kind === "point" ? 5 : g.size / 2); }
+          if (p.kind === "face") { const i = this.vp.faceInfo(p.body, p.index); if (i) pts.push(...i.pts); }
+          else if (p.kind === "edge") { const i = this.vp.edgeInfo(p.body, p.index); if (i) pts.push(...i.pts); }
+          else if (p.kind === "body") { const bx = this.vp.bodyBox(p.body); if (bx) pts.push(...boxCorners(bx)); }
+          else if (p.kind === "sketch") { const sk = this.feature(p.sketch) as SketchFeature | undefined; if (sk) pts.push(...sketchPoints(sk)); }
+          else if (p.kind === "construct") { const g = this.constructGeom(p.id); if (g) pts.push(...boxCorners(new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(...(g.kind === "point" ? g.p : g.at)), new THREE.Vector3().setScalar(g.kind === "point" ? 10 : g.size)))); }
+          else if (p.kind === "vertex") pts.push(new THREE.Vector3(...p.point));
         }
+        if (pts.length) foc = { pts, normals: [], depth: false };
       }
-      if (box && !box.isEmpty()) { this.frameWork(box, [], { force: true }); did = true; }
+      if (foc) { this.frameWork(foc, "fit"); did = true; }
     }
     if (!did) { this.vp.fit(); return; }
-    setTimeout(() => { this.smartFitKey = this.camKey(); }, 450);
+    setTimeout(() => { this.smartFitKey = this.camKey(); }, 700);
   }
   // ---------------------------------------------------------------- drag arrows
   /** arrows that also move the part need its offset to be plain numbers (not formulas) to nudge */
@@ -1153,18 +1270,8 @@ export class App {
       const idx = this.doc.features.indexOf(sk);
       const used = this.doc.features.slice(idx + 1).some((f) => sketchesUsedBy(f).includes(sk.id));
       const hasRegions = defaultSeeds(sk).length > 0;
-      // back to 3D, from where you were before sketching — turned enough to see the sketch at an angle (ready to
-      // extrude), and framed on it with the part round it
-      const sb = this.sketchWorldBox(sk);
-      if (sb) {
-        const from = new THREE.Vector3(...(this.preSketchView?.dir ?? HOME_VIEW)).normalize();
-        const dir = this.turnToFace(from, [new THREE.Vector3(...sk.plane.normal)], 25, 62) ?? from;
-        const b = sb.clone(), scene = this.vp.sceneBox();
-        const side = Math.max(4, (scene.isEmpty() ? 25 : scene.getSize(new THREE.Vector3()).length() / 2) * 0.2) * 1.15;
-        const sz = b.getSize(new THREE.Vector3());
-        b.setFromCenterAndSize(b.getCenter(new THREE.Vector3()), new THREE.Vector3(Math.max(sz.x, side), Math.max(sz.y, side), Math.max(sz.z, side)));
-        this.vp.frameBox(b, { dir: dir.toArray() as Vec3, up: Math.abs(dir.z) < 0.97 ? [0, 0, 1] : undefined, fill: 0.6 });
-      } else this.vp.setView(this.preSketchView?.dir ?? HOME_VIEW, [0, 0, 1], true);
+      // back to 3D: where you were, if the sketch shows well from there — else turned and framed on it, ready to extrude
+      this.leaveSketchView(sk);
       if (!used && hasRegions) this.renderContext([{ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") }], "Sketch closed — what next?");
       else this.renderContext();
     }
@@ -1368,7 +1475,7 @@ export class App {
   private openFeature(f: Feature, isNew: boolean) {
     this.setMode("feature");
     this.draft = f; this.draftIsNew = isNew; this.draftFitBox = null;
-    this.focusPending = true; this.toolView = this.vp.saveView();
+    this.focusPending = true; this.toolView = this.vp.saveView(); this.toolNav = this.vp.navCount;
     const def = FEATURES[f.type];
     // default active picker: first pick field without a value, else first pick field
     const fields = def.fields(f, this).filter((x) => (x.kind === "pick" || x.kind === "holePoints") && (!(x as any).show || (x as any).show(f))) as any[];
@@ -1479,8 +1586,9 @@ export class App {
   cancelFeature() {
     // …and Cancel puts it back where it was
     if (this.draft && this.vp.gizmo?.isOpen) { closeKeypad(false); this.vp.gizmo.finishMove(false); return; }
-    // the camera may have followed the preview: put the view back as it was when the tool opened
-    if (this.toolView) this.vp.restoreView(this.toolView);
+    // the view moved to show the tool's work: put it back as it was when the tool opened (unless you've moved it
+    // yourself since — then it stays where you put it)
+    if (this.toolView && this.vp.navCount === this.toolNav) this.vp.restoreView(this.toolView);
     this.toolView = null;
     closeKeypad(false);
     this.draft = null; this.activePick = null;
@@ -3041,7 +3149,7 @@ export class App {
       b.title = on ? "Hide the timeline" : "Show the timeline";
     }
     if (save) this.saveSettings();
-    requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); });
+    requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); if (on) { this.scrollTimelineToNow(); requestAnimationFrame(() => this.scrollTimelineToNow()); } });
   }
   updateInsets(fit = false) {
     this.placeHist();
@@ -3762,12 +3870,17 @@ export class App {
     });
     tl.append(gap(fs.length));
     // keep the end visible (or, rolled back, the slider)
-    requestAnimationFrame(() => {
-      if (rb >= fs.length) { tl.scrollLeft = tl.scrollWidth; return; }
-      const m = tl.querySelector<HTMLElement>(".tl-marker"); if (!m) return;
-      const r = m.getBoundingClientRect(), t = tl.getBoundingClientRect();
-      if (r.left < t.left + 80 || r.right > t.right - 40) tl.scrollLeft += r.left - (t.left + t.width / 2);
-    });
+    requestAnimationFrame(() => this.scrollTimelineToNow());
+  }
+  /** show the latest steps (or, rolled back, the slider) — a hidden timeline can't scroll, so this runs again as it opens */
+  private scrollTimelineToNow() {
+    const tl = this.el.timeline as HTMLElement;
+    if (!tl.clientWidth) return;
+    const n = this.doc.features.length, rb = this.doc.rollback ?? n;
+    if (rb >= n) { tl.scrollLeft = tl.scrollWidth; return; }
+    const m = tl.querySelector<HTMLElement>(".tl-marker"); if (!m) return;
+    const r = m.getBoundingClientRect(), t = tl.getBoundingClientRect();
+    if (r.left < t.left + 80 || r.right > t.right - 40) tl.scrollLeft += r.left - (t.left + t.width / 2);
   }
   /** the jump-to-end button shows while the timeline is rolled back (and nothing else is open) */
   private placeEndBtn() {
@@ -4016,6 +4129,30 @@ const SKETCH_HELP: Record<string, string> = {
   photo: "Put a photo behind the sketch to trace over, and scale it to a known size.",
 };
 
+/** what a tool is working on, to frame: points, which way its surfaces face, whether depth matters, its arrows */
+interface Focus { pts: THREE.Vector3[]; box?: THREE.Box3; normals: THREE.Vector3[]; depth: boolean; arrows?: { at: THREE.Vector3; axis: THREE.Vector3 }[] }
+/** a sketch's drawn shapes as points in the model's space (circles and arcs sampled round), for framing */
+function sketchPoints(sk: SketchFeature): THREE.Vector3[] {
+  const pts = new Map(sk.points.map((p) => [p.id, p]));
+  const out: THREE.Vector3[] = [];
+  const at = (x: number, y: number) => out.push(new THREE.Vector3(...toWorld(sk.plane, x, y)));
+  const pt = (id: string) => { const p = pts.get(id); if (p) at(p.x, p.y); };
+  for (const e of sk.entities) {
+    if (e.id === "axX" || e.id === "axY") continue;
+    if (e.kind === "line") { pt(e.p1); pt(e.p2); }
+    else if (e.kind === "circle" || e.kind === "arc") {
+      const c = pts.get(e.c); if (!c) continue;
+      if (e.kind === "arc") { pt(e.s); pt(e.e); }
+      const s0 = e.kind === "arc" ? pts.get(e.s) : null, e0 = e.kind === "arc" ? pts.get(e.e) : null;
+      let a0 = 0, a1 = Math.PI * 2;
+      if (s0 && e0) { a0 = Math.atan2(s0.y - c.y, s0.x - c.x); a1 = Math.atan2(e0.y - c.y, e0.x - c.x); while (a1 <= a0) a1 += Math.PI * 2; }
+      for (let k = 0; k <= 16; k++) { const a = a0 + ((a1 - a0) * k) / 16; at(c.x + e.r * Math.cos(a), c.y + e.r * Math.sin(a)); }
+    }
+    else if (e.kind === "spline") e.pts.forEach(pt);
+    else pt(e.p);
+  }
+  return out;
+}
 /** a sketch's drawn shapes, in its own plane: [x0, y0, x1, y1] (null: nothing drawn) */
 function sketchBounds(sk: SketchFeature): [number, number, number, number] | null {
   const pts = new Map(sk.points.map((p) => [p.id, p]));
