@@ -378,6 +378,20 @@ if (want("mech")) {
   await shot(page, "desk-mechanisms");
   await page.context().close();
 }
+if (want("knurl")) {
+  // the thumb wheel's knurl on a phone: the band round it on the model, its pattern as a picture in Parameters
+  const ph = await open(PHONE);
+  await part(ph, mechanisms());
+  await edit(ph, "Knurl");
+  await ph.evaluate(() => { const d = window.dadcad.draft; d.full = false; d.length = "6"; d.offset = "2"; window.dadcad.draftChanged(true, 0); });
+  await idle(ph);
+  await params(ph);
+  await look(ph, [0.7, -1.4, 0.55], [66, -48, 4], 0.42);
+  await ph.evaluate(() => { const b = document.querySelector(".params-body"), d = document.querySelector(".params-body svg"); if (b && d) b.scrollTop += d.getBoundingClientRect().top - b.getBoundingClientRect().top - 40; });
+  await ph.waitForTimeout(600);
+  await shot(ph, "phone-knurl");
+  await ph.context().close();
+}
 
 // ---- construction geometry on the bracket: a midplane between its sides, an axis down a screw hole, and a plane
 // hinged on the shelf's far edge being set (its angle on the model); on a phone, the Construct menu

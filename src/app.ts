@@ -107,8 +107,9 @@ export class App {
     this.vp.handles = new HandleLayer(this.vp, {
       change: (hd, v) => this.handleChange(hd, v),
       end: (hd, v, moved) => this.handleEnd(hd, v, moved),
-      format: (hd, v) => (hd.unit === "angle" ? `${trimNum(v, 1)}°` : `${trimNum(this.doc.units === "in" ? v / 25.4 : v, this.doc.units === "in" ? 3 : 2)} ${this.doc.units}`),
-      step: (hd, mmPerPx, fine) => this.snapStep(hd.unit === "angle", mmPerPx, fine),
+      format: (hd, v) => (hd.unit === "angle" ? `${trimNum(v, 1)}°` : hd.unit === "count" ? String(Math.round(v)) : hd.unit === "factor" ? `×${trimNum(v, 3)}`
+        : `${trimNum(this.doc.units === "in" ? v / 25.4 : v, this.doc.units === "in" ? 3 : 2)} ${this.doc.units}`),
+      step: (hd, mmPerPx, fine) => (hd.unit === "count" ? 1 : hd.unit === "factor" ? this.factorStep(mmPerPx, fine) : this.snapStep(hd.unit === "angle", mmPerPx, fine)),
     });
     this.vp.gizmo = new GizmoLayer(this.vp, {
       change: (vals) => this.gizmoChange(vals),
@@ -120,7 +121,7 @@ export class App {
       // a tool's move arrows came out: its own arrows (and their values) step aside until they're put away
       open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); this.renderMoveTop(on); },
     });
-    this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : "len", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
+    this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => hd.key === "section.offset" ? this.editSectionOffset(at) : this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : hd.unit === "len" ? "len" : "count", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
     this.vp.onTap = (p, e) => { if (this.swallowTap) { this.swallowTap = false; return; } this.onTap(p, e); };
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
@@ -436,7 +437,7 @@ export class App {
       this.renderBanner(); this.keepDraftInView(res);
       // the arrows on the model changed: Parameters shows what isn't on it
     }
-    this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : []);
+    this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : this.sectionHandles());
     this.vp.setGuides(this.mode === "feature" && this.draft ? this.toolGuides() : []);
     if (!this.vp.gizmo?.dragging) this.vp.gizmo?.set(this.mode === "feature" && this.draft ? res.gizmo ?? null : null);
     if (this.mode === "feature") {
@@ -615,14 +616,16 @@ export class App {
     const turned = this.chooseDir(cur.dir, foc.normals, foc.depth);
     if (turned) { const d = turned.toArray() as Vec3; this.vp.goTo(this.workShot(foc, d, this.upFor(d, cur.up), 0.6)); return true; }
     const tips = (foc.arrows ?? []).map((a) => a.at.clone().addScaledVector(a.axis, this.vp.unitsPerPx(cur) * 110));
-    // (the arrows' far ends well clear of the edges — the buttons over the view sit there)
-    const on = this.vp.pointsOnScreen(foc.pts, cur, 24), onT = this.vp.pointsOnScreen(tips, cur, 64), onW = this.vp.pointsOnScreen(work, cur, 24);
+    // (the arrows' far ends well clear of the edges — the buttons over the view sit there; and nothing it works on
+    // up under the row of buttons along the top)
+    const TOP = 64;
+    const on = this.vp.pointsOnScreen(foc.pts, cur, 24, TOP), onT = this.vp.pointsOnScreen(tips, cur, 64), onW = this.vp.pointsOnScreen(work, cur, 24);
     if (on.inView && onT.inView && onW.frac >= 0.3 && onW.frac <= 0.8) return false; // already well placed: don't touch it
     const ideal = this.workShot(foc, cur.dir, cur.up, 0.6);
     if (!on.inView && onW.frac >= 0.3 && onW.frac <= 0.85) {
       // the right size, just off to one side: slide it into view without zooming
       const slide = { ...ideal, dist: cur.dist };
-      const sOn = this.vp.pointsOnScreen([...foc.pts, ...tips], slide, 24);
+      const sOn = this.vp.pointsOnScreen([...foc.pts, ...tips], slide, 24, TOP);
       if (sOn.inView) { this.vp.goTo(slide); return true; }
     }
     this.vp.goTo(ideal);
@@ -765,18 +768,22 @@ export class App {
   private dragExpr: { key: string; text: string } | null = null;
   /** write a dragged value into the panel and preview it */
   private handleChange(hd: HandleGeom, v: number) {
+    if (this.mode === "section" && hd.key === "section.offset") { this.setSectionOffset(v); return; }
     const f = this.draft; if (!f) return;
     const inch = this.doc.units === "in";
     const toField = (mm: number) => trimNum(inch ? mm / 25.4 : mm, inch ? 4 : 3);
+    // (a full-length band dragged at one end: no longer full length — the panel shows its length and offset now)
+    if (hd.set && !this.dragSet) { this.dragSet = true; Object.assign(f, hd.set); this.renderSheet(); }
     if (!this.dragExpr || this.dragExpr.key !== hd.key) this.dragExpr = { key: hd.key, text: String(getPath(f, hd.key) ?? "") };
-    let str = hd.unit === "angle" ? trimNum(v, 2) : toField(v);
+    const unitless = hd.unit === "count" || hd.unit === "factor";
+    let str = hd.unit === "angle" ? trimNum(v, 2) : hd.unit === "count" ? String(Math.round(v)) : hd.unit === "factor" ? trimNum(v, 4) : toField(v);
     const was = this.dragExpr.text, names = this.doc.params.map((p) => p.name).filter(Boolean);
     if (names.some((n) => new RegExp(`(^|[^\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^\\w]|$)`).test(was))) {
       // keep the variable: what the drag adds on top of it (folding in a "+ n" a previous drag left)
       const m = /^(.*?)\s*([+-])\s*(\d*\.?\d+)\s*$/.exec(was);
       const base = m && names.some((n) => m[1].includes(n)) ? m[1] : was;
       const off0 = m && base === m[1] ? (m[2] === "-" ? -1 : 1) * +m[3] : 0;
-      const d = off0 + (hd.unit === "angle" ? v - hd.value : (inch ? (v - hd.value) / 25.4 : v - hd.value));
+      const d = off0 + (hd.unit === "angle" || unitless ? v - hd.value : (inch ? (v - hd.value) / 25.4 : v - hd.value));
       const dd = +trimNum(Math.abs(d), inch ? 4 : 3);
       str = dd < 1e-9 ? base : `${base} ${d < 0 ? "-" : "+"} ${dd}`;
     }
@@ -788,10 +795,26 @@ export class App {
       const dv = v - hd.value;
       arr.forEach((_, i) => { arr[i] = toField(this.dragStart!.vec[i] + hd.shift!.vec[i] * dv); this.setFieldText(`${hd.shift!.key}.${i}`, arr[i]); });
     }
+    // the fields it drags along (a band's near end: its length, so its far end stays put)
+    for (const a of hd.also ?? []) {
+      const t = toField(a.from + a.rate * (v - hd.value));
+      setPath(f, a.key, t); this.setFieldText(a.key, t);
+    }
     this.draftChanged(false, 40);
   }
+  /** a full-length band is no longer full length, from the moment a drag at one of its ends starts */
+  private dragSet = false;
+  /** the step a scale factor snaps to, given how much one screen pixel changes it */
+  private factorStep(perPx: number, fine: boolean): number {
+    if (!this.settings.snap.enabled) return 0;
+    const raw = perPx * 6, steps = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1];
+    const st = steps.find((x) => x >= raw) ?? 1;
+    return fine ? st / 10 : st;
+  }
   private handleEnd(hd: HandleGeom, v: number, moved: boolean) {
+    if (this.mode === "section" && hd.key === "section.offset") { if (moved) this.setSectionOffset(v); this.vp.handles?.set(this.sectionHandles()); return; }
     this.dragStart = null;
+    this.dragSet = false;
     if (moved) { this.handleChange(hd, v); this.dragExpr = null; this.draftChanged(true); return; }
     this.dragExpr = null;
     if (moved) { this.handleChange(hd, v); this.draftChanged(true); }
@@ -971,7 +994,8 @@ export class App {
   toolGuides(): ConstructGeom[] {
     const f = this.draft as any; if (!f) return [];
     const r = Math.max(20, this.vp.sceneRadius());
-    if (f.type === "mirror") {
+    if (f.type === "mirror" || f.type === "split") {
+      if (f.type === "split" && f.fitBed) return [];
       let o: Vec3, n: Vec3, x: Vec3;
       if (f.plane === "XY" || f.plane === "XZ" || f.plane === "YZ") {
         n = f.plane === "XY" ? [0, 0, 1] : f.plane === "XZ" ? [0, 1, 0] : [1, 0, 0]; x = f.plane === "YZ" ? [0, 1, 0] : [1, 0, 0]; o = [0, 0, 0];
@@ -981,7 +1005,7 @@ export class App {
       const base = new THREE.Vector3(...o).addScaledVector(nn, off);
       // centred on the bodies being mirrored (as seen on the plane), big enough to cover them
       const box = new THREE.Box3();
-      for (const id of f.bodies ?? []) { const b = this.vp.bodyBox(id); if (b) box.union(b); }
+      for (const id of f.type === "split" ? (f.body ? [f.body] : []) : f.bodies ?? []) { const b = this.vp.bodyBox(id); if (b) box.union(b); }
       const c = box.isEmpty() ? base.clone() : box.getCenter(new THREE.Vector3());
       c.addScaledVector(nn, -c.clone().sub(base).dot(nn));
       const size = box.isEmpty() ? r * 1.2 : Math.max(10, box.getSize(new THREE.Vector3()).length() * 1.15);
@@ -1508,7 +1532,7 @@ export class App {
     if (m === "sketch") this.finishSketch(false);
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); this.vp.setGuides([]); this.vp.showPlanes(false); this.vp.filter = "any"; }
     if (m === "measure") { this.clearMeasure(); }
-    if (m === "section") { this.vp.setSection(null); }
+    if (m === "section") { this.vp.setSection(null); this.vp.handles?.clear(); this.sectionUI = null; }
     if (m === "thin") { this.thinState.run++; this.vp.setTint(null); }
     if (m === "supports") {
       const st = this.supState; st.run++; st.label?.remove(); st.label = null; this.vp.setMarks([]); this.vp.setOverhang(null);
@@ -2453,7 +2477,7 @@ export class App {
       el.append(h("span", { class: "banner-text" }, text));
       for (const a of actions ?? []) el.append(h("button", { class: "chip", onclick: a.run }, a.label));
     }
-    requestAnimationFrame(() => document.body.style.setProperty("--banner-h", text ? `${el.offsetHeight}px` : "0px"));
+    requestAnimationFrame(() => { document.body.style.setProperty("--banner-h", text ? `${el.offsetHeight}px` : "0px"); this.updateInsets(); });
   }
   /** hold the tool's name for its help */
   private wireToolTitle() {
@@ -2709,6 +2733,42 @@ export class App {
     this.sectionState.flip = n.dot(this.vp.camera.getWorldDirection(new THREE.Vector3())) > 0;
     this.renderSection();
   }
+  private sectionUI: { slider: HTMLInputElement; posEl: HTMLElement; areaEl: HTMLElement; lo: number; hi: number } | null = null;
+  /** move the section plane (from its slider, or its tab on the model) */
+  private setSectionOffset(v: number, moveSlider = true) {
+    const s = this.sectionState, ui = this.sectionUI;
+    if (ui) v = Math.max(ui.lo, Math.min(ui.hi, v));
+    s.offset = v;
+    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
+    this.vp.setSection({ normal: s.flip ? [-n[0], -n[1], -n[2]] : n, offset: s.flip ? -v : v });
+    if (ui) { if (moveSlider) ui.slider.value = String(v); ui.posEl.textContent = fmt(v, this.doc.units); this.updateSectionArea(ui.areaEl); }
+  }
+  /** type where the section plane goes (its tag on the model) */
+  private editSectionOffset(anchor: DOMRect) {
+    const s = this.sectionState, was = s.offset, u = this.doc.units;
+    const ctx = { ...this.evalCtx(), units: u };
+    const val = (t: string) => { try { return evaluate(t, ctx); } catch { return NaN; } };
+    this.vp.handles?.setEditing("section.offset", fmtBare(was, u));
+    openKeypad({
+      fields: [{ label: "Section position", value: fmtBare(was, u) }], kind: "len", units: u, vars: this.doc.params.map((p) => p.name), anchor, key: "section.offset",
+      valid: (t) => isFinite(val(t)),
+      onLive: (_i, t) => { this.vp.handles?.setEditing("section.offset", t); const v = val(t); if (isFinite(v)) this.setSectionOffset(v); },
+      onDone: ([t]) => { this.vp.handles?.setEditing(null); const v = val(t); if (isFinite(v)) this.setSectionOffset(v); this.vp.handles?.set(this.sectionHandles()); },
+      onCancel: () => { this.vp.handles?.setEditing(null); this.setSectionOffset(was); this.vp.handles?.set(this.sectionHandles()); },
+    });
+  }
+  /** the section plane as a tab on the model: drag it through the part (its square drawn round the part) */
+  private sectionHandles(): HandleGeom[] {
+    if (this.mode !== "section") return [];
+    const s = this.sectionState, box = this.vp.sceneBox(); if (box.isEmpty()) return [];
+    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
+    const u: Vec3 = s.plane === "YZ" ? [0, 1, 0] : [1, 0, 0], v: Vec3 = s.plane === "XY" ? [0, 1, 0] : [0, 0, 1];
+    const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
+    const at: Vec3 = [n[0] ? s.offset : c.x, n[1] ? s.offset : c.y, n[2] ? s.offset : c.z];
+    const ext = (d: Vec3) => Math.abs(d[0]) * sz.x + Math.abs(d[1]) * sz.y + Math.abs(d[2]) * sz.z;
+    const size = Math.max(ext(u), ext(v)) * 1.25 + 4;
+    return [{ key: "section.offset", value: s.offset, unit: "len", at, axis: n, rate: 1, look: { kind: "tab", center: at, normal: n, u, v, size, outline: true } }];
+  }
   private async renderSection() {
     const s = this.sectionState;
     const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
@@ -2721,8 +2781,10 @@ export class App {
     const panel = this.el.panel; clear(panel);
     const areaEl = h("dd", null, "…");
     const slider = h("input", { type: "range", class: "slider", min: String(lo), max: String(hi), step: String((hi - lo) / 400), value: String(s.offset), "aria-label": "Section position",
-      oninput: (e: Event) => { s.offset = +(e.target as HTMLInputElement).value; this.vp.setSection({ normal: nn, offset: s.flip ? -s.offset : s.offset }); posEl.textContent = fmt(s.offset, u); this.updateSectionArea(areaEl); } }) as HTMLInputElement;
+      oninput: (e: Event) => { this.setSectionOffset(+(e.target as HTMLInputElement).value, false); } }) as HTMLInputElement;
     const posEl = h("span", { class: "unit" }, fmt(s.offset, u));
+    this.sectionUI = { slider, posEl, areaEl, lo, hi };
+    this.vp.handles?.set(this.sectionHandles());
     panel.append(
       h("header", { class: "panel-head" }, icon("section", 20), h("h2", null, "Section view"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
       h("div", { class: "segmented" }, ...(["XY", "XZ", "YZ"] as const).map((p) => h("button", { class: "seg" + (s.plane === p ? " on" : ""), onclick: () => { s.plane = p; this.enterSection(); } }, p))),
@@ -4133,7 +4195,9 @@ export class App {
     const skt = this.mode === "sketch" ? document.querySelector<HTMLElement>(".sketchbar.open .sk-tools") : null;
     const skH = skt ? Math.max(0, stage.bottom - skt.getBoundingClientRect().top) : 0;
     const bottom = Math.max(!desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0, skH);
-    this.vp.setInsets(right, bottom);
+    // (and the banner across the top: what's framed sits below it)
+    const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * z;
+    this.vp.setInsets(right, bottom, top);
     if (fit) this.vp.fit(true);
   }
 

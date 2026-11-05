@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.10.0 — 2026-11-05
+
+Every size on the model now has a shape that looks like what it changes, the tools with many sizes draw them as pictures in Parameters, and a touch test checks every control.
+
+### Added
+- **Rings for diameters.** A hole's Ø, a cylinder, prism, tube (two rings: outside and inside), cone (base and top), sphere (its outline), torus (round the ring, and a small ring round the tube), a gear's bore and a hinge's knuckle are each a ring on the round edge they size, on the rim that faces you. Its grip goes round to where the ring is seen side-on (where a drag moves it most) on whichever side is clear, and slides out of the way of other controls with a dashed line back. With a mouse, a ring big enough on screen can be grabbed anywhere along it (on a touch screen a drag on the part turns the view, so there it's the grip). A hole's ring sits on the bore itself — below a counterbore or countersink, not floating at the face.
+- **A band for knurls and threads**, drawn round the shaft with the knurl's diamonds or ribs, or the thread's helix. Drag either end to make it longer or shorter there (the other end stays put) — with a mouse, the band itself to slide it along (on a touch screen a drag on the shaft still turns the view); a knurl has a tooth on the shaft's outline for its depth. Dragging an end of a full-length band makes it a partial one.
+- **The rounding drawn across the corner** for Fillet, Chamfer (its bevel) and Round for printing (one each for upright, top and bottom edges), with the sharp corner it replaces dashed and a ball on a short stem to pull in for more or out for less. Rounding a corner in a sketch has the same ball.
+- **− n + chips for counts**, a thumb's width each on a phone: a pattern's copies (both directions of a grid), a gear's teeth, a hinge's knuckles (odd numbers only), crush ribs and a prism's sides. Hold − or + to keep going; tap the number to type it.
+- **Patterns show their copies:** a line through the row, ticked at every copy, with the spacing's grip on the last one (out of the copy, when it'd be inside it). A circular pattern short of a full turn has an arc you drag round to turn the copies further.
+- **Tabs on planes:** Mirror, Split and an offset construction plane have a tab on the edge of their plane, dragged straight through it; Split now draws its plane too. The **Section view** has one as well — drag the cut through the part, or tap its tag to type where.
+- **A caliper for Shell:** two jaws across the wall at the opening, the inner one the grip.
+- **Arcs for turns:** Revolve shows the sweep from the profile round to the grip; Draft tips its first wall on its hinge, with the arc from upright; Teardrop's grip sits where the roof leaves the hole, its slope drawn dashed up to the point.
+- **Corner grips:** Text grows from its own corner, its letters' box drawn round it; Scale has a grip on the far corner of the bodies' box, the box drawn at its new size.
+- **Pictures in Parameters**, like the Hole's, for the sizes nobody drags — each value in a box by its line, tap the box or the line to type, the line lit while you do:
+  - **Knurl:** the knob side-on with its real pattern (diamond or straight): pitch, groove angle, and a close-up of the teeth for the depth.
+  - **Thread:** a few turns side-on — the shaft with a nut beside it, or the hole with a screw in it — with the major Ø, pitch and print clearance; a standard size shows its Ø and pitch, Custom lets you type them.
+  - **Gear:** real involute teeth with a meshing rack tooth: the module (tooth spacing), pressure angle and backlash.
+  - **Hinge:** a cut through a knuckle — leaves, pin, the gap round it: knuckle Ø, clearance and leaf thickness.
+  - **Snap-fit:** the hook side-on: beam thickness, overhang, lead-in angle and root fillet, its catch drawn for the Hold you pick.
+- **`npm run test:controls`**, a touch test of every tool's controls — on a phone upright and on its side, with Parameters open, and on a desktop: each control is what a finger gets where it's drawn, no two are too close to tell apart, a drag moves its value the way it shows, and a count's − and + change it by one.
+
+### Changed
+- **Knurl:** its three arrows (length, offset, depth) are now the band and its tooth; when a tool opens on a phone, what it works on is kept clear of the row of buttons along the top (a knurl's top used to sit under them).
+- **Hinge** shows its length, width, knuckle ring and knuckle count on the model; **Snap-fit** its length and width — their other sizes are in their pictures in Parameters.
+- Grips, shapes and tags are drawn in layers: a leader or stem never lies on top of another control's grip.
+- **The banner across the top counts as covered**, like the panels: what a tool works on is framed below it. On a phone held sideways, a sketch now fits between the banner and the drawing tools (its corners used to sit under the banner, out of reach of Fillet).
+
 ## v0.9.8 — 2026-11-05
 
 On-model controls rebuilt so they're easy to grab on a phone, and the Hole tool's sizes as a picture.

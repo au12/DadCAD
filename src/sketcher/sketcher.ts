@@ -21,6 +21,8 @@ import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chai
 export type SketchTool = "photo" | "select" | "line" | "spline" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
   | "fillet" | "offset" | "mirror" | "pattern" | "project";
 /** tools that work on existing geometry (tap to pick) rather than drawing new points */
+/** how far the sketch fillet's ball stands in from the rounding (screen px) */
+const SK_STEM = 22;
 const PICK_TOOLS: SketchTool[] = ["dimension", "trim", "fillet", "offset", "mirror", "pattern", "project"];
 export interface OpAction { label: string; icon: string; run: () => void; primary?: boolean; on?: boolean; disabled?: boolean; range?: { value: number; min: number; max: number; step: number; label: string; on: (v: number) => void } }
 
@@ -204,6 +206,7 @@ export class Sketcher {
     this.photo.close();
     this.closePill();
     this.clearLabels();
+    this.filletBall?.lbl.remove(); this.filletBall = null;
     const vp = this.host.vp;
     vp.sketchGroup.remove(this.group);
     vp.handler = null;
@@ -213,6 +216,7 @@ export class Sketcher {
     window.removeEventListener("keydown", this.onKey);
   }
   setTool(t: SketchTool) {
+    queueMicrotask(() => this.placeFilletBall());
     clearTimeout(this.heldTimer); this.held = null;
     if (this.pending) this.acceptPending();
     this.finishChain();
@@ -240,7 +244,7 @@ export class Sketcher {
     if (!on) vp.lookAtPlane(this.sk.plane);
     vp.setOrtho(!on);
   }
-  private onCamera() { this.renderLabelsOnly(); this.updateGrid(); this.photo.sync(); }
+  private onCamera() { this.renderLabelsOnly(); this.updateGrid(); this.photo.sync(); if (this.filletBall) this.placeFilletBall(); }
 
   // -------------------------------------------------------------- geometry helpers
   pt(id: string) { return this.sk.points.find((p) => p.id === id)!; }
@@ -1471,7 +1475,69 @@ export class Sketcher {
         : { kind: "circular", count: n, spacing: 0, angle: 0, total: this.evalVal(v.tot, true), center: this.patCenter });
     }
   }
+  /**
+   * Rounding a corner: a ball on the rounding, as on the model's fillets — drag it in along the corner's middle line
+   * for a bigger round, out for a smaller one; the size box follows.
+   */
+  private filletBall: { el: HTMLElement; lbl: { set(p: Vec3): void; remove(): void; offset(o: [number, number]): void }; geo: { P: V2; bis: V2; k: number; max: number } | null; drag: number | null; from: { d: number; r: number } | null } | null = null;
+  private placeFilletBall() {
+    let geo: { P: V2; bis: V2; k: number; max: number } | null = null, r = 0;
+    if (this.tool === "fillet" && this.opTarget && !this.opError) {
+      try {
+        const cl = cornerLines(this.sk, this.opTarget);
+        r = this.evalVal(this.opVals.r);
+        if (cl && r > 0) {
+          const P = this.pv(cl.k1);
+          const o1 = this.pv(cl.l1.p1 === cl.k1 ? cl.l1.p2 : cl.l1.p1), o2 = this.pv(cl.l2.p1 === cl.k2 ? cl.l2.p2 : cl.l2.p1);
+          const L1 = d2(P, o1), L2 = d2(P, o2);
+          const u1: V2 = [(o1[0] - P[0]) / L1, (o1[1] - P[1]) / L1], u2: V2 = [(o2[0] - P[0]) / L2, (o2[1] - P[1]) / L2];
+          const th = Math.acos(Math.max(-1, Math.min(1, u1[0] * u2[0] + u1[1] * u2[1])));
+          const bl = Math.hypot(u1[0] + u2[0], u1[1] + u2[1]);
+          if (th > 0.02 && th < Math.PI - 0.02 && bl > 1e-6) geo = { P, bis: [(u1[0] + u2[0]) / bl, (u1[1] + u2[1]) / bl], k: 1 / Math.sin(th / 2) - 1, max: Math.min(L1, L2) * Math.tan(th / 2) };
+        }
+      } catch { geo = null; }
+    }
+    if (!geo) { this.filletBall?.lbl.remove(); this.filletBall = null; return; }
+    if (!this.filletBall) {
+      // (it stands just off the rounding, on a short stem towards the corner, so the rounding itself shows)
+      const el = h("div", { class: "sk-ball", role: "slider", "aria-label": "Drag to change the radius" });
+      el.innerHTML = `<svg viewBox="-13 -13 26 26" width="26" height="26" aria-hidden="true"><path class="stem" d="M-11,0H-${SK_STEM}"/><circle r="11.5"/><path class="glyph" d="M-6.5,0H6.5M3,-3.6L6.8,0L3,3.6M-3,-3.6L-6.8,0L-3,3.6"/></svg>`;
+      const fb = { el, lbl: this.host.vp.addLabel(el, [0, 0, 0]), geo, drag: null as number | null, from: null as { d: number; r: number } | null };
+      const along = (e: PointerEvent) => { const raw = this.local(e), g = fb.geo; return raw && g ? (raw[0] - g.P[0]) * g.bis[0] + (raw[1] - g.P[1]) * g.bis[1] : null; };
+      el.addEventListener("pointerdown", (e) => {
+        e.stopPropagation(); e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch { /* */ }
+        const d = along(e); let r = 0; try { r = this.evalVal(this.opVals.r); } catch { /* */ }
+        fb.drag = e.pointerId; fb.from = d == null ? null : { d, r }; el.classList.add("on");
+      });
+      el.addEventListener("pointermove", (e) => {
+        if (fb.drag !== e.pointerId || !fb.geo || !fb.from) return;
+        e.preventDefault();
+        const dist = along(e); if (dist == null) return;
+        const g = fb.geo, units = this.host.units(), q = units === "in" ? 25.4 / 200 : 0.05;
+        // (as far in or out as the finger has gone along the corner's middle line, from where it took hold)
+        const rr = Math.max(q, Math.min(g.max * 0.999, Math.round((fb.from.r + (dist - fb.from.d) / g.k) / q) * q));
+        const inp = this.pillInputs.find((x) => x.key === "r")?.input;
+        const txt = fmtBare(rr, units);
+        if (inp && inp.value !== txt) { inp.value = txt; (inp as any).dirty = true; this.previewTyped(); }
+      });
+      const up = (e: PointerEvent) => { if (fb.drag !== e.pointerId) return; fb.drag = null; el.classList.remove("on"); };
+      el.addEventListener("pointerup", up); el.addEventListener("pointercancel", up);
+      this.filletBall = fb;
+    }
+    this.filletBall.geo = geo;
+    const m: V2 = [geo.P[0] + geo.bis[0] * geo.k * r, geo.P[1] + geo.bis[1] * geo.k * r];
+    this.filletBall.lbl.set(toWorld(this.sk.plane, m[0], m[1]));
+    // its arrows point the way it drags, as the corner's middle line runs on screen; it stands a stem's length in
+    const a = this.host.vp.worldToScreen(toWorld(this.sk.plane, geo.P[0], geo.P[1])), b = this.host.vp.worldToScreen(toWorld(this.sk.plane, geo.P[0] + geo.bis[0], geo.P[1] + geo.bis[1]));
+    const ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+    (this.filletBall.el.firstElementChild as SVGElement).style.transform = `rotate(${ang.toFixed(3)}rad)`;
+    this.filletBall.lbl.offset([Math.cos(ang) * SK_STEM, Math.sin(ang) * SK_STEM]);
+  }
   private renderOpPreview() {
+    try { this.renderOpPreview0(); } finally { this.placeFilletBall(); }
+  }
+
+  private renderOpPreview0() {
     this.previewGroup.clear();
     if (!this.opBusy || this.tool === "mirror") { this.host.vp.requestRender(); return; }
     const before = new Set(this.sk.entities.map((e) => e.id));

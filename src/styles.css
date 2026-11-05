@@ -154,10 +154,10 @@ body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 .vp-handle.active { cursor: grabbing; }
 .vp-handle .hit { fill: none; stroke: transparent; stroke-linecap: round; pointer-events: stroke; }
 /* slid out of a crowd: a dashed line back to the spot it acts on, marked with a small dot */
-.vp-handle .leader { fill: none; stroke: #2d8ee0; stroke-width: 2; stroke-dasharray: 4 3; stroke-linecap: round; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
-.vp-handle .anchor { fill: #2d8ee0; stroke: #fff; stroke-width: 1.5; pointer-events: none; }
-.vp-handle.neg .leader { stroke: #e0483d; }
-.vp-handle.neg .anchor { fill: #e0483d; }
+.vp-handle .leader, .vp-deco .leader { fill: none; stroke: #2d8ee0; stroke-width: 2; stroke-dasharray: 4 3; stroke-linecap: round; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
+.vp-handle .anchor, .vp-deco .anchor { fill: #2d8ee0; stroke: #fff; stroke-width: 1.5; pointer-events: none; }
+.vp-deco.neg .leader { stroke: #e0483d; }
+.vp-deco.neg .anchor { fill: #e0483d; }
 .vp-handle .arrow { fill: #2d8ee0; stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: fill .12s; }
 .vp-handle .end-on { display: none; fill: #2d8ee0; stroke: #fff; stroke-width: 3; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
 .vp-handle.end-on .arrow { display: none; }
@@ -167,6 +167,41 @@ body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 .vp-handle.neg .arrow, .vp-handle.neg .end-on { fill: #e0483d; }
 .vp-handle.neg:hover .arrow, .vp-handle.neg.active .arrow { fill: #f26b61; }
 .vp-handle.active .arrow { stroke-width: 3; }
+/* a size that isn't a push: a knob to drag (with a double arrow in it showing which way), on a shape drawn on the
+   model that looks like what it changes — a ring, a band round a shaft, a rounding, a caliper, an arc, a frame */
+.vp-handle .knob { fill: #2d8ee0; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 1px 2.5px rgba(0,0,0,.4)); transition: fill .12s; }
+.vp-handle .glyph { fill: none; stroke: #fff; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.vp-handle:not(.knobbed) .knob, .vp-handle:not(.knobbed) .glyph { display: none; }
+.vp-handle.knobbed .arrow, .vp-handle.knobbed .end-on { display: none; }
+.vp-handle:hover .knob, .vp-handle.active .knob { fill: #4aa8f5; }
+.vp-handle.active .knob { stroke-width: 3; }
+.vp-handle.neg .knob { fill: #e0483d; }
+.vp-deco .stem { fill: none; stroke: #2d8ee0; stroke-width: 2.5; stroke-linecap: round; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
+.vp-handle-decos { pointer-events: none; }
+.vp-deco { touch-action: none; }
+.vp-deco path { fill: none; pointer-events: none; stroke-linecap: round; stroke-linejoin: round; }
+.vp-deco .grab { pointer-events: stroke; cursor: grab; stroke: transparent; }
+.vp-deco.active .grab { cursor: grabbing; }
+/* (every line on the model gets a thin light halo, so it reads on a dark or a busy part) */
+.vp-deco .ring-line, .vp-deco .profile-line, .vp-deco .caliper-jaw, .vp-deco .arc-line, .vp-deco .ghost-line, .vp-deco .band-end, .vp-deco .tooth {
+  stroke: #2d8ee0; stroke-width: 2.5; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
+.vp-deco.active .ring-line, .vp-deco.active .profile-line, .vp-deco.active .arc-line { stroke-width: 3.2; }
+.vp-deco .ring-hit { stroke-linecap: butt; }
+.vp-deco .profile-legs, .vp-deco .arc-radii, .vp-deco .caliper-gap, .vp-deco .corner-frame, .vp-deco .arc-roof, .vp-deco .arc-ghost {
+  stroke: #2d8ee0; stroke-width: 1.6; stroke-dasharray: 4 3.5; opacity: .85; filter: drop-shadow(0 0 1.2px rgba(255,255,255,.9)); }
+.vp-deco .caliper-gap { stroke-dasharray: none; stroke-width: 2; }
+.vp-deco .arc-ghost { opacity: .45; }
+.vp-deco .ghost-tick { fill: #fff; stroke: #2d8ee0; stroke-width: 2; }
+.vp-deco .tooth { fill: rgba(45, 142, 224, .35); }
+.vp-deco .tab-plane { fill: rgba(45, 142, 224, .1); stroke: #2d8ee0; stroke-width: 1.6; stroke-dasharray: 5 4; }
+/* a band round a shaft: a light fill you can drag to slide it, the knurl or thread across it, its ends */
+.vp-deco .band-fill { fill: rgba(45, 142, 224, .16); stroke: none; }
+.vp-deco .band-fill.grab { pointer-events: fill; stroke: none; cursor: grab; }
+/* (on a touch screen a finger dragging on the part is turning the view: there a ring or a band is moved by its grips) */
+@media (pointer: coarse) { .vp-deco .band-fill.grab, .vp-deco .ring-hit.grab { pointer-events: none; } }
+.vp-deco .band-tex { stroke: #2d8ee0; stroke-width: 1.15; opacity: .5; }
+.vp-deco .band-back { stroke: #2d8ee0; stroke-width: 1.5; stroke-dasharray: 3 4; opacity: .5; }
+.vp-deco.active .band-fill { fill: rgba(45, 142, 224, .26); }
 .vp-handle-val { position: absolute; left: 0; top: 0; z-index: 4; display: none; pointer-events: none; padding: 4px 10px; border-radius: 999px; background: #1f2a33; color: #fff; font: 600 14px/1.3 var(--font, system-ui); font-variant-numeric: tabular-nums; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .vp-handle-val.on { display: block; }
 .viewcube { position: absolute; top: 8px; right: 8px; width: 84px; height: 84px; cursor: pointer; z-index: 5; }
@@ -1049,6 +1084,29 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 .vp-pill:hover { box-shadow: 0 1px 4px rgba(0,0,0,.28), 0 0 0 2.5px #2d8ee0; }
 .vp-pill.neg { box-shadow: 0 1px 4px rgba(0,0,0,.28), 0 0 0 1.5px #e0483d; }
 .vp-pill.editing { box-shadow: 0 1px 6px rgba(0,0,0,.3), 0 0 0 3px var(--marigold); background: #fffbea; }
+
+/* rounding a sketch corner: a ball on the rounding to drag (the radius follows in its box) */
+.sk-ball { width: 26px; height: 26px; border-radius: 50%; cursor: grab; touch-action: none; z-index: 3; }
+.sk-ball::before { content: ""; position: absolute; inset: -10px; border-radius: 50%; }
+.sk-ball svg { overflow: visible; pointer-events: none; display: block; }
+.sk-ball circle { fill: #2d8ee0; stroke: #fff; stroke-width: 2.5; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+.sk-ball .glyph { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sk-ball .stem { fill: none; stroke: #2d8ee0; stroke-width: 2.5; stroke-linecap: round; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
+.sk-ball.on circle, .sk-ball:hover circle { fill: #4aa8f5; }
+.sk-ball.on { cursor: grabbing; }
+/* a count on the model: one fewer · the number (tap to type it) · one more — each a thumb's width on a phone */
+.vp-pill.vp-count { display: flex; align-items: stretch; padding: 0; min-width: 0; height: 34px; overflow: visible; cursor: default; font: 700 15px/34px var(--font, system-ui); }
+.vp-pill.vp-count::before { inset: -4px; }
+.vp-count button { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 0; margin: 0; cursor: pointer; touch-action: manipulation; position: relative; }
+.vp-count .cc-step { width: 34px; font-size: 20px; font-weight: 600; color: #2d8ee0; border-radius: 999px; }
+.vp-count .cc-step:disabled { color: #b8c2c8; cursor: default; }
+.vp-count .cc-val { min-width: 30px; padding: 0 2px; font-variant-numeric: tabular-nums; }
+.vp-count .cc-minus { border-right: 1px solid #e3e8eb; border-radius: 999px 0 0 999px; }
+.vp-count .cc-plus { border-left: 1px solid #e3e8eb; border-radius: 0 999px 999px 0; }
+@media (hover: hover) { .vp-count .cc-step:not(:disabled):hover { background: rgba(45, 142, 224, .1); } }
+.vp-count .cc-step:not(:disabled):active { background: rgba(45, 142, 224, .2); }
+@media (pointer: coarse) { .vp-pill.vp-count { height: 44px; line-height: 44px; } .vp-count .cc-step { width: 46px; font-size: 22px; } .vp-count .cc-val { min-width: 34px; } }
+.vp-pill.vp-count.editing { background: #fffbea; }
 
 /* the position control: a dot, a close cluster of X / Y / Z arrows, and a turn button */
 /* touch-action on the svg itself: browsers ignore it on the shapes inside, and without it a finger dragging an arrow

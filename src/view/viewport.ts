@@ -835,29 +835,30 @@ export class Viewport {
     this.onCameraChange();
     this.requestRender();
   }
-  /** the panels' cover along the right and bottom (`insets`: as drawn now, easing towards `insetsTo`) */
-  private insets = { right: 0, bottom: 0 };
-  private insetsTo = { right: 0, bottom: 0 };
-  private insetAnim: { t0: number; from: { right: number; bottom: number } } | null = null;
+  /** the panels' cover along the right and bottom, and the banner's along the top (`insets`: as drawn now, easing
+   *  towards `insetsTo`) */
+  private insets = { right: 0, bottom: 0, top: 0 };
+  private insetsTo = { right: 0, bottom: 0, top: 0 };
+  private insetAnim: { t0: number; from: { right: number; bottom: number; top: number } } | null = null;
   /** is the whole box on screen, in the part of the view no panel covers? */
   boxInView(box: THREE.Box3, marginPx = 12): boolean { return this.pointsOnScreen(boxCorners(box), this.state(), marginPx).inView; }
   /**
    * Keep the model centred in the part of the view not covered by panels. The shift eases in over a moment, so the
    * model glides aside as a panel opens rather than jumping.
    */
-  setInsets(right: number, bottom: number) {
-    const to = { right: Math.max(0, Math.round(right)), bottom: Math.max(0, Math.round(bottom)) };
-    if (to.right === this.insetsTo.right && to.bottom === this.insetsTo.bottom) return;
+  setInsets(right: number, bottom: number, top = 0) {
+    const to = { right: Math.max(0, Math.round(right)), bottom: Math.max(0, Math.round(bottom)), top: Math.max(0, Math.round(top)) };
+    if (to.right === this.insetsTo.right && to.bottom === this.insetsTo.bottom && to.top === this.insetsTo.top) return;
     this.insetsTo = to;
     this.insetAnim = { t0: performance.now(), from: { ...this.insets } };
     this.requestRender();
   }
   private updateProjection() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
-    const { right, bottom } = this.insets;
+    const { right, bottom, top } = this.insets;
     for (const c of [this.persp, this.ortho] as (THREE.PerspectiveCamera | THREE.OrthographicCamera)[]) {
       // shift the image so the target sits in the middle of the uncovered area — same aspect, same scale
-      if (right || bottom) c.setViewOffset(w, h, right / 2, bottom / 2, w, h); else c.clearViewOffset();
+      if (right || bottom || top) c.setViewOffset(w, h, right / 2, (bottom - top) / 2, w, h); else c.clearViewOffset();
     }
     this.persp.aspect = w / h;
     this.persp.near = Math.max(0.01, this.distance / 250); // tighter near plane = finer depth precision
@@ -909,7 +910,7 @@ export class Viewport {
   goTo(v: Shot, animate = true) { this.setView(v.dir, v.up, animate, v.target, v.dist); }
   /** the part of the view no panel covers (as it will be once panels have settled), in px */
   visibleSize(): [number, number] {
-    return [Math.max(1, this.el.clientWidth - this.insetsTo.right), Math.max(1, this.el.clientHeight - this.insetsTo.bottom)];
+    return [Math.max(1, this.el.clientWidth - this.insetsTo.right), Math.max(1, this.el.clientHeight - this.insetsTo.bottom - this.insetsTo.top)];
   }
   /** px per unit of the view's half-height, at the target: the projection for a shot, worked out by hand */
   private shotAxes(s: CamState | Shot) {
@@ -924,7 +925,7 @@ export class Viewport {
    * Where points land on screen for a shot — measured in the uncovered part of the view: whether they're all in it
    * (with a margin), and how much of it they span (their larger side over the view's matching side).
    */
-  pointsOnScreen(pts: THREE.Vector3[], s: CamState | Shot = this.settled(), marginPx = 16): { inView: boolean; frac: number; rect: [number, number, number, number] } {
+  pointsOnScreen(pts: THREE.Vector3[], s: CamState | Shot = this.settled(), marginPx = 16, topPx = marginPx): { inView: boolean; frac: number; rect: [number, number, number, number] } {
     const [vw, vh] = this.visibleSize(), H = Math.max(1, this.el.clientHeight);
     const t = Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2);
     const a = this.shotAxes(s);
@@ -939,7 +940,7 @@ export class Viewport {
       x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); y0 = Math.min(y0, sy); y1 = Math.max(y1, sy);
     }
     if (!isFinite(x0)) return { inView: false, frac: Infinity, rect: [0, 0, 0, 0] };
-    const inView = !behind && x0 >= marginPx && y0 >= marginPx && x1 <= vw - marginPx && y1 <= vh - marginPx;
+    const inView = !behind && x0 >= marginPx && y0 >= Math.max(marginPx, topPx) && x1 <= vw - marginPx && y1 <= vh - marginPx;
     return { inView, frac: behind ? Infinity : Math.max((x1 - x0) / vw, (y1 - y0) / vh), rect: [x0, y0, x1, y1] };
   }
   /** kept for older callers: a box's corners on screen now */
@@ -1646,7 +1647,7 @@ export class Viewport {
       const t = Math.min(1, (performance.now() - this.insetAnim.t0) / 240);
       const k = 1 - Math.pow(1 - t, 3);
       const a = this.insetAnim.from, b = this.insetsTo;
-      this.insets = { right: a.right + (b.right - a.right) * k, bottom: a.bottom + (b.bottom - a.bottom) * k };
+      this.insets = { right: a.right + (b.right - a.right) * k, bottom: a.bottom + (b.bottom - a.bottom) * k, top: a.top + (b.top - a.top) * k };
       if (t >= 1) { this.insets = { ...b }; this.insetAnim = null; }
       this.updateProjection(); this.onCameraChange(); this.needsRender = true;
     }

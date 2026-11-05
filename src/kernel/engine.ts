@@ -1401,6 +1401,8 @@ export class Engine {
           return state;
         }
         const tr = textSolid({ text: txt, size, spacing: E(f.spacing || "0"), lineHeight: 1, align: f.align }, depth + lift);
+        // (the letters' box where they're placed, for the size grip on its corner)
+        if (!legacy) { try { this.localBox.set(f.id, bboxOf(tr.solid)); } catch { /* */ } }
         let s = tr.solid;
         const z0 = cut ? -depth : join ? -lift : 0;
         if (Math.abs(z0) > 0) s = s.translate(0, 0, z0) as Shape;
@@ -2438,8 +2440,8 @@ function connectorSpots(shape: Shape, o: Vec3, n: Vec3, x: Vec3, need: number, c
   return chosen;
 }
 /** how an edge sits as the part is printed (Z up), for Round for printing */
-interface EdgeClass { e: R.Edge; kind: "vertical" | "bed" | "bottom" | "top" | "other" }
-function classifyPrintEdges(shape: Shape): EdgeClass[] {
+export interface EdgeClass { e: R.Edge; kind: "vertical" | "bed" | "bottom" | "top" | "other" }
+export function classifyPrintEdges(shape: Shape): EdgeClass[] {
   const [lo] = bboxOf(shape);
   const zmin = lo[2], tol = 1e-3;
   const faces = shape.faces;

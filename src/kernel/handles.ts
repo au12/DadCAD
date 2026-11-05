@@ -8,14 +8,15 @@ import type { ConstructGeom, Feature, PlaneDef, SketchFeature, Vec3 } from "../c
 import { isConstructId } from "../core/types";
 import { namedOrConstructAxis, namedOrConstructPlane } from "./construct";
 import { add, cross, dot, norm, scale, sub, toLocal, toWorld } from "../core/vec";
-import { anyPerp, bboxOf, cylinderIsInternal, faceNormal, nearestEdge, nearestFace, type BodyState } from "./engine";
+import { anyPerp, bboxOf, classifyPrintEdges, cylinderIsInternal, faceNormal, nearestEdge, nearestFace, type BodyState } from "./engine";
 
 export interface HandleGeom {
   /** the field the drag edits — and the one the panel focuses when the drag ends */
   key: string;
   /** current value, in mm (lengths) or degrees (angles) */
   value: number;
-  unit: "len" | "angle";
+  /** a length (mm), an angle (degrees), a whole number, or a scale factor */
+  unit: "len" | "angle" | "count" | "factor";
   /** where the arrow's tail sits (on the surface or point that moves) */
   at: Vec3;
   /** the way the arrow points (unit) */
@@ -38,7 +39,41 @@ export interface HandleGeom {
   gap?: number;
   /** shown before the value in its tag ("Ø" for a diameter) */
   prefix?: string;
+  /** how it's drawn and held: an arrow (the default), or a shape that looks like what it changes (see HandleLook) */
+  look?: HandleLook;
+  /** dragging it also changes these fields, each to `from` + `rate` × the change (a band's near end keeps its far end
+   *  where it is); `from` is the field's value as the handle shows it */
+  also?: { key: string; from: number; rate: number }[];
+  /** set on the feature when a drag starts (a full-length band dragged at one end stops being full length) */
+  set?: Record<string, unknown>;
 }
+
+/**
+ * The shapes a size can take on the model, beyond the arrow — each one looks like what it changes:
+ * - ring: the round edge itself, with a grip that goes where it reads best and drags straight out from the centre
+ *   (`rate` is the radius's change per +1). `centerRate`: how the centre moves per +1; `screen`: lies square to your
+ *   view (a sphere's outline).
+ * - band: a stretch of a shaft (knurl, thread) — its near end, far end, the band itself (slides it) and, for a
+ *   knurl, a tooth for the depth. `zEnd` is where "from the top" counts from, along `dir` from `loc`.
+ * - profile: the rounding (or bevel) drawn across the corner `m`, between the faces running off along `u1`, `u2`.
+ * - tab: a tab on the edge of a plane square (`size` across, centred on `center`), dragged square to it.
+ * - caliper: two jaws across a wall at `m`, the inner one moving along `u`; they stand out of the opening along `up`.
+ * - arc: a turn (with `turn`): the sweep from where the value is `zero`, round to the grip.
+ * - corner: a corner of a frame (`frame`: its lines), dragged away from `origin` to grow it all.
+ * - ghost: copies along a line from `from`, `n` of them (the grip is on the last).
+ * - count: a − n + chip, for a whole number.
+ */
+export type HandleLook =
+  | { kind: "ring"; center: Vec3; normal: Vec3; radius: number; centerRate?: Vec3; screen?: boolean }
+  | { kind: "band"; part: "near" | "far" | "body" | "tooth"; loc: Vec3; dir: Vec3; radius: number; internal: boolean; zEnd: number; zMin: number;
+      texture: "diamond" | "straight" | "helix"; pitch: number; angle: number; still?: boolean }
+  | { kind: "profile"; m: Vec3; u1: Vec3; u2: Vec3; bevel: boolean }
+  | { kind: "tab"; center: Vec3; normal: Vec3; u: Vec3; v: Vec3; size: number; outline?: boolean }
+  | { kind: "caliper"; m: Vec3; u: Vec3; up: Vec3 }
+  | { kind: "arc"; zero: number; ring?: boolean; roof?: { up: Vec3; flat: boolean } }
+  | { kind: "corner"; origin: Vec3; frame: Vec3[][] }
+  | { kind: "ghost"; from: Vec3; dir: Vec3; n: number }
+  | { kind: "count"; min: number; max?: number; step: number; odd?: boolean };
 
 /** one arrow of the position control: moves the thing along `dir` as its field changes */
 export interface GizmoAxis { key: string; label: "X" | "Y" | "Z"; dir: Vec3; value: number }
@@ -268,7 +303,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const ang = A(f.angle);
       const at = add(center, rotateAbout(r0, ax, ang));
       const tangent = norm(cross(ax, sub(at, center)));
-      out.push({ key: "angle", value: ang, unit: "angle", at, axis: (ang < 0 ? neg(tangent) : tangent), rate: 1, min: -360, max: 360, nonZero: true, turn: { center, axis: ax } });
+      out.push({ key: "angle", value: ang, unit: "angle", at, axis: (ang < 0 ? neg(tangent) : tangent), rate: 1, min: -360, max: 360, nonZero: true, turn: { center, axis: ax }, look: { kind: "arc", zero: 0 } });
       break;
     }
     case "primitive": {
@@ -283,11 +318,24 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         if (rF < 0.25) lin(key, value, P.pt(lp), axis, rF + rO, { group, facing: axis, shift: { key: "offset", vec: scale(P.rz(ln), rO) } });
         else lin(key, value, P.pt(lp), axis, rF, { group, facing: axis });
       };
-      const radial = (key: string, value: number, r: number, z: number, rate: number, inward = false) => {
-        for (const d of [X, Y, neg(X), neg(Y)] as Vec3[]) {
-          const axis = P.dir(d);
-          lin(key, value, P.pt(add(scale(d, r), [0, 0, z])), axis, rate, { group: key, facing: inward ? neg(axis) : axis, min: 0.01, prefix: "Ø" });
+      /**
+       * A diameter as a ring on the round rim it sizes — one on each of the rims given (the one facing you shows) —
+       * with a grip that drags straight out from the middle. `centerRate`: how the ring's centre moves per +1 (a ball
+       * sitting on its plane grows upwards).
+       */
+      const ring = (key: string, value: number, r: number, rims: [number, Vec3][], o: { centerRate?: Vec3; min?: number } = {}) => {
+        if (!isFinite(value) || !isFinite(r)) return;
+        for (const [z, nz] of rims) {
+          const n = P.dir(nz);
+          out.push({ key, value, unit: "len", at: P.pt([r, 0, z]), axis: P.dir(X), rate: 0.5, min: o.min ?? 0.01, prefix: "Ø",
+            ...(rims.length > 1 ? { group: key, facing: n } : {}),
+            look: { kind: "ring", center: P.pt([0, 0, z]), normal: n, radius: Math.max(0, r), ...(o.centerRate ? { centerRate: o.centerRate } : {}) } });
         }
+      };
+      /** a whole number as a − n + chip, near `lp` */
+      const count = (key: string, value: number, lp: Vec3, look: { min: number; max?: number; step?: number; odd?: boolean }) => {
+        if (!isFinite(value)) return;
+        out.push({ key, value, unit: "count", at: P.pt(lp), axis: P.dir(Z), rate: 1, look: { kind: "count", step: 1, ...look } });
       };
       const height = (h: number, topExtra = 0) => {
         face("params.height", h, [0, 0, z0(h) + h + topExtra], Z, hr, f.centered ? 0.5 : 0);
@@ -319,34 +367,41 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         }
         case "cylinder": case "prism": {
           const h = p("height"), r = p("diameter") / 2;
-          radial("params.diameter", p("diameter"), r, z0(h) + h / 2, 0.5);
+          ring("params.diameter", p("diameter"), r, [[z0(h) + h, Z], [z0(h), neg(Z)]]);
           height(h);
+          if (f.shape === "prism") count("params.sides", Math.round(p("sides")), [0, 0, z0(h) + h / 2], { min: 3, max: 64 });
           break;
         }
         case "tube": {
           const h = p("height");
-          radial("params.diameter", p("diameter"), p("diameter") / 2, z0(h) + h / 2, 0.5);
-          radial("params.inner", p("inner"), p("inner") / 2, z0(h) + h, 0.5, true);
+          ring("params.diameter", p("diameter"), p("diameter") / 2, [[z0(h) + h, Z], [z0(h), neg(Z)]]);
+          ring("params.inner", p("inner"), p("inner") / 2, [[z0(h) + h, Z], [z0(h), neg(Z)]]);
           height(h);
           break;
         }
         case "sphere": {
+          // its outline, square to your view (a ball sitting on its plane grows upwards: its middle rises as it grows)
           const d = p("diameter"), r = d / 2, zc = z0(d) + r;
-          lin("params.diameter", d, P.pt([0, 0, zc + r]), P.dir(Z), hr, { group: "params.diameter", facing: P.dir(Z), min: 0.01, prefix: "Ø" });
-          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.diameter", d, P.pt(add(scale(e, r), [0, 0, zc])), P.dir(e), 0.5, { group: "params.diameter", facing: P.dir(e), min: 0.01, prefix: "Ø" });
+          if (isFinite(d)) out.push({ key: "params.diameter", value: d, unit: "len", at: P.pt([r, 0, zc]), axis: P.dir(X), rate: 0.5, min: 0.01, prefix: "Ø",
+            look: { kind: "ring", center: P.pt([0, 0, zc]), normal: P.dir(Z), radius: r, screen: true, ...(f.centered ? {} : { centerRate: scale(P.dir(Z), 0.5) }) } });
           break;
         }
         case "cone": {
           const h = p("height");
-          radial("params.diameter", p("diameter"), p("diameter") / 2, z0(h), 0.5);
-          radial("params.top", p("top"), p("top") / 2, z0(h) + h, 0.5);
+          ring("params.diameter", p("diameter"), p("diameter") / 2, [[z0(h), neg(Z)]]);
+          ring("params.top", p("top"), p("top") / 2, [[z0(h) + h, Z]], { min: 0 });
           height(h);
           break;
         }
         case "torus": {
           const R0 = p("diameter") / 2, t = p("tube"), zc = z0(t) + t / 2;
-          radial("params.diameter", p("diameter"), R0 + t / 2, zc, 0.5);
-          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.tube", t, P.pt(add(scale(e, R0), [0, 0, zc + t / 2])), P.dir(Z), hr, { group: "params.tube", facing: norm(add(P.dir(e), scale(P.dir(Z), 0.6))), min: 0.01, prefix: "Ø" });
+          ring("params.diameter", p("diameter"), R0 + t / 2, [[zc, Z]]);
+          // the tube's size: a small ring round the tube, where you see it square on (one of four places round it)
+          if (isFinite(t)) for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) {
+            const tan = P.dir(cross(Z, e));
+            out.push({ key: "params.tube", value: t, unit: "len", at: P.pt(add(scale(e, R0), [0, 0, zc + t / 2])), axis: P.dir(Z), rate: 0.5, min: 0.01, prefix: "Ø", group: "params.tube", facing: tan,
+              look: { kind: "ring", center: P.pt(add(scale(e, R0), [0, 0, zc])), normal: tan, radius: t / 2, ...(f.centered ? {} : { centerRate: scale(P.dir(Z), 0.5) }) } });
+          }
           break;
         }
       }
@@ -371,8 +426,32 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const bis = norm(add(fr.u1, fr.u2));
       const rate = f.type === "fillet" ? 1 / Math.sin(alpha / 2) - 1 : Math.cos(alpha / 2);
       const v = E(f.type === "fillet" ? f.radius : f.distance);
-      // the arrow rides on the new rounded/bevelled surface, pointing in along the corner's bisector
-      lin(f.type === "fillet" ? "radius" : "distance", v, add(fr.m, scale(bis, rate * v)), bis, rate, { min: 0.01 });
+      // the rounding (or bevel) drawn across the corner, with a ball on it that drags in along the corner's bisector
+      lin(f.type === "fillet" ? "radius" : "distance", v, add(fr.m, scale(bis, rate * v)), bis, rate, { min: 0.01, look: { kind: "profile", m: fr.m, u1: fr.u1, u2: fr.u2, bevel: f.type === "chamfer" } });
+      break;
+    }
+    case "printRound": {
+      // one ball for each kind of edge it rounds — upright, top, bottom — on a long edge of that kind (of a few, the
+      // one facing you shows)
+      const bid = f.bodies[0]; const b = bid ? before.get(bid) : undefined; if (!b) break;
+      const kinds: { key: string; v: number; bevel: boolean; edges: { m: Vec3; u1: Vec3; u2: Vec3; l: number }[] }[] =
+        [{ key: "vertical", v: E(f.vertical || "0"), bevel: false, edges: [] }, { key: "top", v: E(f.top || "0"), bevel: false, edges: [] }, { key: "bottom", v: E(f.bottom || "0"), bevel: true, edges: [] }];
+      // (the same sorting into kinds the step itself uses; the longest few of each)
+      const cls = classifyPrintEdges(b.shape).map((c) => { let l = 0; try { l = R.measureLength(c.e); } catch { /* */ } return { ...c, l }; }).sort((p, q) => q.l - p.l);
+      for (const c of cls) {
+        const k = c.kind === "vertical" ? 0 : c.kind === "top" ? 1 : c.kind === "bottom" || c.kind === "bed" ? 2 : -1;
+        if (k < 0 || kinds[k].edges.length >= 4) continue;
+        const fr = edgeFrame(b.shape, c.e.pointAt(0.5).toTuple() as Vec3); if (!fr) continue;
+        kinds[k].edges.push({ ...fr, l: c.l });
+        if (kinds.every((x) => x.edges.length >= 4)) break;
+      }
+      for (const kd of kinds) for (const fr of kd.edges) {
+        const alpha = Math.acos(Math.max(-1, Math.min(1, dot(fr.u1, fr.u2))));
+        if (!(alpha > 0.05 && alpha < Math.PI - 0.05)) continue;
+        const bis = norm(add(fr.u1, fr.u2));
+        const rate = kd.bevel ? Math.cos(alpha / 2) : 1 / Math.sin(alpha / 2) - 1;
+        lin(kd.key, kd.v, add(fr.m, scale(bis, rate * kd.v)), bis, rate, { min: 0, group: kd.key, facing: neg(bis), look: { kind: "profile", m: fr.m, u1: fr.u1, u2: fr.u2, bevel: kd.bevel } });
+      }
       break;
     }
     case "shell": {
@@ -385,8 +464,10 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const bb = bboxOf(b.shape);
       const u = intoFace(face, m, t, Math.max(0.02, len3(sub(bb[1], bb[0])) * 0.002)); if (!u) break;
       const th = E(f.thickness);
-      // on the rim of the opening: the wall grows inwards from the outside
-      lin("thickness", th, add(m, scale(u, th)), u, 1, { min: 0.01 });
+      // a caliper across the wall at the rim of the opening: the outer jaw on the outside, the inner one where the
+      // wall ends (the wall grows inwards from the outside); its jaws stand out of the opening
+      let up: Vec3; try { up = faceNormal(face, m); } catch { up = cross(t, u); }
+      lin("thickness", th, add(m, scale(u, th)), u, 1, { min: 0.01, look: { kind: "caliper", m, u, up: norm(up) } });
       break;
     }
     case "hole": {
@@ -403,8 +484,27 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       // (a hair above the face: exactly on it, the arrow can't tell the open side from the material, and ends up
       // squeezed inside a small hole)
       const up = 0.02;
-      if (!f.tapped) for (const e of diag) lin("diameter", d, add(add(T, scale(e, d / 2)), scale(n, up)), e, 0.5, { group: "diameter", facing: neg(e), min: 0.01, prefix: "Ø" });
+      // the diameter: a ring on the hole's own edge, its grip clear of the move dot in the middle (a slot is straight-
+      // sided: arrows across it; a block magnet's pocket has no diameter)
+      if (!f.tapped && f.kind === "slot") for (const e of diag) lin("diameter", d, add(add(T, scale(e, d / 2)), scale(n, up)), e, 0.5, { group: "diameter", facing: neg(e), min: 0.01, prefix: "Ø" });
+      else if (!f.tapped && f.kind !== "blockMagnet" && isFinite(d)) {
+        // (where the bore starts: at the face, or at the foot of a counterbore, countersink, nut pocket or seat)
+        let head = 0;
+        try {
+          if (f.kind === "counterbore" || f.kind === "bearing") head = E(f.cbDepth);
+          else if (f.kind === "nutTrap") head = E(f.nutDepth ?? "0");
+          else if (f.kind === "countersink") head = Math.max(0, (E(f.csDiameter) - d) / 2) / Math.tan((Math.max(1, A(f.csAngle || "90")) * Math.PI) / 360);
+        } catch { head = 0; }
+        if (!isFinite(head) || head < 0 || (!f.through && head >= E(f.depth))) head = 0;
+        const c = add(T, scale(n, head > 0 ? -head : up));
+        out.push({ key: "diameter", value: d, unit: "len", at: add(c, scale(xd, d / 2)), axis: xd, rate: 0.5, min: 0.01, prefix: "Ø",
+          look: { kind: "ring", center: c, normal: n, radius: d / 2 } });
+      }
       if (!f.through) lin("depth", E(f.depth), sub(T, scale(n, E(f.depth))), neg(n), 1, { min: 0.01 });
+      if (f.kind === "crushRibs") {
+        const nr = Math.max(3, Math.min(8, Math.round(evaluate(f.ribs || "4", { ...ctx, angle: true }))));
+        out.push({ key: "ribs", value: nr, unit: "count", at: add(T, scale(n, up)), axis: n, rate: 1, look: { kind: "count", min: 3, max: 8, step: 1 } });
+      }
       break;
     }
     case "thread": case "knurl": {
@@ -421,47 +521,83 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const zmin = uv.vMin as number, zmax = uv.vMax as number, full = zmax - zmin;
       if (!(full > 0)) break;
       const internal = f.type === "thread" && cylinderIsInternal(face);
-      const e1 = anyPerp(dir), e2 = norm(cross(dir, e1));
-      const around = (key: string, value: number, z: number, axis: Vec3, rate: number, r = radius, o: Partial<HandleGeom> = {}) => {
-        for (const e of [e1, e2, neg(e1), neg(e2)]) {
-          lin(key, value, add(add(loc, scale(dir, z)), scale(e, r)), axis, rate, { group: key, facing: internal ? neg(e) : e, ...o });
-        }
-      };
-      if (!ff.full) {
-        const off = Math.max(0, E(ff.offset || "0"));
-        const L = Math.min(full - off, E(ff.length));
-        around("length", E(ff.length), zmax - off - L, neg(dir), 1, radius, { min: 0.5 });
-        around("offset", off, zmax - off, neg(dir), 1, radius, { min: 0 });
-      }
+      // a band round the shaft over the stretch it covers, drawn with the knurl or the thread: drag either end to
+      // make it longer or shorter there (the other end stays put), or the band itself to slide it along; a knurl
+      // also has a tooth for its depth. A full-length band can be dragged at its ends too: it stops being full length.
+      const MINL = 0.5, span = full;
+      const off = ff.full ? 0 : Math.min(Math.max(0, E(ff.offset || "0")), Math.max(0, span - MINL));
+      const L = ff.full ? span : Math.max(Math.min(MINL, span), Math.min(span - off, E(ff.length)));
+      if (!isFinite(off) || !isFinite(L)) break;
+      const spec = f.type === "thread" ? (f as any).spec : null;
+      let pitch = 1.5, angle = 30;
+      try { pitch = f.type === "knurl" ? E(ff.pitch) : evaluate(String(spec?.pitch ?? "1.5"), { ...ctx, units: "mm" }); } catch { /* */ }
+      try { angle = f.type === "knurl" ? A(ff.angle || "30") : 0; } catch { /* */ }
+      const base = { loc, dir, radius, internal, zEnd: zmax, zMin: zmin, pitch: isFinite(pitch) && pitch > 0 ? pitch : 1.5, angle,
+        texture: (f.type === "thread" ? "helix" : ff.pattern === "straight" ? "straight" : "diamond") as "helix" | "straight" | "diamond" };
+      const on = (z: number) => add(add(loc, scale(dir, z)), scale(anyPerp(dir), radius));
+      const unfull = ff.full ? { set: { full: false } } : {};
+      // (from the top: the near end's distance from the shaft's end; the length runs on from there)
+      out.push({ key: "offset", value: off, unit: "len", at: on(zmax - off), axis: neg(dir), rate: 1, min: 0, max: Math.max(0, off + L - MINL),
+        also: [{ key: "length", from: L, rate: -1 }], ...unfull, look: { kind: "band", part: "near", ...base } });
+      out.push({ key: "length", value: L, unit: "len", at: on(zmax - off - L), axis: neg(dir), rate: 1, min: Math.min(MINL, span), max: span - off,
+        ...(ff.full ? { also: [{ key: "offset", from: 0, rate: 0 }] } : {}), ...unfull, look: { kind: "band", part: "far", ...base } });
+      out.push({ key: "offset", value: off, unit: "len", at: on(zmax - off - L / 2), axis: neg(dir), rate: 1, min: 0, max: Math.max(0, span - L),
+        also: [{ key: "length", from: L, rate: 0 }], look: { kind: "band", part: "body", ...base, ...(ff.full || span - L < 0.01 ? { still: true } : {}) } });
       if (f.type === "knurl") {
-        const depth = E(ff.depth), zm = ff.full ? (zmin + zmax) / 2 : zmax - Math.max(0, E(ff.offset || "0")) - E(ff.length) / 2;
-        for (const e of [e1, e2, neg(e1), neg(e2)]) lin("depth", depth, add(add(loc, scale(dir, zm)), scale(e, radius - depth)), neg(e), 1, { group: "depth", facing: e, min: 0.05 });
+        const depth = E(ff.depth);
+        if (isFinite(depth)) out.push({ key: "depth", value: depth, unit: "len", at: on(zmax - off - L / 2), axis: neg(anyPerp(dir)), rate: 1, min: 0.05, max: radius * 0.6, look: { kind: "band", part: "tooth", ...base } });
       }
       break;
     }
     case "move": break; // moved and turned with the position control (featureGizmo)
     case "pattern": {
-      if (f.kind !== "linear") break;
       const bx0 = unionBox(before, f.bodies); if (!bx0) break;
       const C0 = mid(bx0);
       const ax = (k: string): Vec3 => { try { return namedOrConstructAxis(k, inp.constructs).dir; } catch { return Z; } };
-      const n1 = Math.max(1, Math.round(evaluate(f.count, { ...ctx, angle: true }))), sp = E(f.spacing || "0");
-      if (n1 > 1) { const s = Math.sign(sp) || 1; lin("spacing", sp, add(C0, scale(ax(f.dir), sp * (n1 - 1))), scale(ax(f.dir), s), s * (n1 - 1)); }
-      if (f.dir2 !== "none") {
-        const n2 = Math.max(1, Math.round(evaluate(f.count2, { ...ctx, angle: true }))), sp2 = E(f.spacing2 || "0");
-        if (n2 > 1) { const s = Math.sign(sp2) || 1; lin("spacing2", sp2, add(C0, scale(ax(f.dir2), sp2 * (n2 - 1))), scale(ax(f.dir2), s), s * (n2 - 1)); }
+      const N = (x: string) => Math.max(1, Math.round(evaluate(x || "1", { ...ctx, angle: true })));
+      /** a − n + chip for a count, at `p` */
+      const chip = (key: string, n: number, p: Vec3) => { if (isFinite(n)) out.push({ key, value: n, unit: "count", at: p, axis: Z, rate: 1, look: { kind: "count", min: 1, max: 200, step: 1 } }); };
+      if (f.kind === "linear") {
+        // the copies along their line, ticked where each one is, with a grip on the last that sets the spacing (and the
+        // count on a chip half-way along)
+        const row = (cKey: string, sKey: string, n: number, sp: number, d: Vec3) => {
+          if (n > 1 && isFinite(sp)) { const sg = Math.sign(sp) || 1; lin(sKey, sp, add(C0, scale(d, sp * (n - 1))), scale(d, sg), sg * (n - 1), { look: { kind: "ghost", from: C0, dir: d, n } }); }
+          chip(cKey, n, add(C0, scale(d, (isFinite(sp) ? sp : 0) * (n - 1) / 2)));
+        };
+        row("count", "spacing", N(f.count), E(f.spacing || "0"), ax(f.dir));
+        if (f.dir2 !== "none") row("count2", "spacing2", N(f.count2), E(f.spacing2 || "0"), ax(f.dir2));
+      } else {
+        // round an axis: the count on a chip in the middle, and (short of a full turn) a grip on the last copy that
+        // turns the copies round further
+        const a = namedOrConstructAxis(f.axis, inp.constructs);
+        let c: Vec3;
+        try { c = a.origin ?? (f.centerPoint && inp.constructs.get(f.centerPoint)?.kind === "point" ? (inp.constructs.get(f.centerPoint) as { p: Vec3 }).p : (f.center.map((x) => E(x || "0")) as Vec3)); } catch { break; }
+        const d = norm(a.dir), n = N(f.count);
+        const total = A(f.angle || "360");
+        const hub = add(c, scale(d, dot(sub(C0, c), d)));
+        chip("count", n, hub);
+        if (n > 1 && isFinite(total) && Math.abs(total) < 359.999 && len3(sub(C0, hub)) > 1e-6) {
+          const at = add(c, rotateAbout(sub(C0, c), d, total));
+          const tangent = norm(cross(d, sub(at, hub)));
+          out.push({ key: "angle", value: total, unit: "angle", at, axis: total < 0 ? neg(tangent) : tangent, rate: 1, min: -359, max: 359, nonZero: true, turn: { center: hub, axis: d }, look: { kind: "arc", zero: 0 } });
+        }
       }
       break;
     }
     case "mirror": case "split": {
       const ids = f.type === "mirror" ? f.bodies : [f.body];
       const bx0 = unionBox(before, ids); if (!bx0) break;
-      let mp: { origin: Vec3; normal: Vec3 };
+      let mp: { origin: Vec3; normal: Vec3; xDir: Vec3 };
       try { mp = namedOrConstructPlane(f.plane, inp.constructs); } catch { break; }
-      const nv = mp.normal;
+      const nv = norm(mp.normal);
       const off = E(f.offset || "0");
       const C0 = mid(bx0);
-      lin("offset", off, add(sub(C0, scale(nv, dot(sub(C0, mp.origin), nv))), scale(nv, off)), nv, 1);
+      // a tab on the edge of the plane square drawn for it (centred on the bodies, as seen on the plane — see
+      // App.toolGuides), dragged square to the plane
+      const center = add(sub(C0, scale(nv, dot(sub(C0, mp.origin), nv))), scale(nv, off));
+      const size = Math.max(10, len3(sub(bx0[1], bx0[0])) * 1.15);
+      const xd = norm(sub(mp.xDir, scale(nv, dot(mp.xDir, nv)))), yd = norm(cross(nv, xd));
+      lin("offset", off, center, nv, 1, { look: { kind: "tab", center, normal: nv, u: xd, v: yd, size } });
       break;
     }
     case "construct": {
@@ -472,7 +608,8 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         // the distance runs along the plane it started from (before any flip)
         const base = f.flip ? neg(n) : n;
         const d = E(f.distance || "0");
-        lin("distance", d, g.at, scale(base, Math.sign(d) || 1), Math.sign(d) || 1);
+        const xd = norm(g.plane.xDir), yd = norm(cross(n, xd));
+        lin("distance", d, g.at, scale(base, Math.sign(d) || 1), Math.sign(d) || 1, { look: { kind: "tab", center: g.at, normal: scale(base, Math.sign(d) || 1), u: xd, v: yd, size: g.size } });
       } // (an angle is turned with the position control's curved arrow: featureGizmo)
       break;
     }
@@ -493,9 +630,97 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const off = f.offset.map((x) => E(x || "0"));
       const P = placement(f.plane, A(f.rotate || "0"), [off[0], off[1], 0]);
       const k = 1 + 1.45 * (lines - 1);
-      lin("size", size, P.pt([0, (size * k) / 2, 0]), P.dir(Y), k / 2, { min: 0.1 });
       const cut = f.op === "cut";
+      const lb = localBox.get(f.id);
+      if (lb && size > 0) {
+        // a grip on the corner of the text's box that's furthest from where it's placed: drag it out to make the
+        // letters bigger (they grow about that point, keeping their shape)
+        const z = cut ? 0 : depth;
+        const cs: [number, number][] = [[lb[1][0], lb[1][1]], [lb[0][0], lb[1][1]], [lb[1][0], lb[0][1]], [lb[0][0], lb[0][1]]];
+        const far = cs.reduce((a, b) => (Math.hypot(b[0], b[1]) > Math.hypot(a[0], a[1]) + 1e-6 ? b : a));
+        const dl = Math.hypot(far[0], far[1]);
+        if (dl > 1e-6) lin("size", size, P.pt([far[0], far[1], z]), P.dir([far[0] / dl, far[1] / dl, 0]), dl / size, { min: 0.1,
+          look: { kind: "corner", origin: P.pt([0, 0, z]), frame: [[...cs.slice(0, 2), cs[3], cs[2], cs[0]].map(([x, y]) => P.pt([x, y, z]))] } });
+      } else lin("size", size, P.pt([0, (size * k) / 2, 0]), P.dir(Y), k / 2, { min: 0.1 });
       lin("depth", depth, P.pt([0, 0, cut ? -depth : depth]), P.dir(cut ? neg(Z) : Z), 1, { min: 0.05 });
+      break;
+    }
+    case "draft": {
+      // the first wall, turned on its hinge where it meets the plane that keeps its size: an arc from upright round to
+      // the wall as it's tapered, with a grip on it
+      const ref = f.faces[0]; if (!ref) break;
+      const b = before.get(ref.body); if (!b) break;
+      const face = nearestFace(b.shape, ref.p); if (!face || face.geomType !== "PLANE") break;
+      const pax: Vec3 = f.pull === "X" ? X : f.pull === "Y" ? Y : Z;
+      const dir = f.flip ? neg(pax) : pax;
+      const bb = bboxOf(b.shape);
+      const corners: Vec3[] = [];
+      for (const x of [bb[0][0], bb[1][0]]) for (const y of [bb[0][1], bb[1][1]]) for (const z of [bb[0][2], bb[1][2]]) corners.push([x, y, z]);
+      const vals = corners.map((p) => dot(p, dir));
+      const level = f.neutral === "top" ? Math.max(...vals) : Math.min(...vals);
+      const pc = face.center.toTuple() as Vec3;
+      let nf: Vec3; try { nf = faceNormal(face, pc); } catch { break; }
+      nf = norm(sub(nf, scale(dir, dot(nf, dir))));
+      if (!(len3(nf) > 0.5)) break;
+      const hgt = dot(pc, dir) - level;
+      if (Math.abs(hgt) < 1e-6) break;
+      const c = sub(pc, scale(dir, hgt));
+      const ang = A(f.angle);
+      // which way a positive angle tips it: read off the tapered wall (the step decides), else narrower going away
+      let a = norm(cross(nf, dir));
+      if (hgt < 0) a = neg(a);
+      try {
+        const fa = after.get(ref.body) ? nearestFace(after.get(ref.body)!.shape, pc) : null;
+        if (fa && fa.geomType === "PLANE" && Math.abs(ang) > 0.05) {
+          const n2 = faceNormal(fa, fa.center.toTuple() as Vec3);
+          const w = norm(sub(scale(dir, Math.sign(hgt)), scale(n2, dot(scale(dir, Math.sign(hgt)), n2))));
+          const guess = rotateAbout(scale(dir, Math.sign(hgt)), a, ang);
+          if (dot(guess, w) < dot(rotateAbout(scale(dir, Math.sign(hgt)), neg(a), ang), w)) a = neg(a);
+        }
+      } catch { /* (as guessed) */ }
+      const at = add(c, rotateAbout(scale(dir, hgt), a, ang));
+      const tangent = norm(cross(a, sub(at, c)));
+      out.push({ key: "angle", value: ang, unit: "angle", at, axis: ang < 0 ? neg(tangent) : tangent, rate: 1, min: -44.9, max: 44.9, nonZero: true, turn: { center: c, axis: a }, look: { kind: "arc", zero: 0 } });
+      break;
+    }
+    case "teardrop": {
+      // a grip where the roof leaves the hole: round the hole's edge from the top, it sets the roof's slope (the roof
+      // runs from there to its point, drawn dashed). At whichever end of the hole faces you.
+      const ref = f.faces[0]; if (!ref) break;
+      const b = before.get(ref.body); if (!b) break;
+      const face = nearestFace(b.shape, ref.p); if (!face || face.geomType !== "CYLINDRE") break;
+      const cyl = (face as any)._geomAdaptor().Cylinder(), axc = cyl.Axis();
+      const loc: Vec3 = [axc.Location().X(), axc.Location().Y(), axc.Location().Z()];
+      const a = norm([axc.Direction().X(), axc.Direction().Y(), axc.Direction().Z()] as Vec3), r = cyl.Radius() as number;
+      const upIn = sub(f.up, scale(a, dot(f.up, a)));
+      if (Math.hypot(...upIn) < 0.25) break;
+      const upv = norm(upIn), side = cross(a, upv);
+      const { vMin, vMax } = (face as any).UVBounds as { vMin: number; vMax: number };
+      const beta = A(f.angle || "45");
+      for (const [v, fc] of [[vMin, neg(a)], [vMax, a]] as [number, Vec3][]) {
+        const cc = add(loc, scale(a, v));
+        const at = add(cc, scale(add(scale(upv, Math.cos((beta * Math.PI) / 180)), scale(side, Math.sin((beta * Math.PI) / 180))), r));
+        out.push({ key: "angle", value: beta, unit: "angle", at, axis: norm(cross(a, sub(at, cc))), rate: 1, min: 30, max: 70, group: "angle", facing: fc,
+          turn: { center: cc, axis: a }, look: { kind: "arc", zero: 0, ring: true, roof: { up: upv, flat: !!f.flat } } as HandleLook });
+      }
+      break;
+    }
+    case "scale": {
+      // a grip on the corner of the bodies' box furthest from the point they grow about: drag it out to scale up
+      const bx0 = unionBox(before, f.bodies); if (!bx0) break;
+      const k = evaluate(f.factor || "1", { ...ctx, angle: true });
+      if (!(k > 0)) break;
+      const c: Vec3 = f.about === "origin" ? [0, 0, 0] : [(bx0[0][0] + bx0[1][0]) / 2, (bx0[0][1] + bx0[1][1]) / 2, bx0[0][2]];
+      const cs: Vec3[] = [];
+      for (const z of [bx0[1][2], bx0[0][2]]) for (const y of [bx0[0][1], bx0[1][1]]) for (const x of [bx0[1][0], bx0[0][0]]) cs.push([x, y, z]);
+      const far = cs.reduce((p, q) => (len3(sub(q, c)) > len3(sub(p, c)) + 1e-6 ? q : p));
+      const dl = len3(sub(far, c)); if (!(dl > 1e-6)) break;
+      const at = add(c, scale(sub(far, c), k));
+      // the box's edges, as it is now
+      const S = (p: Vec3) => add(c, scale(sub(p, c), k));
+      const [l, h] = bx0, P8 = (i: number): Vec3 => S([i & 1 ? h[0] : l[0], i & 2 ? h[1] : l[1], i & 4 ? h[2] : l[2]]);
+      const edges: Vec3[][] = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].map(([i, j]) => [P8(i), P8(j)]);
+      out.push({ key: "factor", value: k, unit: "factor", at, axis: norm(sub(far, c)), rate: dl, min: 0.01, max: 1000, look: { kind: "corner", origin: c, frame: edges } });
       break;
     }
     case "pressPull": {
@@ -521,25 +746,34 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         const rx = bore / 2 + (ra - bore / 2) * 0.45;
         face("thickness", t, [rx, 0, lb[1][2]], Z, 1, 0);
         face("thickness", t, [rx, 0, lb[0][2]], neg(Z), 0, 1);
-        for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("bore", bore, P.pt(add(scale(e, bore / 2), [0, 0, lb[1][2]])), P.dir(e), 0.5, { group: "bore", facing: P.dir(neg(e)), min: 0, prefix: "Ø" });
+        // the bore: a ring on its rim (top or bottom, whichever faces you); the teeth: a chip by the gear's edge
+        for (const [z, nz] of [[lb[1][2], Z], [lb[0][2], neg(Z)]] as [number, Vec3][]) {
+          if (isFinite(bore)) out.push({ key: "bore", value: bore, unit: "len", at: P.pt([bore / 2, 0, z]), axis: P.dir(X), rate: 0.5, min: 0, prefix: "Ø", group: "bore", facing: P.dir(nz),
+            look: { kind: "ring", center: P.pt([0, 0, z]), normal: P.dir(nz), radius: Math.max(0, bore / 2) } });
+        }
+        const nt = Math.round(evaluate(ff.teeth || "20", { ...ctx, angle: true }));
+        if (isFinite(nt)) out.push({ key: "teeth", value: nt, unit: "count", at: P.pt([0, -ra, lb[1][2]]), axis: P.dir(Z), rate: 1, look: { kind: "count", min: 6, max: 300, step: 1 } });
       } else if (f.type === "hinge") {
         const L = E(ff.length), W = E(ff.width), t = E(ff.thickness), D = E(ff.diameter);
         face("length", L, [L, -W * 0.6, t / 2], X, 1, 0);
         face("length", L, [0, -W * 0.6, t / 2], neg(X), 0, 1);
         face("width", W, [L / 2, W, t / 2], Y, 1, 1);
         face("width", W, [L / 2, -W, t / 2], neg(Y), 1, 1);
-        face("thickness", t, [L * 0.5, -W * 0.75, t], Z, 1, 0);
+        void t;
+        // the knuckles: a ring round the barrel at the end facing you (it grows up from the plane it sits on), and
+        // how many on a chip over the middle; the leaves' thickness and the clearance are in the picture in Parameters
         const n = Math.max(3, Math.round(evaluate(ff.knuckles, { ...ctx, angle: true })) | 1);
-        const seg = (L - (n - 1) * evaluate(ff.clearance, { ...ctx, units: "mm" })) / n;
-        face("diameter", D, [seg / 2, 0, D], Z, 1, 0);
+        if (isFinite(D)) for (const [x, nx] of [[0, neg(X)], [L, X]] as [number, Vec3][]) {
+          out.push({ key: "diameter", value: D, unit: "len", at: P.pt([x, D / 2, D / 2]), axis: P.dir(Y), rate: 0.5, min: 0.5, prefix: "Ø", group: "diameter", facing: P.dir(nx),
+            look: { kind: "ring", center: P.pt([x, 0, D / 2]), normal: P.dir(nx), radius: D / 2, centerRate: scale(P.dir(Z), 0.5) } });
+        }
+        out.push({ key: "knuckles", value: n, unit: "count", at: P.pt([L / 2, 0, D]), axis: P.dir(Z), rate: 1, look: { kind: "count", min: 3, max: 15, step: 2, odd: true } });
       } else {
-        const L = E(ff.length), t = E(ff.thickness), w = E(ff.width), y = E(ff.overhang);
+        // its length and width on the model; the hook's shape (thickness, overhang, angles, root) is in the picture
+        const L = E(ff.length), t = E(ff.thickness), w = E(ff.width);
         face("length", L, [t / 2, 0, lb[1][2]], Z, 1, 0);
-        face("thickness", t, [t, 0, L * 0.4], X, 1, 0);
         face("width", w, [t / 2, w / 2, L * 0.4], Y, 0.5, 0.5);
         face("width", w, [t / 2, -w / 2, L * 0.4], neg(Y), 0.5, 0.5);
-        const ret = A(ff.retention || "90"), dRet = ret >= 89.99 ? 0 : y / Math.tan((Math.max(30, ret) * Math.PI) / 180);
-        face("overhang", y, [t + y, 0, L + dRet + Math.max(0.3, y * 0.25) / 2], X, 1, 0);
       }
       break;
     }

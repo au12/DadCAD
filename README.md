@@ -46,14 +46,16 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 <p align="center">
   <img src="docs/screenshots/phone-keypad.png" width="24%" alt="DadCAD's own keypad on a phone: typing the cut's depth, with units, sums and the part's variables as keys">
   <img src="docs/screenshots/phone-move.png" width="24%" alt="Move on a phone: a dot at the bracket's middle with X, Y and Z arrows, each with its value in a tag; the dot turns it">
-  <img src="docs/screenshots/phone-sketch-fillet.png" width="24%" alt="Rounding a sketch corner on a phone: tap the corner, the radius is ready to type, the preview follows">
+  <img src="docs/screenshots/phone-sketch-fillet.png" width="24%" alt="Rounding a sketch corner on a phone: tap the corner, the radius is ready to type, a ball on the rounding drags it bigger or smaller">
+  <img src="docs/screenshots/phone-knurl.png" width="24%" alt="Knurling a thumb wheel on a phone: a band round the wheel drawn with the diamond pattern, a grip at each end and a tooth for the depth; in Parameters, a picture of the knurl with its pitch, groove angle and depth">
 </p>
 
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts (press `?` or F1 for the list; Ctrl/⌘+E exports, Ctrl/⌘+O opens a file).
 - **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*. The likeliest action comes first, the rest under *More*, and the sizes of the step that made what you tapped are right there to change (on a phone, on a row of their own).
 - **The view follows your work — and only when it has to.** Open a tool and the view frames exactly what it's working on (the edge you're rounding, the face you're pushing, the sketch you're extruding, with room for the arrows), turning to a comfortable three-quarter angle only if it's hidden, edge-on or, for depth, dead on. Already well placed? Nothing moves. Move the view yourself and it backs off; Cancel puts it back. Sketches open square-on, centred on your work (zoomed in on a big face, it keeps your zoom where you tapped), and finishing returns to where you were. Orbit turns round the middle of the object you grab (or, zoomed in, the feature you grab — a hole, a boss, a face), with a small marker at the turning point, and zoom goes to the point under the pointer. Prefer a fixed turntable? *Settings → Orbit* switches from *Object Oriented* to *Classic*, which always turns round the middle of the view. The Fit button frames what you're working on; tap again for everything.
-- **Sizes live on the model.** Every size in a tool has an arrow with its value in a tag: drag the arrow, or tap the tag to key in a number. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
+- **Sizes live on the model, shaped like what they change.** Drag one, or tap its tag to key in a number. A push (an extrusion, a box's face, a depth) is an arrow; a diameter is a **ring** on the round edge itself, with a grip that sits where the ring reads best; a knurl or thread is a **band** round the shaft, drawn with its pattern — drag either end (with a mouse, the band itself to slide it), and the tooth for a knurl's depth; a fillet or chamfer is the **rounding drawn across the corner** with a ball to pull in or out (sketch corners too); a count (a pattern's copies, a gear's teeth, a hinge's knuckles, crush ribs, a prism's sides) is a **− n +** chip; a pattern's spacing is a grip on its last copy, on a line ticked at every copy; a plane (Mirror, Split, an offset plane, the Section view) has a **tab** on its edge; Shell's wall is a **caliper** across it; a turn (Revolve, Draft, Teardrop, a circular pattern) is an **arc** you drag round; text size and Scale have a **corner grip**. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
 - **Controls that never sit on each other.** Every arrow, tag and move dot has a finger-sized target, and in every tool they're laid out together: when one would land on another — two arrows on a small hole, an arrow under the move dot, a tag over an arrow, anything under the view cube, undo or Parameters — it slides out along its own line (or steps aside), with a dashed line back to where it acts. Dragging still follows your finger exactly. Tools with many sizes keep the main one or two on the model and draw the rest as a picture in Parameters.
+- **Pictures of the sizes nobody drags.** Hole, Knurl, Thread, Gear, Hinge and Snap-fit draw what they make in Parameters — a hole in section, the knurl's pattern with a close-up of its teeth, a few turns of the thread with its nut or screw, gear teeth meshing with a rack, a cut through a hinge's knuckle, a snap hook side-on — each size in a box by its dimension line. Tap the box or the line to type it.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
 - **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
@@ -94,8 +96,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ### Model
 
 <p align="center">
-  <img src="docs/screenshots/desk-hole.png" width="74%" alt="The Hole tool on the bracket's wall leg: two countersunk screw holes, the hole's Ø on a tag by its arrow, and in Parameters a picture of the countersink with its head Ø, head angle and hole Ø beside their dimension lines">
-  <img src="docs/screenshots/phone-hole.png" width="24%" alt="The same holes on a phone: one Ø arrow on the model, and in Parameters the countersink drawn in section with a value box beside each size">
+  <img src="docs/screenshots/desk-hole.png" width="74%" alt="The Hole tool on the bracket's wall leg: two countersunk screw holes, a ring on the bore with its grip and Ø tag, and in Parameters a picture of the countersink with its head Ø, head angle and hole Ø beside their dimension lines">
+  <img src="docs/screenshots/phone-hole.png" width="24%" alt="The same holes on a phone: the ring on the bore and its grip on the model, and in Parameters the countersink drawn in section with a value box beside each size">
 </p>
 
 The tools, roughly in the order you'll reach for them:
@@ -104,7 +106,7 @@ The tools, roughly in the order you'll reach for them:
 - **Fillet and chamfer next to earlier ones:** round the top edges, then the side edges (or the other way round) and the roundings meet cleanly — DadCAD rebuilds them in the order that works.
 - **Change sizes from what you tap:** select a face or edge and the sizes of the step that made it (a box's width, an extrusion's distance, a hole's diameter) are right there in the action bar to type into.
 - **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
-- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**, **thread-forming lobes** (three ribs a screw cuts into), **square press-fit** holes and **block magnet** pockets. On the model you get the hole's Ø and depth; the rest — head Ø and depth, countersink angle, nut flats, bearing seat — are on a **picture of the hole** in Parameters, drawn in section for the kind you picked (counterbored, countersunk, drilled to a point, threaded…), each value beside its dimension line like a drawing. Tap a value or its line to type.
+- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**, **thread-forming lobes** (three ribs a screw cuts into), **square press-fit** holes and **block magnet** pockets. On the model you get a ring on the bore for its Ø and an arrow for its depth; the rest — head Ø and depth, countersink angle, nut flats, bearing seat — are on a **picture of the hole** in Parameters, drawn in section for the kind you picked (counterbored, countersunk, drilled to a point, threaded…), each value beside its dimension line like a drawing. Tap a value or its line to type.
 - **Embed hardware with an automatic pause:** tick *Embed* on a nut, magnet or bearing pocket and the part is closed over it; the exported 3MF tells PrusaSlicer to pause on the layer before the pocket is covered, so you drop the part in and print on.
 - **Round for printing:** one step that rounds the vertical edges, chamfers the bottom edges (no elephant's foot, no support) and rounds the top — each part optional.
 - **Version stamp:** engraves the project name, revision and date (`{name} r{rev} {date}`); the revision goes up by itself each time you export a changed design.
@@ -136,7 +138,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Change anything later
 
 <p align="center">
-  <img src="docs/screenshots/desk-fillet.png" width="74%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, the radius on a tag by its arrow and in the panel">
+  <img src="docs/screenshots/desk-fillet.png" width="74%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, a ball on the rounding with the radius on its tag, and in the panel">
 </p>
 
 - **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
@@ -170,7 +172,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Threads, gears, hinges and more
 
 <p align="center">
-  <img src="docs/screenshots/desk-thread.png" width="49%" alt="Editing the thread on an M10 bolt with a washer and nut: the standard, size and print clearance in the panel">
+  <img src="docs/screenshots/desk-thread.png" width="49%" alt="Editing the thread on an M10 bolt with a washer and nut: a band round the shank with a grip at each end, and in Parameters a picture of the thread with its Ø, pitch and print clearance">
   <img src="docs/screenshots/desk-mechanisms.png" width="49%" alt="A meshing herringbone gear pair, a print-in-place hinge and a knurled thumb wheel with a tapped M6 hole">
 </p>
 
@@ -198,7 +200,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Inspect
 
 <p align="center">
-  <img src="docs/screenshots/desk-section.png" width="74%" alt="A section through the M10 bolt, washer and nut: the cut faces hatched in each body's colour, showing the threads engaged">
+  <img src="docs/screenshots/desk-section.png" width="74%" alt="A section through the M10 bolt, washer and nut: the cut faces hatched in each body's colour, showing the threads engaged, and the cut's tab on the model to drag it through the part">
 </p>
 
 - **Measure** distances, diameters, lengths, areas and angles.
@@ -393,9 +395,10 @@ npm run build        # type-check, bundle, pre-compress into dist/
 npm start            # serve dist/ + API on :3000
 npm test             # engine tests (OpenCascade in Node): modelling, export, mesh import, connectors, paint, supports…
 npm run test:smoke   # Playwright: sketch → extrude → fillet → export, on a desktop and a phone (needs a running build)
+npm run test:controls  # Playwright, by touch: every tool's controls on the model — each one can be grabbed where it's drawn, none crowd another, and a drag moves its value the way it shows (phone upright and on its side, with Parameters open, and a desktop)
 ```
 
-Both run in CI on every push (`.github/workflows/tests.yml`).
+The engine tests and the smoke test run in CI on every push (`.github/workflows/tests.yml`); the controls test takes the better part of an hour, so it's run by hand before a release.
 
 The screenshots in this README are made by `node scripts/screenshots.mjs`, which builds the parts shown (the Pi case, the shelf bracket, the bolt and nut, the gears; the imported meshes are those parts exported as STLs) in a running DadCAD and photographs them — `npx playwright install chromium` first, and add a comma-separated list of shot groups to redo just those.
 
@@ -409,7 +412,7 @@ src/view/       Three.js viewport, picking, view cube, section caps, print analy
 src/ui/         feature definitions & forms, icons, DOM helpers
 src/storage/    IndexedDB + server sync
 src/io/         STL / 3MF writers (colour groups, slicer paint), 3MF reader, DXF / SVG reader and writer
-tests/          engine tests (npm test) and the Playwright smoke test
+tests/          engine tests (npm test), the Playwright smoke test and the touch test of every control on the model
 server/         zero-dependency Node server + build-time pre-compression
 unraid/         Unraid container template
 .github/        CI: builds the image (amd64 + arm64) and publishes to GHCR
