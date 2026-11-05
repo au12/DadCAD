@@ -37,7 +37,7 @@ export interface KeypadOpts {
   onIndex?: (i: number) => void;
 }
 
-interface Open { o: KeypadOpts; el: HTMLElement; vals: string[]; i: number; fresh: boolean[]; input: HTMLInputElement; tabs: HTMLElement; ok: HTMLButtonElement; typed: boolean; keyboard: boolean; units: HTMLElement }
+interface Open { o: KeypadOpts; el: HTMLElement; vals: string[]; i: number; fresh: boolean[]; input: HTMLInputElement; tabs: HTMLElement; ok: HTMLButtonElement; typed: boolean; keyboard: boolean; units: HTMLElement; which: HTMLElement }
 let cur: Open | null = null;
 
 export const keypadOpen = () => !!cur;
@@ -160,6 +160,7 @@ function render(k: Open) {
     t.classList.toggle("bad", !isValid(k, k.vals[j], j));
     const v = t.querySelector(".kp-tab-v"); if (v) v.textContent = k.vals[j] || "—";
   });
+  k.which.textContent = k.o.fields[k.i]?.label ?? "";
   const ok = isValid(k, k.vals[k.i], k.i);
   k.input.classList.toggle("bad", !ok);
   k.input.classList.toggle("fresh", k.fresh[k.i]);
@@ -181,12 +182,17 @@ export function openKeypad(o: KeypadOpts) {
   const key = (label: string | Node, run: () => void, cls = "", aria?: string) =>
     h("button", { class: "kp-key " + cls, "aria-label": aria ?? (typeof label === "string" ? label : undefined), onclick: run }, label);
   const ins = (t: string) => () => press(t);
+  // Next (⇥), above ✓: on to the next value — of this keypad's own (W → H), then the next one on the model, in the
+  // sketch or in the panel. Greyed out when there's nothing to go on to (the keys stay where your thumb knows them).
+  const canNext = fields.length > 1 || !!o.next;
+  const nextKey = h("button", { class: "kp-key kp-op kp-nextkey", title: "Next value (Tab)", "aria-label": "Next value", disabled: !canNext, onclick: () => goNext(1) },
+    h("span", { class: "kp-next-arrow" }, "⇥"), h("span", { class: "kp-next-l" }, "Next"));
   const row1 = unitsRow(fields[o.index ?? 0].kind ?? o.kind);
   const vars = (o.vars ?? []).filter(Boolean);
   const varRow = vars.length ? h("div", { class: "kp-vars", "aria-label": "Variables" }, ...vars.map((v) => h("button", { class: "kp-var", onclick: () => press(v) }, v))) : null;
   const grid = h("div", { class: "kp-grid" },
     key("7", ins("7")), key("8", ins("8")), key("9", ins("9")), key("÷", ins("/"), "kp-op", "divide"), key(icon("backspace", 22), () => back(), "kp-op", "Delete"),
-    key("4", ins("4")), key("5", ins("5")), key("6", ins("6")), key("×", ins("*"), "kp-op", "times"), ok,
+    key("4", ins("4")), key("5", ins("5")), key("6", ins("6")), key("×", ins("*"), "kp-op", "times"), nextKey, ok,
     key("1", ins("1")), key("2", ins("2")), key("3", ins("3")), key("−", ins("-"), "kp-op", "minus"),
     key("±", () => negate(), "kp-op", "Change sign"), key("0", ins("0")), key(".", ins("."), "", "point"), key("+", ins("+"), "kp-op", "plus"));
   const kbBtn = h("button", { class: "kp-mini", title: "Use the device keyboard", "aria-label": "Use the device keyboard", onclick: () => {
@@ -196,14 +202,12 @@ export function openKeypad(o: KeypadOpts) {
     k.input.focus(); k.input.select();
   } }, icon("keyboard", 20));
   const close = h("button", { class: "kp-mini", "aria-label": "Close without changing", title: "Close without changing (Esc)", onclick: () => closeKeypad(false) }, icon("close", 18));
-  // Next (⇥): on to the next value — of this keypad's own (W → H), then the next one on the model or in the sketch
-  const canNext = fields.length > 1 || !!o.next;
-  const nextBtn = canNext ? h("button", { class: "kp-next", title: "Next value (Tab)", "aria-label": "Next value", onclick: () => goNext(1) }, h("span", { class: "kp-next-arrow" }, "⇥"), h("span", null, "Next")) : null;
   const docked = touch && window.innerWidth < 600;
-  // docked along the bottom of a phone, there's no copy of the value up top: it shows where it is (the tag on the
-  // model, the box in the sketch) — the bar keeps only Next, the device keyboard and close
+  // docked along the bottom of a phone, a row of W / H boxes above the value is clutter (the sketch's tag shows them
+  // all): the value box says which one it is instead
+  const which = h("span", { class: "kp-which" });
   const el = h("div", { class: "keypad" + (docked ? " docked" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
-    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, docked ? nextBtn : null, docked ? h("span", { class: "kp-spacer" }) : null, input, docked ? null : nextBtn, kbBtn, close)),
+    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, fields.length > 1 ? which : null, input, kbBtn, close)),
     row1, varRow, grid);
   if (fields.length > 1) fields.forEach((f, j) => tabs.append(h("button", { class: "kp-tab", onclick: () => { const k = cur; if (k) select(k, j); } }, h("span", { class: "kp-tab-l" }, f.label ?? ""), h("span", { class: "kp-tab-v" }, f.value))));
   else if (fields[0].label) tabs.append(h("span", { class: "kp-label" }, fields[0].label));
@@ -211,7 +215,7 @@ export function openKeypad(o: KeypadOpts) {
   el.addEventListener("pointerdown", (e) => { e.stopPropagation(); if (touch && (e.target as HTMLElement).closest(".kp-key, .kp-var, .kp-tab")) e.preventDefault(); });
   input.addEventListener("input", () => { const k = cur; if (!k) return; k.fresh[k.i] = false; setVal(k, input.value); });
   document.body.append(el);
-  cur = { o, el, vals: fields.map((f) => f.value), i: o.index ?? 0, fresh: fields.map(() => true), input, tabs, ok, typed: false, keyboard: false, units: row1 };
+  cur = { o, el, vals: fields.map((f) => f.value), i: o.index ?? 0, fresh: fields.map(() => true), input, tabs, ok, typed: false, keyboard: false, units: row1, which };
   render(cur);
   o.onIndex?.(cur.i);
   place(el, o.anchor ?? null);

@@ -245,6 +245,8 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .dim-label.held, .con-badge.held { background: #d9534f; color: #fff; border-color: #d9534f; animation: held-flash .5s ease-in-out 3; }
 @keyframes held-flash { 50% { box-shadow: 0 0 0 7px rgba(217, 83, 79, .35); } } /* (no scaling: the label's place is in its transform) */
 .dim-input.typing { outline: 2px solid var(--marigold); background: #3d4d5a; }
+/* the keypad has moved on to another box: only that one is lit */
+.dim-pill:has(.typing) .dim-input:not(.typing) { outline: none; box-shadow: none; animation: none; background: #33414c; }
 /* a constraint's badge: its icon on a little tile beside what it holds (tap: select just it) */
 .con-badge {
   width: 20px; height: 20px; padding: 0; border-radius: 6px; display: grid; place-items: center;
@@ -811,16 +813,16 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .kp-input.fresh { color: #fff; }
 .kp-input[readonly].fresh { text-decoration: underline 3px var(--marigold); text-underline-offset: 6px; }
 .kp-input.bad { color: #ff8a80; }
-.kp-next { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: 9px; background: #2a343c; color: #fff; font-weight: 700; font-size: 14px; flex: none; }
-.kp-next:hover { background: #3a4852; }
-.kp-next-arrow { font-size: 18px; line-height: 1; color: var(--marigold); }
+/* Next sits above ✓ (✓ is two keys tall) */
+.kp-nextkey { grid-column: 5; grid-row: 2; display: flex; flex-direction: column; gap: 1px; color: #fff; }
+.kp-nextkey:disabled { opacity: .35; pointer-events: none; }
+.kp-next-arrow { font-size: 20px; line-height: 1; color: var(--marigold); }
+.kp-next-l { font-size: 11px; font-weight: 700; letter-spacing: .02em; line-height: 1; }
+/* which value it is (W, H), beside the box, when the tabs above aren't shown */
+.kp-which { display: none; padding-left: 12px; font-weight: 800; font-size: 15px; color: var(--marigold); }
+.keypad.docked .kp-which { display: block; }
 /* docked on a phone: the value shows where it lives (the tag on the model, the box in the sketch) — no copy up top */
-.keypad.docked .kp-tabs, .keypad.docked .kp-label { display: none; }
-.keypad.docked .kp-display { background: transparent; padding: 0; gap: 6px; }
-.keypad.docked .kp-input { display: none; }
-.keypad.docked.kb .kp-input { display: block; background: #0f1519; border-radius: 10px; }
-.kp-spacer { flex: 1; }
-.keypad.docked.kb .kp-spacer { display: none; }
+.keypad.docked .kp-tabs:has(.kp-tab) { display: none; }
 .kp-mini { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; color: #9fb0bb; flex: none; }
 .kp-mini:hover { background: #2a343c; color: #fff; }
 .kp-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
@@ -832,7 +834,7 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .kp-key:active { background: #46545f; transform: scale(.96); }
 @media (hover: hover) { .kp-key:hover { background: #36434d; } }
 .kp-op { background: #232d34; color: #d6e0e5; }
-.kp-ok { grid-column: 5; grid-row: 2 / span 3; background: var(--marigold); color: var(--marigold-ink); }
+.kp-ok { grid-column: 5; grid-row: 3 / span 2; background: var(--marigold); color: var(--marigold-ink); }
 .kp-ok:active, .kp-ok:hover { background: var(--marigold) !important; filter: brightness(1.06); }
 .kp-ok.dim { opacity: .55; }
 @media (max-width: 599px) { .keypad.docked .kp-grid { grid-auto-rows: 54px; } }

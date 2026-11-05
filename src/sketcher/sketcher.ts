@@ -1893,7 +1893,7 @@ export class Sketcher {
         onLive: (j, s) => { const p = inputs[j]; if (!p || this.pill !== wrap) return; p.input.value = s; (p.input as any).dirty = true; p.input.classList.remove("ready"); this.previewTyped(); },
         onDone: (vals) => { if (this.pill !== wrap) return; vals.forEach((v, j) => { const p = inputs[j]; if (p && p.input.value !== v) { p.input.value = v; (p.input as any).dirty = true; } }); submit(); },
         // the box being typed into is lit in the tag (W or H, say)
-        onIndex: (j) => inputs.forEach((p, k) => p.input.classList.toggle("typing", k === j && inputs.length > 1)),
+        onIndex: (j) => inputs.forEach((p, k) => { p.input.classList.toggle("typing", k === j && inputs.length > 1); if (k !== j) p.input.classList.remove("ready"); }),
         next,
       });
     };
