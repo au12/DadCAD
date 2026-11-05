@@ -17,7 +17,7 @@ import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo,
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
-import { dataUrlBytes, downloadBlob, read3MF, safeName, to3MF, toSTL } from "./io/export";
+import { dataUrlBytes, downloadBlob, printColors, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { projectConstruct } from "./sketcher/ops";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
@@ -78,7 +78,9 @@ export class App {
     /** the printer's build volume, X × Y × Z (mm) — for the export check and Fit to bed */
     bed: "256x256x256",
     /** run the quick checklist before exporting STL / 3MF */
-    preflight: true };
+    preflight: true,
+    /** the last colour painted with */
+    paint: "" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -1179,6 +1181,7 @@ export class App {
       menuItem("pattern", "Pattern", run(() => this.startFeature("pattern"), true)),
       menuItem("mirror", "Mirror", run(() => this.startFeature("mirror"), true)),
       menuItem("size", "Scale", run(() => this.startFeature("scale"), true)),
+      menuItem("paint", "Paint", run(() => this.startFeature("paint"), true)),
       menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
       seeThrough,
       menuItem("fillet", "Round all edges", run(() => { this.selection = []; this.startFeature("fillet", { bodies: [id] }); })),
@@ -1217,7 +1220,7 @@ export class App {
     return true;
   }
   private updateSelectionHighlight() {
-    if (this.mode === "feature" && this.draft) { this.vp.setSelection(this.draftPicks()); return; }
+    if (this.mode === "feature" && this.draft) { this.vp.setSelection(this.draft?.type === "paint" ? [] : this.draftPicks()); return; } // paint shows itself
     if (this.mode === "measure") { this.vp.setSelection(this.measurePicks); return; }
     // drop picks for bodies that no longer exist
     const ids = new Set(this.bodyIds());
@@ -1627,7 +1630,7 @@ export class App {
     // a tool that says what it's picking (fillet: edges, faces or whole bodies) starts on that
     const pref = (f as any).pickMode ? fields.find((x) => x.key === (f as any).pickMode) : null;
     this.setActivePick((pref ?? empty ?? fields[0])?.key ?? null, false);
-    this.paramsOpen = false; this.selOpen = false;
+    this.paramsOpen = !!def.openParams; this.selOpen = false;
     this.renderSheet();
     requestAnimationFrame(() => this.updateInsets());
     this.renderSketchDisplays();
@@ -1667,7 +1670,7 @@ export class App {
       if (this.el.sheet.contains(document.activeElement)) { clearTimeout(this.sheetTimer); this.sheetTimer = window.setTimeout(() => { if (this.draft) this.renderSheet(); }, 0); }
       else this.renderSheet();
     }
-    this.vp.setSelection(this.draftPicks());
+    this.vp.setSelection(this.draft?.type === "paint" ? [] : this.draftPicks()); // paint shows itself
     clearTimeout(this.previewTimer);
     this.previewTimer = window.setTimeout(() => this.rebuild(), delay);
   }
@@ -2558,6 +2561,19 @@ export class App {
     location.href = u.toString(); // reopen the editor; the copy is now the last-opened part
   }
 
+  /** the colour Paint starts with: the last one used */
+  lastPaint(): string { return /^#[0-9a-f]{6}$/i.test(this.settings.paint ?? "") ? this.settings.paint! : "#d23f3a"; }
+  notePaint(c: string) { this.settings.paint = c; this.saveSettings(); }
+  /** the colours a multi-colour 3MF carries, numbered as the slicer's filaments */
+  private colorsField(ids: string[]): HTMLElement | null {
+    const meshes = ids.map((id) => this.vp.getBodyMesh(id)).filter(Boolean) as BodyMesh[];
+    const pal = printColors(meshes, meshes.map((m) => this.bodyColor(m.id)));
+    if (pal.length < 2) return null;
+    return h("div", { class: "field" }, h("div", { class: "field-label" }, "Colours (3MF)"),
+      h("div", { class: "filaments" }, ...pal.map((c, i) => h("span", { class: "filament" }, h("i", { class: "swatch", style: { background: c } }), String(i + 1)))),
+      h("p", { class: "note" }, "Each colour is painted onto its own filament, numbered as here, in PrusaSlicer, Bambu Studio and OrcaSlicer — load those filaments in that order. STL files can't carry colour."));
+  }
+
   // ---------------------------------------------------------------- print check
   private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null; view: { dir: Vec3; target: Vec3; dist: number } | null; layers: boolean; loadPick: LoadKind | null } = { maxAngle: 45, picking: false, suggestions: null, view: null, layers: true, loadPick: null };
   private layerHeight() { const v = +(this.settings.layer ?? 0.2); return v > 0 ? v : 0.2; }
@@ -3019,6 +3035,8 @@ export class App {
             const pauses = this.pausePlan().map((p) => ({ z: p.printZ, note: `Insert: ${p.names.join(", ")}` }));
             downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
             if (pauses.length) this.toast(`${pauses.length} pause${pauses.length === 1 ? "" : "s"} written for PrusaSlicer — open the 3MF as a project`);
+            const pal = printColors(meshes, meshes.map((m) => this.bodyColor(m.id)));
+            if (pal.length > 1 && !pauses.length) this.toast(`${pal.length} colours, painted onto filaments 1–${pal.length} in the order shown`);
           }
         }
         this.closeModal();
@@ -3033,6 +3051,7 @@ export class App {
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
         this.fitField(render),
         this.pauseField(render),
+        this.colorsField([...chosen]),
         h("div", { class: "export-grid" },
           exportCard("3MF", "Best for slicers — keeps each body as its own part, with colours.", () => go("3mf")),
           exportCard("STL", "Works with every slicer and printer.", () => go("stl")),
@@ -3797,6 +3816,7 @@ export class App {
           { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
           { label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") },
           { label: "Split Face", icon: "splitFace", run: () => this.startFeature("splitFace") },
+          { label: "Paint", icon: "paint", run: () => this.startFeature("paint") },
         ] },
         { label: "Bodies", icon: "box", sub: [
           { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
@@ -4176,7 +4196,7 @@ export class App {
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []),
         ...(faces.every((f) => f.faceType === "CYLINDRE") ? [{ label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") }] : []));
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
-      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
+      if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") }, { label: "Paint", icon: "paint", run: () => this.startFeature("paint") },
         { label: "Round edges", icon: "fillet", run: () => this.startFeature("fillet") }, { label: "Bevel edges", icon: "chamfer", run: () => this.startFeature("chamfer") });
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");

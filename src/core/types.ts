@@ -434,6 +434,16 @@ export interface ConstructFeature extends FeatureBase {
 }
 
 /** make bodies bigger or smaller: about the middle of their footprint on the ground (so they stay put), or the origin */
+/** colour on faces or whole bodies, for multi-colour prints (3MF) */
+export interface PaintFeature extends FeatureBase {
+  type: "paint";
+  faces: FaceRef[];
+  /** whole bodies: every face, over any face paint before it */
+  bodies: string[];
+  color: string;
+  /** which the panel picks: faces, or whole bodies */
+  pickMode?: "faces" | "bodies";
+}
 export interface ScaleFeature extends FeatureBase {
   type: "scale";
   bodies: string[];
@@ -492,7 +502,7 @@ export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
-  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature | PaintFeature
   | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature | LibraryFeature;
 
 export type FeatureType = Feature["type"];
@@ -569,7 +579,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale", paint: "Paint",
 };
 
 /** today's date as a stamp shows it (YYYY-MM-DD, local time) */

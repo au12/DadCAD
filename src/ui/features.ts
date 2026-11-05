@@ -27,6 +27,7 @@ export type Field =
   | { kind: "thread"; key: string; show?: (f: any) => boolean }
   | { kind: "holePoints"; key: string }
   | { kind: "note"; text: (f: any, app: App) => string; show?: (f: any) => boolean }
+  | { kind: "color"; key: string; label: string; show?: (f: any) => boolean }
   | { kind: "sketchChips"; key: string; label: string; options: (f: any, app: App) => SketchFeature[]; show?: (f: any) => boolean };
 
 export interface FeatureDef {
@@ -37,6 +38,8 @@ export interface FeatureDef {
   create: (app: App, opt?: any) => Feature | null;
   fields: (f: any, app: App) => Field[];
   onPick?: (f: any, app: App, field: string, p: Pick) => Promise<void> | void;
+  /** open Parameters straight away: the tool's main choice isn't on the model (Paint's colour) */
+  openParams?: boolean;
 }
 
 const LEN = (u: Units, mm: number) => (u === "in" ? trimNum(mm / 25.4, 3) : trimNum(mm, 2));
@@ -746,6 +749,23 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "toggle", key: "center", label: "Centre on the origin" },
     ],
   },
+  paint: {
+    type: "paint", label: "Paint", icon: "paint", openParams: true,
+    help: "Colour faces or whole bodies for a multi-colour print. Each colour goes onto its own filament in the 3MF.",
+    create: (app) => {
+      const faces = app.selection.filter((p) => p.kind === "face").map((p: any) => ({ body: p.body, p: p.point, n: p.normal }));
+      const bodies = faces.length ? [] : app.selectedBodies();
+      return { id: uid("f"), name: "", type: "paint", faces, bodies, pickMode: bodies.length ? "bodies" : "faces", color: app.lastPaint() } as Feature;
+    },
+    fields: () => [
+      { kind: "segment", key: "pickMode", label: "Paint", options: [{ value: "faces", label: "Faces" }, { value: "bodies", label: "Whole bodies" }],
+        onChange: (f, app) => { if (f.pickMode === "faces") f.bodies = []; else f.faces = []; app.setActivePick(f.pickMode); } },
+      { kind: "pick", key: "faces", label: "Faces", filter: "face", multi: true, what: "faces to paint", show: (f) => f.pickMode !== "bodies" },
+      { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies to paint", show: (f) => f.pickMode === "bodies" },
+      { kind: "color", key: "color", label: "Colour" },
+      { kind: "note", text: (f) => f.pickMode === "bodies" ? "Covers any faces painted on it before." : "Tap more faces to paint them too; tap one again to take it off." },
+    ],
+  },
   scale: {
     type: "scale", label: "Scale", icon: "size",
     help: "Make bodies bigger or smaller by a factor — 25.4 turns a part modelled in inches into millimetres.",
@@ -965,6 +985,13 @@ async function suggestThread(app: App, f: any, p: Pick) {
   app.refreshSheet();
 }
 
+/** filament colours people actually own, for Paint */
+export const PAINT_COLORS = [
+  { name: "White", hex: "#f2f2ee" }, { name: "Black", hex: "#2a2b2d" }, { name: "Grey", hex: "#8e9599" },
+  { name: "Red", hex: "#d23f3a" }, { name: "Orange", hex: "#ee8a2a" }, { name: "Yellow", hex: "#f2cb30" },
+  { name: "Green", hex: "#3c9d4e" }, { name: "Blue", hex: "#2e6fd0" }, { name: "Purple", hex: "#8657c7" },
+];
+
 // ------------------------------------------------------------------ path helpers
 export function getPath(o: any, path: string) { return path.split(".").reduce((x, k) => x?.[k], o); }
 export function setPath(o: any, path: string, v: any) {
@@ -1029,6 +1056,17 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
       case "thread": root.append(threadField(app, getPath(f, fld.key) as ThreadSpec)); break;
       case "holePoints": root.append(holePointsField(app, f)); break;
       case "note": { const t = fld.text(f, app); if (t) root.append(h("p", { class: "note" }, t)); break; }
+      case "color": {
+        const cur = String(getPath(f, fld.key) ?? "").toLowerCase();
+        const set = (c: string) => { setPath(f, fld.key, c); app.notePaint(c); app.draftChanged(true); };
+        const known = PAINT_COLORS.some((c) => c.hex === cur);
+        root.append(h("div", { class: "field" }, h("div", { class: "field-label" }, fld.label),
+          h("div", { class: "paint-swatches", role: "radiogroup" },
+            ...PAINT_COLORS.map((c) => h("button", { class: "paint-swatch" + (c.hex === cur ? " on" : ""), role: "radio", "aria-checked": String(c.hex === cur), "aria-label": c.name, title: c.name, style: { background: c.hex }, onclick: () => set(c.hex) })),
+            h("label", { class: "paint-swatch custom" + (!known ? " on" : ""), title: "Any colour", style: !known && cur ? { background: cur } : {} },
+              h("input", { type: "color", value: cur || "#ffffff", "aria-label": "Any colour", onchange: (e: Event) => set((e.target as HTMLInputElement).value.toLowerCase()) })))));
+        break;
+      }
       case "sketchChips": {
         const cur = getPath(f, fld.key) as string[];
         const opts = fld.options(f, app);

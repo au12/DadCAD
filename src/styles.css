@@ -272,6 +272,14 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .suggestion { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chip); }
 .suggestion > div { display: flex; flex-direction: column; min-width: 0; }
 .suggestion .sub { font-size: 13px; color: var(--muted); }
+.paint-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.paint-swatch { position: relative; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; cursor: pointer; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
+.paint-swatch.on { box-shadow: inset 0 0 0 1px rgba(0,0,0,.18), 0 0 0 2px var(--surface), 0 0 0 4px var(--fg); }
+.paint-swatch.custom { background: conic-gradient(#e5484d, #f2cb30, #3c9d4e, #2e6fd0, #8657c7, #e5484d); overflow: hidden; }
+.paint-swatch.custom input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.filaments { display: flex; flex-wrap: wrap; gap: 6px; }
+.filament { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border-radius: 999px; background: var(--chip); font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+.filament .swatch { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0,0,0,.15); }
 .strength { display: flex; flex-direction: column; gap: 8px; }
 .strength .row-actions .sub { font-size: 13px; color: var(--muted); }
 .load-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chip); }

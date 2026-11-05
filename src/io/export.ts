@@ -43,10 +43,41 @@ export function toSTL(meshes: BodyMesh[]): ArrayBuffer {
  * printer shows. It takes effect when the 3MF is opened as a project; the pause command itself comes from the
  * printer profile.
  */
+/**
+ * The colours a set of bodies prints in, in filament order: each body's own colour and its painted faces' colours,
+ * first come first.
+ */
+export function printColors(meshes: BodyMesh[], colors: string[]): string[] {
+  const out: string[] = [];
+  const add = (c: string | null | undefined) => { if (c) { const k = c.toLowerCase(); if (!out.includes(k)) out.push(k); } };
+  meshes.forEach((m, i) => {
+    // a body whose faces are all painted doesn't print in its own colour
+    if (!m.faceColors || m.faceColors.some((c) => !c)) add(colors[i]);
+    m.faceColors?.forEach(add);
+  });
+  return out;
+}
+/**
+ * Painted triangle for PrusaSlicer (`slic3rpe:mmu_segmentation`) and Bambu Studio / OrcaSlicer (`paint_color`): a
+ * whole, unsplit triangle in extruder `n` (1-based). Their bit stream is two bits of split (none) then the state —
+ * two bits up to 2, else 0b11 and four more bits of n − 3 — written as hex nibbles, last first.
+ */
+export function paintCode(n: number): string {
+  if (n <= 0) return "";
+  if (n <= 2) return (n << 2).toString(16).toUpperCase();
+  return (n - 3).toString(16).toUpperCase() + "C";
+}
+
 export function to3MF(meshes: BodyMesh[], names: string[], colors: string[], thumbnailPng?: Uint8Array, pauses: { z: number; note: string }[] = []): Uint8Array {
   const esc = (s: string) => s.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]!);
   let objects = "", items = "";
   const mats = colors.map((c, i) => `<base name="${esc(names[i] ?? "Body")}" displaycolor="${c.toUpperCase()}FF"/>`).join("");
+  // more than one colour: a colour group (3MF materials extension) for viewers and Cura, plus the slicers' own paint
+  // on every triangle so PrusaSlicer, Bambu Studio and OrcaSlicer put each colour on its own filament
+  const palette = printColors(meshes, colors).slice(0, 16);
+  const multi = palette.length > 1;
+  const CG = meshes.length + 2;
+  const cgroup = multi ? `<m:colorgroup id="${CG}">${palette.map((c) => `<m:color color="${c.toUpperCase()}FF"/>`).join("")}</m:colorgroup>` : "";
   meshes.forEach((m, i) => {
     const id = i + 2;
     const vs: string[] = [];
@@ -59,17 +90,27 @@ export function to3MF(meshes: BodyMesh[], names: string[], colors: string[], thu
       if (idx == null) { idx = vs.length; weld.set(key, idx); vs.push(`<vertex x="${+x.toFixed(5)}" y="${+y.toFixed(5)}" z="${+z.toFixed(5)}"/>`); }
       remap[k] = idx;
     }
+    // the colour of each triangle, as its place in the palette
+    const own = Math.max(0, palette.indexOf((colors[i] ?? "").toLowerCase()));
+    const triCol = new Int32Array(m.triangles.length / 3).fill(own);
+    if (multi && m.faceColors) for (let g = 0; g < m.faceColors.length; g++) {
+      const c = m.faceColors[g]; if (!c) continue;
+      const k = palette.indexOf(c.toLowerCase()); if (k < 0) continue;
+      triCol.fill(k, m.faceGroups[g * 2], m.faceGroups[g * 2] + m.faceGroups[g * 2 + 1]);
+    }
     const ts: string[] = [];
     for (let k = 0; k < m.triangles.length; k += 3) {
       const a = remap[m.triangles[k]], b = remap[m.triangles[k + 1]], c = remap[m.triangles[k + 2]];
       if (a === b || b === c || a === c) continue;
-      ts.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>`);
+      if (!multi) { ts.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>`); continue; }
+      const col = triCol[k / 3], code = paintCode(col + 1);
+      ts.push(`<triangle v1="${a}" v2="${b}" v3="${c}" pid="${CG}" p1="${col}" paint_color="${code}" slic3rpe:mmu_segmentation="${code}"/>`);
     }
-    objects += `<object id="${id}" name="${esc(names[i] ?? "Body")}" type="model" pid="1" pindex="${i}"><mesh><vertices>${vs.join("")}</vertices><triangles>${ts.join("")}</triangles></mesh></object>`;
+    objects += `<object id="${id}" name="${esc(names[i] ?? "Body")}" type="model" pid="${multi ? CG : 1}" pindex="${multi ? own : i}"><mesh><vertices>${vs.join("")}</vertices><triangles>${ts.join("")}</triangles></mesh></object>`;
     items += `<item objectid="${id}"/>`;
   });
   const model = `<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Application">DadCAD</metadata><resources><basematerials id="1">${mats}</basematerials>${objects}</resources><build>${items}</build></model>`;
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"${multi ? ` xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06"` : ""}><metadata name="Application">DadCAD</metadata><resources><basematerials id="1">${mats}</basematerials>${cgroup}${objects}</resources><build>${items}</build></model>`;
   // package thumbnail: slicers and file browsers show it
   const thumbRel = thumbnailPng ? `<Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>` : "";
   const rels = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>${thumbRel}</Relationships>`;

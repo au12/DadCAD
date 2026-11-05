@@ -380,7 +380,7 @@ export class Viewport {
       this.applyVisual(b, visual(m.id));
     }
     this.rankDepth(meshes.map((m) => m.id));
-    if (this.overhang != null || this.tint) this.applyOverhang();
+    if (this.overhang != null || this.tint || meshes.some((m) => m.faceColors)) this.applyOverhang();
     this.clearHighlights();
     if (this.markObjs.length) this.setMarks([]); // they'd point at the old meshes
     this.updateGridForScene();
@@ -463,14 +463,14 @@ export class Viewport {
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
-    if (this.overhang != null || this.tint) this.applyOverhang();
+    if (this.overhang != null || this.tint || [...this.bodies.values()].some((b) => b.mesh.faceColors)) this.applyOverhang();
     this.requestRender();
   }
   private applyVisual(b: BodyObj, v: BodyVisual) {
     b.group.visible = v.visible;
     const mat = b.solid.material as THREE.MeshStandardMaterial;
     b.solid.userData.baseColor = v.color;
-    mat.color.set(this.overhang != null || this.tint ? 0xffffff : v.color);
+    mat.color.set(this.overhang != null || this.tint || b.mesh.faceColors ? 0xffffff : v.color);
     if (b.zebra) { (b.zebra.material as THREE.MeshStandardMaterial).color.set(v.color); b.zebra.visible = !v.ghost && this.overhang == null; }
     mat.transparent = !!v.ghost; mat.opacity = v.reference ? 0.32 : v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
     const em = b.edges.material as THREE.LineBasicMaterial;
@@ -627,6 +627,13 @@ export class Viewport {
       const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
       if (b.zebra) b.zebra.visible = this.overhang == null && !this.tint; // stripes would hide the shading
       if ((this.overhang == null && !this.tint) || !b.group.visible) {
+        if (b.mesh.faceColors) {
+          // painted faces: a colour per face, the body's own on the rest
+          g.setAttribute("color", new THREE.BufferAttribute(paintColors(b.mesh, base), 3));
+          if (!mat.vertexColors) { mat.vertexColors = true; mat.needsUpdate = true; }
+          mat.color.set(0xffffff);
+          continue;
+        }
         if (g.getAttribute("color")) g.deleteAttribute("color");
         if (mat.vertexColors) { mat.vertexColors = false; mat.needsUpdate = true; }
         mat.color.set(base);
@@ -1745,6 +1752,21 @@ function findGroup(groups: Int32Array, tri: number): number {
     if (tri < s) hi = mid - 1; else if (tri >= s + c) lo = mid + 1; else return mid;
   }
   return -1;
+}
+/** per-vertex colour (linear) from a mesh's painted faces; unpainted faces get `base` */
+function paintColors(m: BodyMesh, base: string): Float32Array {
+  const col = new Float32Array(m.vertices.length);
+  const cache = new Map<string, THREE.Color>();
+  const cOf = (hex: string) => { let c = cache.get(hex); if (!c) { c = new THREE.Color(hex); cache.set(hex, c); } return c; };
+  const b = cOf(base);
+  for (let i = 0; i < col.length; i += 3) { col[i] = b.r; col[i + 1] = b.g; col[i + 2] = b.b; }
+  const fc = m.faceColors!;
+  for (let g = 0; g < fc.length; g++) {
+    const hex = fc[g]; if (!hex) continue;
+    const c = cOf(hex), s = m.faceGroups[g * 2], n = m.faceGroups[g * 2 + 1];
+    for (let k = s * 3; k < (s + n) * 3; k++) { const vi = m.triangles[k] * 3; col[vi] = c.r; col[vi + 1] = c.g; col[vi + 2] = c.b; }
+  }
+  return col;
 }
 function disposeObj(o: THREE.Object3D) {
   o.traverse((x: any) => { if (x.geometry && x.geometry !== undefined && !x.userData?.sharedGeo) x.geometry.dispose?.(); if (x.material) x.material.dispose?.(); });

@@ -37,7 +37,13 @@ export interface BodyState {
    * combine) and are swapped for the real geometry when exporting.
    */
   cosmetic?: Shape[];
+  /**
+   * Paint, in order: a whole-body coat (`at` null) or a spot on one face (where it was tapped, moved with the body).
+   * Turned into a colour per face when the body is meshed: each spot colours the face it lies on.
+   */
+  paint?: PaintMark[];
 }
+export interface PaintMark { at: Vec3 | null; color: string }
 /** how much detail to build: "full" makes real threads and knurls; "preview" draws them on plain surfaces */
 export type Detail = "full" | "preview";
 type State = Map<string, BodyState>;
@@ -63,6 +69,8 @@ export interface BodyMesh {
   cosmetic?: Float32Array;
   /** export with printer compensation: how many round holes were widened */
   widened?: number;
+  /** painted colour per face (null: the body's own colour) */
+  faceColors?: (string | null)[];
 }
 export interface EvalResult {
   bodies: BodyMesh[];
@@ -288,7 +296,7 @@ interface CacheEntry { key: string; state: State; status: FeatureStatus; sketch?
  */
 export interface Snapshot {
   status: FeatureStatus;
-  changed: { id: string; brep: string; threaded?: boolean; source: string; imprints?: string[] }[];
+  changed: { id: string; brep: string; threaded?: boolean; source: string; imprints?: string[]; paint?: PaintMark[] }[];
   removed: string[];
   localBox?: [Vec3, Vec3];
 }
@@ -527,7 +535,7 @@ export class Engine {
       try {
         let m = meshCache.get(b.shape);
         if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
-        bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic) });
+        bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic), faceColors: b.paint?.length ? paintFaces(m, b.paint) : undefined });
       } catch (e) { /* skip broken mesh */ }
     }
     return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses };
@@ -612,9 +620,9 @@ export class Engine {
       const first = state.get(tg[0])!;
       let s = first.shape.fuse(tool) as Shape;
       let th = first.threaded || threaded;
-      let cos = first.cosmetic;
-      for (const t of tg.slice(1)) { const b = state.get(t)!; s = s.fuse(b.shape) as Shape; th = th || !!b.threaded; cos = joinCos(cos, b.cosmetic); state.delete(t); }
-      state.set(tg[0], { ...first, shape: s, threaded: th, cosmetic: cos });
+      let cos = first.cosmetic, paint = first.paint;
+      for (const t of tg.slice(1)) { const b = state.get(t)!; s = s.fuse(b.shape) as Shape; th = th || !!b.threaded; cos = joinCos(cos, b.cosmetic); paint = joinPaint(paint, b); state.delete(t); }
+      state.set(tg[0], { ...first, shape: s, threaded: th, cosmetic: cos, paint });
       return state;
     }
     for (const t of tg) {
@@ -1105,9 +1113,9 @@ export class Engine {
           if (Math.abs(ang) > 1e-9) s = s.rotate(ang, piv, axis) as Shape;
           s = s.translate(t) as Shape;
           const xf = (x: Shape) => { let c = x.clone() as Shape; if (Math.abs(ang) > 1e-9) c = c.rotate(ang, piv, axis) as Shape; return c.translate(t) as Shape; };
-          const im = b.imprints?.map(xf), cos = b.cosmetic?.map(xf);
-          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id, imprints: im, cosmetic: cos });
-          else state.set(bid, { ...b, shape: s, imprints: im, cosmetic: cos });
+          const im = b.imprints?.map(xf), cos = b.cosmetic?.map(xf), paint = xfPaint(b.paint, xf);
+          if (f.copy) state.set(`${f.id}:${i}`, { ...b, shape: s, source: f.id, imprints: im, cosmetic: cos, paint });
+          else state.set(bid, { ...b, shape: s, imprints: im, cosmetic: cos, paint });
         });
         return state;
       }
@@ -1142,8 +1150,10 @@ export class Engine {
             let s = b.shape;
             for (const cp of copies) s = s.fuse(cp) as Shape;
             const im = b.imprints && [...b.imprints, ...xfs.flatMap((x) => imOf(x) ?? [])];
-            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf(x) ?? [])] });
-          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: imOf(xfs[i]), cosmetic: cosOf(xfs[i]) }));
+            const ps = seedsOf(b);
+            const paint = ps && [...ps, ...xfs.flatMap((x) => xfPaint(ps, x) ?? [])];
+            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf(x) ?? [])], paint });
+          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: imOf(xfs[i]), cosmetic: cosOf(xfs[i]), paint: xfPaint(b.paint, xfs[i]) }));
         });
         return state;
       }
@@ -1157,8 +1167,9 @@ export class Engine {
           if (f.join) {
             const im = b.imprints && [...b.imprints, ...mi!];
             const s = b.shape.fuse(m) as Shape;
-            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: joinCos(b.cosmetic, mc) });
-          } else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: mi, cosmetic: mc });
+            const ps = seedsOf(b);
+            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: joinCos(b.cosmetic, mc), paint: ps && [...ps, ...xfPaint(ps, mx)!] });
+          } else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: mi, cosmetic: mc, paint: xfPaint(b.paint, mx) });
         });
         return state;
       }
@@ -1194,17 +1205,17 @@ export class Engine {
       }
       case "combine": {
         const tb = this.body(state, f.target);
-        let s = tb.shape; let th = !!tb.threaded; let cos = tb.cosmetic;
+        let s = tb.shape; let th = !!tb.threaded; let cos = tb.cosmetic, paint = tb.paint;
         for (const t of f.tools) {
           if (t === f.target) continue;
           const b = this.body(state, t);
           s = (f.op === "join" ? s.fuse(b.shape) : f.op === "cut" ? s.cut(b.shape) : s.intersect(b.shape)) as Shape;
           th = th || !!b.threaded;
-          if (f.op === "join") cos = joinCos(cos, b.cosmetic);
+          if (f.op === "join") { cos = joinCos(cos, b.cosmetic); paint = joinPaint(paint, b); }
           if (!f.keepTools) state.delete(t);
         }
         if (isEmpty(s)) throw new Error("Result is empty");
-        state.set(f.target, { ...tb, shape: s, threaded: th, cosmetic: cos });
+        state.set(f.target, { ...tb, shape: s, threaded: th, cosmetic: cos, paint });
         return state;
       }
       case "split": {
@@ -1488,6 +1499,17 @@ export class Engine {
         }
         return this.applyOp(state, f.id, solid!, f.op, f.targets);
       }
+      case "paint": {
+        if (!f.faces.length && !f.bodies.length) throw new Error("Tap the faces or bodies to paint");
+        if (!/^#[0-9a-f]{6}$/i.test(f.color)) throw new Error("Pick a colour");
+        for (const id of f.bodies) { const b = this.body(state, id); state.set(id, { ...b, paint: [{ at: null, color: f.color }] }); }
+        for (const ref of f.faces) {
+          const b = this.body(state, ref.body);
+          if (!nearestFace(b.shape, ref.p)) throw new Error("A face you painted isn't there any more");
+          state.set(ref.body, { ...b, paint: [...(b.paint ?? []), { at: ref.p, color: f.color }] });
+        }
+        return state;
+      }
       case "scale": {
         const ids = f.bodies.filter((b) => state.has(b));
         if (!ids.length) throw new Error("Pick the bodies to scale");
@@ -1498,7 +1520,7 @@ export class Engine {
         const bb = shapes.map(bboxOf).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]);
         const c: Vec3 = f.about === "origin" ? [0, 0, 0] : [(bb[0][0] + bb[1][0]) / 2, (bb[0][1] + bb[1][1]) / 2, bb[0][2]];
         const xf = (s: Shape) => s.clone().scale(k, c) as Shape;
-        ids.forEach((id) => { const b = state.get(id)!; state.set(id, { ...b, shape: xf(b.shape), imprints: b.imprints?.map(xf), cosmetic: b.cosmetic?.map(xf) }); });
+        ids.forEach((id) => { const b = state.get(id)!; state.set(id, { ...b, shape: xf(b.shape), imprints: b.imprints?.map(xf), cosmetic: b.cosmetic?.map(xf), paint: xfPaint(b.paint, xf) }); });
         return state;
       }
       case "orient": {
@@ -1510,13 +1532,17 @@ export class Engine {
         let shapes = ids.map((id) => state.get(id)!.shape.clone() as Shape);
         const bb0 = union(shapes);
         const c: Vec3 = [(bb0[0][0] + bb0[1][0]) / 2, (bb0[0][1] + bb0[1][1]) / 2, (bb0[0][2] + bb0[1][2]) / 2];
-        if (Math.abs(ang) > 1e-9 && Math.hypot(...ax) > 0.5) shapes = shapes.map((s) => s.rotate(ang, c, ax) as Shape);
+        const turn = Math.abs(ang) > 1e-9 && Math.hypot(...ax) > 0.5;
+        if (turn) shapes = shapes.map((s) => s.rotate(ang, c, ax) as Shape);
+        let t: Vec3 = [0, 0, 0];
         if (f.drop || f.center) {
           const bb = shapes.map(exactBox).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]);
-          const t: Vec3 = [f.center ? -(bb[0][0] + bb[1][0]) / 2 : 0, f.center ? -(bb[0][1] + bb[1][1]) / 2 : 0, f.drop ? -bb[0][2] : 0];
+          t = [f.center ? -(bb[0][0] + bb[1][0]) / 2 : 0, f.center ? -(bb[0][1] + bb[1][1]) / 2 : 0, f.drop ? -bb[0][2] : 0];
           if (Math.hypot(...t) > 1e-9) shapes = shapes.map((s) => s.translate(t) as Shape);
         }
-        ids.forEach((id, i) => state.set(id, { ...state.get(id)!, shape: shapes[i] }));
+        // Split Face lines, thread lines and paint turn with the body
+        const xf = (x: Shape) => { let y = x.clone() as Shape; if (turn) y = y.rotate(ang, c, ax) as Shape; return Math.hypot(...t) > 1e-9 ? (y.translate(t) as Shape) : y; };
+        ids.forEach((id, i) => { const b = state.get(id)!; state.set(id, { ...b, shape: shapes[i], imprints: b.imprints?.map(xf), cosmetic: b.cosmetic?.map(xf), paint: xfPaint(b.paint, xf) }); });
         return state;
       }
       case "knurl": {
@@ -1949,9 +1975,10 @@ export class Engine {
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) {
     return ids.filter((id) => this.state.has(id)).map((id) => {
       const b = this.state.get(id)!;
-      if (!(holeComp > 0)) return meshBody(id, b, quality, false);
+      const painted = (m: BodyMesh): BodyMesh => (b.paint?.length ? { ...m, faceColors: paintFaces(m, b.paint) } : m);
+      if (!(holeComp > 0)) return painted(meshBody(id, b, quality, false));
       const w = widenHoles(b.shape, holeComp);
-      return { ...meshBody(id, { ...b, shape: w.shape }, quality, false), widened: w.count };
+      return { ...painted(meshBody(id, { ...b, shape: w.shape }, quality, false)), widened: w.count };
     });
   }
 
@@ -2753,8 +2780,8 @@ function makeSnapshot(before: State, after: State, st: FeatureStatus, localBox?:
   const changed: Snapshot["changed"] = [];
   for (const [id, b] of after) {
     const was = before.get(id);
-    if (was && was.shape === b.shape && was.threaded === b.threaded && was.imprints === b.imprints && was.source === b.source) continue;
-    changed.push({ id, brep: b.shape.serialize(), threaded: b.threaded, source: b.source, imprints: b.imprints?.map((x) => x.serialize()) });
+    if (was && was.shape === b.shape && was.threaded === b.threaded && was.imprints === b.imprints && was.source === b.source && was.paint === b.paint) continue;
+    changed.push({ id, brep: b.shape.serialize(), threaded: b.threaded, source: b.source, imprints: b.imprints?.map((x) => x.serialize()), paint: b.paint });
   }
   const removed = [...before.keys()].filter((id) => !after.has(id));
   return { status: { ...st }, changed, removed, localBox };
@@ -2763,7 +2790,7 @@ function applySnapshot(before: State, snap: Snapshot): State {
   const out = new Map(before);
   for (const id of snap.removed) out.delete(id);
   for (const c of snap.changed) {
-    out.set(c.id, { shape: R.deserializeShape(c.brep) as unknown as Shape, threaded: c.threaded, source: c.source, imprints: c.imprints?.map((x) => R.deserializeShape(x) as unknown as Shape) });
+    out.set(c.id, { shape: R.deserializeShape(c.brep) as unknown as Shape, threaded: c.threaded, source: c.source, imprints: c.imprints?.map((x) => R.deserializeShape(x) as unknown as Shape), paint: c.paint });
   }
   return out;
 }
@@ -2938,6 +2965,74 @@ function knurlLines(o: { r: number; length: number; pitch: number; angle: number
     }
   }
   return R.makeCompound(wires as any) as unknown as Shape;
+}
+// ---------------------------------------------------------------- paint
+/** paint spots moved the way a body's shape is (by turning each into a vertex and back) */
+function xfPaint(p: PaintMark[] | undefined, xf: (s: Shape) => Shape): PaintMark[] | undefined {
+  if (!p?.length) return p;
+  return p.map((q) => (q.at ? { ...q, at: (xf(R.makeVertex(q.at) as unknown as Shape) as unknown as R.Vertex).asTuple() as Vec3 } : q));
+}
+/**
+ * A body's paint as spots only: a whole-body coat becomes a spot on each face it has now, so it stays on just those
+ * faces once another body is joined on (or copies are joined to it).
+ */
+function seedsOf(b: BodyState): PaintMark[] | undefined {
+  const p = b.paint; if (!p?.length) return p;
+  const last = p.map((q) => q.at === null).lastIndexOf(true);
+  if (last < 0) return p;
+  let m = meshCache.get(b.shape);
+  if (!m) { m = meshBody("", b); meshCache.set(b.shape, m); }
+  const spots: PaintMark[] = [];
+  for (let g = 0; g < m.faceGroups.length / 2; g++) {
+    const t = m.faceGroups[g * 2], v = m.vertices, tr = m.triangles;
+    if (!m.faceGroups[g * 2 + 1]) continue;
+    const a = tr[t * 3] * 3, bb = tr[t * 3 + 1] * 3, c = tr[t * 3 + 2] * 3;
+    spots.push({ at: [(v[a] + v[bb] + v[c]) / 3, (v[a + 1] + v[bb + 1] + v[c + 1]) / 3, (v[a + 2] + v[bb + 2] + v[c + 2]) / 3], color: p[last].color });
+  }
+  return [...spots, ...p.slice(last + 1)];
+}
+/** the paint once `other` is joined onto a body that has `a` */
+const joinPaint = (a: PaintMark[] | undefined, other: BodyState) => { const o = seedsOf(other); return a?.length || o?.length ? [...(a ?? []), ...(o ?? [])] : undefined; };
+/** squared distance from p to triangle abc */
+function triDist2(p: Vec3, a: Vec3, b: Vec3, c: Vec3): number {
+  // closest point on a triangle (Ericson, Real-Time Collision Detection 5.1.5)
+  const ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+  const d1 = dot(ab, ap), d2 = dot(ac, ap);
+  const at = (q: Vec3) => { const d = sub(p, q); return dot(d, d); };
+  if (d1 <= 0 && d2 <= 0) return at(a);
+  const bp = sub(p, b), d3 = dot(ab, bp), d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return at(b);
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(add(a, scale(ab, d1 / (d1 - d3))));
+  const cp = sub(p, c), d5 = dot(ab, cp), d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return at(c);
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(add(a, scale(ac, d2 / (d2 - d6))));
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return at(add(b, scale(sub(c, b), (d4 - d3) / (d4 - d3 + (d5 - d6)))));
+  const den = 1 / (va + vb + vc);
+  return at(add(a, add(scale(ab, vb * den), scale(ac, vc * den))));
+}
+/** colour per face from the paint: a coat colours every face, a spot the face it lies on (later paint wins) */
+export function paintFaces(m: BodyMesh, paint: PaintMark[]): (string | null)[] {
+  const nf = m.faceGroups.length / 2;
+  const out: (string | null)[] = new Array(nf).fill(null);
+  const v = m.vertices, t = m.triangles;
+  const tol = Math.max(0.15, diag(m.bbox) * 0.002);
+  const P = (i: number): Vec3 => [v[i * 3], v[i * 3 + 1], v[i * 3 + 2]];
+  for (const q of paint) {
+    if (!q.at) { out.fill(q.color); continue; }
+    let best = -1, bd = tol * tol;
+    for (let g = 0; g < nf; g++) {
+      const s0 = m.faceGroups[g * 2], n = m.faceGroups[g * 2 + 1];
+      for (let k = s0; k < s0 + n; k++) {
+        const d = triDist2(q.at, P(t[k * 3]), P(t[k * 3 + 1]), P(t[k * 3 + 2]));
+        if (d < bd) { bd = d; best = g; }
+      }
+    }
+    if (best >= 0) out[best] = q.color;
+  }
+  return out;
 }
 const joinCos = (a?: Shape[], b?: Shape[]) => (a?.length || b?.length ? [...(a ?? []), ...(b ?? [])] : undefined);
 const cosCache = new WeakMap<Shape[], Float32Array>();
