@@ -62,6 +62,7 @@ const C = {
   hover: new THREE.Color("#f2b33d"), select: new THREE.Color("#f2b33d"),
   cap: new THREE.Color("#c8473f"),
   construct: new THREE.Color("#8a63d2"),
+  guide: new THREE.Color("#e0663a"),
 };
 
 export class Viewport {
@@ -171,6 +172,7 @@ export class Viewport {
   }
   setDark(dark: boolean) {
     this.dark = dark;
+    this.viewCube?.paintFaces(dark); this.viewCube?.render();
     this.paintBg(this.bgTex.image as HTMLCanvasElement);
     this.bgTex.needsUpdate = true;
     for (const b of this.bodies.values()) {
@@ -243,6 +245,15 @@ export class Viewport {
     // scale planes to the model
     const s = Math.max(20, Math.min(200, this.sceneRadius() * 0.8)) / 40;
     this.planesGroup.scale.setScalar(s);
+    this.requestRender();
+  }
+
+  /** a tool's reference drawn on the model while it's open: Mirror's plane, Revolve's axis (not pickable) */
+  private guideObjs: THREE.Object3D[] = [];
+  setGuides(gs: ConstructGeom[]) {
+    for (const o of this.guideObjs) { this.overlayGroup.remove(o); disposeObj(o); }
+    this.guideObjs = gs.map((g) => { const o = this.constructObj(g, C.guide, false); o.raycast = () => {}; o.traverse((c) => { c.raycast = () => {}; }); return o; });
+    for (const o of this.guideObjs) this.overlayGroup.add(o);
     this.requestRender();
   }
 
@@ -1312,7 +1323,17 @@ export class Viewport {
       }
       if (filter === "edge") return null;
     }
-    const fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
+    let fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
+    if (!fh && filter === "cylFace") {
+      // a tap on a hole's rim lands on the flat face round it: look a few pixels about for the hole's wall
+      const r2 = new THREE.Raycaster();
+      search: for (const rad of [tol * 0.5, tol]) for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        r2.ray.copy(this.rayAt(x + Math.cos(a) * rad, y + Math.sin(a) * rad));
+        const h = this.pickFace(r2, "cylFace");
+        if (h) { fh = h; break search; }
+      }
+    }
     if (!fh) return null;
     if (filter === "body") { const p = fh.pick as any; return { kind: "body", body: p.body, point: p.point }; }
     return fh.pick;
@@ -1779,6 +1800,19 @@ function disposeObj(o: THREE.Object3D) {
 
 // ---------------------------------------------------------------- view cube
 class ViewCube {
+  private faceTex: THREE.Texture[] = [];
+  /** the faces' labels on light tiles, or dark ones in the dark theme */
+  paintFaces(dark: boolean) {
+    for (const t of this.faceTex) {
+      const c = t.image as HTMLCanvasElement, g = c.getContext("2d")!;
+      g.clearRect(0, 0, 128, 128);
+      g.fillStyle = dark ? "#33404a" : "#f6f7f5"; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = dark ? "#5d6e7a" : "#8a99a4"; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
+      g.fillStyle = dark ? "#e6ecef" : "#1f2933"; g.font = "bold 30px 'Atkinson Hyperlegible', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillText(c.dataset.label ?? "", 64, 66);
+      t.needsUpdate = true;
+    }
+  }
   canvas: HTMLCanvasElement;
   renderer: THREE.WebGLRenderer;
   scene = new THREE.Scene();
@@ -1797,14 +1831,12 @@ class ViewCube {
     ];
     const mats = faces.map(([label]) => {
       const c = document.createElement("canvas"); c.width = c.height = 128;
-      const g = c.getContext("2d")!;
-      g.fillStyle = "#f6f7f5"; g.fillRect(0, 0, 128, 128);
-      g.strokeStyle = "#8a99a4"; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
-      g.fillStyle = "#1f2933"; g.font = "bold 30px 'Atkinson Hyperlegible', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-      g.fillText(label, 64, 66);
+      c.dataset.label = label;
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
       return new THREE.MeshBasicMaterial({ map: t });
     });
+    this.faceTex = mats.map((m) => m.map!);
+    this.paintFaces(false);
     // BoxGeometry material order: +x,-x,+y,-y,+z,-z ; fix text orientation for Z-up by rotating textures
     this.cube = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), mats);
     this.fixUVs();

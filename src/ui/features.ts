@@ -44,8 +44,23 @@ export interface FeatureDef {
 
 const LEN = (u: Units, mm: number) => (u === "in" ? trimNum(mm / 25.4, 3) : trimNum(mm, 2));
 /** opened from a tapped face: put the new thing where the face was tapped rather than at the plane's origin */
-function tappedOffset(app: App, pl: PlaneDef | null): [string, string] {
+/** a pattern's starting spacing: the picked body's size along that way and a gap, so the copies don't overlap */
+function patternStep(app: App, ax: "x" | "y"): string {
+  const ids = app.selectedBodies(); let w = 0;
+  for (const id of ids) { const b = app.vp.bodyBox(id); if (b) w = Math.max(w, ax === "x" ? b.max.x - b.min.x : b.max.y - b.min.y); }
+  return LEN(app.doc.units, w > 0 ? Math.ceil(w + 5) : 25);
+}
+function tappedOffset(app: App, pl: PlaneDef | null, size = 20): [string, string] {
   const p = app.selection[0];
+  if (!pl && app.bodyIds().length) {
+    // nothing picked to put it on: beside what's there, on the ground — not buried in the part at the origin
+    const sb = app.vp.sceneBox(), u = app.doc.units;
+    if (!sb.isEmpty()) {
+      const x = sb.max.x + 10 + size / 2, y = (sb.min.y + sb.max.y) / 2;
+      const r = (v: number) => (u === "in" ? trimNum(v / 25.4, 2) : String(Math.round(v)));
+      return [r(x), r(y)];
+    }
+  }
   if (!pl || p?.kind !== "face") return ["0", "0"];
   const l = toLocal(pl, p.point), u = app.doc.units;
   return [l[0], l[1]].map((x) => (u === "in" ? trimNum(x / 25.4, 3) : trimNum(x, 2))) as [string, string];
@@ -384,7 +399,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing", "lobes", "square"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
-      { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => !f.through || ["nutTrap", "magnet", "bearing", "blockMagnet"].includes(f.kind) },
+      { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => f.embed || ["nutTrap", "magnet", "bearing", "blockMagnet"].includes(f.kind) || (!f.through && ["dowel", "square", "hexPress"].includes(f.kind)) },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
       { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap", "lobes"].includes(f.kind) && !f.tapped },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
@@ -431,7 +446,7 @@ export const FEATURES: Record<string, FeatureDef> = {
   pattern: {
     type: "pattern", label: "Pattern", icon: "pattern",
     help: "Repeat bodies in a row, grid or circle.",
-    create: (app) => { const ax = selectedConstruct(app, "axis"), pt = selectedConstruct(app, "point"); return { id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), ...(pt ? { centerPoint: pt } : {}), kind: ax || pt ? "circular" : "linear", dir: "X", count: "3", spacing: LEN(app.doc.units, 25), count2: "2", spacing2: LEN(app.doc.units, 25), dir2: "none", axis: ax ?? "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature; },
+    create: (app) => { const ax = selectedConstruct(app, "axis"), pt = selectedConstruct(app, "point"); return { id: uid("f"), name: "", type: "pattern", bodies: app.selectedBodies(), ...(pt ? { centerPoint: pt } : {}), kind: ax || pt ? "circular" : "linear", dir: "X", count: "3", spacing: patternStep(app, "x"), count2: "2", spacing2: patternStep(app, "y"), dir2: "none", axis: ax ?? "Z", center: ["0", "0", "0"], angle: "360", join: true } as Feature; },
     fields: (f, app) => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "segment", key: "kind", options: [{ value: "linear", label: "Row / grid" }, { value: "circular", label: "Circular" }] },
@@ -524,7 +539,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       const sel = app.selectedPlane();
       // a version stamp: the part's name, revision and date, small and lightly engraved
       if (opt?.stamp) return { id: uid("f"), name: "", type: "text", stamp: true, text: "{name} r{rev} {date}", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 3.5), depth: LEN(app.doc.units, 0.5), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
-      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel), size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "text", text: "DadCAD", plane: sel ?? STD_PLANES.XY, offset: tappedOffset(app, sel, 44), size: LEN(app.doc.units, 6), depth: LEN(app.doc.units, 0.8), rotate: "0", align: "center", spacing: "0", layout: 2, op: sel && app.bodyIds().length ? "cut" : "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "text", key: "text", label: "Text", multiline: true },
@@ -645,7 +660,7 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   knurl: {
     type: "knurl", label: "Knurl", icon: "knurl",
-    help: "Add grip to knobs and thumb screws. Tap the round outside of a shaft. Diamond knurls take a few seconds to compute.",
+    help: "Add grip to knobs and thumb screws. Tap the round outside of a shaft. Diamond knurls take a few seconds to compute — longer with a fine pitch.",
     create: (app) => {
       const sel = app.selection.find((p) => p.kind === "face" && p.faceType === "CYLINDRE") as Extract<Pick, { kind: "face" }> | undefined;
       const u = app.doc.units;
@@ -668,7 +683,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     help: "Involute spur, helical or herringbone gears. Gears mesh when they share the same module and pressure angle.",
     create: (app) => {
       const sel = app.selectedPlane();
-      return { id: uid("f"), name: "", type: "gear", module: "1.5", teeth: "20", pressure: "20", thickness: LEN(app.doc.units, 6), bore: LEN(app.doc.units, 5), backlash: "0.1", helix: "0", herringbone: false, plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0", op: "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "gear", module: "1.5", teeth: "20", pressure: "20", thickness: LEN(app.doc.units, 6), bore: LEN(app.doc.units, 5), backlash: "0.1", helix: "0", herringbone: false, plane: sel ?? STD_PLANES.XY, offset: [...tappedOffset(app, sel, 36), "0"], rotate: "0", op: "new", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "expr", key: "teeth", label: "Teeth", unit: "count" },
@@ -691,7 +706,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     help: "A print-in-place hinge: two leaves on a captive pin, printed flat and already assembled.",
     create: (app) => {
       const u = app.doc.units, sel = app.selectedPlane();
-      return { id: uid("f"), name: "", type: "hinge", length: LEN(u, 40), width: LEN(u, 15), thickness: LEN(u, 3), diameter: LEN(u, 8), knuckles: "5", clearance: "0.35", holes: true, holeD: LEN(u, 3.4), plane: sel ?? STD_PLANES.XY, offset: ["0", "0", "0"], rotate: "0" } as Feature;
+      return { id: uid("f"), name: "", type: "hinge", length: LEN(u, 40), width: LEN(u, 15), thickness: LEN(u, 3), diameter: LEN(u, 8), knuckles: "5", clearance: "0.35", holes: true, holeD: LEN(u, 3.4), plane: sel ?? STD_PLANES.XY, offset: [...tappedOffset(app, sel, 40), "0"], rotate: "0" } as Feature;
     },
     fields: () => [
       { kind: "expr", key: "length", label: "Length (along the pin)", unit: "len" },
@@ -793,7 +808,7 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   delete: {
     type: "delete", label: "Delete bodies", icon: "trash",
-    help: "Remove bodies from the model (stays in the timeline, so you can bring them back).",
+    help: "Tap the bodies to remove — they light up; Confirm takes them out (it stays a step in the timeline, so you can bring them back).",
     create: (app) => ({ id: uid("f"), name: "", type: "delete", bodies: app.selectedBodies() } as Feature),
     fields: () => [{ kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" }],
   },
@@ -1026,7 +1041,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
       case "segment": {
         const cur = getPath(f, fld.key) ?? fld.options[0]?.value; // nothing saved yet (older parts): the first choice
         root.append(h("div", { class: "field" }, fld.label ? h("div", { class: "field-label" }, fld.label) : null,
-          h("div", { class: "segmented" + (fld.options.every((o) => o.icon && !o.label) ? " icons" : ""), role: "radiogroup" },
+          h("div", { class: "segmented" + (fld.options.every((o) => o.icon && !o.label) ? " icons" + (fld.options.length > 5 ? " many" : "") : ""), role: "radiogroup" },
             ...fld.options.map((o) => h("button", {
               class: "seg" + (o.value === cur ? " on" : ""), role: "radio", "aria-checked": String(o.value === cur), title: o.label || String(o.value),
               onclick: () => { setPath(f, fld.key, o.value); fld.onChange?.(f, app); app.draftChanged(true); },

@@ -155,7 +155,8 @@ export function parseXml(text: string): XNode {
     if (m[3]) { let a: RegExpExecArray | null; attrRe.lastIndex = 0; while ((a = attrRe.exec(m[3]))) attrs[a[1]] = ent(a[3] ?? a[4] ?? ""); }
     const node: XNode = { tag: local, attrs, kids: [] };
     stack[stack.length - 1].kids.push(node);
-    if (!m[4]) stack.push(node);
+    // (nesting is capped: a file nested thousands deep would overflow whatever walks it)
+    if (!m[4] && stack.length < 200) stack.push(node);
   }
   return root;
 }
@@ -210,16 +211,25 @@ export function read3MF(data: Uint8Array): { name: string; stl: Uint8Array }[] {
     if (!ix) { ix = new Map(); for (const o of xAll(m, "object")) ix.set(o.attrs.id || "", o); objIndex.set(m, ix); }
     return ix;
   };
+  // (an object that contains itself is skipped, and there's a limit on the triangles a file can unfold into)
+  const MAX_TRIS = 4_000_000 * 9;
+  const onPath = new Set<XNode>();
+  let total = 0;
   const collect = (m: XNode, id: string, t: M, tris: number[], depth = 0) => {
-    const o = objectsOf(m).get(id); if (!o || depth > 16) return;
+    const o = objectsOf(m).get(id); if (!o || depth > 16 || onPath.has(o)) return;
+    onPath.add(o);
+    try { collectIn(m, o, t, tris, depth); } finally { onPath.delete(o); }
+  };
+  const collectIn = (m: XNode, o: XNode, t: M, tris: number[], depth: number) => {
     const tt = t;
     const mesh = o.kids.find((k) => k.tag === "mesh");
     if (mesh) {
       const vs = xAll(mesh, "vertex").map((v) => apply(tt, +v.attrs.x, +v.attrs.y, +v.attrs.z));
       for (const tr of xAll(mesh, "triangle")) {
         const a = vs[+tr.attrs.v1], b = vs[+tr.attrs.v2], c = vs[+tr.attrs.v3];
-        if (a && b && c) tris.push(...a, ...b, ...c);
+        if (a && b && c) { tris.push(...a, ...b, ...c); total += 9; }
       }
+      if (total > MAX_TRIS) throw new Error("That 3MF unfolds into too many triangles to bring in");
     }
     for (const c of xAll(o, "component")) {
       const path = xAttr(c, "path");

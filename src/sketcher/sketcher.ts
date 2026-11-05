@@ -1111,7 +1111,8 @@ export class Sketcher {
         if (Math.abs(c2[0] - c0[0]) < 1e-6 || Math.abs(c2[1] - c0[1]) < 1e-6) throw new Error("degenerate");
         const a = t === "rect" ? this.addPoint(c0, s0) : this.addPoint(c0);
         const b = this.addPoint([c2[0], c0[1]]);
-        const c = t === "rect" ? this.addPoint(c2, s1) : this.addPoint(c2);
+        // the second corner keeps its snap (on a line, a point) only if a typed size didn't move it off there
+        const c = t === "rect" && Math.hypot(c2[0] - p1[0], c2[1] - p1[1]) < 1e-6 ? this.addPoint(c2, s1) : this.addPoint(c2);
         const d = this.addPoint([c0[0], c2[1]]);
         const l1 = this.addEnt({ kind: "line", p1: a, p2: b } as any), l2 = this.addEnt({ kind: "line", p1: b, p2: c } as any);
         const l3 = this.addEnt({ kind: "line", p1: c, p2: d } as any), l4 = this.addEnt({ kind: "line", p1: d, p2: a } as any);
@@ -1564,9 +1565,10 @@ export class Sketcher {
       const n = this.pts.length;
       if (!n) return { hint: "Tap points along the curve — it bends smoothly through each one", actions: [] };
       return {
-        hint: n < 2 ? "Keep tapping points along the curve" : "Tap the first point to close it · tap the last point again (or ✓) to finish",
+        hint: n < 2 ? "Keep tapping points along the curve" : "Tap the first point to close it · tap the last point again (or End curve) to stop",
         actions: [
-          ...(n >= 2 ? [{ label: "Finish", icon: "check", primary: true, run: () => { this.finishChain(); this.render(); this.host.changed(); } }] : []),
+          // ("End curve", not "Finish": Finish up top ends the whole sketch)
+          ...(n >= 2 ? [{ label: "End curve", icon: "check", primary: true, run: () => { this.finishChain(); this.render(); this.host.changed(); } }] : []),
           ...(n >= 3 ? [{ label: "Close loop", icon: "spline", run: () => this.commitSpline(true) }] : []),
           { label: "Undo point", icon: "undo", run: () => this.undoSplinePoint() },
           { label: "Cancel", icon: "close", run: () => { this.resetTool(); this.render(); this.host.changed(); } },

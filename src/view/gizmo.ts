@@ -296,6 +296,7 @@ export class GizmoLayer {
       for (const a of E.arrows) a.style.display = "none";
       for (const p of E.pills) p.style.display = "none";
       E.ring.style.display = "none";
+      E.spindle.style.display = "none"; // (or a turn's axis line stays behind, in the next tool too)
       return;
     }
     // the arrows: each lies along its axis as it really runs in space — foreshortened as the axis turns towards or

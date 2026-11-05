@@ -334,7 +334,7 @@ export class HandleLayer {
         s.pill.classList.toggle("editing", !!ed);
         s.pill.classList.toggle("neg", v < 0);
         s.pill.style.display = "";
-        s.pill.style.opacity = Math.max(op, 0.55).toFixed(2);
+        s.pill.style.opacity = Math.max(op, 0.9).toFixed(2); // (the arrow may fade inside the part; its value stays readable)
         if (s.pill.dataset.key !== s.h.key) s.pill.dataset.key = s.h.key;
         placePill(s.pill, px, py, ed ? 3 : 1);
       }

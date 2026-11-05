@@ -202,12 +202,16 @@ export function openKeypad(o: KeypadOpts) {
     k.input.focus(); k.input.select();
   } }, icon("keyboard", 20));
   const close = h("button", { class: "kp-mini", "aria-label": "Close without changing", title: "Close without changing (Esc)", onclick: () => closeKeypad(false) }, icon("close", 18));
-  const docked = touch && window.innerWidth < 600;
+  const docked = dockedNow(touch);
+  // with a mouse and a keyboard: just the box (type, Enter, Esc, Tab) — the keys fold away, a tap brings them back
+  const compact = !touch;
+  const keysBtn = compact ? h("button", { class: "kp-mini kp-keys-btn", title: "Show the number keys", "aria-label": "Show the number keys", onclick: () => { const k = cur; if (!k) return; k.el.classList.toggle("compact"); place(k.el, k.o.anchor ?? null); k.input.focus({ preventScroll: true }); } }, icon("grid", 18)) : null;
   // no row of W / H boxes above the value (the sketch's size tag shows them all): the value box says which it is
   const which = h("span", { class: "kp-which" });
-  const el = h("div", { class: "keypad" + (docked ? " docked" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
-    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, fields.length > 1 ? which : null, input, kbBtn, close)),
-    row1, varRow, grid);
+  const el = h("div", { class: "keypad" + (docked ? " docked" : "") + (compact ? " compact" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
+    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, fields.length > 1 ? which : null, input, compact ? keysBtn : kbBtn, close)),
+    row1, varRow, grid,
+    compact ? h("div", { class: "kp-hint" }, "Enter ✓ · Esc ✕", o.next ? " · Tab next" : "") : null);
   if (fields.length > 1) fields.forEach((f, j) => tabs.append(h("button", { class: "kp-tab", onclick: () => { const k = cur; if (k) select(k, j); } }, h("span", { class: "kp-tab-l" }, f.label ?? ""), h("span", { class: "kp-tab-v" }, f.value))));
   else if (fields[0].label) tabs.append(h("span", { class: "kp-label" }, fields[0].label));
   // keep focus where it is on a phone (no keyboard), and keep taps inside from reaching the 3D view
@@ -232,6 +236,16 @@ function unitsRow(kind: "len" | "angle" | "count") {
   return h("div", { class: "kp-row kp-units" }, key("(", "("), key(")", ")"), ...unitKeys.map((u) => key(u, u, "kp-unit")));
 }
 
+/** along the bottom on a phone held upright; floating beside what was tapped otherwise */
+const dockedNow = (touch: boolean) => touch && window.innerWidth < 600;
+// turning the phone while it's open: docked ↔ floating to suit
+window.addEventListener("resize", () => {
+  const k = cur; if (!k) return;
+  const d = dockedNow(touchUI());
+  k.el.classList.toggle("docked", d);
+  if (d) { k.el.style.left = ""; k.el.style.top = ""; } else place(k.el, null);
+  window.dispatchEvent(new Event("keypad"));
+});
 /** beside what was tapped on a big screen; along the bottom on a phone */
 function place(el: HTMLElement, a: DOMRect | null) {
   if (el.classList.contains("docked")) return;
@@ -243,7 +257,8 @@ function place(el: HTMLElement, a: DOMRect | null) {
     else if (a.left - 12 - w >= m) { x = a.left - 12 - w; y = a.top + a.height / 2 - hh / 2; }
     else { x = a.left + a.width / 2 - w / 2; y = a.bottom + 10; }
   } else { x = (W - w) / 2; y = H - hh - 80; }
-  x = Math.max(m, Math.min(W - w - m, x)); y = Math.max(m + 56, Math.min(H - hh - m, y));
+  // (below the top bar when there's room; on a short screen — a phone on its side — as high as it needs)
+  x = Math.max(m, Math.min(W - w - m, x)); y = Math.max(hh + m + 56 <= H ? m + 56 : m, Math.min(H - hh - m, y));
   el.style.left = zpx(Math.round(x)); el.style.top = zpx(Math.round(y));
 }
 

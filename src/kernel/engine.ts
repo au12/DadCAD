@@ -3,7 +3,7 @@
 // in the app and in Node for tests.
 import * as R from "replicad";
 import { arcThrough, type VPrim } from "../io/vector";
-import { evaluate, type EvalCtx } from "../core/expr";
+import { evaluate, paramCtx, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
 import { solveSketch, solverReady } from "../core/solver";
 import { findThread, minorDiameter, fundamentalH } from "../core/threads";
@@ -90,11 +90,8 @@ export interface EvalResult {
 
 // ---------------------------------------------------------------- helpers
 function ctxOf(doc: CadDoc): EvalCtx {
-  const params: Record<string, number> = {};
-  for (const p of doc.params) {
-    try { params[p.name] = evaluate(p.expr, { params, units: doc.units }); } catch { /* ignore */ }
-  }
-  return { params, units: doc.units };
+  const { errors: _e, ...ctx } = paramCtx(doc.params, doc.units);
+  return ctx;
 }
 
 const rPlane = (pl: PlaneDef) => new R.Plane(pl.origin, pl.xDir, pl.normal);
@@ -165,6 +162,15 @@ function bboxOverlap(a: [Vec3, Vec3], b: [Vec3, Vec3], tol = 1e-4) {
   return true;
 }
 function diag(b: [Vec3, Vec3]) { return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); }
+/** a sound solid with something in it (OpenCascade's own check) */
+function validSolid(s: Shape): boolean {
+  try {
+    const oc = R.getOC();
+    const an = new oc.BRepCheck_Analyzer(s.wrapped, false, false);
+    const ok = an.IsValid(); an.delete?.();
+    return ok && R.measureVolume(s) > 1e-9;
+  } catch { return false; }
+}
 function isEmpty(s: Shape | null | undefined) {
   if (!s) return true;
   try { return s.isNull || s.faces.length === 0; } catch { return true; }
@@ -203,16 +209,19 @@ export function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
   // and rather the edge it's partway along than one it's the end of
   const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const rank = (e: R.Edge) => (isSeam(s, e) ? 2 : 0) + (Math.min(dist(e.startPoint.toTuple() as Vec3, p), dist(e.endPoint.toTuple() as Vec3, p)) < 1e-6 && !(dist(e.startPoint.toTuple() as Vec3, e.endPoint.toTuple() as Vec3) < 1e-9) ? 1 : 0);
-  let br = 0;
+  let br = 0, second = Infinity;
   for (const e of s.edges) {
     let d: number;
     try { d = R.measureDistanceBetween(v, e); } catch { continue; }
-    if (d < bd - 1e-6) { bd = d; best = e; br = -1; }
+    if (d < bd - 1e-6) { second = bd; bd = d; best = e; br = -1; }
     else if (d < bd + 1e-6 && best) { if (br < 0) br = rank(best); const r = rank(e); if (r < br) { best = e; br = r; bd = Math.min(bd, d); } }
+    else if (d < second) second = d;
   }
   const dg = diag(bboxOf(s));
   if (bd <= Math.max(0.5, dg * 0.02)) return best;
   if (bd <= Math.max(2, dg * 0.12)) { relaxedHits++; return best; }
+  // moved further (a box made taller carries its top edges up with it): still the one, if it's clearly the nearest
+  if (bd <= dg * 0.3 && second >= bd * 1.35) { relaxedHits++; return best; }
   return null;
 }
 export function nearestFace(s: Shape, p: Vec3): R.Face | null {
@@ -427,6 +436,7 @@ export class Engine {
         try { consGeom = resolveConstruct(f, state, constructs, ctx); constructs.set(f.id, consGeom); }
         catch (e) { st.error = errMsg(e); }
       } else if (f.type === "sketch") {
+        try {
         sketchCopy = JSON.parse(JSON.stringify(f)) as SketchFeature;
         // a sketch on a construction plane goes wherever that plane is now
         if (sketchCopy.plane.construct) {
@@ -451,6 +461,12 @@ export class Engine {
             if (lu.warnings.length) st.warning = `${lu.warnings.length === 1 ? "A projection" : `${lu.warnings.length} projections`} lost ${lu.warnings.length === 1 ? "its" : "their"} link to the model: ${lu.warnings[0]}`;
           } catch (e) { st.warning = "Couldn't update projected edges: " + errMsg(e); }
         }
+        // a dimension set by a variable that's since been deleted (or renamed) keeps its last size: say so
+        for (const c of sketchCopy.constraints) {
+          if (!c.expr) continue;
+          try { evaluate(c.expr, { ...ctx, angle: c.type === "angle" }); }
+          catch (e) { const m = /Unknown name "(.*)"/.exec(errMsg(e)); if (m) { st.warning = st.warning ?? `A dimension uses "${m[1]}", which isn't a variable any more — it keeps its last size`; break; } }
+        }
         const paramDriven = doc.params.length > 0 && sketchCopy.constraints.some((c) => c.expr && /[A-Za-z_]/.test(c.expr.replace(/\b(mm|cm|in|ft|deg|rad|m)\b/g, "")));
         if ((paramDriven || linkMoved) && solverReady()) {
           const r = solveSketch(sketchCopy, ctx);
@@ -464,6 +480,11 @@ export class Engine {
           sketchUpdates[f.id].links = sketchCopy.links;
         }
         sketches.set(f.id, sketchCopy);
+        } catch (e) {
+          // (a damaged sketch — a hand-edited or old file — is reported, not the end of the whole model)
+          st.error = "This sketch is damaged: " + errMsg(e);
+          delete sketchUpdates[f.id];
+        }
       } else {
         const before = state;
         try {
@@ -600,6 +621,9 @@ export class Engine {
   /** `parts`: the tool as separate pieces (that may overlap), cut together in one boolean */
   private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[], parts?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
+    // flat as paper (a 0° revolve, two loft sections on one plane) or inside out: nothing to make
+    let vt = 1; try { vt = R.measureVolume(tool); } catch { /* can't tell: go on */ }
+    if (!(vt > 1e-6)) throw new Error("That makes nothing solid — look for a zero size, or sections that lie in one plane");
     let tb: [Vec3, Vec3] | null = null;
     try { tb = bboxOf(tool); } catch { /* */ }
     if (op === "new") { this.noteTool(tb); state.set(id, { shape: tool, threaded, source: id }); return state; }
@@ -613,7 +637,12 @@ export class Engine {
     }
     this.noteTool(tb);
     if (!tg.length) {
-      if (op === "join") { state.set(id, { shape: tool, threaded, source: id }); return state; }
+      if (op === "join") {
+        state.set(id, { shape: tool, threaded, source: id });
+        // it was to join a body that's gone (deleted earlier, say): it stands on its own now — say so
+        if (targets.length) throw new Warning("The body it was joined to is gone — it's a body of its own now", state);
+        return state;
+      }
       throw new Error(op === "cut" ? "Nothing to cut — the tool doesn't touch any body" : "No body to intersect");
     }
     if (op === "join") {
@@ -625,12 +654,17 @@ export class Engine {
       state.set(tg[0], { ...first, shape: s, threaded: th, cosmetic: cos, paint });
       return state;
     }
+    let gone = 0;
     for (const t of tg) {
       const b = state.get(t)!;
       const res = (op === "cut" ? (parts ? cutTogether(b.shape, parts) : b.shape.cut(tool)) : b.shape.intersect(tool)) as Shape;
-      if (isEmpty(res)) state.delete(t);
+      if (isEmpty(res)) { state.delete(t); gone++; }
       else state.set(t, { ...b, shape: res, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, cosmetic?.filter((c) => bboxOverlap(bboxOf(c), bboxOf(res)))) });
     }
+    // a whole body taken away is almost never what was meant: it's done, but said
+    if (gone) throw new Warning(op === "cut"
+      ? `It cut away ${gone === 1 ? "a whole body" : `${gone} whole bodies`} — nothing of ${gone === 1 ? "it" : "them"} is left`
+      : `Nothing of ${gone === 1 ? "the body" : `${gone} bodies`} is inside it, so ${gone === 1 ? "it's" : "they're"} gone`, state);
     return state;
   }
 
@@ -707,6 +741,8 @@ export class Engine {
         }
         const ang = A(f.angle);
         const sketch = drawing.sketchOnPlane(rPlane(sk.plane));
+        if (!(Math.abs(ang) > 0.01)) throw new Error("The angle has to be more than 0°");
+        if (!(Math.hypot(d2[0], d2[1]) > 1e-9)) throw new Error("That axis line has no length — pick another axis");
         let solid: Shape;
         try { solid = sketch.revolve(dir, { origin, angle: Math.min(360, Math.abs(ang)) }) as Shape; }
         catch (e) {
@@ -723,6 +759,15 @@ export class Engine {
       }
       case "primitive": {
         const p = (k: string) => (k === "sides" ? N : E)(f.params[k] ?? "0");
+        // every size has to be something you could make: more than nothing, and less than 10 m
+        const NAMES: Record<string, string> = { width: "width", depth: "depth", height: "height", diameter: "diameter", inner: "inner diameter", top: "top diameter", tube: "tube diameter", sides: "number of sides", radius: "corner radius" };
+        for (const k of Object.keys(f.params)) {
+          const v = p(k), nm = NAMES[k] ?? k;
+          const zeroOk = k === "inner" || k === "top" || k === "radius" || (k === "diameter" && f.shape === "cone");
+          if (v < 0) throw new Error(`The ${nm} can't be negative`);
+          if (!zeroOk && !(v > 1e-3)) throw new Error(`The ${nm} has to be more than zero`);
+          if (k !== "sides" && v > 10000) throw new Error(`The ${nm} is over 10 m — bigger than anything you could print`);
+        }
         let s: Shape;
         let h = 0;
         switch (f.shape) {
@@ -739,8 +784,8 @@ export class Engine {
           case "cylinder": { h = p("height"); s = R.makeCylinder(p("diameter") / 2, h) as Shape; break; }
           case "tube": {
             h = p("height"); const od = p("diameter"), id = p("inner");
-            if (id >= od) throw new Error("Inner diameter must be smaller");
-            s = R.drawCircle(od / 2).cut(R.drawCircle(id / 2)).sketchOnPlane("XY").extrude(h) as Shape; break;
+            if (id >= od - 0.01) throw new Error("The inner diameter has to be smaller than the outside");
+            s = id > 1e-3 ? R.drawCircle(od / 2).cut(R.drawCircle(id / 2)).sketchOnPlane("XY").extrude(h) as Shape : R.makeCylinder(od / 2, h) as Shape; break;
           }
           case "sphere": { const r = p("diameter") / 2; h = 2 * r; s = R.makeSphere(r).translate(0, 0, r) as Shape; break; }
           case "cone": {
@@ -754,11 +799,12 @@ export class Engine {
           }
           case "torus": {
             const R0 = p("diameter") / 2, r = p("tube") / 2; h = 2 * r;
-            if (r >= R0) throw new Error("Tube must be thinner than the ring");
+            if (r >= R0 - 1e-3) throw new Error("The tube has to be thinner than the ring");
             s = R.drawCircle(r).translate(R0, r).sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape; break;
           }
           case "prism": {
-            h = p("height"); const n = Math.max(3, Math.round(p("sides")));
+            h = p("height"); const n = Math.round(p("sides"));
+            if (n < 3 || n > 200) throw new Error("A prism has 3 to 200 sides");
             s = R.drawPolysides(p("diameter") / 2, n).sketchOnPlane("XY").extrude(h) as Shape; break;
           }
           case "wedge": {
@@ -832,7 +878,8 @@ export class Engine {
             return { distances: [size, size2], selectedFace: (ff: any) => ff.inList([pick]) };
           }) as any) as Shape;
         };
-        const ok = (s0: Shape, list: R.Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !(R.measureVolume(r) > 0) ? null : r; } catch { return null; } };
+        // (a radius that changes along the edge can come out broken, not just fail: checked properly)
+        const ok = (s0: Shape, list: R.Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !(R.measureVolume(r) > 0) || (size2 != null && !validSolid(r)) ? null : r; } catch { return null; } };
         for (const bid of ids) {
           const b = this.body(state, bid);
           const picked = (byBody.get(bid) ?? []).map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as R.Edge[];
@@ -840,7 +887,7 @@ export class Engine {
           // one list, no edge twice (and no seams: the line where a round face meets itself isn't an edge)
           const all: R.Edge[] = [];
           for (const e of [...picked, ...extra]) if (!all.some((x) => x.isSame(e)) && !isSeam(b.shape, e)) all.push(e);
-          if (!all.length) throw new Error("Selected edges were not found (geometry changed?)");
+          if (!all.length) throw new Error(picked.length || (byBody.get(bid) ?? []).length ? "The picked edges aren't there any more — the part changed; tap them again" : "There are no sharp edges there to round");
           let res = ok(b.shape, all);
           if (!res && extra.length) {
             // too much at once: keep the edges you picked one by one, then add the rest in small batches, dropping
@@ -867,15 +914,25 @@ export class Engine {
       case "shell": {
         const b = this.body(state, f.body);
         const th = E(f.thickness);
-        const faces = f.faces.map((r) => nearestFace(b.shape, r.p)).filter(Boolean) as R.Face[];
-        let res: Shape;
-        if (!faces.length) {
-          // closed hollow: cut an inward offset copy
-          const inner = (R as any).makeOffset ? null : null;
-          void inner;
-          throw new Error("Pick at least one face to open");
-        } else res = b.shape.shell(th, (fi) => fi.inList(faces)) as Shape;
-        if (isEmpty(res)) throw new Error("Shell failed — try a thinner wall");
+        if (!(th > 0)) throw new Error("The wall thickness has to be more than zero");
+        const mine = f.faces.filter((r) => r.body === f.body);
+        if (!mine.length) throw new Error("Pick at least one face to open");
+        const faces = mine.map((r) => nearestFace(b.shape, r.p)).filter(Boolean) as R.Face[];
+        if (faces.length < mine.length) throw new Error(faces.length ? "One of the open faces isn't there any more — the part changed; tap it again" : "The open face isn't there any more — the part changed; tap it again");
+        const allFaces = b.shape.faces;
+        if (allFaces.every((fc) => faces.some((x) => x.isSame(fc)))) throw new Error("Leave at least one face closed — that's every face of it");
+        const [lo, hi] = bboxOf(b.shape);
+        if (2 * th >= Math.min(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) throw new Error("The wall is as thick as the part — try a thinner one");
+        // a real hollow: still a sound solid, and lighter than it was (OpenCascade sometimes hands back the part as
+        // it was, or a broken one — a filleted box, say)
+        const v0 = R.measureVolume(b.shape);
+        const hollow = (r: Shape | null) => { if (!r || isEmpty(r)) return null; try { return R.measureVolume(r) < v0 * 0.999 && validSolid(r) ? r : null; } catch { return null; } };
+        let res: Shape | null = null;
+        try { res = hollow(b.shape.shell(th, (fi) => fi.inList(faces)) as Shape); } catch { res = null; }
+        // OpenCascade's shell gives up on some everyday shapes (a box with a boss on the open face): hollow it the
+        // long way instead — take away an inside copy a wall's thickness smaller, then open the faces picked
+        if (!res) { try { res = hollow(shellByOffset(b.shape, faces, th)); } catch { res = null; } }
+        if (!res) throw new Error("Couldn't hollow that shape — try a thinner wall, or open a different face");
         state.set(f.body, { ...b, shape: res });
         return state;
       }
@@ -980,6 +1037,7 @@ export class Engine {
           }
         } else if (f.kind === "countersink") {
           const cd = E(f.csDiameter), ang = A(f.csAngle);
+          if (!(ang >= 30 && ang <= 150)) throw new Error("The countersink angle has to be between 30° and 150° — most screws are 90° (82° for inch screws)");
           if (cd > d) {
             const ch = (cd - d) / 2 / Math.tan(((ang / 2) * Math.PI) / 180);
             const cone = R.draw([0, 0.01]).hLine(cd / 2).lineTo([d / 2, -ch]).hLineTo(0).close().sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape;
@@ -1069,6 +1127,12 @@ export class Engine {
           return placeOnPlane(s, pl);
         };
         const sizeNote = Math.abs(radius * 2 - (internal ? dims.minor : dims.major));
+        // a hollow shaft (a tube): the bore inside the thread stays open — what wasn't there before isn't filled in
+        const bore = (): Shape | null => {
+          if (internal) return null;
+          try { const v = frame(R.makeCylinder(Math.max(0.05, dims.minor / 2 + 0.01), len) as Shape).cut(b.shape) as Shape; return !isEmpty(v) && R.measureVolume(v) > 1e-6 ? v : null; } catch { return null; }
+        };
+        const hollow = bore();
         let res: Shape;
         if (this.detail === "preview") {
           // quick look: the plain surface at the thread's size, with its helix drawn on it — the real thing is built
@@ -1083,6 +1147,7 @@ export class Engine {
           } else {
             res = b.shape.fuse(frame(R.makeCylinder(radius + 0.002, len) as Shape)).cut(frame(R.makeCylinder(r.minor, len) as Shape)) as Shape;
           }
+          if (hollow) res = res.cut(hollow) as Shape;
           if (isEmpty(res)) throw new Error("Thread failed");
           const helix = threadHelix(dims.pitch, len, internal ? r.minor : r.major, internal, !!f.spec.leftHand);
           state.set(f.face.body, { ...b, shape: res, cosmetic: [...(b.cosmetic ?? []), frame(helix)] });
@@ -1102,6 +1167,7 @@ export class Engine {
             const ring = frame(R.drawCircle(radius + 2).cut(R.drawCircle(coreR)).sketchOnPlane("XY").extrude(len) as Shape);
             res = b.shape.cut(ring).fuse(thr) as Shape;
           }
+          if (hollow) res = res.cut(hollow) as Shape;
         } else {
           const fill = frame(R.makeCylinder(radius + 0.002, len) as Shape);
           const voidS = frame(threadedSolid(dims, len, Math.max(0, clr), f.spec.leftHand));
@@ -1133,7 +1199,8 @@ export class Engine {
       }
       case "pattern": {
         const n1 = Math.max(1, Math.round(N(f.count))), sp1 = E(f.spacing || "0");
-        if (n1 > 200) throw new Error("That's a lot of copies — 200 max");
+        const n2all = f.kind === "linear" && f.dir2 !== "none" ? Math.max(1, Math.round(N(f.count2))) : 1;
+        if (n1 * n2all > 200) throw new Error(`That's ${n1 * n2all} copies — 200 at most`);
         const ax = (k: string): Vec3 => namedOrConstructAxis(k, this.cons).dir;
         f.bodies.forEach((bid, bi) => {
           const b = this.body(state, bid);
@@ -1159,8 +1226,10 @@ export class Engine {
           // Split Face lines go with each copy, moved with it, so later steps can't merge them away
           const imOf = (x: (s: Shape) => Shape) => b.imprints?.map(x);
           if (f.join) {
-            let s = b.shape;
-            for (const cp of copies) s = s.fuse(cp) as Shape;
+            // all the copies in one go (one by one slows to minutes as the part grows), then tidied like a plain join
+            let s: Shape;
+            if (copies.length > 3) { try { s = multiBoolean("fuse", b.shape, copies); s = (s as any).simplify?.() ?? s; } catch { s = b.shape; for (const cp of copies) s = s.fuse(cp) as Shape; } }
+            else { s = b.shape; for (const cp of copies) s = s.fuse(cp) as Shape; }
             const im = b.imprints && [...b.imprints, ...xfs.flatMap((x) => imOf(x) ?? [])];
             const ps = seedsOf(b);
             const paint = ps && [...ps, ...xfs.flatMap((x) => xfPaint(ps, x) ?? [])];
@@ -1237,10 +1306,12 @@ export class Engine {
           count: Math.max(1, Math.min(8, Math.round(N(f.connCount || "2")))), screw: f.connScrew || "M3",
         };
         if (opts.kind !== "none" && (!(opts.size > 0) || !(opts.depth > 0))) throw new Error("Connector size and depth must be more than zero");
+        if (opts.kind === "screws" && !INSERTS.some((i) => i.label === opts.screw)) throw new Error(`There's no ${opts.screw} screw size here — pick one from the list`);
         if (f.fitBed) {
           // cut into pieces that each fit the bed: equal pieces along each direction that's too long
           const bed = String(f.bed || "256x256x256").split(/[x×*, ]+/).map(Number).filter((v) => v > 0);
           if (bed.length !== 3) throw new Error("Give the bed size as X × Y × Z, e.g. 256x256x256");
+          if (bed.some((v) => v < 20)) throw new Error("That bed is smaller than 20 mm — check the size (X × Y × Z, in mm)");
           const m = 2; // a little room on the bed
           const bb = exactBox(b.shape), ext = [0, 1, 2].map((k) => bb[1][k] - bb[0][k]);
           const cuts = (len: number, room: number) => Math.max(1, Math.ceil(len / Math.max(1, room - m) - 1e-9));
@@ -1248,6 +1319,7 @@ export class Engine {
           const a = cuts(ext[0], bed[0]) * cuts(ext[1], bed[1]), bswap = cuts(ext[0], bed[1]) * cuts(ext[1], bed[0]);
           const per: [number, number, number] = a <= bswap ? [cuts(ext[0], bed[0]), cuts(ext[1], bed[1]), cuts(ext[2], bed[2])] : [cuts(ext[0], bed[1]), cuts(ext[1], bed[0]), cuts(ext[2], bed[2])];
           if (per.every((k) => k === 1)) throw new Warning(`It already fits a ${bed.join(" × ")} mm bed — no cuts needed`, state);
+          if (per[0] * per[1] * per[2] > 64) throw new Error(`That would be ${per[0] * per[1] * per[2]} pieces — 64 at most. Is the bed size right?`);
           let pieces: Shape[] = [b.shape];
           const keys: Shape[] = [];
           let warn = "";
@@ -1765,8 +1837,10 @@ export class Engine {
     let bb: [Vec3, Vec3] | null = null;
     for (const id of ids) {
       const b = this.state.get(id); if (!b) continue;
-      const vp = R.measureShapeVolumeProperties(b.shape);
-      const v = vp.volume; const c = vp.centerOfMass as Vec3;
+      // (a broken body is left out rather than spoiling the sums for the rest)
+      let v: number, c: Vec3;
+      try { const vp = R.measureShapeVolumeProperties(b.shape); v = vp.volume; c = vp.centerOfMass as Vec3; } catch { continue; }
+      if (!Number.isFinite(v) || !c.every(Number.isFinite)) continue;
       vol += v; for (let i = 0; i < 3; i++) com[i] += c[i] * v;
       try { area += R.measureArea(b.shape); } catch { /* */ }
       const bx = bboxOf(b.shape);
@@ -1780,11 +1854,11 @@ export class Engine {
     const sa = this.refShape(a); if (!sa) return null;
     if (!b) return null;
     const sb = this.refShape(b); if (!sb) return null;
-    const d = R.measureDistanceBetween(sa, sb);
-    return { distance: d };
+    let d: number; try { d = R.measureDistanceBetween(sa, sb); } catch { return null; }
+    return Number.isFinite(d) ? { distance: d } : null;
   }
   private refShape(r: MeasureRef): R.AnyShape | null {
-    if (r.kind === "point") return R.makeVertex(r.p);
+    if (r.kind === "point") return Array.isArray(r.p) && r.p.every(Number.isFinite) ? R.makeVertex(r.p) : null;
     const b = this.state.get(r.body); if (!b) return null;
     if (r.kind === "face") return b.shape.faces[r.index] ?? null;
     if (r.kind === "edge") return b.shape.edges[r.index] ?? null;
@@ -1921,7 +1995,9 @@ export class Engine {
    */
   printIssues(ids: string[], maxAngle: number, bridge = 10): PrintIssue[] {
     const out: PrintIssue[] = [];
-    const bodies = ids.map((id) => [id, this.state.get(id)] as const).filter((x) => !!x[1]) as [string, BodyState][];
+    // (a broken body is skipped: one bad body shouldn't stop the check for the rest)
+    const sound = (b: BodyState) => { try { return R.measureVolume(b.shape) > 0 && bboxOf(b.shape).flat().every(Number.isFinite); } catch { return false; } };
+    const bodies = ids.map((id) => [id, this.state.get(id)] as const).filter((x) => !!x[1] && sound(x[1])) as [string, BodyState][];
     if (!bodies.length) return out;
     const bed = Math.min(...bodies.map(([, b]) => bboxOf(b.shape)[0][2]));
     const sinMax = Math.sin((maxAngle * Math.PI) / 180);
@@ -2572,6 +2648,7 @@ function placeGen(s: Shape, f: { plane: PlaneDef; offset: [string, string, strin
 function followFace(pl: PlaneDef, state: State): PlaneDef | null | "gone" {
   const fr = pl.face!;
   const b = state.get(fr.body); if (!b) return "gone";
+  if (!Array.isArray(fr.n) || !Array.isArray(fr.p)) return null; // (an old file without the face's direction: stays put)
   const n = norm(fr.n);
   let best: R.Face | null = null, bd = Infinity;
   const v = R.makeVertex(fr.p);
@@ -2698,10 +2775,19 @@ function groupRefs<T extends EdgeRef | FaceRef>(refs: T[]): Map<string, T[]> {
   return m;
 }
 
-function errMsg(e: any): string {
+/** the geometry library's own words, for the ones that reach a person */
+const LIB_MSGS: [RegExp, string][] = [
+  [/object has been deleted/i, "Those sizes don't make a shape — look for a zero, or sizes that cancel each other out"],
+  [/empty drawing/i, "There's nothing to make with those sizes — look for a zero or a negative size"],
+  [/build the wire|disconnected wire|empty wire/i, "Those sizes don't make a closed outline — try different values"],
+  [/previous curve/i, "That's too small to draw — try a bigger size"],
+  [/normal should be non null|null vector|zero.?length/i, "A direction here has no length — check the plane or axis it uses"],
+];
+export function errMsg(e: any): string {
   // a slip in our own code shouldn't reach the user as JavaScript
+  if (e instanceof RangeError && /call stack/i.test(e.message)) return "That's nested too deeply to work out";
   if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError) return "Something this needs is missing — check what's picked";
-  if (e instanceof Error) return e.message;
+  if (e instanceof Error) { for (const [re, m] of LIB_MSGS) if (re.test(e.message)) return m; return e.message; }
   if (typeof e === "number" || (e && e.constructor?.name === "Exception")) return "Geometry kernel couldn't compute this — try different values";
   return String(e?.message ?? e ?? "Error");
 }
@@ -2867,7 +2953,9 @@ function quietEdges(shape: Shape): boolean[] {
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
   const bb = bboxOf(b.shape);
   const dg = diag(bb);
-  let tol = Math.min(0.5, Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
+  // (finer than half a millimetre only matters on small parts; something metres across is drawn coarser, or it
+  // takes minutes)
+  let tol = Math.min(Math.max(0.5, dg / 20000), Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
   let ang = quality === "fine" ? 0.15 : quality === "normal" ? 0.25 : 0.35;
   if (b.threaded) { tol = Math.max(tol, quality === "fine" ? 0.03 : quality === "normal" ? 0.06 : 0.12); ang = Math.max(ang, quality === "fine" ? 0.3 : quality === "normal" ? 0.45 : 0.5); }
   // for the view, big untrimmed spline faces (a thread's flank) are sampled on a grid instead: the general mesher
@@ -3092,6 +3180,49 @@ function knurlLines(o: { r: number; length: number; pitch: number; angle: number
   }
   return R.makeCompound(wires as any) as unknown as Shape;
 }
+// ---------------------------------------------------------------- shell, the long way
+function shellByOffset(shape: Shape, open: R.Face[], th: number): Shape {
+  const oc = R.getOC() as any;
+  const v0 = R.measureVolume(shape);
+  // the inside: the part offset inwards by the wall. Rounded edges smaller than the wall can't be offset as they
+  // are, so a few ways are tried, the first that gives a sound solid smaller than the part wins
+  // (a wall exactly as thick as a rounding's radius squeezes it to nothing: a hair thinner then)
+  const tries: ((off: any, pr: any) => void)[] = [th, th * 0.99].flatMap((t) => [
+    (off: any, pr: any) => off.PerformByJoin(shape.wrapped, -t, 1e-3, oc.BRepOffset_Mode.BRepOffset_Skin, true, false, oc.GeomAbs_JoinType.GeomAbs_Arc, true, pr),
+    (off: any, pr: any) => off.PerformByJoin(shape.wrapped, -t, 1e-3, oc.BRepOffset_Mode.BRepOffset_Skin, false, false, oc.GeomAbs_JoinType.GeomAbs_Intersection, true, pr),
+    (off: any) => off.PerformBySimple(shape.wrapped, -t),
+  ]);
+  const asSolid = (sh: any): Shape => {
+    let inner = R.cast(sh) as unknown as Shape;
+    if ((inner as any).wrapped.ShapeType() !== oc.TopAbs_ShapeEnum.TopAbs_SOLID) {
+      const mk = new oc.BRepBuilderAPI_MakeSolid();
+      const ex = new oc.TopExp_Explorer(inner.wrapped, oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+      for (; ex.More(); ex.Next()) mk.Add(oc.TopoDS.Shell(ex.Current()));
+      ex.delete();
+      inner = R.cast(mk.Solid()) as unknown as Shape; mk.delete();
+    }
+    return inner;
+  };
+  for (const run of tries) {
+    const off = new oc.BRepOffsetAPI_MakeOffsetShape(), progress = new oc.Message_ProgressRange();
+    try {
+      run(off, progress);
+      if (!off.IsDone()) continue;
+      const inner = asSolid(off.Shape());
+      const vi = R.measureVolume(inner as any);
+      if (!(vi > 0 && vi < v0) || !validSolid(inner)) continue;
+      let res = shape.cut(inner) as Shape;
+      for (const f of open) {
+        const n = faceNormal(f);
+        res = res.cut(R.basicFaceExtrusion(f, new R.Vector(scale(n, -(th * 1.02 + 0.01)))) as Shape) as Shape;
+      }
+      if (!isEmpty(res) && validSolid(res)) return res;
+    } catch { /* the next way */ }
+    finally { off.delete(); progress.delete(); }
+  }
+  throw new Error("Couldn't hollow that shape — try a thinner wall, or open a different face");
+}
+
 // ---------------------------------------------------------------- printer tolerances
 /**
  * A copy of the document with `extra` mm more clearance per side on every thread (Thread steps and tapped holes)

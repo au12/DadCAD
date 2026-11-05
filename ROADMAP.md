@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.9.6 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.9.7 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -93,6 +93,8 @@ Rough order within each group: most useful for printing first.
 | More templates | Every template removes a blank-screen moment | Candidates: hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
 | Select a whole sketch from the Bodies & Sketches list | Picks every shape of a sketch at once, ready to extrude | Tapping a sketch's name edits it today; would need a separate select affordance |
 | Region picks on face sketches follow edits | A picked shape stays picked after its sketch is edited | Picks are dropped today when the sketch is redrawn |
+| Make a variable from the keypad | Variables are found only in Settings, the search or the bottom of Bodies & Sketches; the moment you want one is while typing a size | A *＋ Variable* key on the keypad: names the value you're typing and puts the name in its place |
+| A count and spacing in the Hole tool | A row of holes is one tap per hole today, and exact positions need the move dot | Until patterns take features: *Count* and *Spacing* (or a grid) right in Hole |
 
 ## Deferred
 
@@ -107,6 +109,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| A beta-test pass over every tool: long-press menus, Confirm with nothing picked, undo after reload, unit maths, shell / thread / fillet robustness, hangs and crashes on odd values and files, the phone action bar and Parameters sheet, landscape keypad, Mirror plane and Revolve axis on the model, shortcuts list, new-failure notices | v0.9.7 |
 | Deleted construction geometry kept for what's built on it; Restore, and Restore what it's built on for failing steps | v0.9.6 |
 | On a phone, closing Parameters opens the keypad on the tool's first size tag | v0.9.5 |
 | Parameters open with each tool; on a phone a tap on the model tucks them into the sliders button | v0.9.4 |

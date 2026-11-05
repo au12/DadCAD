@@ -150,6 +150,9 @@ export function gearSolid(o: GearOpts): Shape {
   if (!(z >= 6) || z > 400) throw new Error("Gears need 6–400 teeth");
   if (!(o.module > 0)) throw new Error("Module has to be more than zero");
   if (!(o.thickness > 0)) throw new Error("Thickness has to be more than zero");
+  if (!(o.pressure >= 10 && o.pressure <= 35)) throw new Error("The pressure angle is usually 20° — it has to be between 10° and 35°");
+  if (!(o.backlash >= 0) || o.backlash > o.module * 0.4) throw new Error(`The print clearance has to be between 0 and ${+(o.module * 0.4).toFixed(2)} mm for this tooth size`);
+  if (Math.abs(o.helix) > 45) throw new Error("The helix angle has to be between −45° and 45°");
   const rp = (o.module * z) / 2, rf = rp - 1.25 * o.module;
   if (o.bore > 0 && o.bore / 2 >= rf - o.module * 0.5) throw new Error("The bore is too big for this gear");
   let prof: R.Drawing = polyDrawing(gearOutline(o));
@@ -176,6 +179,8 @@ export interface HingeOpts { length: number; width: number; thickness: number; d
  */
 export function hingeLeaves(o: HingeOpts): [Shape, Shape] {
   const { length: L, width: W, thickness: t, diameter: D, clearance: c } = o;
+  if (!(L > 0)) throw new Error("The length has to be more than zero");
+  if (!(t > 0)) throw new Error("The leaf thickness has to be more than zero");
   const n = Math.max(3, Math.round(o.knuckles) | 1); // odd, so leaf A owns both ends
   if (n > 31) throw new Error("Too many knuckles — 31 at most");
   if (!(D > t)) throw new Error("The knuckle diameter has to be bigger than the leaf thickness");

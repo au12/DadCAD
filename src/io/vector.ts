@@ -69,6 +69,7 @@ export function parseDXF(text: string): Drawing {
   const I: M = [1, 0, 0, 1, 0, 0];
   const ap = (m: M, p: V2): V2 => [m[0] * p[0] + m[2] * p[1] + m[4], m[1] * p[0] + m[3] * p[1] + m[5]];
   const mm = (m: M, n: M): M => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+  const MAX_PRIMS = 200_000, inBlocks: string[] = [];
   const emit = (ents: Ent[], m: M, depth: number) => {
     const det = m[0] * m[3] - m[1] * m[2], sc = Math.sqrt(Math.abs(det)), flip = det < 0;
     const similar = Math.abs(Math.hypot(m[0], m[1]) - Math.hypot(m[2], m[3])) < 1e-9 * Math.max(1, sc) && Math.abs(m[0] * m[2] + m[1] * m[3]) < 1e-9 * Math.max(1, sc * sc);
@@ -110,7 +111,8 @@ export function parseDXF(text: string): Drawing {
         case "POLYLINE": break; // its VERTEX entities follow
         case "VERTEX": break;
         case "SPLINE": {
-          const fx = all(11), fy = all(21), cx = all(10), cy = all(20), knots = all(40), deg = num(71, 3), closed = (num(70) & 1) === 1;
+          const fx = all(11), fy = all(21), cx = all(10), cy = all(20), knots = all(40), deg = Math.round(num(71, 3)), closed = (num(70) & 1) === 1;
+          if (!(deg >= 1 && deg <= 10)) break;
           let pts: V2[];
           if (cx.length >= 2 && knots.length >= cx.length + deg + 1) pts = sampleBSpline(cx.map((x, i) => [x, cy[i]] as V2), knots, deg, all(41));
           else if (fx.length >= 2) pts = fx.map((x, i) => [x, fy[i]] as V2);
@@ -120,7 +122,10 @@ export function parseDXF(text: string): Drawing {
         }
         case "ELLIPSE": {
           const c: V2 = [num(10), num(20)], maj: V2 = [num(11), num(21)], ratio = num(40, 1);
-          let t0 = num(41, 0), t1 = num(42, TAU); if (t1 <= t0) t1 += TAU;
+          let t0 = num(41, 0), t1 = num(42, TAU);
+          if (!Number.isFinite(t0) || !Number.isFinite(t1) || Math.abs(t0) > 1e3 || Math.abs(t1) > 1e3) break;
+          if (t1 <= t0) t1 += TAU;
+          if (t1 - t0 > TAU) t1 = t0 + TAU;
           const minr: V2 = [-maj[1] * ratio, maj[0] * ratio];
           const n = Math.max(12, Math.ceil(((t1 - t0) / TAU) * 64));
           const full = Math.abs(t1 - t0 - TAU) < 1e-6;
@@ -129,12 +134,15 @@ export function parseDXF(text: string): Drawing {
           break;
         }
         case "INSERT": {
-          const b = blocks.get(g.find((p) => p[0] === 2)?.[1] ?? ""); if (!b || depth > 8) break;
+          // (a block that inserts itself, directly or round a loop, is left out; so is anything past the limit)
+          const bn = g.find((p) => p[0] === 2)?.[1] ?? "";
+          const b = blocks.get(bn); if (!b || depth > 8 || inBlocks.includes(bn) || out.length > MAX_PRIMS) break;
           const sx = num(41, 1), sy = num(42, 1), r = (num(50) * Math.PI) / 180, at: V2 = [num(10), num(20)];
           const cs = Math.cos(r), sn = Math.sin(r);
           // block → base point off, scale, turn, move to the insert point
           const t: M = mm([cs, sn, -sn, cs, at[0], at[1]], mm([sx, 0, 0, sy, 0, 0], [1, 0, 0, 1, -b.base[0], -b.base[1]]));
-          emit(b.ents, mm(m, t), depth + 1);
+          inBlocks.push(bn);
+          try { emit(b.ents, mm(m, t), depth + 1); } finally { inBlocks.pop(); }
           break;
         }
       }
@@ -334,13 +342,14 @@ export function parsePath(d: string): Seg[][] {
   const isCmd = (t: string) => /^[a-z]$/i.test(t);
   const n = () => +tok[i++];
   // arc flags may be packed ("a10 10 0 01 5 5"): read one 0/1 digit
-  const flag = () => { const t = tok[i]; if (t.length > 1 && /^[01]/.test(t)) { tok[i] = t.slice(1); return +t[0]; } i++; return +t; };
+  const flag = () => { const t = tok[i]; if (t == null) return NaN; if (t.length > 1 && /^[01]/.test(t)) { tok[i] = t.slice(1); return +t[0]; } i++; return +t; };
   while (i < tok.length) {
     if (isCmd(tok[i])) cmd = tok[i++];
     else if (!cmd) { i++; continue; }
     const rel = cmd === cmd.toLowerCase(), C = cmd.toUpperCase();
     const P = (x: number, y: number): V2 => (rel ? [cur[0] + x, cur[1] + y] : [x, y]);
-    if (C === "Z") { if (Math.hypot(cur[0] - start[0], cur[1] - start[1]) > 1e-9) run.push({ k: "L", p0: cur, p1: start }); cur = start; end(); lastC = lastQ = null; continue; }
+    // (numbers straight after a Z don't belong to anything: skipped)
+    if (C === "Z") { if (Math.hypot(cur[0] - start[0], cur[1] - start[1]) > 1e-9) run.push({ k: "L", p0: cur, p1: start }); cur = start; end(); lastC = lastQ = null; cmd = ""; continue; }
     if (i >= tok.length || isCmd(tok[i])) continue;
     switch (C) {
       case "M": { end(); cur = start = P(n(), n()); cmd = rel ? "l" : "L"; lastC = lastQ = null; break; }
@@ -359,6 +368,8 @@ export function parsePath(d: string): Seg[][] {
       }
       default: i++;
     }
+    // a command cut short (the file ends mid-way): stop there, dropping the half-read piece
+    if (!Number.isFinite(cur[0]) || !Number.isFinite(cur[1])) { run.pop(); break; }
   }
   end();
   return runs;
@@ -456,7 +467,10 @@ export function primsBox(prims: VPrim[]): [V2, V2] {
 export const bezPt = (b: Bez, u: number): V2 => { const v = 1 - u; return [v * v * v * b[0][0] + 3 * v * v * u * b[1][0] + 3 * v * u * u * b[2][0] + u * u * u * b[3][0], v * v * v * b[0][1] + 3 * v * v * u * b[1][1] + 3 * v * u * u * b[2][1] + u * u * u * b[3][1]]; };
 
 /** an ASCII DXF (R12 entities, which every laser, CNC and CAD program reads), in millimetres */
+/** pieces with nothing to draw (an empty curve, a one-point polyline) */
+const drawable = (prims: VPrim[]) => prims.filter((p) => (p.k !== "bez" || p.b.length > 0) && (p.k !== "poly" || p.pts.length >= 2));
 export function toDXF(prims: VPrim[]): string {
+  prims = drawable(prims);
   const o: string[] = [];
   const g = (c: number, v: string | number) => { o.push(String(c), typeof v === "number" ? String(+v.toFixed(6)) : v); };
   g(0, "SECTION"); g(2, "HEADER"); g(9, "$ACADVER"); g(1, "AC1009"); g(9, "$INSUNITS"); g(70, 4); g(0, "ENDSEC");
@@ -483,6 +497,7 @@ export function toDXF(prims: VPrim[]): string {
  * that meet end to end are joined into one path, so closed outlines stay closed shapes.
  */
 export function toSVG(prims: VPrim[], opts: { stroke?: string; fill?: boolean } = {}): string {
+  prims = drawable(prims);
   const [lo, hi] = primsBox(prims.length ? prims : [{ k: "point", p: [0, 0] }]);
   const pad = 1, w = hi[0] - lo[0] + 2 * pad, h = hi[1] - lo[1] + 2 * pad;
   const X = (x: number) => +(x - lo[0] + pad).toFixed(4), Y = (y: number) => +(hi[1] - y + pad).toFixed(4);

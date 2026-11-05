@@ -5,7 +5,7 @@ import ocWasm from "replicad-opencascadejs/wasm?url";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import * as R from "replicad";
-import { adjustThreads, Engine, type BodyMesh, type Detail } from "./engine";
+import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
 import { setTextFont } from "./text";
 import { idbShapeStore } from "./shapestore";
@@ -110,6 +110,6 @@ self.onmessage = async (ev: MessageEvent) => {
       default: throw new Error("Unknown command " + cmd);
     }
   } catch (e: any) {
-    (self as any).postMessage({ id, ok: false, error: String(e?.message ?? e) });
+    (self as any).postMessage({ id, ok: false, error: errMsg(e) });
   }
 };

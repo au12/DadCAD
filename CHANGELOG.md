@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.9.7 — 2026-11-05
+
+A deep pass over every tool, on a desktop and on a phone, trying to break things.
+
+### Fixed
+- **A long press could choose a menu item by itself.** The menu opens under your finger, and lifting the finger ran whatever item landed there — a long press on a body hid it, a long press on a timeline step suppressed it. An item now counts only once a press starts on the menu.
+- **An undone step came back after a reload**, and the sync icon wrongly said *Offline*. Undo, redo and cancelling a sketch now save as the newest version.
+- **Dragging a size arrow replaced a variable with a number.** A width of `w` dragged 10 mm wider is now `w + 10`, so it still follows `w`.
+- **Confirm with nothing picked added a broken or empty step** (a fillet with no edges, a hole with no points, a combine with no tools). The tool now stays open and says what's missing.
+- **Combine couldn't be finished by tapping the model:** after you tap the body to change, the next tap goes to the tool bodies.
+- **Delete with a face or edge selected deleted the whole body.** It now says faces and edges can't be deleted on their own.
+- **Parameters fields vanished after the first change**, and the origin planes and a stray axis line stayed on the screen after cancelling a tool.
+- **The timeline button hid under the banner or slid off the screen**, and undo / redo sat under the Inspect panels on a phone. Measure's highlights stayed after closing it.
+- **Numbers:** `1e-6` was read as −5; in an inch part, `2 + 1mm` treated the 2 as millimetres, and a plain-number variable such as `w = 2` turned `w + 1` into 2.04 in instead of 3 in. `1in*2` was refused. A variable can now use one listed below it, and a variable named `pi` is yours, not 3.14. Variables that go round in a circle say so.
+- **A rectangle drawn with both corners on the X axis disappeared.**
+- **Fillets broke after small upstream edits** (a taller box, a boss added on top), with misleading messages.
+- **Shell failed on everyday shapes** — a box with a boss, and a box with rounded edges (the usual enclosure). It quietly did nothing, or made a broken solid. Both now hollow properly, and a shell that can't be done says so.
+- **Threading a tube filled its bore.** The bore stays open.
+- **A step whose body was deleted earlier became a body of its own without a word** — it now says so. A cut or intersect that takes away a whole body says so too.
+- **Odd values gave odd shapes instead of a message:** a zero or negative size on any shape, a 0° revolve, a gear with a huge print clearance or pressure angle, a variable-radius fillet that came out broken, a countersink angle of 1°, an unknown split screw. Each is now refused with a plain message, and the geometry library's own wording ("This object has been deleted") is translated.
+- **Things that hung or took minutes now stop quickly:** an SVG path with a number after `Z`, a prism with 100 000 sides, a 50 × 50 pattern (the 200-copy limit now counts both directions), fit-to-bed on a tiny bed, 3MF and DXF files that include themselves, very large bodies. Joined patterns are built in one go, many times faster.
+- **Damaged files no longer stop the whole model:** a sketch pointing at a missing point, a sketch on a face saved without its direction, broken bodies in Print check and Mass & Size, a measurement from nowhere, truncated SVG arcs, 20 000 nested SVG groups, odd DXF ellipses and splines.
+
+### Changed
+- **The action bar puts the actions first.** On a phone the step's sizes sit on their own row underneath, so Fillet, Chamfer and Sketch are never pushed off the screen; on a desktop, at most six actions show, with the rest under *More*. A new selection starts at the beginning of the bar.
+- **On a phone, the first tap of a tool that's waiting for a pick also picks** (while Parameters tucks away), instead of only putting Parameters away. Later taps still only tuck it.
+- **Parameters on a phone:** drag the handle up (or tap it) for a taller sheet, down to put it away. The timeline steps aside while a tool is open, and the docked keypad no longer leaves a strip of Parameters showing. Every value is listed, including the ones with a tag on the model, and the step's name goes at the end of the list.
+- **A phone on its side** gets a keypad that fits (smaller keys), and turning the phone with the keypad open re-docks it.
+- **Confirm puts the view back** to how it was before the tool zoomed in (unless you've moved it yourself).
+- **Starting another tool while one is open** offers *Back to …* if the open one had picks in it, instead of losing them silently. With the keypad up, ✕ closes the keypad first.
+- **Tools with nothing to work on** (Fillet, Hole, Shell, Measure, Section and the like on an empty part) say *Make something first* instead of opening empty.
+- **New shapes, text and generated parts go beside the part**, not buried in it at the origin, and are named after the shape (*Box 2*). Pattern spacing starts from the body's size, so copies don't overlap.
+- **Hole and Text frame the whole face**, and the camera no longer zooms in so close you lose your place.
+- **Section view keeps the half that faces you**, so the cut is in view.
+- **Sketching:** the drawing tools along the bottom count as covered space when framing a face; the size box docks at the top left on a phone, clear of the view cube; the spline's *Finish* is now *End curve* (Finish up top ends the sketch). Touch targets are bigger: timeline steps, the buttons in Bodies & Sketches, colour swatches, sketch size boxes, constraint badges and the keypad's variables.
+- **Smaller fixes:** long names wrap inside their chips; the units dialog's buttons sit side by side; faded size tags stay readable; toasts no longer cover the banner; the export buttons come before the options; Measure shows ΔX, ΔY and ΔZ on their own rows with units; the view cube is dark in the dark theme; the move banner says *Done*, matching its button; the Embed option only shows for hardware holes; the shape picker fits on one row.
+
+### Added
+- **Mirror shows its plane, and Revolve its axis,** on the model while the tool is open.
+- **Teardrop takes a tap on the hole's rim** as well as its wall.
+- **Keyboard shortcuts list** — press `?` or F1. Ctrl/⌘+E exports, Ctrl/⌘+O opens a file. Command search finds *colour*, *rename*, *view cube*, *shortcuts* and more.
+- **New failures are announced:** when a change breaks a later step, a toast names it with *Show* and *Undo*, and the timeline button gets a red dot.
+- **A right-click on a timeline step** opens its menu at the pointer. With a mouse, the keypad shrinks to just the box (*Enter* ✓, *Esc* ✕, *Tab* next), with the number keys a tap away.
+- **A dimension whose variable was deleted** keeps its last size and now says so.
+
 ## v0.9.6 — 2026-11-05
 
 ### Changed
