@@ -22,7 +22,7 @@ export interface ConvertReport {
   triangles: number; faces: number; recognised: number;
   kinds: Record<string, number>;
   /** what came back as steps */
-  steps: { fillets: number; chamfers: number; holes: number; threads: number };
+  steps: { fillets: number; chamfers: number; holes: number; threads: number; pockets: number };
   /** blends / holes found but left in the solid because they wouldn't go back on cleanly */
   kept: number;
   gapsFilled: number;
@@ -48,29 +48,38 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
       chamfers: steps.filter((s) => s.type === "chamfer").reduce((n, s: any) => n + s.edges.length, 0),
       holes: steps.filter((s) => s.type === "hole").reduce((n, s: any) => n + s.points.length, 0),
       threads: steps.filter((s) => s.type === "thread").length,
+      pockets: steps.filter((s) => s.type === "extrude").length,
     },
     kept, gapsFilled: p.gapsFilled, warnings,
   });
-  // a sculpture or a scan: almost nothing in it is a plane or a cylinder — a solid of thousands of facets helps nobody
-  if (p.recognised < 0.4) return { kind: "mesh", reason: "organic", report: report(0, [], 0) };
-  // every unrecognised triangle becomes a face of its own: past a point that's slower and heavier than the mesh itself
+  // a sculpture or a scan: almost nothing in it is a plane or a cylinder. Its freeform areas come back as a few
+  // smooth patches when they can (a solid you can cut, drill and add to); a solid of thousands of facets helps nobody,
+  // so if the patches don't take, it stays a mesh
   let loose = 0; for (const r of p.regions) if (!r.model) loose += r.tris.length;
-  if (loose > 20000) return { kind: "mesh", reason: "detailed", report: report(0, [], 0) };
+  if (p.recognised < 0.4 || loose > 20000) {
+    const reason = p.recognised < 0.4 ? "organic" : "detailed";
+    if (p.topo.nf > 30000) return { kind: "mesh", reason, report: report(0, [], 0) };
+    progress?.("Fitting smooth surfaces", 0.6);
+    const b = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 6000);
+    if (!b || b.faces > 800) return { kind: "mesh", reason, report: report(0, [], 0) };
+    warnings.push("The freeform areas came back as smooth surfaces, close to the mesh but not exact");
+    return { kind: "solid", brep: b.brep, steps: [], report: report(b.faces, [], 0) };
+  }
 
-  const none: Recognised = { blends: [], corners: [], holes: [], threads: [] };
-  const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>() };
+  const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
+  const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>(), pockets: new Set<number>() };
   const find = () => (opts.features === false ? none : recognise(p.topo, p.regions, p.tol, exclude));
   mark("misc");
   let rec = find();
   mark("recognise");
-  const found = rec.blends.length + rec.holes.length;
+  const found = rec.blends.length + rec.holes.length + rec.pockets.length;
   progress?.("Building the solid", 0.72);
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
   for (let round = 0; round < 5; round++) {
     const base = buildBase(oc, p, rec);
     L(`built base: ${base ? base.faces + " faces" : "failed"}`);
     if (!base) {
-      if (!rec.blends.length && !rec.holes.length) break;
+      if (!rec.blends.length && !rec.holes.length && !rec.pockets.length) break;
       rec = { ...none, threads: rec.threads };
       continue;
     }
@@ -89,31 +98,32 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
         s.blends.forEach((b) => exclude.blends.add(b));
         s.holes.forEach((i) => exclude.holes.add(rec.holes[i].remove[0]));
         s.threads.forEach((t) => exclude.threads.add(t));
+        (s.pockets ?? []).forEach((f) => exclude.pockets.add(f));
       }
       rec = find();
       mark("recognise");
       continue;
     }
-    if (!check.volumeOk && (rec.blends.length || rec.holes.length)) {
+    if (!check.volumeOk && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
       warnings.push("Couldn't make the fillets, chamfers and holes editable without changing the shape, so they're part of the solid");
       rec = { ...none, threads: rec.threads };
       continue;
     }
     const feats = steps.map((s) => s.feature);
-    const kept = found - rec.blends.length - rec.holes.length;
+    const kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
     return { kind: "solid", brep: base.brep, steps: feats, report: report(base.faces, feats, kept) };
   }
   // last resort: the plain rebuilt solid
-  const plain = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [] });
+  const plain = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
   if (!plain) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
   return { kind: "solid", brep: plain.brep, steps: [], report: report(plain.faces, [], found) };
 }
 
-function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; faces: number } | null {
+function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number): { brep: Uint8Array; faces: number } | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
-  if (rec.blends.length || rec.holes.length) {
+  if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
-    const d = defeature(p.topo, p.regions, p.tol, rec.blends, rec.corners, rec.holes);
+    const d = defeature(p.topo, p.regions, p.tol, rec.blends, rec.corners, rec.holes, rec.pockets);
     mark("defeature");
     if (!d) return null;
     V = d.mesh.V; F = d.mesh.F; L = d.labels;
@@ -144,7 +154,7 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised): { brep: Uint8Array; fa
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
   mark("base-prep");
-  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, maxFacets: Math.max(20000, looseTris) });
+  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, maxFacets: maxFacets ?? Math.max(20000, looseTris) });
   mark("brep");
   if (!res.shape || !res.solids) return null;
   let faces = 0;

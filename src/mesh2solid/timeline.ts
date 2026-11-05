@@ -1,5 +1,5 @@
 // Recognised features → DadCAD timeline steps (fillets, chamfers, holes and threads on the rebuilt body).
-import type { Feature, HoleFeature, PlaneDef, ThreadFeature, ThreadSpec, Vec3 } from "../core/types";
+import type { Feature, HoleFeature, PlaneDef, SketchFeature, ThreadFeature, ThreadSpec, Vec3 } from "../core/types";
 import type { Units } from "../core/expr";
 import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
@@ -15,24 +15,30 @@ export function lenExpr(mm: number, units: Units): string {
 }
 const fmt = (mm: number, units: Units) => (units === "in" ? `${+(mm / 25.4).toFixed(3)} in` : `${+mm.toFixed(2)} mm`);
 
-export interface StepInfo { feature: Feature; /** the recognised blends (region ids), holes (indices) and threads (region ids) this step stands for */ blends: number[]; holes: number[]; threads: number[] }
+export interface StepInfo { feature: Feature; /** the recognised blends (region ids), holes (indices), threads (region ids) and pockets (floor ids) this step stands for */ blends: number[]; holes: number[]; threads: number[]; pockets?: number[] }
 
 export function toSteps(body: string, rec: Recognised, units: Units, tol: number): StepInfo[] {
   const out: StepInfo[] = [];
   // ---- chamfers and fillets, one step per size
   for (const kind of ["chamfer", "fillet"] as const) {
-    const groups = new Map<number, number[]>();
+    // one step per size (a variable fillet is a step of its own; two-distance chamfers group by both sizes and the
+    // way the first faces)
+    const groups = new Map<string, { size: number; size2?: number; idx: number[] }>();
     rec.blends.forEach((b, i) => {
       if (b.kind !== kind) return;
-      const s = niceSize(b.size, tol);
-      (groups.get(s) ?? groups.set(s, []).get(s)!).push(i);
+      const s = niceSize(b.size, tol), s2 = b.size2 != null ? niceSize(b.size2, tol) : undefined;
+      const k = b.from ? `v${i}` : s2 != null ? `${s}|${s2}|${b.along?.n.map((x) => x.toFixed(3)).join(",")}` : `${s}`;
+      (groups.get(k) ?? groups.set(k, { size: s, size2: s2, idx: [] }).get(k)!).idx.push(i);
     });
-    for (const [size, idx] of [...groups].sort((a, b) => b[0] - a[0])) {
+    for (const { size, size2, idx } of [...groups.values()].sort((a, b) => b.size - a.size)) {
       const edges = idx.map((i) => ({ body, p: rec.blends[i].edgePoint as Vec3 }));
-      const name = `${kind === "fillet" ? "Fillet" : "Chamfer"} ${fmt(size, units)}`;
+      const b0 = rec.blends[idx[0]];
+      const name = `${kind === "fillet" ? "Fillet" : "Chamfer"} ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`;
       const f = kind === "fillet"
-        ? { id: fid(), name, type: "fillet", edges, faces: [], bodies: [], pickMode: "edges", radius: lenExpr(size, units) }
-        : { id: fid(), name, type: "chamfer", edges, faces: [], bodies: [], pickMode: "edges", distance: lenExpr(size, units) };
+        ? { id: fid(), name, type: "fillet", edges, faces: [], bodies: [], pickMode: "edges", radius: lenExpr(size, units),
+            ...(size2 != null && b0.from ? { variable: true, radius2: lenExpr(size2, units), from: b0.from as Vec3 } : {}) }
+        : { id: fid(), name, type: "chamfer", edges, faces: [], bodies: [], pickMode: "edges", distance: lenExpr(size, units),
+            ...(size2 != null && b0.along ? { unequal: true, distance2: lenExpr(size2, units), face: { body, p: b0.along.p as Vec3, n: b0.along.n as Vec3 } } : {}) };
       out.push({ feature: f as Feature, blends: idx.map((i) => rec.blends[i].rid), holes: [], threads: [] });
     }
   }
@@ -62,6 +68,36 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     };
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }
+  // ---- pockets and slots: a sketch of the outline on the face, cut down into the part
+  rec.pockets.forEach((pk) => {
+    const into = unit([-pk.normal[0], -pk.normal[1], -pk.normal[2]]) as V3;
+    const t: V3 = Math.abs(into[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    const xDir = unit(sub(t, [into[0] * dot(t, into), into[1] * dot(t, into), into[2] * dot(t, into)]));
+    const yDir = cross(into, xDir);
+    const loc = (p: V3): [number, number] => { const d = sub(p, pk.origin); return [+dot(d, xDir).toFixed(5), +dot(d, yDir).toFixed(5)]; };
+    const sk: SketchFeature = { id: fid(), name: pk.slot ? "Slot sketch" : "Pocket sketch", type: "sketch", plane: { origin: pk.origin as Vec3, xDir: xDir as Vec3, normal: into as Vec3 }, points: [], entities: [], constraints: [] } as SketchFeature;
+    const pts = new Map<string, string>();
+    const P = (p: V3) => { const l = loc(p), k = `${l[0].toFixed(3)},${l[1].toFixed(3)}`; let id = pts.get(k); if (!id) { id = `${sk.id}p${pts.size}`; pts.set(k, id); sk.points.push({ id, x: l[0], y: l[1] }); } return id; };
+    let e = 0;
+    for (const o of pk.outline) {
+      if (o.k === "line") { sk.entities.push({ id: `${sk.id}e${e++}`, kind: "line", p1: P(o.a), p2: P(o.b) }); continue; }
+      // anticlockwise in the sketch, from whichever end the middle point says
+      const c = loc(o.c), a = loc(o.a), b = loc(o.b), m = loc(o.m);
+      const ang = (q: [number, number]) => { const x = Math.atan2(q[1] - c[1], q[0] - c[0]); return x < 0 ? x + 2 * Math.PI : x; };
+      const ccw = ((ang(m) - ang(a) + 4 * Math.PI) % (2 * Math.PI)) < ((ang(b) - ang(a) + 4 * Math.PI) % (2 * Math.PI));
+      const id = P(o.c as V3);
+      sk.entities.push({ id: `${sk.id}e${e++}`, kind: "arc", c: id, s: ccw ? P(o.a) : P(o.b), e: ccw ? P(o.b) : P(o.a), r: o.r });
+    }
+    const w = pk.outline.length;
+    const label = pk.slot ? "Slot" : "Pocket";
+    out.push({ feature: sk, blends: [], holes: [], threads: [] });
+    out.push({
+      feature: { id: fid(), name: `${label} ${fmt(niceSize(pk.depth, tol), units)} deep`, type: "extrude", profile: { sketch: sk.id, seeds: [loc(pk.inside)] }, mode: "one",
+        distance: lenExpr(niceSize(pk.depth, tol), units), distance2: "0", taper: "0", op: "cut", targets: [body] } as unknown as Feature,
+      blends: [], holes: [], threads: [], pockets: [pk.floor],
+    });
+    void w;
+  });
   // ---- threads
   for (const th of rec.threads) {
     // as if made with the Thread tool: the standard size it is, with the clearance it was printed with

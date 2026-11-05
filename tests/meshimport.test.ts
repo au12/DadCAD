@@ -1,0 +1,44 @@
+import { build, check, near, box, oc } from "./lib";
+import { toSTL } from "../src/io/export";
+import { meshToSolid } from "../src/mesh2solid/pipeline";
+
+/** a part built with DadCAD, exported as a fine STL, then imported back */
+async function roundTrip(features: any[], id: string) {
+  const t = await build(features);
+  const stl = new Uint8Array(toSTL(t.eng.exportMesh([id], "fine")));
+  return { t, r: await meshToSolid(oc, stl, "part.stl", { units: "mm" }) };
+}
+{
+  const { r } = await roundTrip([box("b", 40, 20, 10),
+    { id: "c", name: "Chamfer", type: "chamfer", edges: [{ body: "b", p: [0, 10, 10] }], distance: "1", unequal: true, distance2: "3", face: { body: "b", p: [0, 0, 10], n: [0, 0, 1] } }], "b");
+  const steps = r.kind === "solid" ? r.steps as any[] : [];
+  const uc = steps.find((s) => s.type === "chamfer" && s.unequal);
+  check("mesh import: rebuilt as a solid", r.kind === "solid", r.kind === "mesh" ? r.reason : "");
+  check("mesh import: two-distance chamfer found", !!uc && near(Math.min(+uc.distance, +uc.distance2), 1, 0.05) && near(Math.max(+uc.distance, +uc.distance2), 3, 0.05));
+}
+// a pocket and a slot cut into the top of a block
+{
+  const top = { origin: [0, 0, 20], xDir: [1, 0, 0], normal: [0, 0, -1] };
+  const pts = [[-25, -10], [-5, -10], [-5, 10], [-25, 10]];
+  const pocket = { id: "s1", name: "s1", type: "sketch", plane: top, points: pts.map(([x, y], i) => ({ id: "q" + i, x, y })), entities: pts.map((_, i) => ({ id: "l" + i, kind: "line", p1: "q" + i, p2: "q" + ((i + 1) % 4) })), constraints: [] };
+  // a slot: two lines and two half circles, 24 long, 8 wide, centred at x = 15
+  const slot = { id: "s2", name: "s2", type: "sketch", plane: top,
+    points: [{ id: "a", x: 7, y: -4 }, { id: "b", x: 23, y: -4 }, { id: "c", x: 23, y: 4 }, { id: "d", x: 7, y: 4 }, { id: "c1", x: 23, y: 0 }, { id: "c2", x: 7, y: 0 }],
+    entities: [{ id: "m1", kind: "line", p1: "a", p2: "b" }, { id: "m2", kind: "arc", c: "c1", s: "b", e: "c", r: 4 }, { id: "m3", kind: "line", p1: "c", p2: "d" }, { id: "m4", kind: "arc", c: "c2", s: "d", e: "a", r: 4 }], constraints: [] };
+  const cut = (id: string, sk: string, seed: number[], d: string) => ({ id, name: id, type: "extrude", profile: { sketch: sk, seeds: [seed] }, mode: "one", distance: d, distance2: "0", taper: "0", op: "cut", targets: ["b"] });
+  const { t, r } = await roundTrip([box("b", 70, 40, 20), pocket, cut("e1", "s1", [-15, 0], "6"), slot, cut("e2", "s2", [15, 0], "4")], "b");
+  const steps = r.kind === "solid" ? r.steps as any[] : [];
+  const cuts = steps.filter((s) => s.type === "extrude");
+  check("original with a pocket and a slot builds", !t.problems.length && near(t.volume("b"), 70 * 40 * 20 - 2400 - 4 * (16 * 8 + Math.PI * 16), 1e-3), t.problems.join("; ") + " " + t.volume("b"));
+  check("mesh import: pocket and slot come back as cut steps", r.kind === "solid" && cuts.length === 2 && r.report.steps.pockets === 2, r.kind + " " + (r as any).reason + " " + JSON.stringify(steps.map((s) => [s.type, s.name])));
+  check("mesh import: their depths", cuts.map((c) => +c.distance).sort().join() === "4,6", cuts.map((c) => c.distance).join());
+  // the rebuilt part with its steps matches the original
+  if (r.kind === "solid") {
+    const { build: b2 } = await import("./lib");
+    const ids = new Map(r.steps.map((s: any, i: number) => [s.id, "x" + i]));
+    const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
+    const b64 = (u8: Uint8Array) => Buffer.from(u8).toString("base64");
+    const t2 = await b2([{ id: "imp", name: "imp", type: "import", format: "brep", fileName: "x", data: b64(r.brep) }, ...r.steps.map((s: any) => ({ ...fix(s), id: ids.get(s.id) }))]);
+    check("mesh import: rebuilt volume matches", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 3e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
+  }
+}

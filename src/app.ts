@@ -1,5 +1,8 @@
 // DadCAD application controller: document, history, modes, selection and all chrome.
 import * as THREE from "three";
+import { parseDXF, parseSVG, primsBox, scalePrim, sketchToPrims, toDXF, toSVG, type VPrim } from "./io/vector";
+import { askUnits, meshUnitChoices } from "./ui/units";
+import { readTriangles } from "./mesh2solid/mesh";
 import { evaluate, fmt, fmtBare, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
@@ -71,7 +74,11 @@ export class App {
     /** the nozzle the thin-wall check measures against (mm) */
     nozzle: "0.4",
     /** layer height, for where embedded parts' pauses go (mm) */
-    layer: "0.2" };
+    layer: "0.2",
+    /** the printer's build volume, X × Y × Z (mm) — for the export check and Fit to bed */
+    bed: "256x256x256",
+    /** run the quick checklist before exporting STL / 3MF */
+    preflight: true };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -1171,6 +1178,7 @@ export class App {
       menuItem("move", "Move / Copy", run(() => this.startFeature("move"), true)),
       menuItem("pattern", "Pattern", run(() => this.startFeature("pattern"), true)),
       menuItem("mirror", "Mirror", run(() => this.startFeature("mirror"), true)),
+      menuItem("size", "Scale", run(() => this.startFeature("scale"), true)),
       menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
       seeThrough,
       menuItem("fillet", "Round all edges", run(() => { this.selection = []; this.startFeature("fillet", { bodies: [id] }); })),
@@ -1489,6 +1497,7 @@ export class App {
     clear(bar);
     const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools", onwheel: (e: WheelEvent) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { (e.currentTarget as HTMLElement).scrollLeft += e.deltaY; e.preventDefault(); } } },
       ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
+      h("button", { class: "tool", title: "Bring in a DXF or SVG drawing at true size", onclick: () => this.importDrawing() }, icon("import", 22), h("span", null, "DXF / SVG")),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
       h("button", { class: "tool" + (sk.showCons ? " on" : ""), "aria-pressed": String(sk.showCons), title: sk.showCons ? "Constraints shown on the sketch — tap to show only those on what's selected" : "Show every constraint on the sketch", onclick: () => sk.setShowCons(!sk.showCons) }, icon("cons", 22), h("span", null, "Constraints")),
@@ -2786,7 +2795,78 @@ export class App {
   }
   toggleSuppress(f: Feature) { f.suppressed = !f.suppressed; this.commit(f.suppressed ? "Suppress" : "Unsuppress"); }
 
+  // ================================================================ 2D drawings (DXF / SVG)
+  /** in a sketch: bring a DXF or SVG in at true size, as ordinary lines, arcs and splines */
+  importDrawing() {
+    if (this.mode !== "sketch" || this.readOnly) return;
+    const inp = h("input", { type: "file", accept: ".dxf,.svg,image/svg+xml", style: "display:none" }) as HTMLInputElement;
+    inp.onchange = async () => {
+      const file = inp.files?.[0]; inp.remove(); if (!file) return;
+      if (file.size > 20e6) { this.toast("That drawing is over 20 MB — too big to bring in", "error"); return; }
+      const svg = /\.svg$/i.test(file.name);
+      let d;
+      try { d = svg ? parseSVG(await file.text()) : parseDXF(await file.text()); }
+      catch (e: any) { this.toast("Couldn't read that drawing: " + e.message, "error"); return; }
+      let prims = d.prims.filter((p) => p.k !== "point" || d!.prims.length < 50);
+      if (!prims.length) { this.toast("Nothing to bring in — no lines, arcs or curves in that file", "warn"); return; }
+      let [lo, hi] = primsBox(prims);
+      // the file doesn't say its units: ask, with the size each would give
+      if (!d.unitsKnown) {
+        const dims = [hi[0] - lo[0], hi[1] - lo[1]];
+        const PX = 25.4 / 96;
+        const choices = svg
+          ? [{ label: "96 pixels to the inch", note: "Inkscape, Illustrator, browsers", scale: 1 }, { label: "72 pixels to the inch", note: "Cricut, older Illustrator", scale: 96 / 72 }, { label: "Millimetres", note: "one unit = 1 mm", scale: 1 / PX }]
+          : [{ label: "Millimetres", scale: 1 }, { label: "Inches", scale: 25.4 }, { label: "Centimetres", scale: 10 }];
+        const big = Math.max(...dims);
+        const pick = svg ? 0 : big < 12 ? 1 : 0;
+        const k = await askUnits("What units is this drawing in?", `${file.name} doesn't say. Pick the one that gives the size you expect:`, dims, choices, pick);
+        if (k == null) return;
+        if (k !== 1) { prims = prims.map((p) => scalePrim(p, k)); [lo, hi] = primsBox(prims); }
+      }
+      // where it lands: as drawn when it's near the sketch's origin (a DXF from CAD); otherwise centred on it
+      const w = hi[0] - lo[0], hgt = hi[1] - lo[1];
+      const near0 = lo[0] <= Math.max(w, 10) && hi[0] >= -Math.max(w, 10) && lo[1] <= Math.max(hgt, 10) && hi[1] >= -Math.max(hgt, 10);
+      if (svg || !near0) prims = prims.map((p) => scalePrim(p, 1, [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2]));
+      if (prims.length > 4000) this.toast("That's a big drawing — this can take a moment…");
+      this.sketcher.setTool("select");
+      const n = this.sketcher.addDrawing(prims, `Import ${file.name}`);
+      const u = this.doc.units;
+      this.toast(`Brought in ${n} piece${n === 1 ? "" : "s"} — ${fmtBare(w, u)} × ${fmtBare(hgt, u)} ${u}${d.unitsKnown ? ` (the file is in ${d.unitName})` : ""}`);
+      // frame what came in, looking at the sketch as you are
+      const [a, b] = primsBox(prims), pl = this.sketcher.sk.plane;
+      const box = new THREE.Box3().setFromPoints([[a[0], a[1]], [b[0], a[1]], [a[0], b[1]], [b[0], b[1]]].map(([x, y]) => new THREE.Vector3(...toWorld(pl, x, y))));
+      requestAnimationFrame(() => this.vp.frameBox(box, { fill: 0.7 }));
+    };
+    document.body.append(inp);
+    inp.click();
+  }
+  /** a flat face's outline (outer edge and holes) as a DXF or SVG */
+  private async exportFaceOutline(p: Extract<Pick, { kind: "face" }>) {
+    const prims = await this.kernel.faceOutline(p.body, p.index);
+    if (!prims?.length) { this.toast("Couldn't trace that face", "error"); return; }
+    const [lo] = primsBox(prims);
+    this.exportDrawing(prims.map((q) => scalePrim(q, 1, [-lo[0], -lo[1]])), `${this.bodyName(p.body)} face`, true);
+  }
+  /** save 2D geometry as DXF (laser, CNC, CAD) or SVG (Cricut, Silhouette, Inkscape) */
+  exportDrawing(prims: VPrim[], name: string, face: boolean) {
+    if (!prims.length) { this.toast("Nothing drawn to export (construction lines aren't included)", "info"); return; }
+    const [lo, hi] = primsBox(prims), u = this.doc.units;
+    const base = safeName(`${this.doc.name} ${name}`);
+    const save = (kind: "dxf" | "svg" | "svgFill") => {
+      if (kind === "dxf") downloadBlob(toDXF(prims), `${base}.dxf`, "image/vnd.dxf");
+      else downloadBlob(toSVG(prims, { fill: kind === "svgFill" }), `${base}.svg`, "image/svg+xml");
+      this.closeModal();
+    };
+    this.modal(`Export ${face ? "face outline" : "sketch"}`, h("div", null,
+      h("p", { class: "note" }, `${fmtBare(hi[0] - lo[0], u)} × ${fmtBare(hi[1] - lo[1], u)} ${u}, at true size${face ? ", seen from outside the face" : ""}.`),
+      h("div", { class: "export-grid" },
+        exportCard("DXF", "For laser cutters, CNC routers and other CAD programs.", () => save("dxf")),
+        exportCard("SVG outline", "Cut lines for Cricut, Silhouette, Glowforge or Inkscape.", () => save("svg")),
+        exportCard("SVG filled", "A solid shape with its holes cut out — vinyl, stickers, stencils.", () => save("svgFill")))));
+  }
+
   // ================================================================ files
+  private lastExportIds: string[] = [];
   async exportDialog() {
     const ids = this.printableIds();
     const refs = this.bodyIds().filter((id) => this.bodyVisual(id).visible && this.isReference(id));
@@ -2794,8 +2874,14 @@ export class App {
     const picked = this.selectedBodies().filter((id) => ids.includes(id));
     let chosen = new Set(picked.length ? picked : ids);
     let quality: "draft" | "normal" | "fine" = "normal";
-    const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad") => {
+    const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad", checked = false) => {
       const list = [...chosen];
+      this.lastExportIds = list;
+      // a short checklist first (print formats): straight through when it all passes
+      if (!checked && (fmtName === "stl" || fmtName === "3mf") && this.settings.preflight !== false) {
+        const items = await this.preflight(list);
+        if (items.some((i) => !i.ok)) { this.preflightDialog(items, () => go(fmtName, true), render); return; }
+      }
       const base = safeName(this.doc.name);
       try {
         if (fmtName !== "dadcad") {
@@ -2851,6 +2937,100 @@ export class App {
       this.modal("Export", body, true);
     };
     render();
+  }
+  /** the printer's build volume (mm), from Settings */
+  bedSize(): [number, number, number] {
+    const v = String(this.settings.bed ?? "").split(/[x×*, ]+/).map(Number).filter((n) => n > 0);
+    return v.length === 3 ? (v as [number, number, number]) : [256, 256, 256];
+  }
+  /**
+   * Export preflight: the few things that most often spoil a first print, checked on the bodies being exported. Each
+   * comes back passed or not; a failed one has a line saying what's wrong and, where there's one, a Fix.
+   */
+  private async preflight(ids: string[]): Promise<PreflightItem[]> {
+    const out: PreflightItem[] = [];
+    const u = this.doc.units;
+    const meshes = (this.lastResult?.bodies ?? []).filter((b) => ids.includes(b.id));
+    const names = (l: string[]) => l.map((id) => this.bodyName(id)).join(", ");
+    const fixAndClose = (run: () => void) => () => { this.closeModal(); run(); };
+    // 1. closed, valid solids
+    try {
+      const r = await this.kernel.solidCheck(ids);
+      const bad = r.filter((x) => x.open || x.invalid).map((x) => x.id);
+      out.push(bad.length
+        ? { key: "solid", ok: false, title: "Not a closed solid", text: `${names(bad)} ${bad.length === 1 ? "has" : "have"} gaps or faults in ${bad.length === 1 ? "its" : "their"} surface — a slicer can't always tell inside from out, and may skip parts of it.`, fix: { label: "Show me", run: fixAndClose(() => { this.selection = bad.map((id) => ({ kind: "body", body: id, point: [0, 0, 0] }) as any); this.updateSelectionHighlight(); this.renderContext(); }) } }
+        : { key: "solid", ok: true, title: "Closed solid" + (ids.length > 1 ? "s" : "") });
+    } catch { /* skip the check */ }
+    // 2. bodies overlapping each other
+    if (ids.length > 1) {
+      try {
+        const r = (await this.kernel.interference(ids)).filter((x) => x.volume > 0.01);
+        if (r.length) {
+          const p = r[0];
+          out.push({ key: "overlap", ok: false, title: "Bodies overlap", text: `${this.bodyName(p.a)} and ${this.bodyName(p.b)} share ${fmtVolume(p.volume, u)}${r.length > 1 ? ` (and ${r.length - 1} more pair${r.length > 2 ? "s" : ""})` : ""}. Slicers print overlapping bodies over each other — join them into one.`,
+            fix: { label: "Join them", run: fixAndClose(() => this.insertFeatures([{ id: uid("f"), name: `Join ${this.bodyName(p.b)}`, type: "combine", target: p.a, tools: [p.b], op: "join", keepTools: false } as Feature], "Join")) } });
+        } else out.push({ key: "overlap", ok: true, title: "No overlapping bodies" });
+      } catch { /* */ }
+    }
+    // 3. size: a part a few millimetres across was probably drawn in inches
+    const box = meshes.length ? meshes.map((m) => m.bbox).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]) : null;
+    if (box) {
+      const dims = [0, 1, 2].map((k) => box[1][k] - box[0][k]);
+      const big = Math.max(...dims);
+      if (big < 6) out.push({ key: "size", ok: false, title: "Very small", text: `The whole thing is only ${fmt(big, u)} across. If it was drawn in inches, it's 25.4 times too small.`,
+        fix: { label: "Scale ×25.4", run: fixAndClose(() => this.insertFeatures([{ id: uid("f"), name: "Scale to mm", type: "scale", bodies: ids, factor: "25.4", about: "base" } as Feature], "Scale")) } });
+      else out.push({ key: "size", ok: true, title: `Size ${dims.map((d) => fmtBare(d, u)).join(" × ")} ${u}` });
+      // 4. fits the bed (any way round on the plate)
+      const [bx, by, bz] = this.bedSize();
+      const fits = (m: { bbox: [Vec3, Vec3] }) => { const w = m.bbox[1][0] - m.bbox[0][0], d = m.bbox[1][1] - m.bbox[0][1], hh = m.bbox[1][2] - m.bbox[0][2]; return hh <= bz + 1e-6 && ((w <= bx + 1e-6 && d <= by + 1e-6) || (w <= by + 1e-6 && d <= bx + 1e-6)); };
+      const tooBig = meshes.filter((m) => !fits(m)).map((m) => m.id);
+      out.push(tooBig.length
+        ? { key: "bed", ok: false, title: "Bigger than the bed", text: `${names(tooBig)} won't fit a ${bx} × ${by} × ${bz} mm bed (set yours below). Cut it into pieces that do.`, fix: { label: "Fit to bed", run: fixAndClose(() => this.startFeature("split", { body: tooBig[0], fitBed: true } as any)) } }
+        : { key: "bed", ok: true, title: `Fits a ${bx} × ${by} × ${bz} mm bed` });
+    }
+    // 5. walls too thin for the nozzle
+    try {
+      const noz = this.nozzle();
+      const r = measureThin(meshes, noz);
+      out.push(r.area.tooThin > 0.5
+        ? { key: "thin", ok: false, title: "Walls thinner than the nozzle", text: `About ${fmtArea(r.area.tooThin, u)} of wall is under ${noz} mm — too thin to print. Thicken it, or check with a smaller nozzle.`, fix: { label: "Show me", run: fixAndClose(() => this.enterThin()) } }
+        : { key: "thin", ok: true, title: "Walls thick enough for a " + noz + " mm nozzle" });
+    } catch { /* */ }
+    // 6. needs supports where it sits
+    try {
+      const st = analyzePrint(meshes, [0, 0, -1], this.printState.maxAngle);
+      const pct = st.totalArea ? (st.overhangArea / st.totalArea) * 100 : 0;
+      out.push(pct >= 0.5
+        ? { key: "supports", ok: false, title: "Needs supports", text: `About ${fmtArea(st.overhangArea, u)} overhangs as it sits. Fine if you'll use supports; or fix the spots, or turn it over.`, fix: { label: "Avoid supports…", run: fixAndClose(() => this.enterSupports()) } }
+        : { key: "supports", ok: true, title: "Prints without supports" });
+    } catch { /* */ }
+    // 7. text too small to print
+    const ti = this.textIssues();
+    if (this.activeFeatures().some((f) => f.type === "text" && !f.suppressed)) {
+      out.push(ti.length
+        ? { key: "text", ok: false, title: "Small text", text: `${ti[0].f.name}: ${ti[0].msg}${ti.length > 1 ? ` (and ${ti.length - 1} more)` : ""}`, fix: ti[0].fix ? { label: ti[0].fix.label, run: fixAndClose(ti[0].fix.run) } : { label: "Edit it", run: fixAndClose(() => this.editFeature(ti[0].f)) } }
+        : { key: "text", ok: true, title: "Text big enough to print" });
+    }
+    return out;
+  }
+  private preflightDialog(items: PreflightItem[], exportAnyway: () => void, back: () => void) {
+    const bad = items.filter((i) => !i.ok), good = items.filter((i) => i.ok);
+    const [bx, by, bz] = this.bedSize();
+    const beds: [string, string][] = [["180x180x180", "180"], ["220x220x250", "220"], ["256x256x256", "256"], ["350x350x350", "350"]];
+    const body = h("div", { class: "preflight" },
+      h("ul", { class: "pf-list" },
+        ...bad.map((i) => h("li", { class: "pf-item bad" }, icon("warning", 18), h("div", null, h("strong", null, i.title), h("span", null, i.text ?? "")),
+          i.fix ? h("button", { class: "chip primary", onclick: i.fix.run }, i.fix.label) : null)),
+        ...good.map((i) => h("li", { class: "pf-item ok" }, icon("check", 18), h("div", null, h("strong", null, i.title))))),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Your printer's bed", h("span", { class: "unit" }, `${bx} × ${by} × ${bz} mm`)),
+        h("div", { class: "segmented" }, ...beds.map(([v, l]) => h("button", { class: "seg" + (this.settings.bed === v ? " on" : ""), onclick: async () => { this.settings.bed = v; this.saveSettings(); this.preflightDialog(await this.preflight(this.lastExportIds), exportAnyway, back); } }, l + " mm")))),
+      h("button", { class: "toggle-row" + (this.settings.preflight !== false ? " on" : ""), role: "switch", "aria-checked": String(this.settings.preflight !== false),
+        onclick: (e: Event) => { this.settings.preflight = this.settings.preflight === false; this.saveSettings(); const b = e.currentTarget as HTMLElement; b.classList.toggle("on", this.settings.preflight); b.setAttribute("aria-checked", String(this.settings.preflight)); } },
+        h("span", { class: "toggle-text" }, h("span", null, "Check before every export"), h("small", null, "Turn off to export straight away")), h("span", { class: "switch" }, h("span", { class: "knob" }))),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn ghost", onclick: back }, "Back"),
+        h("button", { class: "btn primary", onclick: exportAnyway }, "Export anyway")));
+    this.modal(bad.length === 1 ? "One thing to check" : `${bad.length} things to check`, body);
   }
   /**
    * A part with a version stamp: exporting it after it's changed moves it to the next revision, dated today (the
@@ -2953,6 +3133,19 @@ export class App {
       try {
         parts = ext === "3mf" ? read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, bytes: p.stl })) : [{ name: file.name, bytes: buf }];
       } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+      // STL and OBJ don't say what units they're in (3MF does): ask, with the size each would give
+      if (ext !== "3mf") {
+        let soup: Float64Array;
+        try { soup = readTriangles(buf, file.name); } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+        if (!soup.length) { this.toast("That file has no triangles in it", "error"); return; }
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < soup.length; i++) { const a = i % 3; if (soup[i] < lo[a]) lo[a] = soup[i]; if (soup[i] > hi[a]) hi[a] = soup[i]; }
+        const dims = [0, 1, 2].map((a) => hi[a] - lo[a]);
+        const { choices, pick } = meshUnitChoices(Math.max(...dims));
+        const k = await askUnits("What units is this file in?", `${ext.toUpperCase()} files don't say. Pick the one that gives the size you expect:`, dims, choices, pick);
+        if (k == null) return;
+        if (k !== 1 || ext === "obj") parts = [{ name: ext === "obj" ? file.name.replace(/\.obj$/i, ".stl") : file.name, bytes: soupToSTL(soup, k) }];
+      }
       let lastIds: string[] = [];
       await importMeshes({
         units: this.doc.units === "in" ? "in" : "mm",
@@ -3179,6 +3372,17 @@ export class App {
           seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); }),
           h("p", { class: "note" }, "Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface instead, for the very lightest view on an older phone; exports always get the real thing.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
+        h("h3", { class: "settings-head" }, "Your printer"),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Bed size", h("span", { class: "unit" }, "mm")),
+          seg([["180x180x180", "180³"], ["220x220x250", "220 × 220 × 250"], ["256x256x256", "256³"], ["350x350x350", "350³"]], s.bed, (v) => { s.bed = v; this.saveSettings(); }),
+          h("p", { class: "note" }, "The export check and Fit to bed use it. 220 suits most Prusa and Ender-size printers, 256 the Bambu Lab ones.")),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Nozzle", h("span", { class: "unit" }, "mm")),
+          seg([["0.25", "0.25"], ["0.4", "0.4"], ["0.6", "0.6"], ["0.8", "0.8"]], String(s.nozzle), (v) => { s.nozzle = v; this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Layer height", h("span", { class: "unit" }, "mm")),
+          seg([["0.12", "0.12"], ["0.16", "0.16"], ["0.2", "0.2"], ["0.28", "0.28"]], String(s.layer), (v) => { s.layer = v; this.saveSettings(); }),
+          h("p", { class: "note" }, "Used for layer lines on the model, and where pauses for embedded parts go.")),
+        h("button", { class: "toggle-row" + (s.preflight !== false ? " on" : ""), role: "switch", "aria-checked": String(s.preflight !== false), onclick: () => { s.preflight = s.preflight === false; this.saveSettings(); render(); } },
+          h("span", { class: "toggle-text" }, h("span", null, "Check before exporting"), h("small", null, "Closed solid, overlaps, size, bed, thin walls, supports and small text — straight through when all's well")), h("span", { class: "switch" }, h("span", { class: "knob" }))),
         h("h3", { class: "settings-head" }, "Snapping"),
         h("p", { class: "note" }, "Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes."),
         row("enabled", "Snapping", "Master switch — off puts everything exactly where you tap or drag"),
@@ -3494,6 +3698,7 @@ export class App {
           { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
           { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
           { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
+          { label: "Scale", icon: "size", run: () => this.startFeature("scale") },
           { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
           { label: "Split Body", icon: "split", run: () => this.startFeature("split") },
           { label: "Delete Body", icon: "trash", run: () => this.startFeature("delete") },
@@ -3853,6 +4058,7 @@ export class App {
         const sk = this.feature(wholeSketches[0].sketch) as SketchFeature | undefined;
         if (sk && wholeSketches.length === 1) acts.push({ label: "Edit sketch", icon: "sketch", primary: true, run: () => { this.selection = []; this.editFeature(sk); } });
         acts.push({ label: "Hide", icon: "eyeOff", run: () => { for (const p of wholeSketches) { const f = this.feature(p.sketch) as SketchFeature | undefined; if (f) f.visible = false; } this.selection = this.selection.filter((p) => p.kind !== "sketch"); this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser(); } });
+        if (sk && wholeSketches.length === 1) acts.push({ label: "DXF / SVG", icon: "export", run: () => this.exportDrawing(sketchToPrims(sk), sk.name, false) });
         acts.push({ label: "Delete", icon: "trash", run: () => this.deleteSelection() });
       }
       if (shapes.length) {
@@ -3860,7 +4066,8 @@ export class App {
         acts.push({ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") });
         if (sk) acts.push({ label: "Edit sketch", icon: "sketch", run: () => { this.selection = []; this.editFeature(sk); } });
       }
-      if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") });
+      if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") },
+        { label: "DXF / SVG", icon: "export", run: () => void this.exportFaceOutline(faces[0]) });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
       if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []),
         ...(faces.every((f) => f.faceType === "CYLINDRE") ? [{ label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") }] : []));
@@ -4173,6 +4380,16 @@ export class App {
 }
 
 // ================================================================ small helpers
+/** a triangle soup (x y z × 3 per triangle), scaled, as a binary STL */
+function soupToSTL(soup: Float64Array, k: number): Uint8Array {
+  const n = soup.length / 9, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
+  dv.setUint32(80, n, true);
+  for (let t = 0; t < n; t++) for (let q = 0; q < 9; q++) dv.setFloat32(84 + 50 * t + 12 + 4 * q, soup[9 * t + q] * k, true);
+  return new Uint8Array(buf);
+}
+interface PreflightItem { key: string; ok: boolean; title: string; text?: string; fix?: { label: string; run: () => void } }
+function fmtArea(a: number, u: Units) { return u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`; }
+function fmtVolume(v: number, u: Units) { return u === "in" ? `${trimNum(v / 16387.064, 3)} in³` : `${trimNum(v, v < 10 ? 2 : 0)} mm³`; }
 /** a short fingerprint of some text (FNV-1a) */
 function hashText(s: string): string {
   let h = 0x811c9dc5;

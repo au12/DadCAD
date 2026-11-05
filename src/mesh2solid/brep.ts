@@ -22,6 +22,12 @@ export interface BuildInput {
   slack?: Map<number, number>;
   /** give up rather than rebuild more triangles than this as flat facets */
   maxFacets?: number;
+  /** freeform regions as smooth patches (default) — else flat facets */
+  patches?: boolean;
+  /** the part's size (mm), for how closely a patch must follow the mesh */
+  scale?: number;
+  /** how long to spend fitting smooth patches, ms */
+  patchMs?: number;
 }
 export interface BuildResult {
   shape: any | null;
@@ -31,6 +37,8 @@ export interface BuildResult {
   /** regions rebuilt as flat facets because their face couldn't be made */
   discarded: Set<number>;
   valid: boolean;
+  /** freeform regions that came back as one smooth patch each */
+  patched: number;
 }
 
 const ANALYTIC = new Set(["plane", "cylinder", "cone", "sphere", "torus", "thread"]);
@@ -39,24 +47,99 @@ const K21 = 0x200000;
 export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): BuildResult {
   const discarded = new Set<number>();
   let res: ReturnType<typeof buildOnce> | null = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    res = buildOnce(oc, inp, discarded);
+  // freeform regions that aren't one simple patch (a band round a part, a plate with holes) are cut into pieces
+  // that are, and the solid built again
+  let L = inp.L;
+  const models = new Map(inp.models);
+  let nextLabel = Math.max(0, ...inp.models.keys()) + 1;
+  // neighbouring freeform regions are one surface: start from the biggest pieces and cut them only where needed
+  if (inp.patches !== false) { L = mergeFreeform(inp.F, L, models); }
+  const cache = new Map<string, any>();
+  // smooth patches get a time budget; past it, what's left comes back as facets
+  (cache as any).until = Date.now() + (inp.patchMs ?? 20000);
+  let splits = 0;
+  for (let attempt = 0; attempt < 12; attempt++) {
+    res = buildOnce(oc, { ...inp, L, models }, discarded, cache, splits < 7);
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if ((globalThis as any).DBG && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
-    if (!fresh.length) break;
-    for (const r of fresh) discarded.add(r);
-    if (inp.maxFacets !== undefined) {
-      let n = 0; for (let t = 0; t < inp.L.length; t++) if (!inp.models.get(inp.L[t]) || discarded.has(inp.L[t])) n++;
-      if (n > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false };
+    if (fresh.length) {
+      for (const r of fresh) discarded.add(r);
+      if (inp.maxFacets !== undefined) {
+        let n = 0; for (let t = 0; t < L.length; t++) if (!models.get(L[t]) || discarded.has(L[t])) n++;
+        if (n > inp.maxFacets && inp.patches === false) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
+      }
+      progress?.(Math.min(0.9, 0.2 * (attempt + 1)));
+      continue;
     }
-    progress?.(0.25 * (attempt + 1));
+    if (res.split.length && splits < 7) {
+      splits++;
+      L = Int32Array.from(L);
+      for (const r of res.split) nextLabel = splitRegion(inp.F, L, r, nextLabel, models, inp.V);
+      progress?.(Math.min(0.9, 0.2 * (attempt + 1)));
+      continue;
+    }
+    break;
   }
-  return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid };
+  if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
+  return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched };
+}
+
+/** cut a region in two across its longest spread (each connected piece its own region); returns the next free label */
+function splitRegion(F: Int32Array, L: Int32Array, r: number, next: number, models: Map<number, Model | null>, V: Float64Array): number {
+  const tris: number[] = []; for (let t = 0; t < L.length; t++) if (L[t] === r) tris.push(t);
+  if (tris.length < 24) return next;
+  const cen = tris.map((t) => { const c: V3 = [0, 0, 0]; for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; c[0] += V[3 * v] / 3; c[1] += V[3 * v + 1] / 3; c[2] += V[3 * v + 2] / 3; } return c; });
+  const m: V3 = [0, 0, 0]; for (const c of cen) { m[0] += c[0] / cen.length; m[1] += c[1] / cen.length; m[2] += c[2] / cen.length; }
+  // the direction of greatest spread (power iteration on the covariance)
+  const C = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+  for (const c of cen) { const d = sub(c, m); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) C[3 * i + j] += d[i] * d[j]; }
+  let e: V3 = [1, 0.37, 0.21];
+  for (let it = 0; it < 40; it++) { const n: V3 = [C[0] * e[0] + C[1] * e[1] + C[2] * e[2], C[3] * e[0] + C[4] * e[1] + C[5] * e[2], C[6] * e[0] + C[7] * e[1] + C[8] * e[2]]; const l = Math.hypot(...n); if (l < 1e-15) break; e = scale(n, 1 / l); }
+  const side = new Map<number, number>();
+  tris.forEach((t, i) => side.set(t, dot(sub(cen[i], m), e) > 0 ? 1 : 0));
+  // connected pieces on each side
+  const edgeTris = new Map<number, number[]>();
+  for (const t of tris) for (let k = 0; k < 3; k++) { const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)]; const key = a < b ? a * K21 + b : b * K21 + a; (edgeTris.get(key) ?? edgeTris.set(key, []).get(key)!).push(t); }
+  const label = new Map<number, number>();
+  let first = true;
+  for (const t0 of tris) {
+    if (label.has(t0)) continue;
+    const lab = first ? r : next++; first = false;
+    models.set(lab, null);
+    const stack = [t0]; label.set(t0, lab);
+    while (stack.length) {
+      const t = stack.pop()!;
+      for (let k = 0; k < 3; k++) {
+        const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)];
+        for (const u of edgeTris.get(a < b ? a * K21 + b : b * K21 + a) ?? []) if (!label.has(u) && side.get(u) === side.get(t)) { label.set(u, lab); stack.push(u); }
+      }
+    }
+  }
+  for (const [t, lab] of label) L[t] = lab;
+  return next;
 }
 
 interface Chain { verts: number[]; key: [number, number]; pts: V3[]; edge: any | null; collapsed: boolean; poly: boolean }
 
-function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
+/** join every run of touching freeform (unfitted) regions into one label */
+function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model | null>): Int32Array {
+  const L = Int32Array.from(L0), nt = L.length;
+  const free = (l: number) => !models.get(l);
+  const parent = new Map<number, number>();
+  const find = (x: number): number => { let r = x; while ((parent.get(r) ?? r) !== r) r = parent.get(r)!; parent.set(x, r); return r; };
+  const edge = new Map<number, number>();
+  for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+    const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)], key = a < b ? a * K21 + b : b * K21 + a;
+    const u = edge.get(key);
+    if (u === undefined) { edge.set(key, t); continue; }
+    const la = L[t], lb = L[u];
+    if (la !== lb && free(la) && free(lb)) { const ra = find(la), rb = find(lb); if (ra !== rb) parent.set(rb, ra); }
+  }
+  for (let t = 0; t < nt; t++) if (free(L[t])) L[t] = find(L[t]);
+  return L;
+}
+
+function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<string, any> = new Map(), canSplit = false) {
   const { V, F, L, tol } = inp;
   const nt = F.length / 3;
   const failed = new Set<number>();
@@ -257,6 +340,8 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
   const regionTris = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
   const facesBy = new Map<number, Map<number, any[]>>(); // solid → shell piece → faces
+  let patched = 0, facets = 0;
+  const split: number[] = [];
   const addFace = (t: number, f: any) => {
     const s = inp.solidOf[t], c = inp.shellOf[t];
     let m = facesBy.get(s); if (!m) { m = new Map(); facesBy.set(s, m); }
@@ -268,6 +353,20 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
       if (!face) { failed.add(r); continue; }
       addFace(tris[0], face);
     } else {
+      // freeform: one smooth patch through the region's points, bounded by its edges — when it follows the mesh
+      // closely; else (or with holes in it) flat facets, as before
+      let patch: { face: any } | { why: "loops" | "fit" | "fail" } | null = null;
+      if (inp.patches !== false && tris.length >= 12) {
+        // the same region (same triangles) as last round: the same answer
+        const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}`;
+        patch = cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove));
+        // (a face is tied to this round's edges: only the reasons it failed carry over)
+        if (patch && "why" in patch) cache.set(key, patch);
+      }
+      if (patch && "face" in patch) { patched++; addFace(tris[0], patch.face); continue; }
+      // not one simple, close-fitting patch: cut it in two and try the pieces (no point building facets for it now)
+      if (canSplit && patch && "why" in patch && patch.why !== "fail" && tris.length >= 24) { split.push(r); continue; }
+      facets += tris.length;
       for (const t of tris) {
         const a = F[3 * t], b = F[3 * t + 1], c = F[3 * t + 2];
         const es = [segmentEdge(a, b), segmentEdge(b, c), segmentEdge(c, a)];
@@ -281,7 +380,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
       }
     }
   }
-  if ([...failed].some((r) => !discarded.has(r))) return { shape: null, failed, solids: 0, open: 0, valid: false };
+  if ([...failed].some((r) => !discarded.has(r)) || split.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split };
 
   // ---- shells and solids
   const builder = new oc.TopoDS_Builder();
@@ -298,7 +397,53 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>) {
   }
   let valid = false;
   try { valid = new oc.BRepCheck_Analyzer(comp, true, false).IsValid(); } catch { /* */ }
-  return { shape: comp, failed, solids, open, valid };
+  return { shape: comp, failed, solids, open, valid, patched, facets, split };
+}
+
+/**
+ * A smooth surface for a freeform region (one boundary loop): OpenCascade's plate filling, held to the region's
+ * boundary edges and passing near its inner mesh points. Only kept if it stays within a small distance of every
+ * mesh point it was given, and meets its boundary — otherwise null (the region is rebuilt as facets).
+ */
+function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => any, P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number): { face: any } | { why: "loops" | "fit" | "fail" } {
+  const dbg = (globalThis as any).DBG;
+  const why = (w: "loops" | "fit" | "fail", m: string) => { if (dbg) console.log(`  patch (${tris.length} tris): ${m}`); return { why: w }; };
+  if (loops.length !== 1) return why("loops", `${loops.length} loops`);
+  const loop = loops[0];
+  if (loop.length < 3) return why("fail", "tiny loop");
+  if (loop.length > 240 || tris.length > 4000) return why("loops", "too big for one patch");
+  const edges: any[] = [];
+  for (const i of loop) { const e = segmentEdge(heA[i], heB[i]); if (e === "SKIP") continue; if (!e) return why("fail", "no edge"); edges.push(e); }
+  if (edges.length < 3) return why("fail", "few edges");
+  const onEdge = new Set<number>(); for (const i of loop) { onEdge.add(heA[i]); onEdge.add(heB[i]); }
+  const inner: number[] = [];
+  const seen = new Set<number>();
+  for (const t of tris) for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; if (!seen.has(v)) { seen.add(v); if (!onEdge.has(v)) inner.push(v); } }
+  if (!inner.length) return why("fail", "no inside");
+  // close to the mesh: within what its edges may already have moved (onto the surfaces round it), a little more on
+  // big sculpted parts
+  const allow = Math.max(10 * tol, 1.6 * moved, size * 0.0015);
+  const gp = (p: V3) => new oc.gp_Pnt(p[0], p[1], p[2]);
+  try {
+    const mf = new oc.BRepOffsetAPI_MakeFilling(3, 10, 1, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 6, 6);
+    for (const e of edges) mf.Add(e, oc.GeomAbs_Shape.GeomAbs_C0, true);
+    const step = Math.max(1, Math.ceil(inner.length / 60));
+    for (let k = 0; k < inner.length; k += step) mf.Add(gp(P(inner[k])));
+    mf.Build(new oc.Message_ProgressRange());
+    if (!mf.IsDone()) return why("fit", "filling failed");
+    if (mf.G0Error() > allow) return why("fit", `edge error ${mf.G0Error()}`);
+    const face = oc.TopoDS.Face(mf.Shape());
+    // does it follow the mesh? every inner point (up to a few hundred) within `allow` of the patch
+    const dss = new oc.BRepExtrema_DistShapeShape();
+    dss.LoadS1(face);
+    const check = Math.max(1, Math.ceil(inner.length / 300));
+    for (let k = Math.floor(check / 2); k < inner.length; k += check) {
+      const vtx = new oc.BRepBuilderAPI_MakeVertex(gp(P(inner[k]))).Vertex();
+      dss.LoadS2(vtx); dss.Perform();
+      if (!dss.IsDone() || dss.Value() > allow) return why("fit", `off the mesh by ${dss.Value()}`);
+    }
+    return { face };
+  } catch (e) { return why("fit", "threw " + e); }
 }
 
 function facet(oc: OC, wire: any, p0: V3, p1: V3, p2: V3) {

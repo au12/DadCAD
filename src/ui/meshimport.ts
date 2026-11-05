@@ -44,12 +44,14 @@ function featuresFor(p: MeshPart, r: ConvertResult): Feature[] {
     id, name: `${stem(p.name)}`, type: "import", format: "brep", fileName: p.name, data: b64(r.brep),
     rebuilt: { triangles: r.report.triangles, faces: r.report.faces, recognised: r.report.recognised, steps: r.steps.length, kept: r.report.kept },
   };
+  // fresh ids, and anything that points at another step (a pocket's cut at its sketch) follows
+  const ids = new Map(r.steps.map((s) => [s.id, uid("f")]));
   const swap = (o: any): any => {
     if (Array.isArray(o)) return o.map(swap);
     if (o && typeof o === "object") { const c: any = {}; for (const k of Object.keys(o)) c[k] = k === "body" && o[k] === BODY_PLACEHOLDER ? id : swap(o[k]); return c; }
-    return o === BODY_PLACEHOLDER ? id : o;
+    return o === BODY_PLACEHOLDER ? id : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
   };
-  const steps = r.steps.map((s) => ({ ...swap(s), id: uid("f") }) as Feature);
+  const steps = r.steps.map((s) => ({ ...swap(s), id: ids.get(s.id)! }) as Feature);
   for (const s of steps) if (s.type === "hole") s.targets = [id];
   return [imp, ...steps];
 }
@@ -124,8 +126,9 @@ function summary(r: { part: MeshPart; res: ConvertResult | null; error?: string 
     chip("fillet", s.steps.fillets, "fillet", "fillets"),
     chip("chamfer", s.steps.chamfers, "chamfer", "chamfers"),
     chip("hole", s.steps.holes, "hole", "holes"),
-    chip("thread", s.steps.threads, "thread", "threads"));
-  const steps = s.steps.fillets + s.steps.chamfers + s.steps.holes + s.steps.threads;
+    chip("thread", s.steps.threads, "thread", "threads"),
+    chip("extrude", s.steps.pockets ?? 0, "pocket or slot", "pockets and slots"));
+  const steps = s.steps.fillets + s.steps.chamfers + s.steps.holes + s.steps.threads + (s.steps.pockets ?? 0);
   const notes: string[] = [];
   notes.push(steps
     ? `Each ${steps === 1 ? "is a step" : "one is a step"} on the timeline: tap it to change its size, or delete it to take it off. Flat faces can be pushed, pulled and sketched on.`

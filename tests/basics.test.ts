@@ -64,3 +64,31 @@ const ext = { id: "e1", name: "Extrude", type: "extrude", profile: { sketch: "s1
   const step = t.eng.exportSTEP([{ id: "e1", name: "Part" }]);
   check("STEP export", step.size > 1000);
 }
+// the closed-solid check (export preflight)
+{
+  const t = await build([box("b", 10, 10, 10), box("c", 10, 10, 10, { at: [5, 0, 0] })]);
+  const r = t.eng.solidCheck(["b", "c"]);
+  check("solid check: boxes are closed and valid", r.length === 2 && r.every((x) => !x.open && !x.invalid), JSON.stringify(r));
+  check("overlap check: two boxes overlap by half", (() => { const i = t.eng.interference(["b", "c"]); return i.length === 1 && near(i[0].volume, 500, 1e-2); })());
+}
+// scale step
+{
+  const t = await build([box("b", 10, 20, 2), { id: "sc", name: "Scale", type: "scale", bodies: ["b"], factor: "25.4", about: "base" }]);
+  const s = t.shape("b")!, bb = s.boundingBox;
+  check("scale ×25.4 about the base", !t.problems.length && near(bb.width, 254) && near(bb.bounds[0][2], 0) && near((bb.bounds[0][0] + bb.bounds[1][0]) / 2, 0), t.problems.join("; ") + JSON.stringify(bb.bounds));
+}
+// variable-radius fillet and two-distance chamfer
+{
+  const t = await build([box("b", 40, 20, 10),
+    { id: "f", name: "Fillet", type: "fillet", edges: [{ body: "b", p: [0, -10, 10] }], radius: "1", variable: true, radius2: "4", from: [-20, -10, 10] },
+    { id: "c", name: "Chamfer", type: "chamfer", edges: [{ body: "b", p: [0, 10, 10] }], distance: "1", unequal: true, distance2: "4", face: { body: "b", p: [0, 0, 10], n: [0, 0, 1] } }]);
+  const s = t.shape("b")!;
+  // the fillet starts small at x = -20 and grows to 4 at x = +20: the top face is narrower at the +x end
+  const top = s.faces.find((f: any) => f.geomType === "PLANE" && Math.abs(f.center.z - 10) < 1e-6)!;
+  const tb = top.boundingBox;
+  check("variable fillet and two-distance chamfer build", !t.problems.length, t.problems.join("; "));
+  check("two-distance chamfer: 1 mm along the top, 4 mm down the side", near(tb.bounds[1][1], 9) , JSON.stringify(tb.bounds));
+  const vol = t.volume("b"), full = 40 * 20 * 10;
+  const chamferCut = 0.5 * 1 * 4 * 40, filletCut = (1 - Math.PI / 4) * 40 * (1 + 4 + 16) / 3;
+  check("variable fillet removes the expected material", near(vol, full - chamferCut - filletCut, 5e-3), `${vol} vs ${full - chamferCut - filletCut}`);
+}

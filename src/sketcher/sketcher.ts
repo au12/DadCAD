@@ -1,5 +1,6 @@
 // Touch-first 2D sketcher living on a plane in the 3D viewport.
 import * as THREE from "three";
+import { bezPt, primsBox, type VPrim } from "../io/vector";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
@@ -258,6 +259,49 @@ export class Sketcher {
     const id = uid("e");
     this.sk.entities.push({ ...(e as any), id, construction: this.construction || (e as any).construction });
     return id;
+  }
+  /**
+   * Shapes from a DXF or SVG, at true size, as ordinary sketch geometry: ends that meet share a point (so outlines
+   * close into regions), arcs and circles stay arcs and circles, curves become splines through points along them.
+   */
+  addDrawing(prims: VPrim[], label = "Import drawing"): number {
+    let n = 0;
+    const [lo, hi] = primsBox(prims);
+    const tol = Math.max(1e-4, 1e-6 * Math.max(hi[0] - lo[0], hi[1] - lo[1]));
+    this.mutate(label, () => {
+      const grid = new Map<string, string>();
+      const key = (p: V2) => `${Math.round(p[0] / tol)},${Math.round(p[1] / tol)}`;
+      const P = (p: V2): string => {
+        const k = key(p); const hit = grid.get(k); if (hit) return hit;
+        const id = uid("p"); this.sk.points.push({ id, x: p[0], y: p[1] }); grid.set(k, id); return id;
+      };
+      const ent = (e: any) => { this.sk.entities.push({ ...e, id: uid("e") }); n++; };
+      const close = (a: V2, b: V2) => Math.hypot(a[0] - b[0], a[1] - b[1]) < tol * 2;
+      for (const p of prims) {
+        if (p.k === "line") { if (!close(p.a, p.b)) ent({ kind: "line", p1: P(p.a), p2: P(p.b) }); }
+        else if (p.k === "circle") ent({ kind: "circle", c: P(p.c), r: p.r });
+        else if (p.k === "arc") ent({ kind: "arc", c: P(p.c), s: P([p.c[0] + p.r * Math.cos(p.a0), p.c[1] + p.r * Math.sin(p.a0)]), e: P([p.c[0] + p.r * Math.cos(p.a1), p.c[1] + p.r * Math.sin(p.a1)]), r: p.r });
+        else if (p.k === "poly") {
+          const pts = p.closed ? [...p.pts, p.pts[0]] : p.pts;
+          for (let i = 0; i + 1 < pts.length; i++) if (!close(pts[i], pts[i + 1])) ent({ kind: "line", p1: P(pts[i]), p2: P(pts[i + 1]) });
+        } else if (p.k === "bez") {
+          // a few points along each Bézier, more on longer ones; the spline is drawn through them
+          const ids: string[] = [];
+          p.b.forEach((b, i) => {
+            const len = Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1]) + Math.hypot(b[2][0] - b[1][0], b[2][1] - b[1][1]) + Math.hypot(b[3][0] - b[2][0], b[3][1] - b[2][1]);
+            const k = Math.max(2, Math.min(8, Math.round(len / 4)));
+            for (let j = i === 0 ? 0 : 1; j <= k; j++) {
+              const q = bezPt(b, j / k);
+              const id = j === 0 || (j === k && (i === p.b.length - 1)) ? P(q) : (() => { const pid = uid("p"); this.sk.points.push({ id: pid, x: q[0], y: q[1] }); return pid; })();
+              ids.push(id);
+            }
+          });
+          if (p.closed && ids.length > 2 && ids[0] === ids[ids.length - 1]) ids.pop();
+          if (ids.length >= 2) ent({ kind: "spline", pts: ids, ...(p.closed ? { closed: true } : {}) });
+        } else ent({ kind: "point", p: P(p.p) });
+      }
+    }, { explicit: true });
+    return n;
   }
   private addCon(type: SkConstraintType, refs: string[], extra: Partial<SkConstraint> = {}): SkConstraint {
     const c: SkConstraint = { id: uid("c"), type, refs, ...extra };

@@ -185,8 +185,13 @@ export interface PrimitiveFeature extends FeatureBase {
 
 /** fillet / chamfer: picked edges, plus every edge round picked faces and every edge of picked bodies */
 interface EdgeSet { edges: EdgeRef[]; faces?: FaceRef[]; bodies?: string[]; /** which of the three the tool is picking */ pickMode?: "edges" | "faces" | "bodies" }
-export interface FilletFeature extends FeatureBase, EdgeSet { type: "fillet"; radius: Expr }
-export interface ChamferFeature extends FeatureBase, EdgeSet { type: "chamfer"; distance: Expr }
+/**
+ * `variable`: the radius changes evenly along each edge, from `radius` at the end nearest `from` (else the edge's own
+ * start) to `radius2` at the other
+ */
+export interface FilletFeature extends FeatureBase, EdgeSet { type: "fillet"; radius: Expr; variable?: boolean; radius2?: Expr; from?: Vec3 }
+/** `unequal`: `distance` back along the face of each edge that faces most like `face` (else the first), `distance2` along the other */
+export interface ChamferFeature extends FeatureBase, EdgeSet { type: "chamfer"; distance: Expr; unequal?: boolean; distance2?: Expr; face?: FaceRef }
 export interface ShellFeature extends FeatureBase { type: "shell"; body: string; faces: FaceRef[]; thickness: Expr }
 
 export interface ThreadSpec {
@@ -419,6 +424,14 @@ export interface ConstructFeature extends FeatureBase {
   visible?: boolean;         // shown in the view (default true)
 }
 
+/** make bodies bigger or smaller: about the middle of their footprint on the ground (so they stay put), or the origin */
+export interface ScaleFeature extends FeatureBase {
+  type: "scale";
+  bodies: string[];
+  factor: Expr;
+  about: "base" | "origin";
+}
+
 export interface OrientFeature extends FeatureBase {
   type: "orient";
   bodies: string[];
@@ -470,7 +483,7 @@ export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
-  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature
   | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature | LibraryFeature;
 
 export type FeatureType = Feature["type"];
@@ -542,7 +555,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale",
 };
 
 /** today's date as a stamp shows it (YYYY-MM-DD, local time) */

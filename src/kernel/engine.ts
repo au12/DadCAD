@@ -2,6 +2,7 @@
 // (via replicad) and produces meshes + metadata. Pure module – runs in a Web Worker
 // in the app and in Node for tests.
 import * as R from "replicad";
+import { arcThrough, type VPrim } from "../io/vector";
 import { evaluate, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
 import { solveSketch, solverReady } from "../core/solver";
@@ -782,7 +783,35 @@ export class Engine {
         if (!ids.size) throw new Error("Pick edges, a face or a whole body");
         relaxedHits = 0;
         let skipped = 0;
-        const op = (s0: Shape, list: R.Edge[]) => (f.type === "fillet" ? s0.fillet(size, (e) => e.inList(list)) : s0.chamfer(size, (e) => e.inList(list))) as Shape;
+        // variable fillets and two-distance chamfers: per edge, which way round
+        const size2 = f.type === "fillet" ? (f.variable && f.radius2 ? E(f.radius2) : null) : (f.unequal && f.distance2 ? E(f.distance2) : null);
+        if (size2 != null && !(size2 > 0)) throw new Error("Both sizes must be positive");
+        const inL = (list: R.Edge[], e: R.Edge) => list.some((x) => x.isSame(e));
+        const near = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        const op = (s0: Shape, list: R.Edge[]) => {
+          if (size2 == null) return (f.type === "fillet" ? s0.fillet(size, (e) => e.inList(list)) : s0.chamfer(size, (e) => e.inList(list))) as Shape;
+          if (f.type === "fillet") {
+            const from = f.from;
+            return s0.fillet(((e: R.Edge) => {
+              if (!inL(list, e)) return null;
+              const flip = from ? near(e.endPoint.toTuple() as Vec3, from) < near(e.startPoint.toTuple() as Vec3, from) : false;
+              return (flip ? [size2, size] : [size, size2]) as [number, number];
+            }) as any) as Shape;
+          }
+          const hint = f.face;
+          return s0.chamfer(((e: R.Edge) => {
+            if (!inL(list, e)) return null;
+            const adj = s0.faces.filter((fc) => fc.edges.some((x) => x.isSame(e)));
+            if (!adj.length) return null;
+            const m = e.pointAt(0.5).toTuple() as Vec3;
+            let pick = adj[0];
+            if (hint && adj.length > 1) {
+              const score = (fc: R.Face) => { if (hint.n) { try { return dot(faceNormal(fc, m), norm(hint.n)); } catch { return -2; } } return -R.measureDistanceBetween(R.makeVertex(hint.p as any), fc); };
+              pick = adj.reduce((a, b) => (score(b) > score(a) ? b : a));
+            }
+            return { distances: [size, size2], selectedFace: (ff: any) => ff.inList([pick]) };
+          }) as any) as Shape;
+        };
         const ok = (s0: Shape, list: R.Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !(R.measureVolume(r) > 0) ? null : r; } catch { return null; } };
         for (const bid of ids) {
           const b = this.body(state, bid);
@@ -1428,6 +1457,19 @@ export class Engine {
         }
         return this.applyOp(state, f.id, solid!, f.op, f.targets);
       }
+      case "scale": {
+        const ids = f.bodies.filter((b) => state.has(b));
+        if (!ids.length) throw new Error("Pick the bodies to scale");
+        const k = N(f.factor || "1");
+        if (!(k > 0)) throw new Error("The scale has to be more than 0");
+        if (k > 1000 || k < 0.001) throw new Error("That's too big a change of size");
+        const shapes = ids.map((id) => state.get(id)!.shape);
+        const bb = shapes.map(bboxOf).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]);
+        const c: Vec3 = f.about === "origin" ? [0, 0, 0] : [(bb[0][0] + bb[1][0]) / 2, (bb[0][1] + bb[1][1]) / 2, bb[0][2]];
+        const xf = (s: Shape) => s.clone().scale(k, c) as Shape;
+        ids.forEach((id) => { const b = state.get(id)!; state.set(id, { ...b, shape: xf(b.shape), imprints: b.imprints?.map(xf), cosmetic: b.cosmetic?.map(xf) }); });
+        return state;
+      }
       case "orient": {
         const ids = f.bodies.filter((b) => state.has(b));
         if (!ids.length) throw new Error("Pick the bodies to orient");
@@ -1641,6 +1683,59 @@ export class Engine {
         const x = A.shape.intersect(B.shape) as Shape;
         if (!isEmpty(x)) { const v = R.measureVolume(x); if (v > 1e-6) out.push({ a: ids[i], b: ids[j], volume: v }); }
       } catch { /* */ }
+    }
+    return out;
+  }
+
+  /**
+   * A flat face's outline (outer edge and holes) as 2D primitives in the face's own frame — for a DXF or SVG of it.
+   * Lines and circles stay exact; other curves are followed closely with short straight pieces.
+   */
+  faceOutline(bodyId: string, index: number): VPrim[] | null {
+    const b = this.state.get(bodyId); if (!b) return null;
+    const f = b.shape.faces[index]; if (!f || f.geomType !== "PLANE") return null;
+    const info = this.faceInfo(bodyId, index); if (!info?.normal) return null;
+    const n = norm(info.normal), x = norm(info.xDir ?? anyPerp(n)), y = cross(n, x), o = info.center;
+    const loc = (p: Vec3): [number, number] => { const d = sub(p, o); return [dot(d, x), dot(d, y)]; };
+    const out: VPrim[] = [];
+    for (const e of f.edges) {
+      const s = e.startPoint.toTuple() as Vec3, en = e.endPoint.toTuple() as Vec3;
+      if (e.geomType === "LINE") { out.push({ k: "line", a: loc(s), b: loc(en) }); continue; }
+      if (e.geomType === "CIRCLE") {
+        try {
+          const c = (e as any)._geomAdaptor().Circle(); const l = c.Location(), r = c.Radius();
+          const cc = loc([l.X(), l.Y(), l.Z()]);
+          if (Math.hypot(s[0] - en[0], s[1] - en[1], s[2] - en[2]) < 1e-7) out.push({ k: "circle", c: cc, r });
+          else out.push(arcThrough(cc, r, loc(s), loc(e.pointAt(0.5).toTuple() as Vec3), loc(en)));
+          continue;
+        } catch { /* sample it below */ }
+      }
+      const k = Math.max(8, Math.min(200, Math.ceil(e.length / 0.5)));
+      out.push({ k: "poly", pts: Array.from({ length: k + 1 }, (_, i) => loc(e.pointAt(i / k).toTuple() as Vec3)) });
+    }
+    return out;
+  }
+
+  /**
+   * Is each body a closed, valid solid — something a slicer can tell the inside of? `open`: its surface has gaps
+   * (free edges, or no solid at all); `invalid`: the kernel finds it faulty (self-crossing faces and the like).
+   */
+  solidCheck(ids: string[]): { id: string; open: boolean; invalid: boolean }[] {
+    const oc: any = R.getOC();
+    const out: { id: string; open: boolean; invalid: boolean }[] = [];
+    for (const id of ids) {
+      const b = this.state.get(id); if (!b) continue;
+      let open = false, invalid = false;
+      try {
+        const solids = (b.shape as any).solids ?? [];
+        if (!solids.length && b.shape.constructor.name !== "Solid") open = true;
+        // free edges: an edge used by only one face means a hole in the surface
+        const ex = new oc.TopExp_Explorer(b.shape.wrapped, oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+        for (; ex.More(); ex.Next()) { if (!oc.BRep_Tool.IsClosed(ex.Current())) { open = true; break; } }
+        ex.delete?.();
+      } catch { /* */ }
+      try { const an = new oc.BRepCheck_Analyzer(b.shape.wrapped, false, false); invalid = !an.IsValid(); an.delete?.(); } catch { /* */ }
+      out.push({ id, open, invalid });
     }
     return out;
   }
