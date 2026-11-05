@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.9.3 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.9.4 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -107,6 +107,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Parameters open with each tool; on a phone a tap on the model tucks them into the sliders button | v0.9.4 |
 | View cube highlights the face, edge or corner a click will use | v0.9.3 |
 | Orbit setting: Object Oriented (round what you grab) or Classic (round the middle of the view) | v0.9.2 |
 | Thread Tolerance Adjustment in the export's printer adjustment (renamed *Automatically Adjust Tolerances for My Printer*) | v0.9.1 |

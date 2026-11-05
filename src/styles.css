@@ -888,6 +888,14 @@ body[data-mode="feature"] .topbar .busy, body[data-mode="sketch"] .topbar .busy 
 .tt-sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .params-btn { width: 50px; height: 46px; border-radius: 14px; background: var(--chip); flex: none; }
 .params-btn.on { background: var(--chip-on); color: var(--chip-on-fg); }
+/* where Parameters went: a ring that swells out from the button, twice */
+.params-btn.beckon { animation: beckon .8s ease-out 2; }
+@keyframes beckon {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--marigold) 85%, transparent); transform: scale(1); }
+  30% { transform: scale(1.08); }
+  100% { box-shadow: 0 0 0 14px color-mix(in srgb, var(--marigold) 0%, transparent); transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce) { .params-btn.beckon { animation: none; outline: 3px solid var(--marigold); } }
 .confirm { height: 46px; padding: 0 18px; flex: none; font-size: 16px; }
 .tool-help { position: fixed; z-index: 60; width: 320px; max-width: calc(calc(100vw / var(--ui, 1)) - 16px); background: var(--surface); color: var(--fg); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); display: none; }
 .tool-help.on { display: block; animation: pop .14s ease-out; }

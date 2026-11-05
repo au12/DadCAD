@@ -96,6 +96,7 @@ export class App {
   // ================================================================ boot
   async start(root: HTMLElement) {
     this.buildShell(root);
+    this.watchParamsTap();
     // the view cube and its buttons step aside only while a panel is actually open on the right
     const side = () => document.body.classList.toggle("side-open", [this.el.params, this.el.panel, this.el.sheet].some((x) => x?.classList.contains("open")));
     const mo = new MutationObserver(side);
@@ -120,7 +121,7 @@ export class App {
       open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); this.renderMoveTop(on); },
     });
     this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : "len", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
-    this.vp.onTap = (p, e) => this.onTap(p, e);
+    this.vp.onTap = (p, e) => { if (this.swallowTap) { this.swallowTap = false; return; } this.onTap(p, e); };
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
     this.vp.regionPicker = (ray) => (this.mode === "model" ? this.pickProfile(ray) : null);
@@ -1640,7 +1641,8 @@ export class App {
     // a tool that says what it's picking (fillet: edges, faces or whole bodies) starts on that
     const pref = (f as any).pickMode ? fields.find((x) => x.key === (f as any).pickMode) : null;
     this.setActivePick((pref ?? empty ?? fields[0])?.key ?? null, false);
-    this.paramsOpen = !!def.openParams; this.selOpen = false;
+    // Parameters open with the tool (it closes by itself if there turns out to be nothing in it)
+    this.paramsOpen = true; this.paramsAuto = true; this.selOpen = false;
     this.renderSheet();
     requestAnimationFrame(() => this.updateInsets());
     this.renderSketchDisplays();
@@ -1913,6 +1915,10 @@ export class App {
   // the numbers on the model itself — arrows and the position control, each with its value to tap and type. Anything
   // that isn't on the model is in Parameters (top bar).
   private paramsOpen = false;
+  /** Parameters was opened by the tool, not by you: it may close itself (nothing to set, or a tap on the model on a phone) */
+  private paramsAuto = false;
+  /** the tap that put Parameters away doesn't also pick something */
+  private swallowTap = false;
   private lastModelKeys = "";
   private selOpen = false;
   private renderSheet() { this.renderTool(); }
@@ -1946,6 +1952,7 @@ export class App {
   toggleParams(force?: boolean) {
     queueMicrotask(() => this.placeHist());
     this.paramsOpen = force ?? !this.paramsOpen;
+    this.paramsAuto = false;
     if (this.paramsOpen) this.selOpen = false;
     this.renderParams(); this.renderSelections();
     requestAnimationFrame(() => this.updateInsets());
@@ -1972,8 +1979,52 @@ export class App {
       body,
       h("label", { class: "field" }, h("div", { class: "field-label" }, "Name"), name),
       ...(anyOnModel ? [h("p", { class: "note" }, "Sizes and positions are on the model: tap a number there to type it, or drag its arrow.")] : []));
-    if (!body.childElementCount) body.append(h("p", { class: "note" }, "Nothing else to set for this tool — everything is on the model."));
+    if (!body.childElementCount) {
+      // opened with the tool but everything turned out to be on the model: no need for it
+      if (this.paramsAuto && !anyOnModel && !def.fields(f, this).some((x: any) => x.kind !== "pick" && x.kind !== "holePoints" && x.kind !== "note")) { this.paramsOpen = false; this.paramsAuto = false; this.renderParams(); requestAnimationFrame(() => this.updateInsets()); return; }
+      body.append(h("p", { class: "note" }, "Nothing else to set for this tool — everything is on the model."));
+    }
     body.scrollTop = scroll;
+  }
+  /**
+   * On a phone, Parameters covers the lower half of the view: a tap on the model puts it away — shrinking into the
+   * Parameters button in the top bar, which then pulses, so it's clear where it went and what brings it back.
+   * That tap only puts it away (it doesn't also pick an edge you didn't mean to); a drag still turns the view.
+   */
+  private watchParamsTap() {
+    let down: { x: number; y: number; t: number; id: number } | null = null;
+    const phone = () => !window.matchMedia("(min-width: 820px)").matches;
+    const onModel = (e: PointerEvent) => e.target instanceof HTMLCanvasElement && this.el.viewport.contains(e.target) && !e.target.classList.contains("viewcube");
+    this.el.viewport.addEventListener("pointerdown", (e) => { down = this.mode === "feature" && this.paramsOpen && phone() && onModel(e) ? { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId } : null; }, true);
+    this.el.viewport.addEventListener("pointerup", (e) => {
+      const d = down; down = null;
+      if (!d || d.id !== e.pointerId || !this.paramsOpen || this.mode !== "feature") return;
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10 || performance.now() - d.t > 600) return; // a drag: orbiting, not dismissing
+      this.swallowTap = true; setTimeout(() => { this.swallowTap = false; }, 0);
+      this.tuckParams();
+    }, true);
+  }
+  private tuckParams() {
+    const P = this.el.params, btn = this.el.paramsBtn;
+    if (!P.classList.contains("open") || P.dataset.tucking) return;
+    const pr = P.getBoundingClientRect(), br = btn.getBoundingClientRect(), z = uiZoom() || 1;
+    const done = () => {
+      delete P.dataset.tucking;
+      this.toggleParams(false);
+      btn.classList.remove("beckon"); void btn.offsetWidth; btn.classList.add("beckon");
+      setTimeout(() => btn.classList.remove("beckon"), 1700);
+      try { if (!localStorage.getItem("dadcad.paramsTucked")) { localStorage.setItem("dadcad.paramsTucked", "1"); this.toast("Parameters tucked away — tap the sliders button at the top to bring it back"); } } catch { /* */ }
+    };
+    if (!pr.width || !br.width || matchMedia("(prefers-reduced-motion: reduce)").matches || !P.animate) { done(); return; }
+    P.dataset.tucking = "1";
+    const dx = (br.left + br.width / 2 - (pr.left + pr.width / 2)) / z, dy = (br.top + br.height / 2 - (pr.top + pr.height / 2)) / z;
+    const sx = Math.max(0.04, br.width / pr.width), sy = Math.max(0.04, br.height / pr.height);
+    const a = P.animate([
+      { transform: "none", opacity: 1, borderRadius: "18px 18px 0 0" },
+      { transform: `translate(${dx * 0.6}px, ${dy * 0.6}px) scale(${0.35 + sx * 0.65}, ${0.3 + sy * 0.7})`, opacity: 0.85, borderRadius: "40px", offset: 0.6 },
+      { transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`, opacity: 0, borderRadius: "999px" },
+    ], { duration: 380, easing: "cubic-bezier(.45,0,.2,1)" });
+    a.onfinish = done; a.oncancel = done;
   }
   toggleSelections(force?: boolean) {
     this.selOpen = force ?? !this.selOpen;

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.4 — 2026-11-05
+
+### Changed
+- **Parameters open with every tool.** If a tool turns out to have nothing in it that isn't already on the model, it closes by itself.
+- **On a phone, tap the model to put Parameters away.** The panel shrinks into the sliders button in the top bar, and the button pulses, so you can see where it went and what brings it back (a one-time note says so too). That tap only puts the panel away and doesn't pick anything; dragging still turns the view with the panel open.
+
 ## v0.9.3 — 2026-11-05
 
 ### Added
