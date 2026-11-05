@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.5 — 2026-11-05
+
+### Changed
+- **On a phone, closing Parameters goes straight to the first size.** Whether you tap the model to tuck the panel away or close it with ✕ or the sliders button, the keypad opens on the first size tag the tool shows on the model (a chamfer's distance, an extrusion's depth), as if you'd tapped the tag. *Next* steps through the rest. If the tool has no tags yet (nothing picked), nothing opens.
+
 ## v0.9.4 — 2026-11-05
 
 ### Changed

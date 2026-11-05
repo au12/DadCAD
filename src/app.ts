@@ -1975,7 +1975,7 @@ export class App {
     const anyOnModel = def.fields(f, this).some((x: any) => (x.kind === "expr" && onModel.has(x.key)) || (x.kind === "vec" && onModel.has(`${x.key}.0`)));
     P.append(
       h("div", { class: "params-grip", "aria-hidden": "true" }, h("span")),
-      h("header", { class: "panel-head" }, icon("tune", 20), h("h2", null, "Parameters"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleParams(false) }, icon("close", 20))),
+      h("header", { class: "panel-head" }, icon("tune", 20), h("h2", null, "Parameters"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.closeParams() }, icon("close", 20))),
       body,
       h("label", { class: "field" }, h("div", { class: "field-label" }, "Name"), name),
       ...(anyOnModel ? [h("p", { class: "note" }, "Sizes and positions are on the model: tap a number there to type it, or drag its arrow.")] : []));
@@ -2004,6 +2004,26 @@ export class App {
       this.tuckParams();
     }, true);
   }
+  /** you closed Parameters (✕, or the sliders button): on a phone, straight on to typing the tool's first size */
+  closeParams() {
+    this.toggleParams(false);
+    this.focusFirstTag();
+  }
+  /**
+   * On a phone, once Parameters is out of the way: the keypad opens on the first size tag the tool shows on the model
+   * (as if you'd tapped it), so you can type the size straight away — Next steps on through the rest. Nothing
+   * happens when the tool has no tags yet (nothing picked) or the keypad is already open.
+   */
+  private focusFirstTag() {
+    if (window.matchMedia("(min-width: 820px)").matches) return;
+    const f = this.draft;
+    setTimeout(() => {
+      if (!f || this.draft !== f || this.mode !== "feature" || this.paramsOpen || keypadOpen()) return;
+      const ks = [...new Set([...(this.vp.handles?.order() ?? []), ...(this.vp.gizmo?.shownKeys() ?? [])])];
+      const k = ks[0]; if (!k) return;
+      if (!(this.vp.gizmo?.shownKeys().includes(k) && this.vp.gizmo.editKey(k))) this.vp.handles?.editKey(k);
+    }, 80);
+  }
   private tuckParams() {
     const P = this.el.params, btn = this.el.paramsBtn;
     if (!P.classList.contains("open") || P.dataset.tucking) return;
@@ -2012,6 +2032,7 @@ export class App {
       delete P.dataset.tucking;
       this.toggleParams(false);
       btn.classList.remove("beckon"); void btn.offsetWidth; btn.classList.add("beckon");
+      this.focusFirstTag();
       setTimeout(() => btn.classList.remove("beckon"), 1700);
       try { if (!localStorage.getItem("dadcad.paramsTucked")) { localStorage.setItem("dadcad.paramsTucked", "1"); this.toast("Parameters tucked away — tap the sliders button at the top to bring it back"); } } catch { /* */ }
     };
@@ -3805,7 +3826,7 @@ export class App {
     E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => (this.mode === "sketch" ? this.cancelSketch() : this.cancelFeature()) }, icon("close", 28));
     E.toolTitle = h("button", { class: "tool-title", "aria-describedby": "tool-help" });
     E.toolHelp = h("div", { class: "tool-help", id: "tool-help", role: "tooltip" });
-    E.paramsBtn = h("button", { class: "icon-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => this.toggleParams() }, icon("tune", 28));
+    E.paramsBtn = h("button", { class: "icon-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => (this.paramsOpen ? this.closeParams() : this.toggleParams(true)) }, icon("tune", 28));
     E.confirm = h("button", { class: "btn primary confirm", title: "Confirm (Enter)", onclick: () => this.okFeature() }, icon("check", 18), h("span", null, "Confirm"));
     this.wireToolTitle();
     E.top = h("header", { class: "topbar" },
