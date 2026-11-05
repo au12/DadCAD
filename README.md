@@ -86,7 +86,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Trace a photo:** take a picture of the part on a sheet of paper, tap the paper's corners, and DadCAD straightens the photo and sets its scale in one go (or set the scale with two points on a ruler). A magnifier follows your finger.
 - **Profiles found for you:** overlapping shapes and crossing lines become separate tappable regions, and a circle inside a rectangle is a hole.
 - **Sketch on any flat face** or an origin plane. A sketch on a face moves with that face when an earlier step changes it.
-- **Snapping you control** (Settings → Snapping): endpoints, centres, midpoints, curves, origin, axes, horizontal/vertical and a grid (auto or a fixed step).
+- **Snapping that says what it found:** a tag by your finger names it — *Endpoint, Midpoint, Center, On line, Horizontal, Perpendicular* — and on a face of the part it also snaps to the model's *hole centers, corners, edge midpoints and face centers*. A line can snap square to the one before it, or to meet another line at a right angle. Pick what snaps in Settings → Snapping.
+- **Sizes of what you select:** select a line, circle or arc and its length, diameter or radius shows as a dashed tag — tap it to type the exact size and it becomes a dimension.
 
 ### Model
 
@@ -97,7 +98,9 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 The tools, roughly in the order you'll reach for them:
 
-- **Extrude** a sketch: one side, both sides or symmetric; as a new body, joined, cut or intersected.
+- **Extrude** a sketch: one side, both sides or symmetric. On *Auto* it works out what you mean — a new body out in the open, added on when pulled out of a face, cut when pushed in — or pick new body, join, cut or intersect yourself.
+- **Fillet and chamfer next to earlier ones:** round the top edges, then the side edges (or the other way round) and the roundings meet cleanly — DadCAD rebuilds them in the order that works.
+- **Change sizes from what you tap:** select a face or edge and the sizes of the step that made it (a box's width, an extrusion's distance, a hole's diameter) are right there in the action bar to type into.
 - **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
 - **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**.
 - **Embed hardware with an automatic pause:** tick *Embed* on a nut, magnet or bearing pocket and the part is closed over it; the exported 3MF tells PrusaSlicer to pause on the layer before the pocket is covered, so you drop the part in and print on.
@@ -309,7 +312,8 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Pan | two-finger drag | right- or middle-drag, Shift+drag |
 | Zoom | pinch | wheel (zooms to cursor), trackpad pinch |
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
-| Sketch on a face or plane | double-tap a flat face or a construction plane | double-click a flat face or a construction plane |
+| Look square-on at a face or plane | double-tap it | double-click it |
+| Sketch on a face or plane | tap it, then *Sketch* | click it, then *Sketch* |
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |

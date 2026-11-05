@@ -35,6 +35,8 @@ export interface SketchHost {
   /** project the model edge / face under a screen point; resolves to sketch primitives or null */
   project: (clientX: number, clientY: number, touch: boolean) => Promise<{ prims: ProjPrim[]; src: ProjLink["src"] | null } | null>;
   hoverModel: (clientX: number, clientY: number) => void;
+  /** the model's bodies as drawn (for snapping to holes, edges and faces under the sketch) */
+  meshes?: () => { vertices: Float32Array; triangles: Uint32Array; faceGroups: Int32Array; edges: Float32Array; edgeGroups: Int32Array }[];
   /** bring points into view (above the keypad when it's up): `anchor` with room for a tag round it, `around` as they are */
   reveal?: (anchor: Vec3[], around: Vec3[]) => void;
   /** photo underlay pictures live in the document's asset table */
@@ -42,7 +44,14 @@ export interface SketchHost {
   addAsset: (dataUrl: string) => string;
 }
 
-interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis"; ref?: string; entity?: string }
+/**
+ * Where a tap lands: on a sketch point (`ref`), a line's middle, on a line or curve (`entity`), a point of the model
+ * below the sketch (`name` says which: a hole's centre, an edge's middle…), the foot of a square-on line from where
+ * the line being drawn starts (`entity`: the line it meets), the grid, or nowhere in particular.
+ */
+interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis" | "model" | "perp"; ref?: string; entity?: string; name?: string }
+/** what the line being drawn lines up with as it goes: level, upright, or square to the line before it */
+type Lineup = "h" | "v" | "p" | null;
 
 export interface SnapConfig {
   enabled: boolean;   // master switch
@@ -102,7 +111,9 @@ export class Sketcher {
   /** final click placed, waiting for Enter / ✓ (pill focused) */
   private pending = false;
   private pendingBase: V2[] = [];
-  private pendingLine: { p: V2; snap: Snap; hv: "h" | "v" | null } | null = null;
+  private pendingLine: { p: V2; snap: Snap; hv: Lineup } | null = null;
+  /** the last line drawn in the chain (a new one can be square to it) */
+  private lastLineId: string | null = null;
   /** first point is being dragged before release */
   private firstDrag = false;
   private coordTag: { el: HTMLElement; lbl: { set: (p: Vec3) => void; remove: () => void } } | null = null;
@@ -187,7 +198,7 @@ export class Sketcher {
   }
   end() {
     this.active = false;
-    clearTimeout(this.heldTimer); this.held = null; this.dropAt = null; this.hideDragTag();
+    clearTimeout(this.heldTimer); this.held = null; this.dropAt = null; this.hideDragTag(); this.hideSnapTag();
     clearTimeout(this.freedomTimer);
     this.photo.close();
     this.closePill();
@@ -217,7 +228,7 @@ export class Sketcher {
   }
   private resetTool() {
     this.pts = []; this.ptSnaps = []; this.chainStart = null; this.lastPointId = null; this.dimPending = null;
-    this.pending = false; this.pendingLine = null; this.pendingBase = []; this.firstDrag = false; this.hideCoord();
+    this.pending = false; this.pendingLine = null; this.pendingBase = []; this.firstDrag = false; this.hideCoord(); this.hideSnapTag(); this.lastLineId = null;
     this.opTarget = null; this.opPhase = "select"; this.opError = ""; this.opHighlight.clear(); this.offFlip = false;
     this.closePill();
     this.previewGroup.clear();
@@ -360,6 +371,13 @@ export class Sketcher {
       if (d < bd) { bd = d; best = { p: [p.x, p.y], kind: "point", ref: p.id }; }
     }
     if (best) return best;
+    // the model under the sketch: hole and arc centres, corners, edge middles, face centres
+    for (const m of this.modelSnaps()) {
+      if (!(m.kind === "center" ? cfg.centers : m.kind === "mid" ? cfg.midpoints : cfg.endpoints)) continue;
+      const d = d2(raw, m.p);
+      if (d < bd) { bd = d; best = { p: m.p, kind: "model", name: m.name }; }
+    }
+    if (best) return best;
     if (cfg.midpoints) {
       for (const e of this.sk.entities) {
         if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
@@ -367,6 +385,21 @@ export class Sketcher {
         const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
         const d = d2(raw, m);
         if (d < bd * 0.8) { bd = d; best = { p: m, kind: "mid", entity: e.id }; }
+      }
+      if (best) return best;
+    }
+    // drawing a line: where a line from its start would meet another square-on
+    const from = this.tool === "line" ? (this.lastPointId ? this.pv(this.lastPointId) : this.pts.length === 1 ? this.pts[0] : null) : null;
+    if (from && cfg.curves) {
+      for (const e of this.sk.entities) {
+        if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
+        if (this.lastPointId && (e.p1 === this.lastPointId || e.p2 === this.lastPointId)) continue;
+        const a = this.pv(e.p1), b = this.pv(e.p2);
+        const r = distToSeg(from, a, b);
+        if (r.t <= 0.02 || r.t >= 0.98 || r.d < 1e-6) continue;
+        const foot: V2 = [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t];
+        const d = d2(raw, foot);
+        if (d < bd * 0.8) { bd = d; best = { p: foot, kind: "perp", entity: e.id }; }
       }
       if (best) return best;
     }
@@ -431,16 +464,111 @@ export class Sketcher {
     return w ? toLocal(this.sk.plane, w) : null;
   }
   /** horizontal / vertical inference relative to an anchor */
-  private infer(anchor: V2, s: Snap, touch: boolean): { p: V2; hv: "h" | "v" | null } {
+  private infer(anchor: V2, s: Snap, touch: boolean): { p: V2; hv: Lineup } {
     if (!this.snapCfg.enabled || !this.snapCfg.hv) return { p: s.p, hv: null };
-    if (s.kind === "point" || s.kind === "mid" || s.kind === "on") return { p: s.p, hv: null };
+    if (s.kind === "point" || s.kind === "mid" || s.kind === "on" || s.kind === "model" || s.kind === "perp") return { p: s.p, hv: null };
     const dx = s.p[0] - anchor[0], dy = s.p[1] - anchor[1];
     const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI);
     const tolA = touch ? 6 : 4;
     if (Math.hypot(dx, dy) < 1e-9) return { p: s.p, hv: null };
     if (ang < tolA || ang > 180 - tolA) return { p: [s.p[0], anchor[1]], hv: "h" };
     if (Math.abs(ang - 90) < tolA) return { p: [anchor[0], s.p[1]], hv: "v" };
+    // square to the line before it in the chain (a right angle that isn't level or upright)
+    const prev = this.lastLineId && this.lastPointId ? this.ent(this.lastLineId) : undefined;
+    if (prev?.kind === "line" && (prev.p1 === this.lastPointId || prev.p2 === this.lastPointId)) {
+      const q = this.pv(prev.p1 === this.lastPointId ? prev.p2 : prev.p1);
+      let ux = anchor[0] - q[0], uy = anchor[1] - q[1]; const ul = Math.hypot(ux, uy);
+      if (ul > 1e-9) {
+        ux /= ul; uy /= ul;
+        const along = dx * ux + dy * uy, len = Math.hypot(dx, dy);
+        if (Math.abs(along) / len < Math.sin(tolA * Math.PI / 180)) {
+          const nx = -uy, ny = ux, t = dx * nx + dy * ny;
+          return { p: [anchor[0] + nx * t, anchor[1] + ny * t], hv: "p" };
+        }
+      }
+    }
     return { p: s.p, hv: null };
+  }
+  /** a snap in words, for the tag by the finger ("Endpoint", "Hole center", "Perpendicular"…) */
+  snapName(s: Snap | null, hv: Lineup = null): string {
+    if (!s) return "";
+    if (s.kind === "model") return s.name ?? "";
+    if (s.kind === "perp") return "Perpendicular";
+    if (s.kind === "point") {
+      if (s.ref === ORIGIN) return "Origin";
+      if (this.sk.entities.some((e) => (e.kind === "circle" || e.kind === "arc") && e.c === s.ref)) return "Center";
+      return this.sk.entities.some((e) => e.kind === "point" && e.p === s.ref) ? "Point" : "Endpoint";
+    }
+    if (s.kind === "mid") return "Midpoint";
+    if (s.kind === "on") {
+      if (s.entity === AX_X) return "On X axis";
+      if (s.entity === AX_Y) return "On Y axis";
+      const e = s.entity ? this.ent(s.entity) : undefined;
+      return e?.kind === "circle" ? "On circle" : e?.kind === "arc" ? "On arc" : e?.kind === "spline" ? "On curve" : "On line";
+    }
+    return hv === "h" ? "Horizontal" : hv === "v" ? "Vertical" : hv === "p" ? "Perpendicular" : "";
+  }
+  // ---------------------------------------------- snapping to the model under the sketch
+  private mSnaps: { key: unknown[]; plane: string; pts: { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] } | null = null;
+  /**
+   * Points of the model that lie in the sketch's plane — the face it's drawn on, and any edges in that plane: the
+   * centres of holes (and of round bosses and arcs), corners, the middles of edges, and the centres of faces.
+   */
+  private modelSnaps(): { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] {
+    const ms = this.host.meshes?.(); if (!ms?.length) return [];
+    const pl = this.sk.plane, pk = JSON.stringify(pl);
+    if (this.mSnaps && this.mSnaps.plane === pk && this.mSnaps.key.length === ms.length && this.mSnaps.key.every((k, i) => k === ms[i])) return this.mSnaps.pts;
+    const out: { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] = [];
+    const add = (p: V2, kind: "corner" | "mid" | "center" | "face", name: string) => { if (!out.some((q) => d2(q.p, p) < 1e-4)) out.push({ p, kind, name }); };
+    const nrm = new THREE.Vector3(...pl.normal).normalize(), org = new THREE.Vector3(...pl.origin);
+    const L = (a: Float32Array, i: number): [number, number, number] => { const v: Vec3 = [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]]; const l = toLocal(pl, v); return [l[0], l[1], new THREE.Vector3(...v).sub(org).dot(nrm)]; };
+    for (const m of ms) {
+      // how flat counts as on the plane: a little, for the mesh's rounding
+      let lo = Infinity, hi = -Infinity; for (let i = 0; i < m.vertices.length; i++) { lo = Math.min(lo, m.vertices[i]); hi = Math.max(hi, m.vertices[i]); }
+      const tz = Math.max(1e-3, (hi - lo) * 1e-5);
+      // faces lying in the plane (their centres, and which way round the holes in them are)
+      const onFaces: [V2, V2, V2][] = [];
+      for (let g = 0; g < m.faceGroups.length; g += 2) {
+        const s = m.faceGroups[g], n = m.faceGroups[g + 1];
+        let flat = n > 0, A = 0, cx = 0, cy = 0; const tris: [V2, V2, V2][] = [];
+        for (let t = s; t < s + n && flat; t++) {
+          const a = L(m.vertices, m.triangles[t * 3]), b = L(m.vertices, m.triangles[t * 3 + 1]), c = L(m.vertices, m.triangles[t * 3 + 2]);
+          if (Math.abs(a[2]) > tz || Math.abs(b[2]) > tz || Math.abs(c[2]) > tz) { flat = false; break; }
+          const ar = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+          A += ar; cx += ar * (a[0] + b[0] + c[0]) / 3; cy += ar * (a[1] + b[1] + c[1]) / 3;
+          tris.push([[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]]);
+        }
+        if (flat && A > 1e-9) { add([cx / A, cy / A], "face", "Face center"); onFaces.push(...tris); }
+      }
+      const covered = (p: V2) => onFaces.some(([a, b, c]) => { const s1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]), s2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]), s3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]); return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0); });
+      // edges lying in the plane
+      for (let g = 0; g < m.edgeGroups.length; g += 2) {
+        const s = m.edgeGroups[g], n = m.edgeGroups[g + 1]; if (n < 2) continue;
+        const pts: V2[] = []; let flat = true;
+        for (let k = s; k < s + n; k++) { const q = L(m.edges, k); if (Math.abs(q[2]) > tz) { flat = false; break; } const p: V2 = [q[0], q[1]]; if (!pts.length || d2(pts[pts.length - 1], p) > 1e-7) pts.push(p); }
+        if (!flat || pts.length < 2) continue;
+        const closed = d2(pts[0], pts[pts.length - 1]) < Math.max(1e-4, tz);
+        if (closed && pts.length >= 8) {
+          const ring = pts.slice(0, -1); // (the last point is the first again)
+          let cx = 0, cy = 0; for (const p of ring) { cx += p[0]; cy += p[1]; } cx /= ring.length; cy /= ring.length;
+          const rs = pts.map((p) => d2(p, [cx, cy])), mr = rs.reduce((a, b) => a + b, 0) / rs.length;
+          if (mr > 1e-6 && Math.max(...rs) - Math.min(...rs) < mr * 0.03) add([cx, cy], "center", covered([cx, cy]) ? "Circle center" : "Hole center");
+          continue;
+        }
+        if (closed) continue;
+        const a = pts[0], b = pts[pts.length - 1];
+        add(a, "corner", "Corner"); add(b, "corner", "Corner");
+        // the middle by length along it
+        let total = 0; for (let i = 1; i < pts.length; i++) total += d2(pts[i - 1], pts[i]);
+        let acc = 0, mid: V2 = a;
+        for (let i = 1; i < pts.length; i++) { const l = d2(pts[i - 1], pts[i]); if (acc + l >= total / 2) { const t = (total / 2 - acc) / (l || 1); mid = [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]; break; } acc += l; }
+        add(mid, "mid", "Edge midpoint");
+        // an arc: its centre too
+        if (pts.length > 3 && distToSeg(mid, a, b).d > total * 0.02) { const c = circumcenter(a, mid, b); if (c) add(c, "center", "Arc center"); }
+      }
+    }
+    this.mSnaps = { key: [...ms], plane: pk, pts: out };
+    return out;
   }
 
   // -------------------------------------------------------------- input
@@ -553,6 +681,7 @@ export class Sketcher {
         const stuck = d2(this.pv(pid), s.p) > this.tol(14, touch);
         // over another point, the middle of a line, or a line or curve: letting go joins it there
         this.dropAt = !stuck && this.joinable(pid, s) ? s : null;
+        this.dragSnap = stuck ? null : s;
         this.trackHeld(stuck, want, [pid]);
         this.showDragTag(raw);
         this.render();
@@ -584,7 +713,7 @@ export class Sketcher {
     const touch = e.pointerType !== "mouse";
     if (this.tool === "select") {
       const hit = (d as any).hit as string | null;
-      const drop = this.dropAt; this.dropAt = null;
+      const drop = this.dropAt; this.dropAt = null; this.dragSnap = null;
       this.hideDragTag();
       if (this.held?.live) this.settleHeld();
       if (d.moved && (d.point || d.points)) {
@@ -652,8 +781,8 @@ export class Sketcher {
     return false;
   }
   private dropText(s: Snap): string {
-    if (s.kind === "point") return s.ref === ORIGIN ? "Let go to join the origin" : "Let go to join";
-    if (s.kind === "mid") return "Let go: middle of the line";
+    if (s.kind === "point") return s.ref === ORIGIN ? "Let go to join the origin" : `${this.snapName(s)} — let go to join`;
+    if (s.kind === "mid") return "Midpoint — let go to join";
     const e = s.entity;
     return e === AX_X ? "Let go: on the X axis" : e === AX_Y ? "Let go: on the Y axis" : this.ent(e ?? "")?.kind === "line" ? "Let go: on the line" : "Let go: on the curve";
   }
@@ -667,8 +796,10 @@ export class Sketcher {
     }, { replace: true });
   }
   /** the tag by the finger while dragging: what letting go will do, or what's holding it */
+  /** what a dragged point is snapped to just now */
+  private dragSnap: Snap | null = null;
   private showDragTag(raw: V2) {
-    const txt = this.dropAt ? this.dropText(this.dropAt) : this.held?.live ? this.held.why : "";
+    const txt = this.dropAt ? this.dropText(this.dropAt) : this.held?.live ? this.held.why : this.dragSnap ? this.snapName(this.dragSnap) : "";
     if (!txt) { this.hideDragTag(); return; }
     const w = toWorld(this.sk.plane, raw[0], raw[1]);
     if (!this.dragTag) {
@@ -677,7 +808,7 @@ export class Sketcher {
     } else this.dragTag.lbl.set(w);
     this.dragTag.el.textContent = txt;
     this.dragTag.el.classList.toggle("join", !!this.dropAt);
-    this.dragTag.el.classList.toggle("held", !this.dropAt);
+    this.dragTag.el.classList.toggle("held", !this.dropAt && !!this.held?.live);
     // above the finger — kept on screen near an edge
     const x = this.host.vp.worldToScreen(w)[0], half = this.dragTag.el.offsetWidth / 2, W = this.host.vp.el.clientWidth;
     const cx = Math.min(Math.max(x, half + 8), W - half - 8);
@@ -841,7 +972,9 @@ export class Sketcher {
   }
   private showCoord(s: Snap, touch: boolean) {
     const u = this.host.units();
-    const txt = `X ${fmtBare(s.p[0], u)}  Y ${fmtBare(s.p[1], u)}${s.kind === "point" ? "  ●" : s.kind === "mid" ? "  mid" : s.kind === "on" ? "  on" : ""}`;
+    const name = this.snapName(s);
+    const txt = `${name ? name + " · " : ""}X ${fmtBare(s.p[0], u)}  Y ${fmtBare(s.p[1], u)}`;
+    this.hideSnapTag();
     const w = toWorld(this.sk.plane, s.p[0], s.p[1]);
     if (!this.coordTag) {
       const el = h("div", { class: "coord-tag" });
@@ -852,24 +985,37 @@ export class Sketcher {
     this.coordTag.lbl.set(w);
   }
   private hideCoord() { this.coordTag?.lbl.remove(); this.coordTag = null; }
+  private snapTag: { el: HTMLElement; lbl: { set: (p: Vec3) => void; remove: () => void } } | null = null;
+  private showSnapTag(p: V2, text: string, touch: boolean) {
+    if (!text) { this.hideSnapTag(); return; }
+    const w = toWorld(this.sk.plane, p[0], p[1]);
+    if (!this.snapTag) { const el = h("div", { class: "snap-tag" }); this.snapTag = { el, lbl: this.host.vp.addLabel(el, w, touch ? [0, -60] : [0, -26]) }; }
+    else this.snapTag.lbl.set(w);
+    if (this.snapTag.el.textContent !== text) this.snapTag.el.textContent = text;
+  }
+  private hideSnapTag() { this.snapTag?.lbl.remove(); this.snapTag = null; }
 
-  private commitLine(p2: V2, s2: Snap, hv: "h" | "v" | null, typed?: { len?: number; exprLen?: string }) {
+  private commitLine(p2: V2, s2: Snap, hv: Lineup, typed?: { len?: number; exprLen?: string }) {
     let closed = false;
+    const prev = this.chainStart && this.lastPointId ? this.lastLineId : null;
     this.mutate("Line", () => {
       let a: string;
       if (this.chainStart && this.lastPointId) a = this.lastPointId;
       else { a = this.addPoint(this.pts[0], this.ptSnaps[0]); this.chainStart = a; }
-      const snap2 = s2.kind === "point" ? s2 : hv ? { p: p2, kind: "free" as const } : s2;
+      const snap2 = s2.kind === "point" ? s2 : hv ? { p: p2, kind: "free" as const } : s2.kind === "perp" ? { ...s2, kind: "on" as const } : s2;
       const b = this.addPoint(p2, snap2);
       const lid = this.addEnt({ kind: "line", p1: a, p2: b } as any);
       if (hv === "h") this.addCon("horizontal", [lid]);
       if (hv === "v") this.addCon("vertical", [lid]);
+      if (hv === "p" && prev && this.ent(prev)) this.addCon("perpendicular", [prev, lid]);
+      if (s2.kind === "perp" && s2.entity) this.addCon("perpendicular", [lid, s2.entity]);
+      this.lastLineId = lid;
       if (typed?.len != null) this.addCon("distance", [lid], { expr: typed.exprLen ?? trimNum(typed.len, 4), value: typed.len });
       this.lastPointId = b;
       closed = b === this.chainStart;
     });
     this.pts = []; this.pending = false; this.pendingLine = null;
-    if (closed) { this.chainStart = null; this.lastPointId = null; this.closePill(); this.previewGroup.clear(); }
+    if (closed) { this.chainStart = null; this.lastPointId = null; this.lastLineId = null; this.closePill(); this.previewGroup.clear(); this.hideSnapTag(); }
     else { this.openPill(false); this.renderPreview(false); }
   }
   /** build the spline from the tapped points */
@@ -891,8 +1037,8 @@ export class Sketcher {
   private finishChain() {
     if (this.tool === "spline" && this.pts.length >= 2) this.commitSpline(false);
     if (this.pending) this.acceptPending();
-    this.hideCoord(); this.firstDrag = false;
-    this.chainStart = null; this.lastPointId = null; this.pts = []; this.ptSnaps = [];
+    this.hideCoord(); this.hideSnapTag(); this.firstDrag = false;
+    this.chainStart = null; this.lastPointId = null; this.lastLineId = null; this.pts = []; this.ptSnaps = [];
     if (this.dimPending) this.commitPendingDim();
     this.closePill(); this.previewGroup.clear();
   }
@@ -1111,6 +1257,22 @@ export class Sketcher {
     // you tapped the dimension to change it: straight to the keypad — with it and what it sizes in view above it
     (this.pill as any)?.openPad?.(0);
     this.revealCon(c);
+  }
+  /** a size shown for what's selected was tapped: type it, and it becomes a dimension */
+  private sizeIt(kind: SkConstraintType, id: string, now: number, at: V2) {
+    const units = this.host.units();
+    this.showPill(at, [{ key: "v", label: "", value: fmtBare(now, units) }], (vals) => {
+      const s = vals.v?.trim();
+      if (s) {
+        let value: number | null = null;
+        try { value = evaluate(s, { ...this.host.ctx(), units }); } catch { this.host.toast("That isn't a number I understand", "error"); }
+        if (value != null && value > 0) this.mutate("Dimension", () => { this.addCon(kind, [id], { expr: s, value }); }, { replace: true });
+        else if (value != null) this.host.toast("A size has to be more than zero", "warn");
+      }
+      this.closePill();
+    }, "edit");
+    (this.pill as any)?.openPad?.(0);
+    this.host.reveal?.([toWorld(this.sk.plane, at[0], at[1])], []);
   }
   /** Next on the keypad: on to the sketch's next dimension (in the order they were added) */
   private dimNext(c: SkConstraint): ((dir: 1 | -1) => void) | undefined {
@@ -2113,6 +2275,26 @@ export class Sketcher {
       });
       this.labels.push(this.host.vp.addLabel(el, toWorld(pl, at[0], at[1])));
     }
+    // what's selected: its sizes that aren't dimensions yet, as dashed tags — tap one to type the size (it becomes a
+    // dimension). A line's length, a circle's diameter, an arc's radius.
+    if (this.tool === "select" && this.selection.size && this.selection.size <= 6) {
+      for (const id of this.selection) {
+        const e = this.ent(id); if (!e || isSystem(id) || e.ref) continue;
+        const has = (t: SkConstraintType[]) => this.sk.constraints.some((c) => t.includes(c.type) && c.refs.length === 1 && c.refs[0] === id);
+        let kind: SkConstraintType | null = null, v = 0;
+        if (e.kind === "line" && !has(["distance"])) { kind = "distance"; v = d2(this.pv(e.p1), this.pv(e.p2)); }
+        else if (e.kind === "circle" && !has(["diameter", "radius"])) { kind = "diameter"; v = e.r * 2; }
+        else if (e.kind === "arc" && !has(["radius", "diameter"])) { kind = "radius"; v = e.r; }
+        if (!kind || !(v > 1e-9)) continue;
+        const k = kind;
+        const at = this.dimAnchor({ id: "ghost", type: k, refs: [id] });
+        const txt = (k === "diameter" ? "Ø" : k === "radius" ? "R" : "") + fmtBare(v, units);
+        const el = h("button", { class: "dim-label ghost", title: `Tap to set the ${k === "distance" ? "length" : k} exactly` }, txt);
+        el.addEventListener("pointerdown", (ev) => ev.stopPropagation());
+        el.addEventListener("click", (ev) => { ev.stopPropagation(); this.sizeIt(k, id, v, at); });
+        this.labels.push(this.host.vp.addLabel(el, toWorld(pl, at[0], at[1])));
+      }
+    }
     // constraint badges: every one (or, with them turned off, those on what's selected) — and always the ones
     // holding back a drag. Tap one to select just it: what it holds lights up and the banner says what it does.
     const sel = this.selection;
@@ -2233,7 +2415,7 @@ export class Sketcher {
     const push = (a: V2, b: V2) => segs.push(a[0], a[1], 0, b[0], b[1], 0);
     const circ = (c: V2, r: number, a0 = 0, sw = Math.PI * 2) => { const n = 72; let prev: V2 = [c[0] + r * Math.cos(a0), c[1] + r * Math.sin(a0)]; for (let i = 1; i <= n; i++) { const a = a0 + sw * i / n; const p: V2 = [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]; push(prev, p); prev = p; } };
     let p = cur.p;
-    let hv: "h" | "v" | null = null;
+    let hv: Lineup = null;
     const t = this.tool;
     // while a shape is pending its last click is fixed: draw from the stored points
     const pts = this.pending && t !== "line" ? this.pts.slice(0, -1) : this.pts;
@@ -2293,8 +2475,12 @@ export class Sketcher {
     if (hv) {
       const L = this.host.vp.distance * 4;
       const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
-      this.previewGroup.add(this.segObj(hv === "h" ? [a[0] - L, a[1], 0, a[0] + L, a[1], 0] : [a[0], a[1] - L, 0, a[0], a[1] + L, 0], 0x2e8c86, 1, true, 0.6));
+      let ux = hv === "h" ? 1 : 0, uy = hv === "v" ? 1 : 0;
+      if (hv === "p") { const l = d2(a, p) || 1; ux = (p[0] - a[0]) / l; uy = (p[1] - a[1]) / l; }
+      this.previewGroup.add(this.segObj([a[0] - ux * L, a[1] - uy * L, 0, a[0] + ux * L, a[1] + uy * L, 0], 0x2e8c86, 1, true, 0.6));
     }
+    // what it's snapped to, in words, by the finger (the first point's tag says it with its X and Y)
+    if (this.coordTag) this.hideSnapTag(); else this.showSnapTag(p, this.snapName(cur, hv), touch);
     if (this.pill) this.updatePill();
     this.host.vp.requestRender();
   }

@@ -51,6 +51,9 @@ function tappedOffset(app: App, pl: PlaneDef | null): [string, string] {
 const OPS: { value: BoolOp; label: string }[] = [
   { value: "new", label: "New body" }, { value: "join", label: "Join" }, { value: "cut", label: "Cut" }, { value: "intersect", label: "Intersect" },
 ];
+/** an extrusion can also be left to work it out: new, joined or cut by where it goes */
+const EXTRUDE_OPS: { value: BoolOp | "auto"; label: string }[] = [{ value: "auto", label: "Auto" }, ...OPS];
+const AUTO_SAYS: Record<string, string> = { new: "it touches nothing, so it's a new body", join: "it's joined to the body it comes out of", cut: "it cuts into the part" };
 const AXES = [{ value: "X", label: "X" }, { value: "Y", label: "Y" }, { value: "Z", label: "Z" }];
 const PLANES3 = [{ value: "XY", label: "XY" }, { value: "XZ", label: "XZ" }, { value: "YZ", label: "YZ" }];
 
@@ -234,12 +237,12 @@ export const FEATURES: Record<string, FeatureDef> = {
       const use = profileToUse(app);
       if (!use) { app.toast("Draw a sketch first — tap Sketch", "warn"); return null; }
       const { sk, seeds } = use;
-      const onFace = sk.plane.label === "face";
-      return { id: uid("f"), name: "", type: "extrude", profile: { sketch: sk.id, seeds }, mode: "one", distance: LEN(app.doc.units, 10), distance2: LEN(app.doc.units, 5), taper: "0", flip: false, op: onFace && app.bodyIds().length ? "join" : app.bodyIds().length ? "new" : "new", targets: [] } as Feature;
+      return { id: uid("f"), name: "", type: "extrude", profile: { sketch: sk.id, seeds }, mode: "one", distance: LEN(app.doc.units, 10), distance2: LEN(app.doc.units, 5), taper: "0", flip: false, op: "auto", targets: [] } as Feature;
     },
     fields: () => [
       { kind: "pick", key: "profile", label: "Profile", filter: "profile", multi: true, what: "shapes" },
-      { kind: "segment", key: "op", options: OPS, onChange: (f, app) => { const sk = app.feature(f.profile.sketch) as SketchFeature | undefined; if (sk?.plane.label === "face") f.flip = f.op === "cut"; } },
+      { kind: "segment", key: "op", options: EXTRUDE_OPS as any, onChange: (f, app) => { const sk = app.feature(f.profile.sketch) as SketchFeature | undefined; if (sk?.plane.label === "face" && f.op !== "auto") f.flip = f.op === "cut"; } },
+      { kind: "note", show: (f) => f.op === "auto", text: (f, app) => { const o = app.status.get(f.id)?.autoOp; return o ? `Auto: ${AUTO_SAYS[o]}. Pull it out of a face to add, push it in to cut.` : "Auto: pull it out of a face to add, push it in to cut — or out in the open, a new body."; } },
       { kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true },
       { kind: "segment", key: "mode", label: "Direction", options: [{ value: "one", label: "One side" }, { value: "symmetric", label: "Symmetric" }, { value: "two", label: "Two sides" }] },
       { kind: "expr", key: "distance2", label: "Other side", unit: "len", show: (f) => f.mode === "two" },

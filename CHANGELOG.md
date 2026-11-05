@@ -10,7 +10,15 @@
 - **Next on the keypad** (and `Tab`) — a key just above ✓ (now two keys tall) that steps to the tool's next size tag on the model, the sketch's next dimension, or the next number box in the panel, keeping what's typed so far.
 - **The view keeps what you're typing in sight** — when the keypad opens or moves on to the next value, the view slides (or, if it must, backs off) just enough to show the size's tag and what it changes above the keypad; if they're already in view, nothing moves.
 
+- **Snaps say what they are** — a tag by your finger or pointer names what it's snapped to (*Endpoint, Midpoint, Center, On line, Origin, Horizontal, Vertical, Perpendicular*). Sketching on a face of the part, it also snaps to the model under it: **hole centers** (and round bosses' and arcs' centers), **corners, edge midpoints and face centers**. Lines snap **square to the line before them**, or to **meet another line at a right angle** (adding the Perpendicular constraint).
+- **Sizes of what's selected** — in a sketch, a selected line, circle or arc shows its length, diameter or radius as a dashed tag: tap it to type the exact size, and it becomes a dimension. In the model, selecting a face or an edge puts the sizes of the step that made it in the action bar (a box's width, depth and height; an extrusion's distance; a hole's diameter and depth; a fillet's radius) — type a new one and that step changes.
+- **Extrude on Auto** (new extrusions start on it): a new body when it touches nothing, joined when pulled out of a face, cut when pushed into the part. The panel says which it's doing; New body, Join, Cut and Intersect are still there to pick.
+
 ### Changed
+- **Double-click (or double-tap) a face or plane to look at it square-on**, zoomed in to fill the view, instead of opening a sketch straight away. It stays selected: *Sketch* is first in the action bar.
+- **Deleting a sketch keeps what was built from it.** A sketch an extrusion (say) is built from goes from the view and the lists, but stays inside the step so the body stays as it is — edit the step to change it. It goes for good once nothing uses it; in the timeline it shows dashed. No more warning dialog.
+- **Menu items Have Every Word Capitalized.**
+- **The timeline button is marigold while the timeline is showing** (and plain while it's hidden), like other buttons that are on.
 - **Constraints say why, and won't tie a knot.** One that clashes with constraints already there is turned down by name (*"That clashes with Horizontal — both can't be true at once"*) — including ones the solver would only satisfy by squashing a line to nothing — with *Replace* when swapping them out would actually work. One that repeats what's already held is turned down too (*"Already held that way — by Horizontal"*).
 - **Join makes two points one** (as drawing from a point does) instead of holding two points together; the chip is called *Join*, and every constraint chip says what it does when you hover it. *Lock* has a padlock.
 - **Selecting a point or a line says what holds it** (*"Point where 2 lines meet · held by Lock"*).
@@ -25,6 +33,8 @@
 - **The timeline opens scrolled to the latest steps.**
 
 ### Fixed
+- **Fillets and chamfers next to earlier ones** — rounding or beveling an edge that runs into an earlier fillet or chamfer (a box's side edge after its top edges were rounded) failed. Now DadCAD builds the new one first and the earlier rounding over it, as you'd reorder by hand, for any mix of fillets and chamfers — and moves later ones round too when they need it.
+- Picking a round edge at the point where it starts (where a cylinder's seam meets it) said the edge wasn't found.
 - The sketch's constraint chip no longer stays by Undo after leaving the sketch.
 
 ## v0.8.0 — 2026-11-04

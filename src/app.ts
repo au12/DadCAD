@@ -19,7 +19,7 @@ import { projectConstruct } from "./sketcher/ops";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon, readyInput, setUiZoom, touchUI, uiZoom, zpx } from "./ui/dom";
+import { $, clear, h, icon, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
@@ -112,6 +112,7 @@ export class App {
       reveal: (anchor, around) => requestAnimationFrame(() => { if (this.mode !== "sketch") return; this.updateInsets(); this.revealPoints(anchor.map((p) => new THREE.Vector3(...p)), around.map((p) => new THREE.Vector3(...p))); }),
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
       project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
+      meshes: () => this.sketchMeshes(),
       hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face" || (p.kind === "construct" && this.constructBeforeSketch(p.id))) ? p : null); },
       asset: (id) => this.doc.assets?.[id],
       addAsset: (url) => { const id = uid("img"); (this.doc.assets ??= {})[id] = url; return id; },
@@ -185,6 +186,7 @@ export class App {
   /** Snapshot for undo, then save. */
   commit(_label: string, rebuild = true) {
     if (this.readOnly) { if (rebuild) this.rebuild(); return; } // view tweaks (hide/show) only, nothing recorded
+    this.pruneRemovedSketches();
     this.undoStack.push(this.lastSnapshot ?? this.snap());
     if (this.undoStack.length > 120) this.undoStack.shift();
     this.redoStack = [];
@@ -193,6 +195,17 @@ export class App {
     this.scheduleSave();
     this.renderTop();
     if (rebuild) this.rebuild();
+  }
+  /** sketches deleted but kept for what was built from them: gone for good once nothing's built from them any more */
+  private pruneRemovedSketches() {
+    const fs = this.doc.features;
+    for (let i = fs.length - 1; i >= 0; i--) {
+      const f = fs[i];
+      if (f.type !== "sketch" || !(f as SketchFeature).removed) continue;
+      if (fs.some((g) => g !== f && sketchesUsedBy(g).includes(f.id))) continue;
+      fs.splice(i, 1);
+      if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+    }
   }
   private lastSnapshot: string | null = null;
   /** undo snapshots leave out the photo data: pictures never change once added, so they stay in doc.assets */
@@ -325,6 +338,7 @@ export class App {
     }
     return d;
   }
+  private lastAutoOp = "";
   private applyResult(res: EvalResult) {
     this.lastResult = res;
     this.status = new Map(res.status.map((s) => [s.id, s]));
@@ -362,7 +376,9 @@ export class App {
       this.renderBanner(); this.keepDraftInView(res);
       // the arrows on the model changed: Parameters shows what isn't on it
       const keys = [...this.onModelKeys()].sort().join(",");
-      if (keys !== this.lastModelKeys) { this.lastModelKeys = keys; this.renderParams(); }
+      // (an extrusion on Auto says what it's doing: new, join or cut)
+      const auto = (this.draft as any)?.op === "auto" ? this.status.get(this.draft!.id)?.autoOp ?? "" : "";
+      if (keys !== this.lastModelKeys || auto !== this.lastAutoOp) { this.lastModelKeys = keys; this.lastAutoOp = auto; this.renderParams(); }
     }
     this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : []);
     if (!this.vp.gizmo?.dragging) this.vp.gizmo?.set(this.mode === "feature" && this.draft ? res.gizmo ?? null : null);
@@ -855,6 +871,13 @@ export class App {
   }
   toggleSeeThrough(id: string) { this.setBodyMeta(id, { seeThrough: !this.doc.bodies[id]?.seeThrough }); }
   bodyIds(): string[] { return this.lastResult?.bodies.map((b) => b.id) ?? []; }
+  /** the shown bodies, for the sketcher to snap to (the same list until the model changes) */
+  private skMeshes: { res: unknown; list: BodyMesh[] } | null = null;
+  private sketchMeshes(): BodyMesh[] {
+    const r = this.lastResult; if (!r) return [];
+    if (this.skMeshes?.res !== r) this.skMeshes = { res: r, list: r.bodies.filter((b) => this.bodyVisual(b.id).visible) };
+    return this.skMeshes.list;
+  }
   bodyName(id: string) { return this.doc.bodies[id]?.name ?? id; }
   bodyColor(id: string) { return this.doc.bodies[id]?.color ?? "#7aa2c9"; }
 
@@ -945,6 +968,35 @@ export class App {
     return null;
   }
   private snapPoint(p: Vec3): Vec3 { return p.map((v) => Math.round(v * 1e5) / 1e5) as Vec3; }
+  /**
+   * Look straight at a face or plane, filling most of the view with it: a flat face square-on from its outside, a
+   * curved one from the way it faces on average (where it faces one way at all), else from where you are.
+   */
+  squareUp(p: Pick): boolean {
+    let pts: THREE.Vector3[] = [], n: THREE.Vector3 | null = null;
+    if (p.kind === "face") {
+      const inf = this.vp.faceInfo(p.body, p.index); if (!inf) return false;
+      pts = inf.pts;
+      n = p.faceType === "PLANE" ? new THREE.Vector3(...p.normal) : inf.normal.lengthSq() > 0.25 ? inf.normal.clone() : null;
+    } else {
+      const pl = this.planeFromPick(p); if (!pl) return false;
+      n = new THREE.Vector3(...pl.normal);
+      const g = p.kind === "construct" ? this.constructGeom(p.id) : null;
+      const h = g?.kind === "plane" ? g.size / 2 : Viewport.PLANE_SIZE / 2;
+      const c = g?.kind === "plane" ? new THREE.Vector3(...g.at) : new THREE.Vector3(...(p.kind === "stdPlane" ? [Viewport.PLANE_SIZE / 2, Viewport.PLANE_SIZE / 2, Viewport.PLANE_SIZE / 2].map((v, k) => (pl.normal[k] ? 0 : v)) as Vec3 : pl.origin));
+      const x = new THREE.Vector3(...pl.xDir).normalize(), y = n.clone().normalize().cross(x);
+      for (const [i, j] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) pts.push(c.clone().addScaledVector(x, i * h).addScaledVector(y, j * h));
+    }
+    if (!pts.length) return false;
+    const cur = this.vp.shot();
+    let d: Vec3 = n ? (n.normalize().toArray() as Vec3) : cur.dir;
+    // a plane seen from behind: look from the side you're on
+    if (n && p.kind !== "face" && n.dot(new THREE.Vector3(...cur.dir)) < 0) d = n.clone().negate().toArray() as Vec3;
+    // up: the world's up when it's a wall; looking down (or up) at a floor, keep the screen's up as near as it was
+    const up: Vec3 = Math.abs(d[2]) < 0.97 ? [0, 0, 1] : cur.up;
+    this.vp.goTo(this.vp.fitShot(pts, d, up, 0.72));
+    return true;
+  }
   /** the middle of a picked edge (what an edge reference stores) */
   edgeMidPoint(p: Pick): Vec3 { return this.edgeMid(p); }
   private edgeMid(p: Pick): Vec3 {
@@ -978,10 +1030,10 @@ export class App {
     if (this.mode === "measure") { this.onMeasurePick(p); return; }
     if (this.mode === "section") return;
     if (this.mode === "print") { this.onPrintPick(p); return; }
-    // a double click / double tap on a flat face or a construction plane: sketch on it
-    if (this.mode === "model" && this.isDoubleTap(p, e)) {
-      if (p && this.planeFromPick(p)) { this.selection = [p]; this.startSketch(); return; }
-      if (p?.kind === "face") { this.toast("Sketches go on flat faces — double-click a flat face or a plane", "info"); return; }
+    // a double click / double tap on a face or a plane: look at it square-on, close up (it stays selected — Sketch
+    // and the rest are in the action bar)
+    if (this.mode === "model" && this.isDoubleTap(p, e) && p) {
+      if (this.squareUp(p)) { this.selection = [p]; this.updateSelectionHighlight(); this.renderContext(); return; }
     }
     // model mode selection
     const additive = e.pointerType !== "mouse" || e.shiftKey || e.ctrlKey || e.metaKey;
@@ -1061,34 +1113,30 @@ export class App {
     setTimeout(() => readyInput(inp), 50);
   }
   /**
-   * Delete whole sketches (from the model, or the Delete key). If a later step is built from one, say which and
-   * ask first: those steps would stop working.
+   * Delete whole sketches (from the model, the timeline, or the Delete key). What was built from one stays: a sketch
+   * an extrusion (say) is built from goes out of sight and out of the lists, but is kept inside so the body stays
+   * as it is — and can still be changed by editing that step. It goes for good once nothing uses it.
    */
   deleteSketches(ids: string[], alsoBodies: string[] = []) {
     const sks = ids.map((id) => this.feature(id)).filter((f): f is SketchFeature => !!f && f.type === "sketch");
     if (!sks.length && !alsoBodies.length) return;
-    const go = () => {
-      for (const sk of sks) {
-        const i = this.doc.features.indexOf(sk); if (i < 0) continue;
-        this.doc.features.splice(i, 1);
-        if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
-      }
-      this.selection = this.selection.filter((s) => !((s.kind === "profile" || s.kind === "sketch") && ids.includes(s.sketch)));
-      if (alsoBodies.length) { this.deleteSelectionBodies(); return; } // one commit, with the bodies
-      this.commit(sks.length > 1 ? `Delete ${sks.length} sketches` : `Delete ${sks[0].name}`);
-      this.updateSelectionHighlight(); this.renderContext();
-      this.toast(sks.length > 1 ? `Deleted ${sks.length} sketches — Undo brings them back` : `Deleted ${sks[0].name} — Undo brings it back`);
-    };
-    const users = this.doc.features.filter((f) => !sks.includes(f as SketchFeature) && sketchesUsedBy(f).some((s) => ids.includes(s)));
-    if (!users.length) { go(); return; }
-    const names = users.map((f) => f.name).join(", ");
-    const what = sks.length > 1 ? "these sketches" : sks[0].name;
-    this.modal(`Delete ${what}?`, h("div", null,
-      h("p", null, `${names} ${users.length > 1 ? "are" : "is"} built from ${what}, and will stop working without it. You can hide it instead, or Undo afterwards.`),
-      h("div", { class: "row-actions end" },
-        h("button", { class: "btn ghost", onclick: () => this.closeModal() }, "Cancel"),
-        sks.length === 1 ? h("button", { class: "btn", onclick: () => { this.closeModal(); this.setSketchVisible(sks[0], false); } }, "Hide it") : null,
-        h("button", { class: "btn danger", onclick: () => { this.closeModal(); go(); } }, "Delete"))));
+    const kept: string[] = [];
+    for (const sk of sks) {
+      const users = this.doc.features.filter((f) => f !== sk && sketchesUsedBy(f).includes(sk.id));
+      if (users.length) { sk.removed = true; sk.visible = false; kept.push(...users.map((u) => u.name)); continue; }
+      const i = this.doc.features.indexOf(sk); if (i < 0) continue;
+      this.doc.features.splice(i, 1);
+      if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+    }
+    this.selection = this.selection.filter((s) => !((s.kind === "profile" || s.kind === "sketch") && ids.includes(s.sketch)));
+    if (alsoBodies.length) { this.deleteSelectionBodies(); return; } // one commit, with the bodies
+    this.commit(sks.length > 1 ? `Delete ${sks.length} sketches` : `Delete ${sks[0].name}`);
+    this.renderSketchDisplays(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser();
+    const what = sks.length > 1 ? `${sks.length} sketches` : sks[0].name;
+    const users = [...new Set(kept)];
+    this.toast(users.length
+      ? `Deleted ${what} — ${users.join(", ")} keep${users.length === 1 ? "s" : ""} ${users.length === 1 ? "its" : "their"} shape (edit ${users.length === 1 ? "it" : "them"} to change it). Undo brings ${sks.length > 1 ? "them" : "it"} back`
+      : `Deleted ${what} — Undo brings ${sks.length > 1 ? "them" : "it"} back`);
   }
   /** the Delete key: picked bodies, and the sketches picked shapes or lines belong to */
   deleteSelection() {
@@ -2057,7 +2105,7 @@ export class App {
     for (const f of feats) {
       if (f.type !== "sketch" || f.suppressed) continue;
       if (this.mode === "sketch" && this.editingSketch?.id === f.id) continue;
-      const vis = f.visible ?? !consumed.has(f.id);
+      const vis = !f.removed && (f.visible ?? !consumed.has(f.id));
       const isDraft = f.id === draftSketch || (this.mode === "feature" && !!this.draft && sketchesUsedBy(this.draft).includes(f.id));
       if (!vis && !(this.mode === "feature" && isDraft)) continue;
       if (this.mode === "feature" && ["extrude", "revolve", "sweep", "loft"].includes(this.draft?.type ?? "") && !isDraft && !profilePicking) continue;
@@ -2730,6 +2778,7 @@ export class App {
   }
   deleteFeature(f: Feature) {
     if (f.type === "construct") { this.deleteConstructs([f.id]); return; }
+    if (f.type === "sketch") { this.deleteSketches([f.id]); return; }
     const i = this.doc.features.indexOf(f); if (i < 0) return;
     this.doc.features.splice(i, 1);
     if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
@@ -3601,8 +3650,8 @@ export class App {
       // a category's list: a back button to the categories, and where you are
       tray.append(h("div", { class: "tray-sub-head" },
         h("button", { class: "icon-btn tray-back", "aria-label": `Back to ${g.label}`, title: `Back to ${g.label}`, onclick: () => this.showTray(id) }, icon("back", 22)),
-        h("span", null, h("span", { class: "tray-crumb" }, g.label + " › "), cat.label)));
-    } else if (desktop) tray.append(h("div", { class: "tray-title" }, g.label));
+        h("span", null, h("span", { class: "tray-crumb" }, titleCase(g.label) + " › "), titleCase(cat.label))));
+    } else if (desktop) tray.append(h("div", { class: "tray-title" }, titleCase(g.label)));
     this.closeFlyout();
     tools.forEach((t, i) => {
       if (t.heading) tray.append(h("div", { class: "tray-heading" }, t.heading));
@@ -3635,7 +3684,7 @@ export class App {
   }
   private trayItem(t: DockTool, size: number, desktop: boolean, open: () => void) {
     return h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, "aria-expanded": t.sub ? "false" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
-      icon(t.icon, size), h("span", null, t.label), t.key && desktop ? h("kbd", null, t.key) : null,
+      icon(t.icon, size), h("span", null, titleCase(t.label)), t.key && desktop ? h("kbd", null, t.key) : null,
       t.sub && desktop ? icon("chevron", 18) : null);
   }
   private flyoutCat: number | null = null;
@@ -3667,7 +3716,7 @@ export class App {
     const g = this.dockGroups().find((x) => x.id === id); const cat = g?.tools[i]; if (!cat?.sub) return;
     this.flyoutCat = i;
     const fl = this.el.flyout; clear(fl);
-    fl.append(h("div", { class: "tray-title" }, cat.label));
+    fl.append(h("div", { class: "tray-title" }, titleCase(cat.label)));
     for (const t of cat.sub) fl.append(this.trayItem(t, 20, true, () => { this.closeTray(); t.run!(); }));
     this.el.tray.querySelectorAll<HTMLElement>(".tray-cat").forEach((b, k) => { b.classList.toggle("open", k === i); b.setAttribute("aria-expanded", String(k === i)); });
     fl.classList.add("open");
@@ -3825,10 +3874,54 @@ export class App {
       if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
       title = sel.length ? describeSelection(sel) : undefined;
     }
-    el.classList.toggle("on", !!acts.length);
-    if (!acts.length) return;
+    // the sizes of the step that made what's selected: change them right here
+    const sizes = !actions && !this.readOnly ? this.selectionSizes() : [];
+    el.classList.toggle("on", !!acts.length || !!sizes.length);
+    if (!acts.length && !sizes.length) return;
     if (title) el.append(h("span", { class: "ctx-title" }, title));
+    if (sizes.length) el.append(h("span", { class: "ctx-sizes" }, ...sizes));
     el.append(...acts.map((a) => h("button", { class: "chip" + (a.primary ? " primary" : ""), onclick: () => a.run() }, icon(a.icon, 18), a.label)));
+  }
+  /**
+   * What's selected (a face or an edge, or a body): the step that made it — the latest one that worked on that
+   * body where the pick is — and its sizes as boxes to type into (a box's width, depth and height; an extrusion's
+   * distance; a hole's diameter and depth; a fillet's radius). Changing one changes that step.
+   */
+  private selectionSizes(): HTMLElement[] {
+    const sel = this.selection;
+    if (sel.length !== 1) return [];
+    const p = sel[0] as any;
+    if (!["face", "edge", "body"].includes(p.kind)) return [];
+    const body: string = p.body, at: Vec3 | null = p.kind === "body" ? null : p.point;
+    const KEYS: Record<string, string[]> = {
+      primitive: ["params.width", "params.depth", "params.height", "params.diameter", "params.top", "params.inner", "params.tube", "params.radius"],
+      extrude: ["distance", "distance2"], pressPull: ["distance"], revolve: ["angle"], hole: ["diameter", "depth"],
+      fillet: ["radius"], chamfer: ["distance"], shell: ["thickness"], text: ["size", "depth"],
+    };
+    const feats = this.activeFeatures();
+    let f: Feature | undefined;
+    for (let i = feats.length - 1; i >= 0 && !f; i--) {
+      const g = feats[i], st = this.status.get(g.id);
+      if (!KEYS[g.type] || g.suppressed || st?.error) continue;
+      if (!(st?.bodies ?? []).includes(body) && g.id !== body) continue;
+      if (at) {
+        const b = st?.box; if (!b) continue;
+        const pad = 0.05 + 1e-3 * Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]);
+        if (![0, 1, 2].every((k) => at[k] >= b[0][k] - pad && at[k] <= b[1][k] + pad)) continue;
+      } else if (g.id !== body) continue;
+      f = g;
+    }
+    if (!f) return [];
+    const ff = f;
+    const fields = FEATURES[ff.type].fields(ff, this).filter((x: any) => x.kind === "expr" && KEYS[ff.type].includes(x.key) && (!x.show || x.show(ff)) && getPath(ff, x.key) != null) as any[];
+    return fields.slice(0, 4).map((fld) => {
+      const kind = fld.unit === "angle" ? "angle" : fld.unit === "count" ? "count" : "len";
+      const ctx = { ...this.evalCtx(), units: this.doc.units, angle: kind !== "len" };
+      const valid = (s: string) => { try { evaluate(s, ctx); return true; } catch { return false; } };
+      const box = numBox({ value: String(getPath(ff, fld.key)), label: `${ff.name} · ${fld.label}`, kind, units: this.doc.units, vars: this.doc.params.map((q) => q.name), key: fld.key, valid,
+        onDone: (s) => { if (!valid(s)) { box.set(String(getPath(ff, fld.key))); return; } setPath(ff, fld.key, s); this.commit(`${ff.name}: ${fld.label}`); } });
+      return h("label", { class: "ctx-size", title: `${ff.name} — ${fld.label}` }, h("span", null, fld.label.replace(/ \(.*\)$/, "")), box);
+    });
   }
   renameBody(id: string) {
     const inp = h("input", { class: "input", value: this.bodyName(id) }) as HTMLInputElement;
@@ -3943,8 +4036,8 @@ export class App {
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : f.type === "construct" ? constructTool(f.kind).icon : def?.icon ?? "dot";
       const chip = h("button", {
-        class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
-        role: "listitem", title: `${f.name}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
+        class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + ((f as SketchFeature).removed ? " kept" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
+        role: "listitem", title: `${f.name}${(f as SketchFeature).removed ? " — deleted, but kept for what's built from it" : ""}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
         onclick: () => this.editFeature(f),
         oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.featureMenu(f, i); },
       }, h("span", { class: "tl-icon" }, icon(ic, 18)), h("span", { class: "tl-name" }, f.name));
@@ -3986,7 +4079,7 @@ export class App {
       st?.error ? h("p", { class: "sheet-status err" }, icon("warning", 16), st.error) : null,
       menuItem("edit", "Edit", () => { this.closeModal(); this.editFeature(f); }),
       menuItem("edit", "Rename", () => { const inp = h("input", { class: "input", value: f.name }) as HTMLInputElement; this.modal("Rename", h("div", null, inp, h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => { f.name = inp.value.trim() || f.name; this.commit("Rename"); this.closeModal(); } }, "Rename")))); }),
-      f.type === "sketch" ? menuItem((f as SketchFeature).visible === false ? "eye" : "eyeOff", (f as SketchFeature).visible === false ? "Show sketch" : "Hide sketch", () => { (f as SketchFeature).visible = (f as SketchFeature).visible === false; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.closeModal(); }) : null,
+      f.type === "sketch" ? menuItem((f as SketchFeature).visible === false ? "eye" : "eyeOff", (f as SketchFeature).visible === false ? "Show sketch" : "Hide sketch", () => { (f as SketchFeature).visible = (f as SketchFeature).visible === false; if ((f as SketchFeature).visible) delete (f as SketchFeature).removed; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.closeModal(); }) : null,
       menuItem("rollback", "Roll back to here", () => { this.closeModal(); this.rollbackTo(i + 1 >= this.doc.features.length ? null : i + 1); }),
       menuItem("suppress", f.suppressed ? "Unsuppress" : "Suppress", () => { this.closeModal(); this.toggleSuppress(f); }),
       menuItem("trash", "Delete", () => { this.closeModal(); this.deleteFeature(f); }, true)));
@@ -4009,7 +4102,7 @@ export class App {
     if (!b.classList.contains("open")) return;
     clear(b);
     const ids = this.bodyIds();
-    const sketches = this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[];
+    const sketches = (this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[]).filter((s) => !s.removed);
     const consumed = new Set(this.activeFeatures().flatMap((f) => sketchesUsedBy(f)));
     b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & Sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
     if (ids.length) b.append(h("button", { class: "toggle-row" + (this.xray ? " on" : ""), role: "switch", "aria-checked": String(this.xray), onclick: () => this.setXray(!this.xray) },
@@ -4162,7 +4255,7 @@ function segDist(p: Vec3, a: Vec3, b: Vec3) {
   return Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
 }
 function menuItem(ic: string, label: string, run: () => void, danger = false) {
-  return h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: run }, icon(ic, 20), h("span", null, label));
+  return h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: run }, icon(ic, 20), h("span", null, titleCase(label)));
 }
 function exportCard(title: string, desc: string, run: () => void) {
   return h("button", { class: "export-card", onclick: run }, h("strong", null, title), h("span", null, desc));

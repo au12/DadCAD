@@ -137,6 +137,11 @@ export interface SketchFeature extends FeatureBase {
   constraints: SkConstraint[];
   visible?: boolean;
   underlay?: Underlay;
+  /**
+   * Deleted from the model, but a later step is built from it (an extrusion, say): it's kept inside, out of sight,
+   * so what's built from it stays — and goes for good once nothing uses it any more.
+   */
+  removed?: boolean;
 }
 
 export interface ExtrudeFeature extends FeatureBase {
@@ -147,7 +152,8 @@ export interface ExtrudeFeature extends FeatureBase {
   distance2: Expr;
   taper: Expr;          // degrees
   flip?: boolean;
-  op: BoolOp;
+  /** "auto": a new body when it touches nothing, joined when pulled out of a face, cut when pushed into the part */
+  op: BoolOp | "auto";
   targets: string[];    // bodies for join/cut/intersect ([] = automatic)
   component?: string;
 }

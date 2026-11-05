@@ -103,7 +103,7 @@ function menuTarget(a: A, group: string, cat: string | null, item: string): HTML
   if (a.openTray !== group || !tray.classList.contains("open")) return q(`.dock .${group}-btn`);
   if (!cat) return findBtn(tray, ".tray-btn", item);
   if (desktop()) {
-    if (fl.classList.contains("open") && fl.querySelector(".tray-title")?.textContent === cat) return findBtn(fl, ".tray-btn", item);
+    if (fl.classList.contains("open") && fl.querySelector(".tray-title")?.textContent?.toLowerCase() === cat.toLowerCase()) return findBtn(fl, ".tray-btn", item);
     return findBtn(tray, ".tray-cat", cat);
   }
   if (tray.classList.contains("sub")) {

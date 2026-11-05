@@ -48,6 +48,8 @@ export interface FeatureStatus {
   box?: [Vec3, Vec3];
   /** which way the faces and edges it works on faced, before it changed them (the view looks at them from there) */
   normals?: Vec3[];
+  /** an extrusion left to work out new / join / cut for itself: what it did */
+  autoOp?: "new" | "join" | "cut";
 }
 export interface BodyMesh {
   id: string;
@@ -188,10 +190,16 @@ let relaxedHits = 0;
 export function nearestEdge(s: Shape, p: Vec3): R.Edge | null {
   let best: R.Edge | null = null, bd = Infinity;
   const v = R.makeVertex(p);
+  // a point where edges meet (a circle's start, on the seam line down a cylinder) is on all of them: never the seam,
+  // and rather the edge it's partway along than one it's the end of
+  const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const rank = (e: R.Edge) => (isSeam(s, e) ? 2 : 0) + (Math.min(dist(e.startPoint.toTuple() as Vec3, p), dist(e.endPoint.toTuple() as Vec3, p)) < 1e-6 && !(dist(e.startPoint.toTuple() as Vec3, e.endPoint.toTuple() as Vec3) < 1e-9) ? 1 : 0);
+  let br = 0;
   for (const e of s.edges) {
     let d: number;
     try { d = R.measureDistanceBetween(v, e); } catch { continue; }
-    if (d < bd) { bd = d; best = e; }
+    if (d < bd - 1e-6) { bd = d; best = e; br = -1; }
+    else if (d < bd + 1e-6 && best) { if (br < 0) br = rank(best); const r = rank(e); if (r < br) { best = e; br = r; bd = Math.min(bd, d); } }
   }
   const dg = diag(bboxOf(s));
   if (bd <= Math.max(0.5, dg * 0.02)) return best;
@@ -334,6 +342,8 @@ export class Engine {
   /** the box of the tools the feature being built used (see FeatureStatus.box) */
   private toolBox: [Vec3, Vec3] | null = null;
   private toolNormals: Vec3[] = [];
+  /** what an "auto" extrusion turned out to do (see FeatureStatus.autoOp) */
+  private autoOp: FeatureStatus["autoOp"] = undefined;
   private noteTool(b: [Vec3, Vec3] | null) {
     if (!b || b.some((p) => p.some((x) => !isFinite(x)))) return;
     const t = this.toolBox;
@@ -459,7 +469,15 @@ export class Engine {
           state = ff.type === "import" ? await this.importFeature(ff, new Map(state)) : this.apply(ff, new Map(state), sketches, ctx);
         } catch (e: any) {
           if (e instanceof Warning) { state = e.state; st.warning = e.message; }
-          else st.error = errMsg(e);
+          else {
+            // a fillet or chamfer that won't go on next to an earlier one (a side edge after the top edges were
+            // rounded): build it as if it came first, then the earlier rounding over it — as you'd reorder by hand
+            const saved = { box: this.toolBox, normals: this.toolNormals, last: this.lastTool };
+            const rescued = (f.type === "fillet" || f.type === "chamfer") ? this.roundFirst(f, i, feats, newChain, sketches, ctx) : null;
+            this.toolBox = saved.box; this.toolNormals = saved.normals; this.lastTool = saved.last;
+            if (rescued) { state = rescued.state; if (rescued.warning) st.warning = rescued.warning; }
+            else st.error = errMsg(e);
+          }
         }
         if (state !== before) {
           st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
@@ -477,7 +495,8 @@ export class Engine {
       st.ms = Math.round(performance.now() - ts);
       if (this.toolBox && !st.error) st.box = this.toolBox.map((p) => p.map((x) => +x.toFixed(4))) as [Vec3, Vec3];
       if (this.toolNormals.length) st.normals = this.toolNormals.map((n) => n.map((x) => +x.toFixed(4)) as Vec3);
-      this.toolBox = null; this.toolNormals = [];
+      if (this.autoOp && !st.error) st.autoOp = this.autoOp;
+      this.toolBox = null; this.toolNormals = []; this.autoOp = undefined;
       status.push(st);
       // an embedded pocket: where its top is (the print pauses there)
       let pauseZ: number | undefined;
@@ -511,6 +530,52 @@ export class Engine {
       } catch (e) { /* skip broken mesh */ }
     }
     return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses };
+  }
+
+  /**
+   * A fillet or chamfer that failed on edges next to an earlier fillet or chamfer: OpenCascade can't always round an
+   * edge that ends in a rounded face, but rounds it fine on the sharp part, and then rounds the earlier edges over it
+   * (the rounding runs on round the new corner). So: go back to just before the earlier rounding, do this one first,
+   * then everything since again — moving any later rounding that now fails up front too. Only when this one's edges
+   * and faces are exactly there on the earlier part (not edges the earlier rounding made). Null: no luck.
+   */
+  private roundFirst(f: Feature, i: number, feats: Feature[], chain: CacheEntry[], sketches: Map<string, SketchFeature>, ctx: EvalCtx): { state: State; warning?: string } | null {
+    const ff = f as Feature & { edges: EdgeRef[]; faces?: FaceRef[]; bodies?: string[] };
+    const mine = new Set([...(ff.edges ?? []).map((r) => r.body), ...(ff.faces ?? []).map((r) => r.body), ...(ff.bodies ?? [])]);
+    const round = (h: Feature) => h.type === "fillet" || h.type === "chamfer";
+    const exact = (st: State) => {
+      for (const r of ff.edges ?? []) { const b = st.get(r.body); if (!b) return false; const v = R.makeVertex(r.p); if (!b.shape.edges.some((e) => { try { return R.measureDistanceBetween(v, e) < 1e-3; } catch { return false; } })) return false; }
+      for (const r of ff.faces ?? []) { const b = st.get(r.body); if (!b) return false; const v = R.makeVertex(r.p); if (!b.shape.faces.some((x) => { try { return R.measureDistanceBetween(v, x) < 1e-3; } catch { return false; } })) return false; }
+      return true;
+    };
+    const t0 = performance.now();
+    for (let j = i - 1; j >= 0 && performance.now() - t0 < 4000; j--) {
+      const g = feats[j];
+      if (!round(g) || g.suppressed || chain[j]?.status.error) continue;
+      if (!(chain[j].status.bodies ?? []).some((b) => mine.has(b))) continue;
+      const pre = j > 0 ? chain[j - 1].state : new Map() as State;
+      if (!exact(pre)) continue;
+      const between = feats.slice(j, i).filter((h, k) => h.type !== "sketch" && h.type !== "construct" && !h.suppressed && !chain[j + k]?.status.error);
+      const front: Feature[] = [f];
+      let rest = between;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let st = new Map(pre) as State, warning: string | undefined, failed: Feature | null = null;
+        for (const h of [...front, ...rest]) {
+          const before = st;
+          try { st = this.apply(h, new Map(st), sketches, ctx); }
+          catch (e) {
+            if (e instanceof Warning) { st = e.state; if (h === f) warning = e.message; }
+            else { failed = h; break; }
+          }
+          for (const [id, b] of st) if (before.get(id)?.shape !== b.shape && !b.threaded) { let s = smoothFaces(b.shape); if (b.imprints?.length) s = reimprint(s, b.imprints); st.set(id, { ...b, shape: s }); }
+        }
+        if (!failed) return { state: st, warning };
+        // a later rounding that now meets this one: it goes up front too
+        if (failed === f || !round(failed) || front.includes(failed)) break;
+        front.push(failed); rest = rest.filter((h) => h !== failed);
+      }
+    }
+    return null;
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -605,7 +670,8 @@ export class Engine {
         if (total < 0) { start += total; total = -total; }
         const pl = { ...sk.plane, origin: add(sk.plane.origin, scale(norm(sk.plane.normal), start)) };
         const solid = drawing.sketchOnPlane(rPlane(pl)).extrude(total) as Shape;
-        return this.applyOp(state, f.id, solid, f.op, f.targets);
+        const op = f.op === "auto" ? (this.autoOp = autoExtrudeOp(state, solid, f.targets)) : f.op;
+        return this.applyOp(state, f.id, solid, op, f.targets);
       }
       case "revolve": {
         const sk = sketches.get(f.profile.sketch);
@@ -1949,6 +2015,27 @@ export function widenHoles(shape: Shape, delta: number): { shape: Shape; count: 
   }
   if (!tools.length) return { shape, count: 0 };
   try { return { shape: cutTogether(shape, tools), count: tools.length }; } catch { return { shape, count: 0 }; }
+}
+/**
+ * What an extrusion left on "auto" does: cut where it goes into the part (pushed into a face, or through a body),
+ * join where it only meets it (pulled out of a face), and make a new body where it touches nothing. With bodies
+ * picked, only those count.
+ */
+function autoExtrudeOp(state: State, tool: Shape, targets: string[]): "new" | "join" | "cut" {
+  const tb = bboxOf(tool);
+  const live = targets.filter((t) => state.has(t));
+  const near = [...state].filter(([id, b]) => (!live.length || live.includes(id)) && bboxOverlap(bboxOf(b.shape), tb, 1e-3));
+  if (!near.length) return "new";
+  let vt = 0; try { vt = R.measureVolume(tool); } catch { /* */ }
+  let touching = false;
+  for (const [, b] of near) {
+    try {
+      const common = tool.intersect(b.shape) as Shape;
+      if (!isEmpty(common) && R.measureVolume(common) > Math.max(1e-6, vt * 1e-4)) return "cut";
+    } catch { /* */ }
+    if (!touching) { try { touching = R.measureDistanceBetween(tool, b.shape) < 1e-4; } catch { /* */ } }
+  }
+  return touching ? "join" : "new";
 }
 function cutTogether(base: Shape, tools: Shape[]): Shape {
   const oc: any = R.getOC();

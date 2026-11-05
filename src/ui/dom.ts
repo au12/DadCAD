@@ -64,6 +64,8 @@ export function readyInput(inp: HTMLInputElement | HTMLTextAreaElement | null | 
 }
 export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T | null;
 
+/** Every Word Capitalised, for menu items ("Reference (don't print)" → "Reference (Don't Print)") */
+export const titleCase = (s: string) => s.replace(/(^|[\s(\/"“])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
 export function icon(name: string, size = 22): SVGSVGElement {
   const wrap = document.createElement("div");
   wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
