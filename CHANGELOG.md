@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.1 — 2026-11-04
 
 ### Added
 - **Every sketch constraint has a badge** beside what it holds — Join, On line, Midpoint and Lock included, which used to be invisible. Tap one to select just it: what it holds lights up, the banner says what it does in plain words (*"On line: this point stays on the line (it can still slide along it)"*), and *Remove* takes away only that one; a dimension also has *Change*. Badges keep clear of points, dimensions and each other, and wait for you to zoom in on lines too short to tell apart. *Constraints* in the sketch toolbar turns them off (only those on what's selected show), remembered on the device.

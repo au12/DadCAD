@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.8.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.8.1 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -115,6 +115,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Constraint badges for every constraint (tap to see what it does and remove it), drag to connect, "why won't this move?", Disconnect, clash and repeat checks; named snaps and snapping to the model's holes, corners, edge midpoints and face centers; sizes of what's selected; Extrude on Auto; fillets and chamfers next to earlier ones; the keypad's Next key and the view keeping the value in sight; a camera that frames the work, orbit round what you grab; double-click to look square-on; deleting a sketch keeps its bodies | v0.8.1 |
 | Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | v0.8.0 |
 | Double-click (double-tap) a flat face or construction plane to sketch on it; the timeline starts hidden | v0.7.2 |
 | Show / hide the timeline from a history-clock button at the bottom right of the view | v0.7.1 |
