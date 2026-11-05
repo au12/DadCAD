@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.9.2 — 2026-11-05
+
+### Added
+- **Orbit setting** (Settings → Orbit, or *Classic orbit* in the command search) — choose how dragging turns the view: **Round what you grab** (the default, as in v0.8.1: it turns round the object or feature under your finger) or **Classic**, which always turns round the middle of the view like a turntable and never moves it. Remembered on each device.
+
 ## v0.9.1 — 2026-11-05
 
 ### Added

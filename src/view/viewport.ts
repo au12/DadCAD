@@ -1071,6 +1071,11 @@ export class Viewport {
    * stays put, as in Shapr3D); off the model, the middle of the view if the model is there, else the model's middle.
    */
   private orbitPivot: THREE.Vector3 | null = null;
+  /**
+   * How a drag turns the view: "object" turns round what you grab (above); "classic" always turns round the middle
+   * of the view, as a turntable, and never moves the middle.
+   */
+  orbitMode: "object" | "classic" = "object";
   private pivotAt(clientX: number, clientY: number, touch = false): THREE.Vector3 | null {
     // what was grabbed: the body under the finger — or, a little off it, the nearest one (fingers aren't precise)
     let hit = this.bodyHitAt(clientX, clientY);
@@ -1528,7 +1533,7 @@ export class Viewport {
         this.clearLong();
         this.gesture = e.shiftKey || !this.rotateEnabled ? "pan" : "orbit";
         this.userNav();
-        this.orbitPivot = this.gesture === "orbit" ? this.pivotAt(p.sx, p.sy, p.type !== "mouse") : null;
+        this.orbitPivot = this.gesture === "orbit" && this.orbitMode === "object" ? this.pivotAt(p.sx, p.sy, p.type !== "mouse") : null;
         if (this.orbitPivot) this.showPivot(this.orbitPivot);
       } else return;
     }

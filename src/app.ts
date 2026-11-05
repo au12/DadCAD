@@ -83,7 +83,9 @@ export class App {
     /** run the quick checklist before exporting STL / 3MF */
     preflight: true,
     /** the last colour painted with */
-    paint: "" };
+    paint: "",
+    /** how a drag turns the view: round what you grab, or round the middle of the view (the classic turntable) */
+    orbit: "object" as "object" | "classic" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -136,7 +138,7 @@ export class App {
     this.applyTheme();
     this.applyUiSize(false);
     this.setTimelineShown(!!this.settings.timeline, false); // hidden until asked for (the history-clock button)
-    this.vp.setOrtho(this.settings.ortho);
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
     this.watchBrowserOutside();
@@ -1392,7 +1394,7 @@ export class App {
     this.editingSketch = null;
     this.el.sketchbar.classList.remove("open");
     this.el.histBtns.querySelector(".sk-dof")?.remove();
-    this.vp.setOrtho(this.settings.ortho);
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
     this.vp.filter = "any";
     if (JSON.stringify(sk) !== this.sketchBefore) { this.doc.modified = Date.now(); this.scheduleSave(); }
     if (exit) {
@@ -1429,7 +1431,7 @@ export class App {
     this.editingSketch = null; this.sketchEntry = null;
     this.el.sketchbar.classList.remove("open");
     this.el.histBtns.querySelector(".sk-dof")?.remove();
-    this.vp.setOrtho(this.settings.ortho);
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
     this.vp.filter = "any";
     // history goes back to the moment the sketch was opened: its steps can't be redone into a sketch that's gone
     const at = entry.top == null ? 0 : this.undoStack.lastIndexOf(entry.top) + 1;
@@ -3588,6 +3590,11 @@ export class App {
           seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); }),
           h("p", { class: "note" }, "Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface instead, for the very lightest view on an older phone; exports always get the real thing.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
+        h("div", { class: "field" }, h("div", { class: "field-label" }, "Orbit"),
+          seg([["object", "Round what you grab"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); }),
+          h("p", { class: "note" }, s.orbit === "classic"
+            ? "Dragging turns the view round the middle of the screen, like a turntable — the middle stays put. Pan to move what it turns round."
+            : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point.")),
         h("h3", { class: "settings-head" }, "Your printer"),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Bed size", h("span", { class: "unit" }, "mm")),
           seg([["180x180x180", "180³"], ["220x220x250", "220 × 220 × 250"], ["256x256x256", "256³"], ["350x350x350", "350³"]], s.bed, (v) => { s.bed = v; this.saveSettings(); }),
@@ -3624,6 +3631,9 @@ export class App {
     this.modal("Settings", body, true);
   }
   private snapChanged() { this.saveSettings(); if (this.mode === "sketch") { this.sketcher.render(); this.renderSketchUI(); } }
+  setOrbitMode(m: "object" | "classic") {
+    this.settings.orbit = m; this.vp.orbitMode = m; this.saveSettings();
+  }
   private saveSettings() { this.store.setSetting("settings", this.settings); }
   /** grid snapping for points tapped on a face (holes, text, shapes): mm in, mm out */
   private snapOnFace(v: number): number {
@@ -3993,6 +4003,7 @@ export class App {
       if (!this.readOnly) view(refd ? "Print it (not reference)" : "Make reference (don't print)", undefined, "reference", "reference non-printing ghost board model around exclude export", () => this.setReference(one, !refd));
       view(st ? "Make solid" : "Make see-through", undefined, "xray", "transparent ghost translucent body", () => { for (const id of one) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), seeThrough: !st }; this.commit("Body", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); });
     }
+    view(this.settings.orbit === "classic" ? "Orbit round what you grab" : "Classic orbit", undefined, "orient", "orbit rotate turn turntable pivot", () => { this.setOrbitMode(this.settings.orbit === "classic" ? "object" : "classic"); this.toast(this.settings.orbit === "classic" ? "Classic orbit — turns round the middle of the view" : "Orbit turns round what you grab"); });
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
     if (this.stepping()) {
