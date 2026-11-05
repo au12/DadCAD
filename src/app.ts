@@ -3591,7 +3591,7 @@ export class App {
           h("p", { class: "note" }, "Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface instead, for the very lightest view on an older phone; exports always get the real thing.")),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Orbit"),
-          seg([["object", "Round what you grab"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); }),
+          seg([["object", "Object Oriented"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); }),
           h("p", { class: "note" }, s.orbit === "classic"
             ? "Dragging turns the view round the middle of the screen, like a turntable — the middle stays put. Pan to move what it turns round."
             : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point.")),
@@ -4003,7 +4003,7 @@ export class App {
       if (!this.readOnly) view(refd ? "Print it (not reference)" : "Make reference (don't print)", undefined, "reference", "reference non-printing ghost board model around exclude export", () => this.setReference(one, !refd));
       view(st ? "Make solid" : "Make see-through", undefined, "xray", "transparent ghost translucent body", () => { for (const id of one) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), seeThrough: !st }; this.commit("Body", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); });
     }
-    view(this.settings.orbit === "classic" ? "Orbit round what you grab" : "Classic orbit", undefined, "orient", "orbit rotate turn turntable pivot", () => { this.setOrbitMode(this.settings.orbit === "classic" ? "object" : "classic"); this.toast(this.settings.orbit === "classic" ? "Classic orbit — turns round the middle of the view" : "Orbit turns round what you grab"); });
+    view(this.settings.orbit === "classic" ? "Object Oriented orbit" : "Classic orbit", undefined, "orient", "orbit rotate turn turntable pivot object oriented", () => { this.setOrbitMode(this.settings.orbit === "classic" ? "object" : "classic"); this.toast(this.settings.orbit === "classic" ? "Classic orbit — turns round the middle of the view" : "Object Oriented orbit — turns round what you grab"); });
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
     if (this.stepping()) {
