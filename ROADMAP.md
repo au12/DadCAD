@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.9.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.9.1 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -34,7 +34,7 @@ again and again in design guides and forums, and none of them is something a sli
 | # | Idea | The problem it solves | Shape of it |
 |---|---|---|---|
 | 1 | **Test-print a feature** (fit coupons and tolerance ladders) | The biggest frustration in every thread: hours of printing between iterations, and a whole part reprinted because one clip or hole was wrong | Select a feature (or drag a box round an area) → *Test print*: DadCAD cuts out just that region with a thin base, in the orientation the real part prints, and exports it. Optional **ladder**: 3–5 copies side by side at −0.1 … +0.2 mm offsets, each engraved with its value; whichever fits, tap it and the offset goes into the design |
-| 2 | **My printer: calibration gauge** | Export can now widen every round hole by one measured amount — but how much a hole shrinks depends on its size, the material and whether it prints sideways | Settings → *My printer* prints a small gauge (holes and pegs 2–12 mm, vertical and sideways, labelled); you type what you measured, or tap the smallest peg that fit. DadCAD fits a curve per printer + material and uses it in place of the single number — for holes, inserts, nut traps, fits and threads. Profiles per material / nozzle, picked when exporting |
+| 2 | **My printer: calibration gauge** | Export can now adjust every round hole and thread by one measured amount each — but how much a hole shrinks depends on its size, the material and whether it prints sideways | Settings → *My printer* prints a small gauge (holes and pegs 2–12 mm, vertical and sideways, labelled); you type what you measured, or tap the smallest peg that fit. DadCAD fits a curve per printer + material and uses it in place of the single number — for holes, inserts, nut traps, fits and threads. Profiles per material / nozzle, picked when exporting |
 | 3 | **Fixes from the thin-wall check** | Inspect → *Thin walls & details* now finds walls too thin, one-line walls and gaps that will close — but leaves the fixing to you | Each finding offers a fix: thicken to 2 / 3 perimeters, deepen an engraving, widen a gap; also flag letter strokes too fine and heights that fall between layers |
 | 4 | **Snap-fits that check the layers** | A snap-fit beam printed standing up snaps at a layer line the first time it's used | The snap-fit generator warns when its beam would bend across the layers, and offers the orientation that doesn't (uses the new load checks) |
 
@@ -107,6 +107,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Thread Tolerance Adjustment in the export's printer adjustment (renamed *Automatically Adjust Tolerances for My Printer*) | v0.9.1 |
 | Export check (closed, overlaps, thin walls, supports, size, bed fit, tiny text) with fixes; layer lines and pull / bend / twist loads checked against them, with strength in best orientation; Paint and multi-colour 3MF (colour groups plus PrusaSlicer / Bambu / Orca paint); dovetail keys, screws into inserts and Fit to bed across a split; lobed, square and block-magnet holes; Avoid supports redone, with pillars, 45° slopes and chamfered rounds; DXF / SVG in and out; Scale; the photo underlay finds the paper and corrects lens bulge; mesh import asks for units, keeps 3MF plate positions, patches freeform areas and finds pockets, slots and unequal chamfers; Split Face lines kept by pattern and mirror copies; tests in CI | v0.9.0 |
 | Constraint badges for every constraint (tap to see what it does and remove it), drag to connect, "why won't this move?", Disconnect, clash and repeat checks; named snaps and snapping to the model's holes, corners, edge midpoints and face centers; sizes of what's selected; Extrude on Auto; fillets and chamfers next to earlier ones; the keypad's Next key and the view keeping the value in sight; a camera that frames the work, orbit round what you grab; double-click to look square-on; deleting a sketch keeps its bodies | v0.8.1 |
 | Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | v0.8.0 |

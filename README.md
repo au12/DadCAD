@@ -158,7 +158,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Best orientation** ranks the ways up (strength first when you've marked loads, then least support, most bed contact, lowest height), and **Lay flat on a face** turns a part onto the face you tap.
 - **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
 - **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
-- **Calibrated for your printer:** turn on *Compensate holes for my printer* when exporting and every round hole in the STL or 3MF is widened by the amount you measured from a test print — your design keeps its true sizes, and STEP stays exact.
+- **Calibrated for your printer:** turn on *Automatically Adjust Tolerances for My Printer* when exporting. Every round hole in the STL or 3MF is widened by the *Tolerance Adjustment* you measured from a test print, and every thread (Thread steps and tapped holes) gets the *Thread Tolerance Adjustment* added to its clearance on each side. Your design keeps its true sizes, and STEP stays exact.
 - **Thin walls & small details** (Inspect): paints walls too thin to print red, walls only one line wide orange and gaps that will close up magenta, for your nozzle size, with the area of each and a tap to look at the worst spot.
 - **Reference bodies** are drawn ghosted and never exported — a board, a motor or the thing your part clips onto, there to design round. Any body can be made one (long-press → *Reference*).
 
@@ -182,7 +182,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 <p align="center">
   <img src="docs/screenshots/desk-library.png" width="49%" alt="A Raspberry Pi 4 from the library standing on printed standoffs on a base plate, with a 608 bearing and an M4 screw — all ghosted, tagged REF in Bodies &amp; Sketches">
   <img src="docs/screenshots/phone-sketch-dof.png" width="24%" alt="On a phone: a sketch with its fixed edge green and what can still move lit up blue, the chip reading 4 free">
-  <img src="docs/screenshots/phone-export-fit.png" width="24%" alt="Exporting on a phone: Compensate holes for my printer turned on at 0.2 mm, and a pause before the layer at 10.2 mm for a magnet pocket">
+  <img src="docs/screenshots/phone-export-fit.png" width="24%" alt="Exporting the bolt and nut on a phone: Automatically Adjust Tolerances for My Printer turned on, a Tolerance Adjustment of 0.2 mm for holes and a Thread Tolerance Adjustment of 0.1 mm a side for both threads">
 </p>
 
 - **Create › Library** drops in the real thing to design round: socket head screws, hex nuts and washers (ISO, M2–M8), heat-set inserts, disc magnets, ball bearings, and boards — Raspberry Pi 4, 5, Zero 2 W and Pico, Arduino Uno and Nano, ESP32-DevKitC, Wemos D1 mini and an LM2596 buck converter, sized from the makers' drawings.

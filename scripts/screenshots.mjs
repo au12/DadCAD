@@ -417,6 +417,18 @@ if (want("print")) {
   await page.context().close();
 }
 
+// ---- exporting on a phone: tolerances adjusted for the printer, holes and threads
+if (want("exportfit")) {
+  const page = await open(PHONE);
+  await part(page, boltAndNut());
+  await page.evaluate(() => { const a = window.dadcad; a.settings.fit = { on: true, holes: "0.2", threads: "0.1" }; a.exportDialog(); });
+  await page.waitForTimeout(800);
+  await page.evaluate(() => document.querySelector(".fit-field")?.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(300);
+  await shot(page, "phone-export-fit");
+  await page.context().close();
+}
+
 // ---- multi-colour: paint the lid's top on the Pi case
 if (want("paint")) {
   const page = await open(SMALL);

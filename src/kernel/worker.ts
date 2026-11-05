@@ -5,7 +5,7 @@ import ocWasm from "replicad-opencascadejs/wasm?url";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import * as R from "replicad";
-import { Engine, type BodyMesh, type Detail } from "./engine";
+import { adjustThreads, Engine, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
 import { setTextFont } from "./text";
 import { idbShapeStore } from "./shapestore";
@@ -16,12 +16,27 @@ const quick = new Engine("preview"), full = new Engine("full", idbShapeStore());
 /** the engine whose result is on screen (picks, measures and projections must use the same shapes) */
 let engine = quick;
 let lastDoc: any = null;
-/** exports are always full detail: build it from the document on screen, if the view drew any quick-look detail */
-async function forExport(): Promise<{ eng: Engine; built: boolean; ms: number }> {
-  if (engine === full || !engine.hasCosmetic || !lastDoc) return { eng: engine, built: false, ms: 0 };
+/** threads loosened for the printer (Automatically Adjust Tolerances): its own engine, so the view's stays as it is */
+let adjusted: Engine | null = null, adjustedKey = "";
+/**
+ * Exports are always full detail: build it from the document on screen, if the view drew any quick-look detail.
+ * `threadExtra` (mm per side) builds it with every thread's clearance opened up by that much.
+ */
+async function forExport(threadExtra = 0): Promise<{ eng: Engine; built: boolean; ms: number; threads: number }> {
+  if (threadExtra > 0 && lastDoc) {
+    const a = adjustThreads(lastDoc, threadExtra);
+    if (a.count) {
+      const t = performance.now();
+      adjusted ??= new Engine("full", idbShapeStore());
+      const key = JSON.stringify(a.doc);
+      if (key !== adjustedKey) { await adjusted.evaluate(a.doc); adjustedKey = key; }
+      return { eng: adjusted, built: true, ms: Math.round(performance.now() - t), threads: a.count };
+    }
+  }
+  if (engine === full || !engine.hasCosmetic || !lastDoc) return { eng: engine, built: false, ms: 0, threads: 0 };
   const t = performance.now();
   if (full.doc !== lastDoc) await full.evaluate(lastDoc);
-  return { eng: full, built: true, ms: Math.round(performance.now() - t) };
+  return { eng: full, built: true, ms: Math.round(performance.now() - t), threads: 0 };
 }
 let ready: Promise<void> | null = null;
 
@@ -80,12 +95,12 @@ self.onmessage = async (ev: MessageEvent) => {
       case "prepareExport": {
         // build the full detail now (it can take a while) and say which steps came out differently
         const before = new Map(engine.chain.map((c) => [c.status.id, c.status]));
-        const { eng, built, ms } = await forExport();
+        const { eng, built, ms, threads } = await forExport(args.threadExtra ?? 0);
         const problems = built ? eng.chain.map((c) => c.status).filter((s) => s.error && !before.get(s.id)?.error).map((s) => ({ id: s.id, error: s.error! })) : [];
-        return reply({ built, ms, problems });
+        return reply({ built, ms, problems, threads });
       }
       case "exportMesh": {
-        const m = (await forExport()).eng.exportMesh(args.ids, args.quality, args.holeComp ?? 0);
+        const m = (await forExport(args.threadExtra ?? 0)).eng.exportMesh(args.ids, args.quality, args.holeComp ?? 0);
         return reply(m, transferables(m));
       }
       case "exportSTEP": {

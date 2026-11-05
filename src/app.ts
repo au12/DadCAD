@@ -69,8 +69,11 @@ export class App {
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
   private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
-    /** export: widen round holes by `holes` mm (on the diameter) to make up for the printer printing them small */
-    fit: { on: false, holes: "0.2" },
+    /**
+     * export (Automatically Adjust Tolerances for My Printer): widen round holes by `holes` mm on the diameter, and
+     * give every thread `threads` mm more clearance per side, to make up for how the printer prints them
+     */
+    fit: { on: false, holes: "0.2", threads: "0" } as { on: boolean; holes: string; threads?: string },
     /** the nozzle the thin-wall check measures against (mm) */
     nozzle: "0.4",
     /** layer height, for where embedded parts' pauses go (mm) */
@@ -3077,7 +3080,8 @@ export class App {
           await this.bumpStamp();
           // threads and knurls the view only drew are built for real now (it can take a while, more on a phone)
           if (this.lastResult?.bodies.some((b) => b.cosmetic?.length)) this.toast("Building the threads and knurling in full for export — this can take a little while…");
-          const prep = await this.kernel.prepareExport();
+          const tc = fmtName === "stl" || fmtName === "3mf" ? this.threadAdjust() : 0;
+          const prep = await this.kernel.prepareExport(tc);
           if (prep.problems.length) {
             const names = prep.problems.map((p) => this.feature(p.id)?.name ?? "A step").join(", ");
             this.toast(`${names} didn't work with full-detail threads (${prep.problems[0].error}) — check the exported file`, "warn");
@@ -3092,10 +3096,13 @@ export class App {
           const fit = this.settings.fit;
           let comp = 0;
           if (fit?.on) { try { comp = evaluate(fit.holes, { units: "mm" }); } catch { comp = 0; } }
-          const meshes = await this.kernel.exportMesh(list, quality, comp > 0 ? comp : 0);
-          if (comp > 0) {
+          const tc = this.threadAdjust();
+          const meshes = await this.kernel.exportMesh(list, quality, comp > 0 ? comp : 0, tc);
+          if (fit?.on && (comp > 0 || tc > 0)) {
             const n = meshes.reduce((k, m) => k + (m.widened ?? 0), 0);
-            this.toast(n ? `Widened ${n} round hole${n === 1 ? "" : "s"} by ${trimNum(comp, 3)} mm for your printer (the design keeps its true sizes)` : "No round holes to widen for your printer");
+            const tn = tc > 0 ? this.threadCount() : 0;
+            const parts = [n ? `${n} round hole${n === 1 ? "" : "s"} by ${trimNum(comp, 3)} mm` : "", tn ? `${tn} thread${tn === 1 ? "" : "s"} by ${trimNum(tc, 3)} mm a side` : ""].filter(Boolean);
+            this.toast(parts.length ? `Adjusted for your printer: ${parts.join(", ")} (the design keeps its true sizes)` : "Nothing to adjust for your printer — no round holes or threads");
           }
           if (fmtName === "stl") downloadBlob(toSTL(meshes), `${base}.stl`, "model/stl");
           else {
@@ -3278,16 +3285,33 @@ export class App {
    * Export: make up for the printer printing holes small. Off, a single switch; on, what it does and how much —
    * every round hole in the STL / 3MF is widened by that much on its diameter (the design keeps its true sizes).
    */
+  /** extra clearance per side for every thread in an adjusted export (0 when the adjustment is off) */
+  private threadAdjust(): number {
+    const fit = this.settings.fit;
+    if (!fit?.on) return 0;
+    try { const v = evaluate(fit.threads || "0", { units: "mm" }); return v > 0 ? v : 0; } catch { return 0; }
+  }
+  /** threads built in the part: Thread steps and tapped holes, up to the end of the timeline */
+  private threadCount(): number {
+    const end = this.doc.rollback ?? this.doc.features.length;
+    return this.doc.features.slice(0, end).filter((f) => !f.suppressed && (f.type === "thread" || (f.type === "hole" && f.tapped))).length;
+  }
   private fitField(redraw: () => void): HTMLElement {
-    const fit = (this.settings.fit ??= { on: false, holes: "0.2" });
+    const fit = (this.settings.fit ??= { on: false, holes: "0.2", threads: "0" });
+    fit.threads ??= "0";
     const sw = h("button", { class: "toggle-row" + (fit.on ? " on" : ""), role: "switch", "aria-checked": String(fit.on), onclick: () => { fit.on = !fit.on; this.saveSettings(); redraw(); } },
-      h("span", { class: "toggle-text" }, "Compensate holes for my printer", h("small", null, "STL and 3MF")), h("span", { class: "switch" }, h("span", { class: "knob" })));
+      h("span", { class: "toggle-text" }, "Automatically Adjust Tolerances for My Printer", h("small", null, "STL and 3MF")), h("span", { class: "switch" }, h("span", { class: "knob" })));
     if (!fit.on) return h("div", { class: "field fit-field" }, sw);
     const valid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= 2; } catch { return false; } };
-    const box = numBox({ value: fit.holes, label: "Widen holes by", kind: "len", units: "mm", valid, onDone: (s) => { if (valid(s)) { fit.holes = s; this.saveSettings(); } else box.set(fit.holes); } });
+    const holes = numBox({ value: fit.holes, label: "Tolerance Adjustment", kind: "len", units: "mm", valid, onDone: (s) => { if (valid(s)) { fit.holes = s; this.saveSettings(); } else holes.set(fit.holes); } });
+    const tvalid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= 1; } catch { return false; } };
+    const threads = numBox({ value: fit.threads, label: "Thread Tolerance Adjustment", kind: "len", units: "mm", valid: tvalid, onDone: (s) => { if (tvalid(s)) { fit.threads = s; this.saveSettings(); } else threads.set(fit.threads ?? "0"); } });
+    const n = this.threadCount();
     return h("div", { class: "field fit-field" }, sw,
-      h("p", { class: "note" }, "Printed holes almost always come out a little small. Every round hole in the exported file is widened by this much on its diameter — your design keeps its true sizes, and STEP files are left exact. Print a test hole, measure it, and put the difference here; 0.1–0.3 mm is typical."),
-      h("label", { class: "fit-row" }, h("span", null, "Widen holes by"), box, h("span", { class: "unit" }, "mm")));
+      h("p", { class: "note" }, "Printed holes and threads come out a little tight. The exported file is adjusted to make up for it — your design keeps its true sizes, and STEP files are left exact."),
+      h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, "Tolerance Adjustment", h("small", null, "round holes, added to the diameter")), holes, h("span", { class: "unit" }, "mm")),
+      h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, "Thread Tolerance Adjustment", h("small", null, n ? `per side, added to the clearance of ${n === 1 ? "the part's thread" : `all ${n} threads`}` : "per side, added to each thread's clearance (none in this part)")), threads, h("span", { class: "unit" }, "mm")),
+      h("p", { class: "note sm" }, "Print a test hole and a test bolt and nut, measure, and put the difference here: 0.1–0.3 mm on holes and 0.05–0.1 mm a side on threads is typical. Threads already carry their own clearance from the Thread tool; this adds to it for this printer."));
   }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {

@@ -3092,6 +3092,24 @@ function knurlLines(o: { r: number; length: number; pitch: number; angle: number
   }
   return R.makeCompound(wires as any) as unknown as Shape;
 }
+// ---------------------------------------------------------------- printer tolerances
+/**
+ * A copy of the document with `extra` mm more clearance per side on every thread (Thread steps and tapped holes)
+ * that's built — for an export adjusted to the printer. `count`: how many threads it changed.
+ */
+export function adjustThreads(doc: CadDoc, extra: number): { doc: CadDoc; count: number } {
+  const end = doc.rollback ?? doc.features.length;
+  let count = 0;
+  const more = (e: string) => `(${e || "0"}) + ${+extra.toFixed(4)}`;
+  const features = doc.features.map((f, i) => {
+    if (i >= end || f.suppressed) return f;
+    if (f.type === "thread") { count++; return { ...f, spec: { ...f.spec, clearance: more(f.spec.clearance) } }; }
+    if (f.type === "hole" && f.tapped) { count++; return { ...f, thread: { ...f.thread, clearance: more(f.thread.clearance) } }; }
+    return f;
+  });
+  return { doc: { ...doc, features }, count };
+}
+
 // ---------------------------------------------------------------- print aids
 /** the direction from an edge into a flat face (across the edge, in the face), found by testing a point each side */
 function intoFace(f: R.Face, e: R.Edge, n: Vec3, m: Vec3, dist: (a: R.AnyShape, b: R.AnyShape) => number): Vec3 | null {

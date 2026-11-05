@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.1 — 2026-11-05
+
+### Added
+- **Threads adjusted for your printer too** — the export setting now has a *Thread Tolerance Adjustment*: every thread in the STL or 3MF (Thread steps and tapped holes) is built with that much more clearance per side, on top of the clearance it was designed with. The design keeps its sizes and STEP stays exact.
+
+### Changed
+- *Compensate holes for my printer* is now **Automatically Adjust Tolerances for My Printer**, and its *Widen holes by* is **Tolerance Adjustment**. When you export, a note says how many holes and threads were adjusted, and by how much.
+
 ## v0.9.0 — 2026-11-05
 
 ### Added

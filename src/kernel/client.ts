@@ -73,8 +73,9 @@ export class Kernel {
   printIssues(ids: string[], maxAngle: number) { return this.call<PrintIssue[]>("printIssues", { ids, maxAngle }); }
   clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
-  prepareExport() { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[] }>("prepareExport", {}); }
-  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) { return this.call<BodyMesh[]>("exportMesh", { ids, quality, holeComp }); }
+  /** `threadExtra`: mm more clearance per side on every thread, for an STL / 3MF adjusted to the printer */
+  prepareExport(threadExtra = 0) { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[]; threads: number }>("prepareExport", { threadExtra }); }
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0, threadExtra = 0) { return this.call<BodyMesh[]>("exportMesh", { ids, quality, holeComp, threadExtra }); }
   exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
 }
 
