@@ -378,7 +378,7 @@ export class Engine {
       const f = feats[i];
       // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
       // (nor does showing or hiding a construction plane)
-      let json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (k === "visible" && this === f && f.type === "construct") ? undefined : v; });
+      let json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (this === f && (k === "removed" || (k === "visible" && f.type === "construct"))) ? undefined : v; });
       // a version stamp's text comes from the part (its name, revision and date): a new revision is a new result
       if (f.type === "text" && f.stamp) json += "|" + fillStamp(f.text, doc);
       key = hashStr(json, parseInt(key, 36)); key2 = hash2(json, parseInt(key2, 36));

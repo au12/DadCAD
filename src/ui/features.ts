@@ -8,7 +8,7 @@ import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "
 import type {
   BoolOp, ConstructFeature, ConstructKind, Feature, FeatureType, GeoRef, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
 } from "../core/types";
-import { CONSTRUCT_PREFIX, CONSTRUCT_SHAPE, STD_PLANES, fillStamp, isConstructId, uid } from "../core/types";
+import { CONSTRUCT_PREFIX, CONSTRUCT_SHAPE, STD_PLANES, constructsUsedBy, fillStamp, isConstructId, uid } from "../core/types";
 import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
@@ -87,7 +87,9 @@ export function constructsBefore(app: App, f: Feature | null, shape?: "plane" | 
   const all = app.doc.features;
   const i = f ? all.findIndex((x) => x.id === f.id) : -1;
   const pool = i >= 0 ? all.slice(0, i) : app.activeFeatures();
-  return pool.filter((x): x is ConstructFeature => x.type === "construct" && !x.suppressed && (!shape || CONSTRUCT_SHAPE[x.kind] === shape));
+  // (a deleted one stays on offer only to the step still using it)
+  const uses = f ? constructsUsedBy(f) : [];
+  return pool.filter((x): x is ConstructFeature => x.type === "construct" && !x.suppressed && (!x.removed || uses.includes(x.id)) && (!shape || CONSTRUCT_SHAPE[x.kind] === shape));
 }
 /** a plane choice (Mirror, Split): the three origin planes, plus any construction planes */
 function planeChoice(key: string, label: string): Field {

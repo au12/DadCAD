@@ -216,13 +216,16 @@ export class App {
     this.renderTop();
     if (rebuild) this.rebuild();
   }
-  /** sketches deleted but kept for what was built from them: gone for good once nothing's built from them any more */
+  /**
+   * Sketches and construction geometry deleted but kept for what was built from them: gone for good once nothing's
+   * built from them any more
+   */
   private pruneRemovedSketches() {
     const fs = this.doc.features;
     for (let i = fs.length - 1; i >= 0; i--) {
       const f = fs[i];
-      if (f.type !== "sketch" || !(f as SketchFeature).removed) continue;
-      if (fs.some((g) => g !== f && sketchesUsedBy(g).includes(f.id))) continue;
+      if ((f.type !== "sketch" && f.type !== "construct") || !(f as SketchFeature | ConstructFeature).removed) continue;
+      if (fs.some((g) => g !== f && (f.type === "sketch" ? sketchesUsedBy(g) : constructsUsedBy(g)).includes(f.id))) continue;
       fs.splice(i, 1);
       if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
     }
@@ -923,29 +926,119 @@ export class App {
     this.commit("Construction visibility", false);
     this.renderConstructs(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser();
   }
-  /** delete construction features — asking first if later steps are built on them */
+  /**
+   * Delete construction planes, axes and points. One that later steps are built on (a sketch on the plane, a mirror
+   * across it) isn't really taken out: it goes from the view and the lists, but stays inside so those steps — and
+   * their bodies — stay as they are. It goes for good once nothing uses it; Restore (timeline) brings it back.
+   */
   deleteConstructs(ids: string[]) {
     const fs = ids.map((id) => this.feature(id)).filter((f): f is ConstructFeature => f?.type === "construct");
     if (!fs.length) return;
-    const go = () => {
+    // keep any that a remaining step uses — and, in turn, any that a kept one is built on
+    const keep = new Set<ConstructFeature>();
+    for (let grew = true; grew;) {
+      grew = false;
       for (const f of fs) {
-        const i = this.doc.features.indexOf(f); if (i < 0) continue;
-        this.doc.features.splice(i, 1);
-        if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+        if (keep.has(f)) continue;
+        if (this.doc.features.some((g) => (!fs.includes(g as ConstructFeature) || keep.has(g as ConstructFeature)) && g !== f && constructsUsedBy(g).includes(f.id))) { keep.add(f); grew = true; }
       }
-      this.selection = this.selection.filter((s) => !(s.kind === "construct" && ids.includes(s.id)));
-      this.commit(fs.length > 1 ? `Delete ${fs.length} construction items` : `Delete ${fs[0].name}`);
-      this.updateSelectionHighlight(); this.renderContext();
+    }
+    const kept: string[] = [];
+    for (const f of fs) {
+      if (keep.has(f)) {
+        f.removed = true; f.visible = false;
+        kept.push(...this.doc.features.filter((g) => !fs.includes(g as ConstructFeature) && constructsUsedBy(g).includes(f.id)).map((u) => u.name));
+        continue;
+      }
+      const i = this.doc.features.indexOf(f); if (i < 0) continue;
+      this.doc.features.splice(i, 1);
+      if (this.doc.rollback != null && i < this.doc.rollback) this.doc.rollback--;
+    }
+    this.selection = this.selection.filter((s) => !(s.kind === "construct" && ids.includes(s.id)));
+    this.commit(fs.length > 1 ? `Delete ${fs.length} construction items` : `Delete ${fs[0].name}`);
+    this.renderConstructs(); this.updateSelectionHighlight(); this.renderContext(); this.renderBrowser();
+    const what = fs.length > 1 ? `${fs.length} construction items` : fs[0].name;
+    const users = [...new Set(kept)];
+    this.toast(users.length
+      ? `Deleted ${what} — ${users.join(", ")} keep${users.length === 1 ? "s" : ""} working (it's kept out of sight for ${users.length === 1 ? "it" : "them"}). Undo brings it back`
+      : `Deleted ${what} — Undo brings ${fs.length > 1 ? "them" : "it"} back`);
+  }
+
+  // ---------------------------------------------------------------- broken references
+  /** what a step is built on (sketches, construction geometry) that's deleted, missing, or comes after it */
+  brokenRefs(f: Feature): { removed: Feature[]; later: Feature[]; missing: string[] } {
+    const fs = this.doc.features, at = fs.findIndex((g) => g.id === f.id);
+    const out = { removed: [] as Feature[], later: [] as Feature[], missing: [] as string[] };
+    for (const id of [...sketchesUsedBy(f), ...constructsUsedBy(f), ...(f.type === "sketch" && f.plane?.construct ? [f.plane.construct] : [])]) {
+      const i = fs.findIndex((g) => g.id === id);
+      if (i < 0) { if (!out.missing.includes(id)) out.missing.push(id); continue; }
+      const g = fs[i];
+      if ((g as SketchFeature | ConstructFeature).removed || g.suppressed) out.removed.push(g);
+      if (at >= 0 && i > at) out.later.push(g);
+    }
+    return out;
+  }
+  /** a step that's failing because something it's built on is gone, out of order, or switched off */
+  hasBrokenRefs(f: Feature): boolean {
+    if (!this.status.get(f.id)?.error) return false;
+    const b = this.brokenRefs(f);
+    return b.missing.length > 0 || b.later.length > 0 || b.removed.some((g) => g.suppressed);
+  }
+  /** Restore from the banner of the step being edited */
+  private restoreDraftRefs() { const f = this.draft; if (!f) return; this.restoreRefs(f); this.draftChanged(true); }
+  /** the most recent copy of a deleted step, from this session's undo / redo history */
+  private findDeleted(id: string): { f: Feature; before: string | null } | null {
+    for (const snap of [...this.undoStack].reverse().concat(this.redoStack)) {
+      try {
+        const d = JSON.parse(snap) as CadDoc;
+        const i = d.features.findIndex((g) => g.id === id);
+        if (i >= 0) return { f: d.features[i], before: d.features[i + 1]?.id ?? null };
+      } catch { /* */ }
+    }
+    return null;
+  }
+  /**
+   * Restore: put back what a failing step is built on — un-delete it (and show it), switch it back on, move it before
+   * the step if it ended up after it, or bring back one deleted earlier in this session. Whatever it needs in turn
+   * comes with it.
+   */
+  restoreRefs(f: Feature) {
+    const fs = this.doc.features;
+    let fixed = 0; const lost: string[] = [];
+    const place = (g: Feature, beforeId: string) => {
+      const j = fs.indexOf(g); if (j >= 0) fs.splice(j, 1);
+      const k = fs.findIndex((x) => x.id === beforeId);
+      // (a step still being made isn't in the timeline yet: it goes in where the timeline ends)
+      fs.splice(k < 0 ? (this.doc.rollback ?? fs.length) : k, 0, g);
+      if (k < 0 && this.doc.rollback != null) this.doc.rollback++;
     };
-    const users = this.doc.features.filter((f) => !fs.includes(f as ConstructFeature) && constructsUsedBy(f).some((c) => ids.includes(c)));
-    if (!users.length) { go(); return; }
-    const what = fs.length > 1 ? "these" : fs[0].name;
-    this.modal(`Delete ${what}?`, h("div", null,
-      h("p", null, `${users.map((f) => f.name).join(", ")} ${users.length > 1 ? "are" : "is"} built on ${what}, and will stop working without it. You can hide it instead, or Undo afterwards.`),
-      h("div", { class: "row-actions end" },
-        h("button", { class: "btn ghost", onclick: () => this.closeModal() }, "Cancel"),
-        h("button", { class: "btn", onclick: () => { this.closeModal(); this.setConstructVisible(ids, false); } }, "Hide instead"),
-        h("button", { class: "btn danger", onclick: () => { this.closeModal(); go(); } }, "Delete"))));
+    const visit = (step: Feature, seen = new Set<string>()) => {
+      if (seen.has(step.id)) return; seen.add(step.id);
+      const b = this.brokenRefs(step);
+      for (const g of b.removed) {
+        if ((g as SketchFeature | ConstructFeature).removed) { delete (g as SketchFeature | ConstructFeature).removed; (g as SketchFeature | ConstructFeature).visible = true; fixed++; }
+        if (g.suppressed) { g.suppressed = false; fixed++; }
+      }
+      for (const g of b.later) { place(g, step.id); fixed++; }
+      for (const id of b.missing) {
+        const d = this.findDeleted(id);
+        if (!d) { lost.push(id); continue; }
+        const g = JSON.parse(JSON.stringify(d.f)) as Feature;
+        delete (g as any).removed; if (g.type === "sketch" || g.type === "construct") (g as SketchFeature | ConstructFeature).visible = true;
+        place(g, step.id); fixed++;
+      }
+      // what came back may be built on things that are missing or later too
+      for (const id of [...sketchesUsedBy(step), ...constructsUsedBy(step)]) { const g = fs.find((x) => x.id === id); if (g) visit(g, seen); }
+    };
+    visit(f);
+    const fi = fs.findIndex((x) => x.id === f.id);
+    if (this.doc.rollback != null && fi >= 0) this.doc.rollback = Math.min(fs.length, Math.max(this.doc.rollback, fi + 1));
+    if (fixed) {
+      this.commit(`Restore what ${f.name} is built on`);
+      this.renderConstructs(); this.renderSketchDisplays(); this.renderBrowser();
+    }
+    if (lost.length) this.toast(fixed ? `Restored what could be found — ${lost.length === 1 ? "one item it used was" : `${lost.length} items it used were`} deleted before this session. Edit ${f.name} to pick another` : `What ${f.name} was built on was deleted before this session, so it can't be brought back — edit it to pick another`, "warn");
+    else if (fixed) this.toast(`Restored what ${f.name} is built on`);
   }
   /** context menu for a construction plane, axis or point */
   constructMenu(id: string, at: DOMRect) {
@@ -2128,7 +2221,11 @@ export class App {
       const v = getPath(f, x.key);
       return v == null || (Array.isArray(v) && !v.length);
     });
-    if (st?.error && !waiting) { this.setBanner(st.error, "err"); return; }
+    if (st?.error && !waiting) {
+      const f = this.draft;
+      this.setBanner(st.error, "err", f && this.hasBrokenRefs(f) ? [{ label: "Restore", run: () => this.restoreDraftRefs() }] : undefined);
+      return;
+    }
     if (st?.warning) { this.setBanner(st.warning, "warn"); return; }
     if (this.vp.gizmo?.isOpen) { this.setBanner("Moving: drag the arrows (tap the middle to turn it) · Confirm keeps it, ✕ puts it back", "info"); return; }
     const fld = picks.find((x) => x.key === this.activePick);
@@ -4548,8 +4645,8 @@ export class App {
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : f.type === "construct" ? constructTool(f.kind).icon : def?.icon ?? "dot";
       const chip = h("button", {
-        class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + ((f as SketchFeature).removed ? " kept" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
-        role: "listitem", title: `${f.name}${(f as SketchFeature).removed ? " — deleted, but kept for what's built from it" : ""}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
+        class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + ((f as SketchFeature | ConstructFeature).removed ? " kept" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
+        role: "listitem", title: `${f.name}${(f as SketchFeature | ConstructFeature).removed ? " — deleted, but kept for what's built from it (long-press to restore)" : ""}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
         onclick: () => this.editFeature(f),
         oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.featureMenu(f, i); },
       }, h("span", { class: "tl-icon" }, icon(ic, 18)), h("span", { class: "tl-name" }, f.name));
@@ -4589,6 +4686,11 @@ export class App {
     const st = this.status.get(f.id);
     this.modal(f.name, h("div", { class: "menu-list" },
       st?.error ? h("p", { class: "sheet-status err" }, icon("warning", 16), st.error) : null,
+      this.hasBrokenRefs(f) && !this.readOnly ? menuItem("undo", "Restore what it's built on", () => { this.closeModal(); this.restoreRefs(f); }) : null,
+      (f as SketchFeature | ConstructFeature).removed && !this.readOnly ? menuItem("undo", "Restore", () => {
+        this.closeModal(); delete (f as SketchFeature | ConstructFeature).removed; (f as SketchFeature | ConstructFeature).visible = true;
+        this.commit(`Restore ${f.name}`, false); this.renderConstructs(); this.renderSketchDisplays(); this.renderBrowser(); this.toast(`Restored ${f.name}`);
+      }) : null,
       menuItem("edit", "Edit", () => { this.closeModal(); this.editFeature(f); }),
       menuItem("edit", "Rename", () => { const inp = h("input", { class: "input", value: f.name }) as HTMLInputElement; this.modal("Rename", h("div", null, inp, h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => { f.name = inp.value.trim() || f.name; this.commit("Rename"); this.closeModal(); } }, "Rename")))); }),
       f.type === "sketch" ? menuItem((f as SketchFeature).visible === false ? "eye" : "eyeOff", (f as SketchFeature).visible === false ? "Show sketch" : "Hide sketch", () => { (f as SketchFeature).visible = (f as SketchFeature).visible === false; if ((f as SketchFeature).visible) delete (f as SketchFeature).removed; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.closeModal(); }) : null,
@@ -4650,7 +4752,7 @@ export class App {
           h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, s.name));
       })));
     }
-    const cons = this.activeFeatures().filter((f) => f.type === "construct") as ConstructFeature[];
+    const cons = (this.activeFeatures().filter((f) => f.type === "construct") as ConstructFeature[]).filter((c) => !c.removed);
     if (cons.length) {
       b.append(h("h3", { class: "browser-sub" }, "Construction"), h("ul", { class: "tree" }, ...cons.map((c) => {
         const vis = c.visible !== false;

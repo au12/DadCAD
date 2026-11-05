@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.6 — 2026-11-05
+
+### Changed
+- **Deleting a construction plane, axis or point no longer breaks what's built on it.** If a sketch, a shape placed on it, a mirror, split or pattern uses it, it goes from the view and the lists but is kept inside, so those steps and their bodies stay as they are (just as with a deleted sketch). It goes for good once nothing uses it. There's no warning dialog any more; the note says what kept working, and Undo still brings it back.
+
+### Added
+- **Restore** — long-press a deleted-but-kept sketch or construction item in the timeline to bring it back into view and the lists.
+- **Restore what it's built on** — a step that fails because a sketch or construction item it uses is missing, switched off, or now comes after it gets a fix, in its timeline menu and in the banner while you edit it. It switches the item back on, moves it ahead of the step, or brings back one deleted earlier in the session, along with anything that item needs in turn. If the item was deleted in an earlier session it can't be found, and it tells you to edit the step to pick another.
+
 ## v0.9.5 — 2026-11-05
 
 ### Changed

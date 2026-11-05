@@ -432,6 +432,8 @@ export interface ConstructFeature extends FeatureBase {
   angle?: Expr;              // anglePlane, tangentPlane
   flip?: boolean;            // turn a plane to face the other way
   visible?: boolean;         // shown in the view (default true)
+  /** deleted, but kept (out of sight and out of the lists) for the steps built on it; gone once nothing uses it */
+  removed?: boolean;
 }
 
 /** make bodies bigger or smaller: about the middle of their footprint on the ground (so they stay put), or the origin */
