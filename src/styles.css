@@ -652,10 +652,6 @@ body[data-mode="feature"] .context-bar { display: none; }
   .sheet-head { padding-top: 12px; }
   .sheet-foot { padding-bottom: 12px; }
   .panel { left: auto; right: 12px; top: 12px; bottom: auto; width: 360px; border-radius: var(--r-lg); max-height: calc(100% - 24px); }
-  body[data-mode="template"] .viewcube { right: 384px; }
-  body[data-mode="template"] .view-btns { right: 400px; }
-  body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube, body[data-mode="print"] .viewcube { right: 384px; }
-  body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns, body[data-mode="print"] .view-btns { right: 400px; }
   body[data-mode="sketch"] .bottom { display: contents; }
   body[data-mode="sketch"] .dock { display: flex; }
   body[data-mode="sketch"] .tl-section { display: block; }
@@ -921,8 +917,8 @@ body[data-mode="feature"] .topbar .busy, body[data-mode="sketch"] .topbar .busy 
 .hint.banner .chip { background: var(--chip); color: var(--fg); height: 32px; }
 body { --banner-h: 0px; }
 .stage > .layers-btn, .stage > .sel-btn { top: calc(8px + var(--banner-h)); transition: top .2s; }
-.viewcube { top: calc(8px + var(--banner-h)); transition: top .2s; }
-.view-btns { top: calc(100px + var(--banner-h)); transition: top .2s; }
+.viewcube { top: calc(8px + var(--banner-h)); transition: top .2s, right .2s; }
+.view-btns { top: calc(100px + var(--banner-h)); transition: top .2s, right .2s; }
 .dim-pill.docked { top: calc(12px + var(--banner-h)); }
 
 /* Selections: what the open tool has picked */
@@ -1084,7 +1080,6 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .viewcube { top: calc(8px + var(--banner-h) * var(--ui)); }
 @media (min-width: 820px) {
   #app { grid-template-columns: calc(96px * var(--ui)) minmax(0, 1fr); grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
-  body[data-mode="template"] .viewcube, body[data-mode="feature"] .viewcube, body[data-mode="measure"] .viewcube, body[data-mode="section"] .viewcube, body[data-mode="print"] .viewcube { right: calc(384px * var(--ui)); }
 }
 /* bigger sizes on a phone: the category tiles go three to a row so their names still fit */
 @media (max-width: 819px) {
@@ -1095,8 +1090,6 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .measure-tag.warn { background: #c8473f; }
 .suggestion.on { box-shadow: inset 0 0 0 2px #e0483d; }
 @media (min-width: 820px) {
-  body[data-mode="clearance"] .viewcube { right: calc(384px * var(--ui)); }
-  body[data-mode="clearance"] .view-btns { right: 400px; }
 }
 /* avoid supports */
 .sup-summary { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--r-md); background: color-mix(in srgb, #e5484d 9%, var(--surface)); }
@@ -1121,16 +1114,18 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .suggestion.sup.on { box-shadow: inset 0 0 0 2px #2d8ee0; }
 .suggestion.sup .chip { flex-shrink: 0; }
 @media (min-width: 820px) {
-  body[data-mode="supports"] .viewcube, body[data-mode="thin"] .viewcube { right: calc(384px * var(--ui)); }
-  body[data-mode="supports"] .view-btns, body[data-mode="thin"] .view-btns { right: 400px; }
 }
 
 /* the Fit and Home buttons stay centred under the view cube, just below it, at every UI size: the cube itself
    isn't scaled, so their offsets are worked out in screen pixels and divided back by the zoom they're drawn at */
 .view-btns { top: calc(100px / var(--ui) + var(--banner-h)); right: calc(50px / var(--ui) - 26px); }
+/* a panel open along the right (a tool's Parameters, Print check, a check's list): the cube and its buttons move
+   left of it — only while one is actually showing, whatever the mode */
 @media (min-width: 820px) {
-  body[data-mode="template"] .view-btns, body[data-mode="feature"] .view-btns, body[data-mode="measure"] .view-btns, body[data-mode="section"] .view-btns,
-  body[data-mode="print"] .view-btns, body[data-mode="clearance"] .view-btns, body[data-mode="supports"] .view-btns, body[data-mode="thin"] .view-btns { right: calc(358px + 42px / var(--ui)); }
+  body.side-open .viewcube { right: calc(384px * var(--ui)); }
+  body.side-open .view-btns { right: calc(358px + 42px / var(--ui)); }
+}
+@media (min-width: 820px) {
 }
 /* rolled back: undo / redo are ◀ ▶ steps along the timeline, in the jump-to-end button's marigold */
 .icon-btn.hist.step:not(:disabled) { background: var(--marigold); color: var(--marigold-ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }

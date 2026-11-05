@@ -96,6 +96,11 @@ export class App {
   // ================================================================ boot
   async start(root: HTMLElement) {
     this.buildShell(root);
+    // the view cube and its buttons step aside only while a panel is actually open on the right
+    const side = () => document.body.classList.toggle("side-open", [this.el.params, this.el.panel, this.el.sheet].some((x) => x?.classList.contains("open")));
+    const mo = new MutationObserver(side);
+    for (const x of [this.el.params, this.el.panel, this.el.sheet]) if (x) mo.observe(x, { attributes: true, attributeFilter: ["class"] });
+    side();
     this.vp = new Viewport(this.el.viewport);
     this.tutorial = new Tutorial(this);
     this.vp.handles = new HandleLayer(this.vp, {

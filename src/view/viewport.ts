@@ -1810,20 +1810,80 @@ class ViewCube {
     this.fixUVs();
     this.scene.add(this.cube);
     const axes = new THREE.AxesHelper(1.5); axes.position.set(-1.01, -1.01, -1.01); this.scene.add(axes);
+    // the part of the cube a click would use — a face's middle, an edge, a corner — lit up while the pointer is over it
+    this.hl = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xf2b33d, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    this.hl.visible = false;
+    this.scene.add(this.hl);
+    this.canvas.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") this.hover(this.regionAt(e)); });
+    this.canvas.addEventListener("pointerleave", () => this.hover(null));
+    // touch has no hover: light up what the finger is on while it's down
+    this.canvas.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") this.hover(this.regionAt(e)); });
+    this.canvas.addEventListener("pointercancel", () => this.hover(null));
     this.canvas.addEventListener("pointerup", (e) => {
-      const r = this.canvas.getBoundingClientRect();
-      const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-      const rc = new THREE.Raycaster(); rc.setFromCamera(ndc, this.cam);
-      const h = rc.intersectObject(this.cube)[0];
-      if (!h) return;
-      // snap to face, edge or corner depending on where it was hit
-      const p = h.point.clone();
-      const dir: Vec3 = [snap(p.x), snap(p.y), snap(p.z)];
-      if (!dir.some((x) => x !== 0)) return;
+      const dir = this.regionAt(e);
+      if (e.pointerType !== "mouse") setTimeout(() => this.hover(null), 220);
+      if (!dir) return;
       const up: Vec3 = Math.abs(dir[2]) === 1 && dir[0] === 0 && dir[1] === 0 ? [0, dir[2] > 0 ? 1 : -1, 0] : [0, 0, 1];
+      this.flash = performance.now();
+      this.animate();
       vp.navCount++;
       vp.setView(dir, up);
     });
+  }
+  private hl: THREE.Mesh;
+  private hlDir: Vec3 | null = null;
+  private hlSince = 0;
+  private flash = 0;
+  private raf = 0;
+  /** which part of the cube is under the pointer: the view direction a click there gives (face, edge or corner) */
+  private regionAt(e: { clientX: number; clientY: number }): Vec3 | null {
+    const r = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    const rc = new THREE.Raycaster(); rc.setFromCamera(ndc, this.cam);
+    const h = rc.intersectObject(this.cube)[0];
+    if (!h) return null;
+    const p = h.point;
+    const dir: Vec3 = [snap(p.x), snap(p.y), snap(p.z)];
+    return dir.some((x) => x !== 0) ? dir : null;
+  }
+  private hover(dir: Vec3 | null) {
+    const same = !!dir && !!this.hlDir && dir.every((v, i) => v === this.hlDir![i]);
+    if (same || (!dir && !this.hlDir)) return;
+    this.hlDir = dir;
+    this.canvas.style.cursor = dir ? "pointer" : "";
+    this.canvas.title = dir ? `${viewName(dir)} view` : "";
+    if (dir) {
+      // a block over that part of the cube: out to the surface along the axes it faces, the middle band along the rest
+      const lo = (v: number) => (v > 0 ? 0.6 : v < 0 ? -1.02 : -0.6), hi = (v: number) => (v > 0 ? 1.02 : v < 0 ? -0.6 : 0.6);
+      const size = dir.map((v) => hi(v) - lo(v)), mid = dir.map((v) => (hi(v) + lo(v)) / 2);
+      this.hl.scale.set(size[0], size[1], size[2]);
+      this.hl.position.set(mid[0], mid[1], mid[2]);
+      this.hl.visible = true;
+      this.hlSince = performance.now();
+    }
+    this.animate();
+  }
+  /** fade in, a gentle pulse while it's held, a brighter flash on click; fade out when the pointer leaves */
+  private animate() {
+    if (this.raf) return;
+    const step = () => {
+      this.raf = 0;
+      const m = this.hl.material as THREE.MeshBasicMaterial, now = performance.now();
+      let target: number;
+      if (this.hlDir) {
+        const t = (now - this.hlSince) / 1000;
+        target = 0.42 + 0.14 * Math.sin(t * Math.PI * 2 * 0.9);
+        const f = Math.max(0, 1 - (now - this.flash) / 350);
+        target = Math.min(0.9, target + 0.45 * f);
+        m.opacity += (target - m.opacity) * Math.min(1, t < 0.15 ? 0.35 : 0.25);
+      } else {
+        m.opacity *= 0.7;
+        if (m.opacity < 0.02) { m.opacity = 0; this.hl.visible = false; this.render(); return; }
+      }
+      this.render();
+      this.raf = requestAnimationFrame(step);
+    };
+    this.raf = requestAnimationFrame(step);
   }
   private fixUVs() {
     // BoxGeometry maps textures with +Y up for side faces; with our Z-up world, rotate per face
@@ -1850,3 +1910,8 @@ class ViewCube {
   }
 }
 const snap = (v: number) => (v > 0.6 ? 1 : v < -0.6 ? -1 : 0);
+/** "Top", "Front Right", "Top Front Right"… for a view cube direction */
+function viewName(d: Vec3): string {
+  const parts = [d[2] > 0 ? "Top" : d[2] < 0 ? "Bottom" : "", d[1] < 0 ? "Front" : d[1] > 0 ? "Back" : "", d[0] > 0 ? "Right" : d[0] < 0 ? "Left" : ""];
+  return parts.filter(Boolean).join(" ");
+}

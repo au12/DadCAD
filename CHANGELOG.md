@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.3 — 2026-11-05
+
+### Added
+- **The view cube shows what a click will do** — point at it and the face, edge or corner under the pointer lights up marigold, fading in and pulsing gently, with a tooltip naming the view (*Top*, *Front Right*, *Top Front Right*); clicking flashes it. On a touch screen it lights up under your finger while it's down.
+
+### Fixed
+- **The view cube and the Fit and Home buttons jumped to the middle of the view in a tool.** They moved aside for a panel whenever a tool was open, even with Parameters closed (as tools now start). They now move only while a panel is actually open on the right, and slide back when it closes.
+
 ## v0.9.2 — 2026-11-05
 
 ### Added
