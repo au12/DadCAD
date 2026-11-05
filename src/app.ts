@@ -108,7 +108,8 @@ export class App {
     this.vp.onHover = (p) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); };
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
-      commit: (label) => this.commit(label, false), toast: (m, k) => this.toast(m, k), changed: () => this.renderSketchUI(),
+      commit: (label) => this.commit(label, false), toast: (m, k, a) => this.toast(m, k, a), changed: () => this.renderSketchUI(),
+      reveal: (anchor, around) => requestAnimationFrame(() => { if (this.mode !== "sketch") return; this.updateInsets(); this.revealPoints(anchor.map((p) => new THREE.Vector3(...p)), around.map((p) => new THREE.Vector3(...p))); }),
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
       project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
       hoverModel: (x, y) => { const p = this.vp.pick(x, y, "any"); this.vp.setHover(p && (p.kind === "edge" || p.kind === "face" || (p.kind === "construct" && this.constructBeforeSketch(p.id))) ? p : null); },
@@ -743,9 +744,19 @@ export class App {
     const ctx = { ...this.evalCtx(), units: this.doc.units, angle: kind !== "len" };
     const valid = (s: string) => { try { evaluate(s, ctx); return true; } catch { return false; } };
     show?.(was);
+    // Next on the keypad: on to the next value with a tag on the model (the tool's arrows, then the move arrows)
+    const order = () => [...new Set([...(this.vp.handles?.order() ?? []), ...(this.vp.gizmo?.shownKeys() ?? [])])];
+    const others = order().filter((k) => k !== key);
+    const next = others.length ? (dir: 1 | -1) => {
+      if (this.draft !== f) return;
+      const ks = order(); if (!ks.length) return;
+      const i = ks.indexOf(key), j = i < 0 ? 0 : (i + dir + ks.length) % ks.length;
+      const k = ks[j];
+      if (!(this.vp.gizmo?.shownKeys().includes(k) && this.vp.gizmo.editKey(k))) this.vp.handles?.editKey(k);
+    } : undefined;
     openKeypad({
       fields: [{ label: label ?? this.fieldLabel(key), value: was }], kind, units: this.doc.units, vars: this.doc.params.map((p) => p.name), anchor, key,
-      valid,
+      valid, next,
       onLive: (_i, s) => { show?.(s); if (valid(s) && this.draft === f) { setPath(f, key, s); this.draftChanged(false, 150); } },
       onDone: ([s]) => {
         show?.(null); if (this.draft !== f) return;
@@ -754,6 +765,65 @@ export class App {
       },
       onCancel: () => { show?.(null); if (this.draft !== f) return; setPath(f, key, was); this.draftChanged(false, 0); },
     });
+    this.revealDraftValue(key);
+  }
+  /** the value being typed and what it changes, in view above the keypad */
+  private revealDraftValue(key: string) {
+    requestAnimationFrame(() => {
+      if (!this.draft || !keypadOpen()) return;
+      this.updateInsets();
+      const anchor: THREE.Vector3[] = [], tips: { at: THREE.Vector3; axis: THREE.Vector3 }[] = [];
+      const hg = this.vp.handles?.geom(key);
+      if (hg && !this.vp.gizmo?.shownKeys().includes(key)) {
+        const at = new THREE.Vector3(...hg.at); anchor.push(at);
+        if (!hg.turn) tips.push({ at, axis: new THREE.Vector3(...hg.axis).normalize() });
+      } else {
+        const c = this.vp.gizmo?.center(); if (c) anchor.push(new THREE.Vector3(...c));
+      }
+      const foc = this.workFocus(this.lastResult);
+      this.revealPoints(anchor, foc?.pts ?? [], tips);
+    });
+  }
+  /**
+   * Make sure some points can be seen — `anchor` (where a value's tag is, with room round it for the tag itself;
+   * `tips`: arrows whose tag sits ~100 px out along them) and `around` (what the value changes). Already in view: the
+   * camera stays put. They'd fit at this zoom: it slides only as far as it takes to bring them comfortably in (the
+   * rest of the view stays where you left it). Otherwise it backs off to frame them.
+   */
+  revealPoints(anchor: THREE.Vector3[], around: THREE.Vector3[], tips: { at: THREE.Vector3; axis: THREE.Vector3 }[] = []) {
+    const cur = this.vp.shot();
+    const TAG = 64; // room round a value's tag for the tag (and its box, as it's typed into)
+    const withTips = (s: Shot) => [...anchor, ...tips.map((t) => t.at.clone().addScaledVector(t.axis, this.vp.unitsPerPx(s) * 100))];
+    const seen = (s: Shot) => (!around.length || this.vp.pointsOnScreen(around, s, 14).inView) && (!anchor.length || this.vp.pointsOnScreen(withTips(s), s, TAG).inView);
+    if (seen(cur)) return false;
+    // the same zoom, slid across just enough — with some breathing room past the edge it was over
+    const [vw, vh] = this.vp.visibleSize(), u = this.vp.unitsPerPx(cur);
+    const ra = anchor.length ? this.vp.pointsOnScreen(withTips(cur), cur, 0).rect : null;
+    const rb = around.length ? this.vp.pointsOnScreen(around, cur, 0).rect : null;
+    const pad = (r: number[] | null, m: number) => r && [r[0] - m, r[1] - m, r[2] + m, r[3] + m];
+    const A = pad(ra, TAG), Bx = pad(rb, 14);
+    const r = [Math.min(A?.[0] ?? Infinity, Bx?.[0] ?? Infinity), Math.min(A?.[1] ?? Infinity, Bx?.[1] ?? Infinity), Math.max(A?.[2] ?? -Infinity, Bx?.[2] ?? -Infinity), Math.max(A?.[3] ?? -Infinity, Bx?.[3] ?? -Infinity)];
+    const room = Math.max(24, Math.min(vw, vh) * 0.08);
+    const shift = (lo: number, hi: number, size: number) => {
+      if (hi - lo > size - 2 * room) return (lo + hi) / 2 - size / 2; // too big for the margins: centre it
+      if (lo < room) return lo - room;
+      if (hi > size - room) return hi - (size - room);
+      return 0;
+    };
+    if (isFinite(r[0]) && r[2] - r[0] <= vw && r[3] - r[1] <= vh) {
+      const d = new THREE.Vector3(...cur.dir).normalize(), up = new THREE.Vector3(...cur.up);
+      const right = up.clone().cross(d).normalize(), upS = d.clone().cross(right).normalize();
+      const ox = shift(r[0], r[2], vw), oy = shift(r[1], r[3], vh);
+      const t = new THREE.Vector3(...cur.target).addScaledVector(right, ox * u).addScaledVector(upS, -oy * u);
+      const slid: Shot = { ...cur, target: t.toArray() as Vec3 };
+      if (seen(slid)) { this.vp.goTo(slid); return true; }
+    }
+    const all = [...around, ...withTips(cur)];
+    // too big for this zoom (or perspective got in the way): frame them, the tag's reach worked out at the new scale
+    let s = this.vp.fitShot(all, cur.dir, cur.up, 0.62);
+    for (let pass = 0; pass < 2; pass++) s = this.vp.fitShot([...around, ...withTips(s)], cur.dir, cur.up, 0.62);
+    this.vp.goTo(s);
+    return true;
   }
   private setFieldText(key: string, text: string) {
     const b = this.el.params.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) as any;
@@ -1373,6 +1443,7 @@ export class App {
       ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
+      h("button", { class: "tool" + (sk.showCons ? " on" : ""), "aria-pressed": String(sk.showCons), title: sk.showCons ? "Constraints shown on the sketch — tap to show only those on what's selected" : "Show every constraint on the sketch", onclick: () => sk.setShowCons(!sk.showCons) }, icon("cons", 22), h("span", null, "Constraints")),
       h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
     // context: constraints for selection
     const cons = sk.applicableConstraints();
@@ -1393,15 +1464,30 @@ export class App {
         }
         ctx.append(h("button", { class: "chip" + (a.primary ? " primary" : "") + (a.on ? " on" : ""), disabled: a.disabled, onclick: () => a.run() }, icon(a.icon, 18), a.label));
       }
-    } else if (sk.selection.size) {
-      for (const c of cons) ctx.append(h("button", { class: "chip", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
-      if ([...sk.selection].some((id) => sk.ent(id) && !["axX", "axY"].includes(id))) {
-        ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("mirror") }, icon("mirror", 18), "Mirror…"));
-        ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("pattern") }, icon("pattern", 18), "Pattern…"));
+    } else if (sk.held && !sk.held.live) {
+      // a drag was held back: what held it, and a button to take each away
+      const held = sk.held;
+      say = held.cons.length ? `${held.why}. Remove ${held.cons.length === 1 ? "it" : "one"} to move it freely` : held.why;
+      for (const id of held.cons) {
+        const c = sk.sk.constraints.find((x) => x.id === id); if (!c) continue;
+        ctx.append(h("button", { class: "chip", title: `${sk.conName(c)}: ${sk.conSays(c)}`, onclick: () => sk.removeConstraints([id]) }, icon("trash", 18), `Remove ${sk.conName(c)}`));
       }
-      if (sk.selectedLinks().length) ctx.append(h("button", { class: "chip", title: "Stop this projection following the model", onclick: () => sk.unlinkSelection() }, icon("link", 18), "Unlink"));
-      ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
-      ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
+      ctx.append(h("button", { class: "chip", onclick: () => sk.clearHeld() }, icon("close", 18), "OK"));
+    } else if (sk.selection.size) {
+      const info = sk.selectionInfo();
+      if (info?.say) say = info.say;
+      for (const a of info?.actions ?? []) ctx.append(h("button", { class: "chip" + (a.primary ? " primary" : "") + (a.danger ? " danger" : ""), title: a.title ?? "", onclick: () => a.run() }, icon(a.icon, 18), a.label));
+      for (const c of cons) ctx.append(h("button", { class: "chip", title: c.title ?? "", onclick: () => sk.applyConstraint(c.type, c.refs) }, icon(c.icon, 18), c.label));
+      // (a constraint on its own: what it says, and Remove — nothing else applies)
+      if (!info?.onlyCons) {
+        if ([...sk.selection].some((id) => sk.ent(id) && !["axX", "axY"].includes(id))) {
+          ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("mirror") }, icon("mirror", 18), "Mirror…"));
+          ctx.append(h("button", { class: "chip", onclick: () => sk.startOp("pattern") }, icon("pattern", 18), "Pattern…"));
+        }
+        if (sk.selectedLinks().length) ctx.append(h("button", { class: "chip", title: "Stop this projection following the model", onclick: () => sk.unlinkSelection() }, icon("link", 18), "Unlink"));
+        ctx.append(h("button", { class: "chip", onclick: () => sk.toggleConstruction() }, icon("construction", 18), "Construction"));
+        ctx.append(h("button", { class: "chip danger", onclick: () => sk.deleteSelection() }, icon("trash", 18), "Delete"));
+      }
     } else if (sk.isPending) {
       say = touchUI() ? "Tap the size at the top to key it in exactly, or ✓ to keep it as drawn" : "Type an exact size, then Enter or ✓";
       ctx.append(
@@ -3160,7 +3246,8 @@ export class App {
     // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
     const kp = document.querySelector<HTMLElement>(".keypad.docked");
     const stage = this.el.stage.getBoundingClientRect();
-    const kpH = kp ? Math.max(0, stage.bottom - kp.getBoundingClientRect().top) : 0;
+    // (its height, not where it is: it slides up as it opens)
+    const kpH = kp ? Math.max(0, stage.bottom - (window.innerHeight - kp.getBoundingClientRect().height)) : 0;
     const bottom = !desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0;
     this.vp.setInsets(right, bottom);
     if (fit) this.vp.fit(true);
@@ -3981,11 +4068,14 @@ export class App {
     document.body.append(m);
   }
   closeModal() { document.querySelectorAll(".modal").forEach((m) => m.remove()); }
-  toast(msg: string, kind: "info" | "warn" | "error" = "info") {
-    const t = h("div", { class: "toast " + kind }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg));
+  /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
+  toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[]) {
+    const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
+      ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
     this.el.toasts.append(t);
-    setTimeout(() => t.classList.add("out"), kind === "error" ? 6000 : 3800);
-    setTimeout(() => t.remove(), kind === "error" ? 6500 : 4300);
+    const life = actions?.length ? 8000 : kind === "error" ? 6000 : 3800;
+    setTimeout(() => t.classList.add("out"), life);
+    setTimeout(() => t.remove(), life + 500);
   }
 }
 

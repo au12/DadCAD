@@ -221,6 +221,10 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
   display: flex; align-items: center; gap: 4px; padding: 4px 4px 4px 8px; background: var(--ink); color: #fff; border-radius: 999px;
   box-shadow: 0 6px 18px rgba(0,0,0,.28); font-weight: 700;
 }
+.vp-labels > .dim-pill { z-index: 5; } /* the size being typed sits over the badges and tags round it */
+.vp-labels > .con-badge { z-index: 1; }
+.vp-labels > .dim-label { z-index: 2; }
+.vp-labels > .drag-tag { z-index: 6; }
 .dim-pill.docked { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 13; }
 .dim-field { display: flex; align-items: center; gap: 4px; font-size: 13px; color: #c9d2d8; }
 .dim-input {
@@ -238,11 +242,22 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 }
 .dim-label.param { border-style: dashed; }
 .dim-label.sel { background: var(--marigold); color: var(--marigold-ink); border-color: var(--marigold); }
+.dim-label.held, .con-badge.held { background: #d9534f; color: #fff; border-color: #d9534f; animation: held-flash .5s ease-in-out 3; }
+@keyframes held-flash { 50% { box-shadow: 0 0 0 7px rgba(217, 83, 79, .35); } } /* (no scaling: the label's place is in its transform) */
+.dim-input.typing { outline: 2px solid var(--marigold); background: #3d4d5a; }
+/* a constraint's badge: its icon on a little tile beside what it holds (tap: select just it) */
 .con-badge {
-  width: 18px; height: 18px; border-radius: 5px; font-size: 11px; font-weight: 700; display: grid; place-items: center;
-  background: var(--teal); color: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2);
+  width: 20px; height: 20px; padding: 0; border-radius: 6px; display: grid; place-items: center;
+  background: var(--teal); color: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); border: 1.5px solid color-mix(in srgb, var(--bg) 70%, transparent);
 }
+.con-badge::before { content: ""; position: absolute; inset: -3px; } /* a little bigger to hit than it looks (not so big it covers the point) */
 .con-badge.sel { background: var(--marigold); color: var(--marigold-ink); }
+.con-badge.passive { pointer-events: none !important; opacity: .75; }
+/* the tag by the finger while dragging: what letting go joins it to, or what's holding it */
+.drag-tag { background: var(--ink); color: #fff; padding: 6px 12px; border-radius: 999px; font-weight: 700; font-size: 13px; white-space: nowrap; pointer-events: none !important; box-shadow: 0 3px 10px rgba(0,0,0,.28); max-width: min(86vw, 420px); overflow: hidden; text-overflow: ellipsis; }
+.drag-tag.join { background: #1f8a52; }
+.drag-tag.held { background: #d9534f; }
+@media (prefers-reduced-motion: reduce) { .dim-label.held, .con-badge.held { animation: none; } }
 /* print check */
 .verdict { display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-md); font-weight: 700; margin: 0; }
 .verdict.ok { background: color-mix(in srgb, var(--teal) 16%, transparent); color: var(--teal); }
@@ -552,6 +567,8 @@ button.tl-gap:active i { transform: scale(1.9); }
 .toast.warn svg { color: var(--marigold); }
 .toast.error { background: var(--red); color: #fff; }
 .toast.out { opacity: 0; transform: translateY(-6px); }
+.toast.acts { pointer-events: auto; }
+.toast-btn { margin-left: 4px; padding: 6px 12px; border-radius: 999px; background: var(--marigold); color: var(--marigold-ink); font-weight: 800; font-size: 13px; white-space: nowrap; }
 
 .splash { position: fixed; inset: 0; z-index: 200; background: var(--ink); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; transition: opacity 0.5s; }
 .splash.gone { opacity: 0; pointer-events: none; }
@@ -794,6 +811,16 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .kp-input.fresh { color: #fff; }
 .kp-input[readonly].fresh { text-decoration: underline 3px var(--marigold); text-underline-offset: 6px; }
 .kp-input.bad { color: #ff8a80; }
+.kp-next { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: 9px; background: #2a343c; color: #fff; font-weight: 700; font-size: 14px; flex: none; }
+.kp-next:hover { background: #3a4852; }
+.kp-next-arrow { font-size: 18px; line-height: 1; color: var(--marigold); }
+/* docked on a phone: the value shows where it lives (the tag on the model, the box in the sketch) — no copy up top */
+.keypad.docked .kp-tabs, .keypad.docked .kp-label { display: none; }
+.keypad.docked .kp-display { background: transparent; padding: 0; gap: 6px; }
+.keypad.docked .kp-input { display: none; }
+.keypad.docked.kb .kp-input { display: block; background: #0f1519; border-radius: 10px; }
+.kp-spacer { flex: 1; }
+.keypad.docked.kb .kp-spacer { display: none; }
 .kp-mini { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; color: #9fb0bb; flex: none; }
 .kp-mini:hover { background: #2a343c; color: #fff; }
 .kp-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }

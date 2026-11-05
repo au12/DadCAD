@@ -704,6 +704,7 @@ export class Viewport {
     return {
       set: (p: Vec3) => { l.pos.set(...p); this.requestRender(); },
       remove: () => { this.labels.delete(l); el.remove(); },
+      offset: (o: [number, number]) => { l.offset = o; this.requestRender(); },
     };
   }
   private updateLabels() {

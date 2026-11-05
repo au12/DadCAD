@@ -168,6 +168,22 @@ export class GizmoLayer {
   /** only the dot is showing (a tool that isn't Move, arrows put away) */
   private get folded() { return !!this.g && !this.g.primary && !this.open; }
   keys(): string[] { return this.g ? [...this.g.axes.map((a) => a.key), ...(this.g.rotate ? [this.g.rotate.key] : [])] : []; }
+  /** the values with a tag showing just now (Next on the keypad steps through them) */
+  shownKeys(): string[] {
+    const g = this.g; if (!g || this.folded) return [];
+    if (this.turning) return g.rotate ? [g.rotate.key] : [];
+    return g.axes.map((a) => a.key);
+  }
+  /** where the control is (its dot) */
+  center(): [number, number, number] | null { return this.g?.center ?? null; }
+  /** type one of its values, as if its tag had been tapped */
+  editKey(key: string): boolean {
+    const g = this.g; if (!g) return false;
+    const i = g.axes.findIndex((a) => a.key === key);
+    if (i >= 0) { this.ev.edit(key, false, this.els.pills[i].getBoundingClientRect()); return true; }
+    if (g.rotate?.key === key) { this.ev.edit(key, true, this.els.turnPill.getBoundingClientRect()); return true; }
+    return false;
+  }
 
   set(g: GizmoGeom | null) {
     // mid-drag the preview catches up with the pointer: keep drawing from where the drag started

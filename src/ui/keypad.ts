@@ -28,6 +28,13 @@ export interface KeypadOpts {
   onCancel?: () => void;
   /** what's being edited (a feature field's key, say), for anyone who needs to know */
   key?: string;
+  /**
+   * The Next (⇥) key, past this keypad's own values: keep what was typed and move on to the next value elsewhere
+   * (the next size on the model, the next sketch dimension…) — -1 for the one before (Shift+Tab).
+   */
+  next?: (dir: 1 | -1) => void;
+  /** which of this keypad's values is being typed (to highlight it where it shows) */
+  onIndex?: (i: number) => void;
 }
 
 interface Open { o: KeypadOpts; el: HTMLElement; vals: string[]; i: number; fresh: boolean[]; input: HTMLInputElement; tabs: HTMLElement; ok: HTMLButtonElement; typed: boolean; keyboard: boolean; units: HTMLElement }
@@ -61,7 +68,7 @@ function keys(e: KeyboardEvent) {
   const k = cur; if (!k) return;
   if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeKeypad(false); return; }
   if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); done(); return; }
-  if (e.key === "Tab" && k.vals.length > 1) { e.preventDefault(); e.stopPropagation(); select(k, (k.i + (e.shiftKey ? k.vals.length - 1 : 1)) % k.vals.length); return; }
+  if (e.key === "Tab" && (k.vals.length > 1 || k.o.next)) { e.preventDefault(); e.stopPropagation(); goNext(e.shiftKey ? -1 : 1); return; }
   // typing while the box isn't focused (a phone with a keyboard attached, say): feed it in
   if (document.activeElement !== k.input && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); press(e.key); return; }
   if (document.activeElement !== k.input && e.key === "Backspace") { e.preventDefault(); e.stopPropagation(); back(); }
@@ -123,8 +130,26 @@ function done() {
   k.typed = true;
   closeKeypad(true);
 }
+/**
+ * Next (⇥): the next of this keypad's values; past the last of them, keep what was typed and go on to the next
+ * value elsewhere (when there is one), else round to the first.
+ */
+function goNext(dir: 1 | -1) {
+  const k = cur; if (!k) return;
+  const n = k.vals.length, j = k.i + dir;
+  if (j >= 0 && j < n) { select(k, j); return; }
+  if (k.o.next) {
+    if (!k.vals.every((v, i) => isValid(k, v, i))) { done(); return; } // shows which one can't be read
+    const nx = k.o.next;
+    closeKeypad(true);
+    nx(dir);
+    return;
+  }
+  if (n > 1) select(k, (j + n) % n);
+}
 function select(k: Open, i: number) {
   k.i = i; k.input.value = k.vals[i];
+  k.o.onIndex?.(i);
   k.units.replaceWith(k.units = unitsRow(k.o.fields[i]?.kind ?? k.o.kind));
   render(k);
   if (k.keyboard || !touchUI()) { k.input.focus({ preventScroll: true }); k.input.select(); }
@@ -167,11 +192,18 @@ export function openKeypad(o: KeypadOpts) {
   const kbBtn = h("button", { class: "kp-mini", title: "Use the device keyboard", "aria-label": "Use the device keyboard", onclick: () => {
     const k = cur; if (!k) return;
     k.keyboard = true; k.input.readOnly = false; k.input.inputMode = "text";
+    k.el.classList.add("kb");
     k.input.focus(); k.input.select();
   } }, icon("keyboard", 20));
   const close = h("button", { class: "kp-mini", "aria-label": "Close without changing", title: "Close without changing (Esc)", onclick: () => closeKeypad(false) }, icon("close", 18));
-  const el = h("div", { class: "keypad" + (touch && window.innerWidth < 600 ? " docked" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
-    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, input, kbBtn, close)),
+  // Next (⇥): on to the next value — of this keypad's own (W → H), then the next one on the model or in the sketch
+  const canNext = fields.length > 1 || !!o.next;
+  const nextBtn = canNext ? h("button", { class: "kp-next", title: "Next value (Tab)", "aria-label": "Next value", onclick: () => goNext(1) }, h("span", { class: "kp-next-arrow" }, "⇥"), h("span", null, "Next")) : null;
+  const docked = touch && window.innerWidth < 600;
+  // docked along the bottom of a phone, there's no copy of the value up top: it shows where it is (the tag on the
+  // model, the box in the sketch) — the bar keeps only Next, the device keyboard and close
+  const el = h("div", { class: "keypad" + (docked ? " docked" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
+    h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, docked ? nextBtn : null, docked ? h("span", { class: "kp-spacer" }) : null, input, docked ? null : nextBtn, kbBtn, close)),
     row1, varRow, grid);
   if (fields.length > 1) fields.forEach((f, j) => tabs.append(h("button", { class: "kp-tab", onclick: () => { const k = cur; if (k) select(k, j); } }, h("span", { class: "kp-tab-l" }, f.label ?? ""), h("span", { class: "kp-tab-v" }, f.value))));
   else if (fields[0].label) tabs.append(h("span", { class: "kp-label" }, fields[0].label));
@@ -181,6 +213,7 @@ export function openKeypad(o: KeypadOpts) {
   document.body.append(el);
   cur = { o, el, vals: fields.map((f) => f.value), i: o.index ?? 0, fresh: fields.map(() => true), input, tabs, ok, typed: false, keyboard: false, units: row1 };
   render(cur);
+  o.onIndex?.(cur.i);
   place(el, o.anchor ?? null);
   window.dispatchEvent(new Event("keypad"));
   if (!touch) { input.focus({ preventScroll: true }); input.select(); }
@@ -226,9 +259,26 @@ export function numBox(o: {
   b.addEventListener("click", () => {
     const was = val;
     b.classList.add("editing");
+    // Next: the next number box in the same panel (looked up again after this one's value is in — the panel may
+    // have been redrawn round it)
+    const box = b.closest<HTMLElement>(".params, .panel, .sheet, .modal, .card, form") ?? document.body;
+    const boxSel = box === document.body ? null : "." + box.classList[0];
+    const root = () => (box.isConnected ? box : (boxSel && document.querySelector<HTMLElement>(boxSel)) || document.body);
+    const boxes = () => [...root().querySelectorAll<HTMLButtonElement>("button.numbox")].filter((x) => x.isConnected && x.offsetParent !== null && !x.disabled);
+    const at = boxes().indexOf(b);
+    const next = boxes().length > 1 ? (dir: 1 | -1) => {
+      const all = boxes();
+      let i = all.indexOf(b);
+      if (i < 0 && o.key) i = all.findIndex((x) => x.dataset.key === o.key);
+      if (i < 0) i = at;
+      const t = all[(i + dir + all.length) % all.length];
+      if (!t || t === b && all.length < 2) return;
+      t.scrollIntoView({ block: "nearest" });
+      t.click();
+    } : undefined;
     openKeypad({
       fields: [{ label: o.label, value: val }], kind: o.kind, units: o.units, vars: o.vars, anchor: b.getBoundingClientRect(), key: o.key,
-      valid: o.valid ? (s) => o.valid!(s) : undefined,
+      valid: o.valid ? (s) => o.valid!(s) : undefined, next,
       onLive: (_i, s) => { b.textContent = s || "—"; b.classList.toggle("bad", !!o.valid && !o.valid(s)); o.onLive?.(s); },
       onDone: ([s]) => { b.classList.remove("editing", "bad"); b.set(s.trim()); o.onDone(s.trim()); },
       onCancel: () => { b.classList.remove("editing", "bad"); b.set(was); o.onCancel?.(); },

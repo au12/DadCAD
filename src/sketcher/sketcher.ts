@@ -6,13 +6,13 @@ import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import type { EvalCtx, Units } from "../core/expr";
 import { evaluate, fmtBare, trimNum } from "../core/expr";
 import { findRegions, pointInRegion, splineCrossings, type Region } from "../core/regions";
-import { analyzeFreedom, ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN, type Freedom } from "../core/solver";
+import { analyzeFreedom, dragBlockers, ensureSystemGeometry, isSystem, solveSketch, AX_X, AX_Y, ORIGIN, type DragTarget, type Freedom } from "../core/solver";
 import type { ProjLink, SketchFeature, SkConstraint, SkConstraintType, SkEntity, SkPoint, V2, Vec3 } from "../core/types";
 import { DIMENSIONAL, uid } from "../core/types";
 import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/vec";
 import { entityBeziers, inRange, nearestInRange, splineAt, splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
-import { h, icon, readyInput, touchUI } from "../ui/dom";
+import { h, icon, ICONS, readyInput, touchUI } from "../ui/dom";
 import { closeKeypad, openKeypad } from "../ui/keypad";
 import { UnderlayEditor } from "./underlay";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, syncSplineEnds, type ProjPrim } from "./ops";
@@ -28,13 +28,15 @@ export interface SketchHost {
   units: () => Units;
   ctx: () => EvalCtx;
   commit: (label: string) => void;
-  toast: (msg: string, kind?: "info" | "warn" | "error") => void;
+  toast: (msg: string, kind?: "info" | "warn" | "error", actions?: { label: string; run: () => void }[]) => void;
   changed: () => void;
   finish: () => void;
   exit: () => void;
   /** project the model edge / face under a screen point; resolves to sketch primitives or null */
   project: (clientX: number, clientY: number, touch: boolean) => Promise<{ prims: ProjPrim[]; src: ProjLink["src"] | null } | null>;
   hoverModel: (clientX: number, clientY: number) => void;
+  /** bring points into view (above the keypad when it's up): `anchor` with room for a tag round it, `around` as they are */
+  reveal?: (anchor: Vec3[], around: Vec3[]) => void;
   /** photo underlay pictures live in the document's asset table */
   asset: (id: string) => string | undefined;
   addAsset: (dataUrl: string) => string;
@@ -56,6 +58,20 @@ export interface SnapConfig {
   angleStep: number;  // degrees, for turning handles in the 3D view
 }
 export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true, angleStep: 5 };
+
+/** constraints' names on chips and badges */
+const CON_LABEL: Partial<Record<SkConstraintType, string>> = {
+  coincident: "Joined", horizontal: "Horizontal", vertical: "Vertical", parallel: "Parallel", perpendicular: "Perpendicular", equal: "Equal",
+  tangent: "Tangent", fix: "Lock", midpoint: "Midpoint", concentric: "Concentric", onEntity: "On line", symmetric: "Symmetric",
+  distance: "Distance", hdistance: "Horizontal distance", vdistance: "Vertical distance", radius: "Radius", diameter: "Diameter", angle: "Angle",
+};
+/** what each one does (the chips' tooltips) */
+const CON_HELP: Partial<Record<SkConstraintType, string>> = {
+  horizontal: "Horizontal — keep it level", vertical: "Vertical — keep it upright", parallel: "Parallel — keep these running the same way",
+  perpendicular: "Perpendicular — keep these square to each other (90°)", equal: "Equal — keep these the same size", tangent: "Tangent — make these meet smoothly, with no corner",
+  fix: "Lock — pin this point where it is", midpoint: "Midpoint — keep the point in the middle of the line", concentric: "Concentric — give these the same centre",
+  onEntity: "On — keep the point on it (it can still slide along)", symmetric: "Symmetric — mirror the two points across the line", coincident: "Join — make these two points one",
+};
 
 const COL = {
   ref: 0x8e5bd6, refDark: 0xb894f0,
@@ -107,6 +123,23 @@ export class Sketcher {
   private patCenter: V2 = [0, 0];
   private offFlip = false;
   private projecting = false;
+  /** a dragged point would join what it's over, on letting go (and what it'd be) */
+  private dropAt: Snap | null = null;
+  /**
+   * Something won't follow the finger: the points held, the constraints holding them (lit red, with Remove buttons
+   * once it's let go) and why, in words. `live` while the drag is on; afterwards it stays a few seconds.
+   */
+  held: { pts: string[]; cons: string[]; why: string; live: boolean } | null = null;
+  private heldTimer = 0;
+  private heldAt = 0;
+  private dragTag: { el: HTMLElement; lbl: { set: (p: Vec3) => void; remove: () => void; offset: (o: [number, number]) => void } } | null = null;
+  /** show every constraint's badge (off: only those on what's selected) */
+  showCons = (() => { try { return localStorage.getItem("dadcad.showCons") !== "0"; } catch { return true; } })();
+  setShowCons(on: boolean) {
+    this.showCons = on;
+    try { localStorage.setItem("dadcad.showCons", on ? "1" : "0"); } catch { /* private window */ }
+    this.render(); this.host.changed();
+  }
 
   /** the photo to trace over (and its Photo tool) */
   readonly photo: UnderlayEditor;
@@ -154,6 +187,7 @@ export class Sketcher {
   }
   end() {
     this.active = false;
+    clearTimeout(this.heldTimer); this.held = null; this.dropAt = null; this.hideDragTag();
     clearTimeout(this.freedomTimer);
     this.photo.close();
     this.closePill();
@@ -167,6 +201,7 @@ export class Sketcher {
     window.removeEventListener("keydown", this.onKey);
   }
   setTool(t: SketchTool) {
+    clearTimeout(this.heldTimer); this.held = null;
     if (this.pending) this.acceptPending();
     this.finishChain();
     if (this.tool === "photo" && t !== "photo") this.photo.close();
@@ -199,6 +234,7 @@ export class Sketcher {
   pt(id: string) { return this.sk.points.find((p) => p.id === id)!; }
   ent(id: string) { return this.sk.entities.find((e) => e.id === id); }
   private pv(id: string): V2 { const p = this.pt(id); return [p.x, p.y]; }
+  private pvIn(pts: SkPoint[], id: string): V2 { const p = pts.find((q) => q.id === id); return p ? [p.x, p.y] : [NaN, NaN]; }
   private addPoint(p: V2, snap?: Snap): string {
     if (snap?.kind === "point" && snap.ref) return snap.ref;
     const id = uid("p");
@@ -224,32 +260,79 @@ export class Sketcher {
     this.regions = findRegions(this.sk);
     return r.ok;
   }
-  /** run a mutation; roll it back if the solver can't satisfy it */
-  private mutate(label: string, fn: () => void): boolean {
-    const before = JSON.stringify({ p: this.sk.points, e: this.sk.entities, c: this.sk.constraints });
-    try { fn(); }
-    catch (e: any) {
-      const b = JSON.parse(before);
-      this.sk.points = b.p; this.sk.entities = b.e; this.sk.constraints = b.c;
-      if (e?.message && e.message !== "degenerate") this.host.toast(e.message, "warn");
+  /**
+   * Run a mutation; roll it back if the solver can't satisfy it — and say why in plain words: which constraints
+   * already there it clashes with (with `replace`, a button that swaps those out — offered only once it's been tried
+   * and works). With `explicit` (a constraint asked for on its own), one that only repeats what's already held is
+   * turned down too. `not`: constraints never to blame (the dimension being changed).
+   */
+  private mutate(label: string, fn: () => void, opts: { explicit?: boolean; replace?: boolean; not?: string[] } = {}): boolean {
+    const res = this.tryChange(fn, opts);
+    if (res.ok) {
+      this.regions = findRegions(this.sk);
+      this.host.commit(label);
       this.render();
-      return false;
+      this.host.changed();
+      return true;
     }
+    let acts: { label: string; run: () => void }[] | undefined;
+    if (opts.replace && res.blame.length && res.blame.length <= 4 && res.why !== "repeat") {
+      // would it work without them? (tried, then put back)
+      const gone = new Set(res.blame);
+      const swap = () => { this.sk.constraints = this.sk.constraints.filter((c) => !gone.has(c.id)); fn(); };
+      const snap = this.snapshot();
+      const t = this.tryChange(swap, { not: opts.not });
+      this.restore(snap);
+      if (t.ok) {
+        const one = res.blame.length === 1 ? this.sk.constraints.find((c) => c.id === res.blame[0]) : null;
+        acts = [{ label: one ? `Replace ${this.conName(one)}` : "Replace them", run: () => { this.mutate(label, swap, { not: opts.not }); } }];
+      }
+    }
+    if (res.msg) this.host.toast(res.msg, res.why === "repeat" ? "info" : "warn", acts);
+    this.render();
+    return false;
+  }
+  private snapshot() { return JSON.stringify({ p: this.sk.points, e: this.sk.entities, c: this.sk.constraints }); }
+  private restore(s: string) { const b = JSON.parse(s); this.sk.points = b.p; this.sk.entities = b.e; this.sk.constraints = b.c; solveSketch(this.sk, this.host.ctx()); syncSplineEnds(this.sk); }
+  /** make a change and solve: kept if it works; otherwise put back, with why and which constraints already there to blame */
+  private tryChange(fn: () => void, opts: { explicit?: boolean; not?: string[] } = {}): { ok: true } | { ok: false; why: "error" | "clash" | "squash" | "repeat"; msg: string; blame: string[] } {
+    const before = this.snapshot();
+    const had = new Set(this.sk.constraints.map((c) => c.id));
+    try { fn(); }
+    catch (e: any) { this.restore(before); return { ok: false, why: "error", msg: e?.message && e.message !== "degenerate" ? e.message : "", blame: [] }; }
+    const added = this.sk.constraints.filter((c) => !had.has(c.id)).map((c) => c.id);
+    const list = (ids: string[]) => { const xs = [...new Set(ids)].map((id) => this.sk.constraints.find((c) => c.id === id)).filter(Boolean).map((c) => this.conName(c!)); return xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "); };
+    // constraints already there about the same geometry as the new ones (what it clashes with, or repeats)
+    const overlapping = () => {
+      const refs = new Set(this.sk.constraints.filter((c) => added.includes(c.id)).flatMap((c) => c.refs));
+      return this.sk.constraints.filter((c) => had.has(c.id) && !opts.not?.includes(c.id) && c.refs.some((x) => refs.has(x)) && !isSystem(c.refs[0]))
+        .sort((a, b) => Number(DIMENSIONAL.includes(a.type)) - Number(DIMENSIONAL.includes(b.type))).slice(0, 3).map((c) => c.id);
+    };
     const r = solveSketch(this.sk, this.host.ctx());
     syncSplineEnds(this.sk);
     if (!r.ok) {
-      const b = JSON.parse(before);
-      this.sk.points = b.p; this.sk.entities = b.e; this.sk.constraints = b.c;
-      solveSketch(this.sk, this.host.ctx());
-      this.host.toast(r.conflicting.length ? "That would over-constrain the sketch" : "Couldn't solve that — try a different value", "warn");
-      this.render();
-      return false;
+      const blame = [...new Set(r.conflicting)].filter((id) => had.has(id) && !opts.not?.includes(id));
+      const said = list(blame);
+      this.restore(before);
+      return { ok: false, why: "clash", blame, msg: said ? `That clashes with ${said} — both can't be true at once` : r.conflicting.length ? "That would over-constrain the sketch" : "Couldn't solve that — try a different value" };
     }
-    this.regions = findRegions(this.sk);
-    this.host.commit(label);
-    this.render();
-    this.host.changed();
-    return true;
+    // solved — but only by squashing a line or circle to nothing (Horizontal and Vertical on one line, say): no good
+    const B = JSON.parse(before) as { p: SkPoint[]; e: SkEntity[] };
+    const flat = (e: SkEntity, at: (id: string) => V2) => (e.kind === "line" && d2(at(e.p1), at(e.p2)) < 1e-6) || ((e.kind === "circle" || e.kind === "arc") && e.r < 1e-6);
+    const sized = new Set(B.e.filter((e) => !isSystem(e.id) && !e.ref && !flat(e, (id) => this.pvIn(B.p, id))).map((e) => e.id));
+    const squashed = this.sk.entities.filter((e) => sized.has(e.id) && flat(e, (id) => this.pv(id)));
+    if (squashed.length) {
+      const blame = overlapping(), said = list(blame);
+      const what = squashed[0].kind === "line" ? "a line" : `a ${squashed[0].kind}`;
+      this.restore(before);
+      return { ok: false, why: "squash", blame, msg: `That would squash ${what} to nothing${said ? ` — it clashes with ${said}` : ""}` };
+    }
+    if (opts.explicit && added.some((id) => r.redundant.includes(id))) {
+      const by = list(r.redundant.filter((id) => had.has(id)).length ? r.redundant.filter((id) => had.has(id)) : overlapping());
+      this.restore(before);
+      return { ok: false, why: "repeat", blame: [], msg: by ? `Already held that way — by ${by}` : "Already held that way by what's there" };
+    }
+    return { ok: true };
   }
 
   // -------------------------------------------------------------- snapping
@@ -421,6 +504,7 @@ export class Sketcher {
     if (e.pointerType === "mouse" && e.button !== 0) return false;
     if (this.tool === "photo") { const ok = this.photo.down(e, raw); if (ok) this.photoDrag = true; return ok; }
     if (this.tool === "select") {
+      this.clearHeld();
       const hit = this.hitTest(raw, touch);
       if (!hit) return false; // empty space: let the viewport pan
       const p = this.sk.points.find((x) => x.id === hit);
@@ -429,7 +513,11 @@ export class Sketcher {
       else if (en && !isSystem(en.id) && !en.ref) {
         const ids = this.entityPoints(en);
         this.drag = { points: ids.map((id) => ({ id, off: [this.pt(id).x - raw[0], this.pt(id).y - raw[1]] })), start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
-      } else this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
+      } else {
+        this.drag = { start: raw, moved: false, pointerId: e.pointerId, type: e.pointerType };
+        // the origin or a projection: it can't be dragged — say so if you try
+        if (p || en?.ref) (this.drag as any).still = hit;
+      }
       (this.drag as any).hit = hit;
       return true;
     }
@@ -458,14 +546,30 @@ export class Sketcher {
     if (this.tool === "select") {
       if (!this.drag.moved) return;
       if (this.drag.point) {
-        const exclude = new Set([this.drag.point]);
-        const s = this.snap(raw, touch, exclude);
-        this.solve([{ point: this.drag.point, x: s.p[0], y: s.p[1] }]);
+        const pid = this.drag.point;
+        const s = this.snap(raw, touch, this.ownGeometry(pid));
+        const want = [{ point: pid, x: s.p[0], y: s.p[1] }];
+        this.solve(want);
+        const stuck = d2(this.pv(pid), s.p) > this.tol(14, touch);
+        // over another point, the middle of a line, or a line or curve: letting go joins it there
+        this.dropAt = !stuck && this.joinable(pid, s) ? s : null;
+        this.trackHeld(stuck, want, [pid]);
+        this.showDragTag(raw);
         this.render();
       } else if (this.drag.points) {
-        this.solve(this.drag.points.map((q) => ({ point: q.id, x: raw[0] + q.off[0], y: raw[1] + q.off[1] })));
+        const want = this.drag.points.map((q) => ({ point: q.id, x: raw[0] + q.off[0], y: raw[1] + q.off[1] }));
+        this.solve(want);
+        const lag = Math.max(...want.map((w) => d2(this.pv(w.point), [w.x, w.y])));
+        this.trackHeld(lag > this.tol(14, touch), want, want.map((w) => w.point));
+        this.showDragTag(raw);
         this.render();
-      }
+      } else if ((this.drag as any).still && !this.held) {
+        const id = (this.drag as any).still as string;
+        this.held = { pts: this.sk.points.some((p) => p.id === id) ? [id] : [], cons: [], live: true,
+          why: id === ORIGIN ? "The origin can't move — it's the sketch's fixed centre" : "Projected from the model — it stays where the model is. Unlink it or delete it to change it" };
+        this.showDragTag(raw);
+        this.render();
+      } else if ((this.drag as any).still) this.showDragTag(raw);
       return;
     }
     if (PICK_TOOLS.includes(this.tool)) return;
@@ -480,7 +584,14 @@ export class Sketcher {
     const touch = e.pointerType !== "mouse";
     if (this.tool === "select") {
       const hit = (d as any).hit as string | null;
-      if (d.moved && (d.point || d.points)) { this.host.commit("Move sketch geometry"); this.render(); this.host.changed(); return; }
+      const drop = this.dropAt; this.dropAt = null;
+      this.hideDragTag();
+      if (this.held?.live) this.settleHeld();
+      if (d.moved && (d.point || d.points)) {
+        if (!(drop && d.point && this.joinAt(d.point, drop))) this.host.commit("Move sketch geometry");
+        this.render(); this.host.changed(); return;
+      }
+      if (d.moved && (d as any).still) { this.render(); this.host.changed(); return; }
       const now = performance.now();
       const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 20;
       this.lastTap = { t: now, x: e.clientX, y: e.clientY };
@@ -514,9 +625,114 @@ export class Sketcher {
   }
   private onCancelGesture() {
     if (this.photoDrag) { this.photoDrag = false; this.photo.cancelGesture(); }
+    this.dropAt = null; this.hideDragTag(); if (this.held?.live) this.clearHeld();
     // a second finger came down (pinch/pan): abandon the point being placed
     if (this.firstDrag) { this.firstDrag = false; this.hideCoord(); this.previewGroup.clear(); this.host.vp.requestRender(); }
     this.drag = null;
+  }
+
+  // -------------------------------------------------------------- joining on drop, and what holds a drag
+  /** a point's own geometry (its lines, their other ends, what it's joined to): never a target to drop it on */
+  private ownGeometry(pid: string): Set<string> {
+    const out = new Set<string>([pid]);
+    for (const e of this.sk.entities) if (this.entityPoints(e).includes(pid)) { out.add(e.id); for (const q of this.entityPoints(e)) out.add(q); }
+    for (const c of this.sk.constraints) if (c.type === "coincident" && c.refs.includes(pid)) for (const r of c.refs) out.add(r);
+    return out;
+  }
+  private inSpline(pid: string) { return this.sk.entities.some((e) => e.kind === "spline" && this.entityPoints(e).includes(pid)); }
+  /** would letting go of `pid` here join it to something (another point, a line's middle, a line or curve)? */
+  private joinable(pid: string, s: Snap): boolean {
+    if (this.inSpline(pid)) return false;
+    if (s.kind === "point") return !!s.ref && s.ref !== pid && !this.inSpline(s.ref);
+    if (s.kind === "mid" || s.kind === "on") {
+      const e = s.entity ? this.ent(s.entity) : undefined;
+      if (!e || e.kind === "spline" || e.kind === "point") return false;
+      return !this.sk.constraints.some((c) => (c.type === "onEntity" || c.type === "midpoint") && c.refs[0] === pid && c.refs[1] === e.id);
+    }
+    return false;
+  }
+  private dropText(s: Snap): string {
+    if (s.kind === "point") return s.ref === ORIGIN ? "Let go to join the origin" : "Let go to join";
+    if (s.kind === "mid") return "Let go: middle of the line";
+    const e = s.entity;
+    return e === AX_X ? "Let go: on the X axis" : e === AX_Y ? "Let go: on the Y axis" : this.ent(e ?? "")?.kind === "line" ? "Let go: on the line" : "Let go: on the curve";
+  }
+  /** join a dropped point to what it was dropped on */
+  private joinAt(pid: string, s: Snap): boolean {
+    const label = s.kind === "point" ? "Join points" : s.kind === "mid" ? "Midpoint" : "On line";
+    return this.mutate(label, () => {
+      if (s.kind === "point" && s.ref) this.joinPoints(pid, s.ref);
+      else if (s.kind === "mid" && s.entity) this.addCon("midpoint", [pid, s.entity]);
+      else if (s.kind === "on" && s.entity) this.addCon("onEntity", [pid, s.entity]);
+    }, { replace: true });
+  }
+  /** the tag by the finger while dragging: what letting go will do, or what's holding it */
+  private showDragTag(raw: V2) {
+    const txt = this.dropAt ? this.dropText(this.dropAt) : this.held?.live ? this.held.why : "";
+    if (!txt) { this.hideDragTag(); return; }
+    const w = toWorld(this.sk.plane, raw[0], raw[1]);
+    if (!this.dragTag) {
+      const el = h("div", { class: "drag-tag" });
+      this.dragTag = { el, lbl: this.host.vp.addLabel(el, w, [0, -64]) };
+    } else this.dragTag.lbl.set(w);
+    this.dragTag.el.textContent = txt;
+    this.dragTag.el.classList.toggle("join", !!this.dropAt);
+    this.dragTag.el.classList.toggle("held", !this.dropAt);
+    // above the finger — kept on screen near an edge
+    const x = this.host.vp.worldToScreen(w)[0], half = this.dragTag.el.offsetWidth / 2, W = this.host.vp.el.clientWidth;
+    const cx = Math.min(Math.max(x, half + 8), W - half - 8);
+    this.dragTag.lbl.offset([cx - x, -64]);
+  }
+  private hideDragTag() { this.dragTag?.lbl.remove(); this.dragTag = null; }
+  /** while dragging: is it held back? Then find what by (at most a few times a second — it's a few solves) */
+  private trackHeld(stuck: boolean, want: DragTarget[], pts: string[]) {
+    if (!stuck) { if (this.held?.live) { this.held = null; this.host.changed(); } return; }
+    const now = performance.now();
+    if (this.held?.live && now - this.heldAt < 180) return;
+    this.heldAt = now;
+    const was = this.held?.why;
+    this.held = { pts, live: true, ...this.holdersOf(want, pts) };
+    if (was !== this.held.why) this.host.changed();
+  }
+  private holdersOf(want: DragTarget[], pts: string[]): { cons: string[]; why: string } {
+    const ps = new Set(pts);
+    const ents = new Set(this.sk.entities.filter((e) => this.entityPoints(e).some((p) => ps.has(p))).map((e) => e.id));
+    const usable = (c: SkConstraint) => c.refs.every((r) => this.ent(r)?.kind !== "spline");
+    const direct = this.sk.constraints.filter((c) => usable(c) && c.refs.some((r) => ps.has(r) || ents.has(r)));
+    // the rest of what it's joined up with, nearest first
+    const near = new Set<string>([...ps, ...ents]);
+    for (let pass = 0; pass < 3; pass++) {
+      for (const e of this.sk.entities) if (this.entityPoints(e).some((p) => near.has(p)) || near.has(e.id)) { near.add(e.id); for (const p of this.entityPoints(e)) near.add(p); }
+      for (const c of this.sk.constraints) if (c.refs.some((r) => near.has(r))) for (const r of c.refs) near.add(r);
+    }
+    const rest = this.sk.constraints.filter((c) => usable(c) && !direct.includes(c) && c.refs.some((r) => near.has(r)));
+    const rank = (c: SkConstraint) => (c.type === "fix" ? 0 : DIMENSIONAL.includes(c.type) ? 1 : 2);
+    const order = [...direct.sort((a, b) => rank(a) - rank(b)), ...rest.sort((a, b) => rank(a) - rank(b))];
+    const { blockers } = dragBlockers(this.sk, this.host.ctx(), want, order.map((c) => c.id));
+    const fixedLink = [...near].some((id) => (this.sk.points.find((p) => p.id === id)?.fixed ?? false));
+    if (!blockers.length) {
+      const some = direct.filter((c) => c.type === "fix" || DIMENSIONAL.includes(c.type) || c.type === "onEntity" || c.type === "midpoint").slice(0, 3);
+      return { cons: some.length ? some.map((c) => c.id) : direct.slice(0, 3).map((c) => c.id),
+        why: direct.length || rest.length ? `Held by its dimensions and constraints together${fixedLink ? ", and what it's joined to" : ""}` : "Held by what it's joined to" };
+    }
+    const top = blockers.slice(0, 3).map((id) => this.sk.constraints.find((c) => c.id === id)!).filter(Boolean);
+    const one = top.length === 1 ? top[0] : null;
+    const why = one?.type === "onEntity" ? `Held by ${this.conName(one)} — it can only slide along it`
+      : one?.type === "fix" ? "Held by Lock — it's pinned in place"
+      : `Held by ${top.map((c) => this.conName(c)).join(" · ")}`;
+    return { cons: top.map((c) => c.id), why };
+  }
+  /** the drag's over: keep showing what held it for a few seconds (with Remove buttons) */
+  private settleHeld() {
+    if (!this.held) return;
+    this.held.live = false;
+    clearTimeout(this.heldTimer);
+    this.heldTimer = window.setTimeout(() => { if (this.held && !this.held.live) { this.held = null; this.render(); this.host.changed(); } }, 7000);
+  }
+  clearHeld() {
+    clearTimeout(this.heldTimer);
+    if (!this.held) return;
+    this.held = null; this.render(); this.host.changed();
   }
 
   // -------------------------------------------------------------- drawing tools
@@ -877,23 +1093,52 @@ export class Sketcher {
       if (d > 180) extra.neg = true;
       extra.value = value;
     }
-    this.mutate("Dimension", () => { this.addCon(pd.kind, refs, extra); });
+    this.mutate("Dimension", () => { this.addCon(pd.kind, refs, extra); }, { replace: true });
     this.closePill();
   }
   editDimension(c: SkConstraint) {
     const units = this.host.units();
-    const at = c.label ?? this.dimAnchor(c);
+    const at = c.label && (c.label[0] !== 0 || c.label[1] !== 0) && c.type !== "hdistance" ? c.label : this.dimAnchor(c);
     const isAngle = c.type === "angle";
     this.showPill(at, [{ key: "v", label: "", value: c.expr ?? (isAngle ? trimNum(c.value ?? 0, 2) : fmtBare(c.value ?? 0, units)) }], (vals) => {
       const before = { expr: c.expr, value: c.value };
       this.mutate("Edit dimension", () => {
         try { c.value = evaluate(vals.v, { ...this.host.ctx(), units, angle: isAngle }); c.expr = vals.v; }
         catch { c.expr = before.expr; c.value = before.value; this.host.toast("That isn't a number I understand", "error"); }
-      });
+      }, { not: [c.id] });
       this.closePill();
-    }, "edit");
-    // you tapped the dimension to change it: straight to the keypad
+    }, "edit", undefined, this.dimNext(c));
+    // you tapped the dimension to change it: straight to the keypad — with it and what it sizes in view above it
     (this.pill as any)?.openPad?.(0);
+    this.revealCon(c);
+  }
+  /** Next on the keypad: on to the sketch's next dimension (in the order they were added) */
+  private dimNext(c: SkConstraint): ((dir: 1 | -1) => void) | undefined {
+    if (this.sk.constraints.filter((x) => DIMENSIONAL.includes(x.type)).length < 2) return undefined;
+    return (dir) => {
+      if (!this.active) return;
+      const list = this.sk.constraints.filter((x) => DIMENSIONAL.includes(x.type));
+      if (!list.length) return;
+      const i = list.findIndex((x) => x.id === c.id);
+      const n = list[i < 0 ? 0 : (i + dir + list.length) % list.length];
+      this.selection.clear(); this.selection.add(n.id);
+      this.render(); this.host.changed();
+      this.editDimension(n);
+    };
+  }
+  /** a constraint and what it holds, in view (above the keypad, when it's up) */
+  private revealCon(c: SkConstraint) {
+    const pl = this.sk.plane;
+    const W = (p: V2) => toWorld(pl, p[0], p[1]);
+    const around: Vec3[] = [];
+    for (const r of c.refs) {
+      if (isSystem(r)) continue;
+      const e = this.ent(r);
+      if (e) { const s = this.entitySegs(e); for (let i = 0; i < s.length; i += 3) around.push(W([s[i], s[i + 1]])); }
+      else { const p = this.sk.points.find((q) => q.id === r); if (p) around.push(W([p.x, p.y])); }
+    }
+    const lab = DIMENSIONAL.includes(c.type) ? (c.label && (c.label[0] !== 0 || c.label[1] !== 0) && c.type !== "hdistance" ? c.label : this.dimAnchor(c)) : this.conAnchors(c)[0];
+    this.host.reveal?.(lab ? [W(lab)] : [], around);
   }
 
   // -------------------------------------------------------------- editing tools
@@ -1275,19 +1520,20 @@ export class Sketcher {
   }
 
   // -------------------------------------------------------------- constraints from selection
-  applicableConstraints(): { type: SkConstraintType; icon: string; label: string; refs: string[] }[] {
+  applicableConstraints(): { type: SkConstraintType; icon: string; label: string; refs: string[]; title?: string }[] {
     const sel = [...this.selection].filter((id) => !this.sk.constraints.some((c) => c.id === id));
     const pts = sel.filter((id) => this.sk.points.some((p) => p.id === id));
     const ents = sel.map((id) => this.ent(id)).filter(Boolean) as SkEntity[];
     const lines = ents.filter((e) => e.kind === "line");
     const curves = ents.filter((e) => e.kind === "circle" || e.kind === "arc");
-    const out: { type: SkConstraintType; icon: string; label: string; refs: string[] }[] = [];
+    const out: { type: SkConstraintType; icon: string; label: string; refs: string[]; title?: string }[] = [];
     const n = sel.length;
+    const finish = () => out.map((o) => ({ ...o, title: o.title ?? CON_HELP[o.type] }));
     if (n === 1 && lines.length === 1 && !isSystem(lines[0].id)) {
       out.push({ type: "horizontal", icon: "horizontal", label: "Horizontal", refs: [lines[0].id] }, { type: "vertical", icon: "vertical", label: "Vertical", refs: [lines[0].id] });
     }
     if (n === 2 && pts.length === 2) {
-      out.push({ type: "coincident", icon: "coincident", label: "Coincident", refs: pts }, { type: "horizontal", icon: "horizontal", label: "Horizontal", refs: pts }, { type: "vertical", icon: "vertical", label: "Vertical", refs: pts });
+      out.push({ type: "coincident", icon: "coincident", label: "Join", refs: pts, title: "Join — make these two points one (Coincident)" }, { type: "horizontal", icon: "horizontal", label: "Horizontal", refs: pts, title: "Horizontal — keep these two points level with each other" }, { type: "vertical", icon: "vertical", label: "Vertical", refs: pts, title: "Vertical — keep one point straight above the other" });
     }
     if (n === 2 && lines.length === 2) {
       out.push({ type: "parallel", icon: "parallel", label: "Parallel", refs: lines.map((l) => l.id) }, { type: "perpendicular", icon: "perpendicular", label: "Perpendicular", refs: lines.map((l) => l.id) });
@@ -1299,21 +1545,231 @@ export class Sketcher {
     if (n === 2 && lines.length === 1 && curves.length === 1) out.push({ type: "tangent", icon: "tangent", label: "Tangent", refs: [lines[0].id, curves[0].id] });
     if (n === 2 && pts.length === 1 && ents.length === 1) {
       const e = ents[0];
-      out.push({ type: "onEntity", icon: "onEntity", label: "On curve", refs: [pts[0], e.id] });
+      out.push({ type: "onEntity", icon: "onEntity", label: e.id === AX_X ? "On X axis" : e.id === AX_Y ? "On Y axis" : e.kind === "line" ? "On line" : "On curve", refs: [pts[0], e.id] });
       if (e.kind === "line" && !isSystem(e.id)) out.push({ type: "midpoint", icon: "midpoint", label: "Midpoint", refs: [pts[0], e.id] });
     }
     if (n === 3 && pts.length === 2 && lines.length === 1) out.push({ type: "symmetric", icon: "symmetric", label: "Symmetric", refs: [pts[0], pts[1], lines[0].id] });
-    if (n === 1 && pts.length === 1 && !isSystem(pts[0])) out.push({ type: "fix", icon: "fix", label: "Lock", refs: pts });
-    return out;
+    if (n === 1 && pts.length === 1 && !isSystem(pts[0]) && !this.pt(pts[0]).fixed && !this.sk.constraints.some((c) => c.type === "fix" && c.refs[0] === pts[0])) out.push({ type: "fix", icon: "lock", label: "Lock", refs: pts });
+    return finish();
   }
   applyConstraint(type: SkConstraintType, refs: string[]) {
-    this.mutate(type, () => {
-      const extra: Partial<SkConstraint> = {};
-      if (type === "fix") { const p = this.pt(refs[0]); extra.at = [p.x, p.y]; }
-      this.addCon(type, refs, extra);
-    });
+    const label = CON_LABEL[type] ?? type;
+    if (type === "coincident" && refs.length === 2) {
+      // joining two points makes them one point (as drawing from one does) — not two held together
+      this.mutate("Join points", () => this.joinPoints(refs[1], refs[0]), { replace: true });
+    } else {
+      this.mutate(label, () => {
+        const extra: Partial<SkConstraint> = {};
+        if (type === "fix") { const p = this.pt(refs[0]); extra.at = [p.x, p.y]; }
+        this.addCon(type, refs, extra);
+      }, { explicit: true, replace: true });
+    }
     this.selection.clear();
+    this.render();
     this.host.changed();
+  }
+
+  // -------------------------------------------------------------- constraints in plain words
+  /** a constraint's short name, as on a chip ("Horizontal", "20 mm", "Lock") */
+  conName(c: SkConstraint): string {
+    if (DIMENSIONAL.includes(c.type)) {
+      const v = c.value ?? 0, u = this.host.units();
+      if (c.type === "angle") return `${trimNum(v, 2)}°`;
+      return `${c.type === "diameter" ? "Ø" : c.type === "radius" ? "R" : ""}${fmtBare(v, u)} ${u}`;
+    }
+    if (c.type === "onEntity") { const e = c.refs[1]; return e === AX_X ? "On X axis" : e === AX_Y ? "On Y axis" : this.ent(e)?.kind === "line" ? "On line" : "On curve"; }
+    return CON_LABEL[c.type] ?? c.type;
+  }
+  /** what a constraint does, in plain words */
+  conSays(c: SkConstraint): string {
+    const two = c.refs.length > 1, r0 = this.ent(c.refs[0]), r1 = this.ent(c.refs[1]);
+    const curve = (e?: SkEntity) => (e?.kind === "circle" ? "circle" : e?.kind === "arc" ? "arc" : "line");
+    switch (c.type) {
+      case "horizontal": return r0 ? "this line stays level" : "these two points stay level with each other";
+      case "vertical": return r0 ? "this line stays upright" : "these two points stay one straight above the other";
+      case "parallel": return "these two lines always run the same way";
+      case "perpendicular": return "these two lines stay square to each other (90°)";
+      case "equal": return r0?.kind === "line" ? "these two lines stay the same length" : "these two stay the same size";
+      case "tangent": return "these meet smoothly, with no corner";
+      case "fix": return "this point is pinned where it is";
+      case "midpoint": return "this point stays in the middle of the line";
+      case "concentric": return "these share the same centre";
+      case "symmetric": return "these two points mirror each other across the line";
+      case "coincident": return "these two points are held together as one";
+      case "onEntity": return c.refs[1] === AX_X || c.refs[1] === AX_Y ? `this point stays on the ${c.refs[1] === AX_X ? "X" : "Y"} axis (it can still slide along it)` : `this point stays on the ${curve(r1)} (it can still slide along it)`;
+      case "radius": return `the radius of this ${curve(r0)}`;
+      case "diameter": return `the diameter of this ${curve(r0)}`;
+      case "angle": return "the angle between these two lines";
+      case "hdistance": return "the distance side to side";
+      case "vdistance": return "the distance up and down";
+      default:
+        if (!two && r0?.kind === "line") return "the length of this line";
+        if (r0?.kind === "line" && r1?.kind === "line") return "the gap between these two lines";
+        if (r0?.kind === "line" || r1?.kind === "line") return "the distance from the point to the line";
+        return "the distance between these two";
+    }
+  }
+  /** where a constraint's badges go (sketch coordinates), and which way the line it's on runs */
+  conAnchors(c: SkConstraint): V2[] { return this.conSpots(c).map((s) => s.at); }
+  private conSpots(c: SkConstraint): { at: V2; dir?: V2 }[] {
+    const P = (id: string): V2 | null => { const p = this.sk.points.find((x) => x.id === id); return p ? [p.x, p.y] : null; };
+    const onEnt = (id: string): { at: V2; dir?: V2 } | null => {
+      const e = this.ent(id); if (!e || isSystem(id)) return null;
+      if (e.kind === "line") { const a = this.pv(e.p1), b = this.pv(e.p2); return { at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dir: [b[0] - a[0], b[1] - a[1]] }; }
+      if (e.kind === "circle") { const cc = this.pv(e.c); return { at: [cc[0] + e.r * 0.707, cc[1] + e.r * 0.707] }; }
+      if (e.kind === "arc") {
+        const cc = this.pv(e.c), s = this.pt(e.s), en = this.pt(e.e);
+        let a0 = Math.atan2(s.y - cc[1], s.x - cc[0]), a1 = Math.atan2(en.y - cc[1], en.x - cc[0]);
+        while (a1 <= a0) a1 += Math.PI * 2;
+        const m = (a0 + a1) / 2; return { at: [cc[0] + e.r * Math.cos(m), cc[1] + e.r * Math.sin(m)] };
+      }
+      return null;
+    };
+    const pt = (id: string) => { const p = P(id); return p ? { at: p } : null; };
+    const keep = (xs: ({ at: V2; dir?: V2 } | null)[]) => xs.filter(Boolean) as { at: V2; dir?: V2 }[];
+    switch (c.type) {
+      case "horizontal": case "vertical": {
+        if (this.ent(c.refs[0])) return keep([onEnt(c.refs[0])]);
+        const a = P(c.refs[0]), b = P(c.refs[1]);
+        return a && b ? [{ at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dir: [b[0] - a[0], b[1] - a[1]] }] : [];
+      }
+      case "fix": case "coincident": case "onEntity": case "midpoint": return keep([pt(c.refs[0])]);
+      case "symmetric": return keep([pt(c.refs[0]), pt(c.refs[1])]);
+      default: return keep(c.refs.map((r) => this.ent(r) ? onEnt(r) : pt(r)));
+    }
+  }
+
+  // -------------------------------------------------------------- joining and taking apart
+  /**
+   * Make two points one: everything on `drop` moves to `keep` (a fixed point — the origin, a projection — is the
+   * one kept, whichever way round they're given). Refuses (throws) when it would squash a shape to nothing.
+   */
+  private joinPoints(drop: string, keep: string) {
+    if (drop === keep) return;
+    const stuck = (id: string) => isSystem(id) || !!this.sk.points.find((p) => p.id === id)?.fixed;
+    if (stuck(drop) && stuck(keep)) throw new Error("Both of those are fixed in place, so they can't be joined");
+    if (stuck(drop)) [drop, keep] = [keep, drop];
+    for (const e of this.sk.entities) {
+      const ps = this.entityPoints(e);
+      if (ps.includes(drop) && ps.includes(keep) && e.kind !== "spline") throw new Error(e.kind === "line" ? "Those are the two ends of the same line — joining them would squash it to nothing" : "That would squash a shape to nothing");
+    }
+    const sw = (id: string) => (id === drop ? keep : id);
+    for (const e of this.sk.entities as any[]) {
+      for (const k of ["p1", "p2", "c", "s", "e", "p"]) if (typeof e[k] === "string") e[k] = sw(e[k]);
+      if (Array.isArray(e.pts)) e.pts = e.pts.map(sw);
+      if (Array.isArray(e.ends)) e.ends = e.ends.map(sw);
+    }
+    const seen = new Set<string>();
+    this.sk.constraints = this.sk.constraints.filter((c) => {
+      c.refs = c.refs.map(sw);
+      if (new Set(c.refs).size < c.refs.length) return false; // about the point and itself: nothing left to say
+      const sym = ["coincident", "parallel", "perpendicular", "equal", "concentric", "tangent"].includes(c.type);
+      const sig = c.type + ":" + (sym ? [...c.refs].sort() : c.refs).join(",") + (DIMENSIONAL.includes(c.type) ? "#" + c.id : "");
+      if (seen.has(sig)) return false;
+      seen.add(sig);
+      return true;
+    });
+    this.sk.points = this.sk.points.filter((p) => p.id !== drop);
+    for (const id of [...this.selection]) if (id === drop) this.selection.delete(id);
+  }
+  /** what holds a point to other geometry: the other lines sharing it, and Join / On line / Midpoint constraints */
+  connectionsAt(pid: string): { shared: string[]; cons: SkConstraint[] } {
+    const shared = this.sk.entities.filter((e) => !isSystem(e.id) && this.entityPoints(e).includes(pid)).map((e) => e.id);
+    const cons = this.sk.constraints.filter((c) => (c.type === "coincident" && c.refs.includes(pid)) || ((c.type === "onEntity" || c.type === "midpoint") && c.refs[0] === pid));
+    return { shared, cons };
+  }
+  /** can the selection be taken apart (points or lines joined to something)? */
+  canDisconnect(): boolean {
+    for (const id of this.selection) {
+      const p = this.sk.points.find((q) => q.id === id);
+      if (p) { const k = this.connectionsAt(id); if (k.cons.length || k.shared.length > (isSystem(id) ? 0 : 1)) return true; continue; }
+      const e = this.ent(id);
+      if (e && !isSystem(id) && !e.ref && e.kind !== "spline") for (const q of this.entityPoints(e)) { const k = this.connectionsAt(q); if (k.cons.length || k.shared.length > 1 || isSystem(q)) return true; }
+    }
+    return false;
+  }
+  /**
+   * Take the selection apart where it's joined: a shared corner becomes separate ends (one for each line), and Join,
+   * On line and Midpoint constraints on it go. Nothing moves — drag the ends apart afterwards.
+   */
+  disconnectSelection() {
+    const sel = [...this.selection];
+    let n = 0;
+    const ok = this.mutate("Disconnect", () => {
+      const split = (pid: string, only?: string) => {
+        const p = this.sk.points.find((q) => q.id === pid); if (!p) return;
+        const k = this.connectionsAt(pid);
+        if (k.cons.length) { const gone = new Set(k.cons.map((c) => c.id)); this.sk.constraints = this.sk.constraints.filter((c) => !gone.has(c.id)); n += k.cons.length; }
+        // each line but the first gets an end of its own (all of them, off the origin or a projection)
+        const owners = k.shared.filter((id) => !only || id === only);
+        const from = only ? 0 : isSystem(pid) || p.fixed ? 0 : 1;
+        if (only && !isSystem(pid) && !p.fixed && k.shared.length < 2) return;
+        for (const eid of owners.slice(from)) {
+          const e = this.ent(eid) as any; if (!e) continue;
+          const id = uid("p");
+          this.sk.points.push({ id, x: p.x, y: p.y });
+          for (const f of ["p1", "p2", "c", "s", "e", "p"]) if (e[f] === pid) e[f] = id;
+          if (Array.isArray(e.pts)) e.pts = e.pts.map((x: string) => (x === pid ? id : x));
+          if (Array.isArray(e.ends)) e.ends = e.ends.map((x: string) => (x === pid ? id : x));
+          n++;
+        }
+      };
+      for (const id of sel) {
+        if (this.sk.points.some((q) => q.id === id)) split(id);
+        else { const e = this.ent(id); if (e && !isSystem(id) && !e.ref && e.kind !== "spline") for (const q of this.entityPoints(e)) split(q, id); }
+      }
+      if (!n) throw new Error("Nothing's joined there");
+    });
+    if (ok) { this.selection.clear(); this.render(); this.host.changed(); this.host.toast("Taken apart — drag the ends away from each other"); }
+  }
+  /** take constraints away (from their badges, or a stuck drag's explanation) */
+  removeConstraints(ids: string[]) {
+    const gone = new Set(ids);
+    const names = this.sk.constraints.filter((c) => gone.has(c.id)).map((c) => this.conName(c));
+    if (!names.length) return;
+    this.mutate(names.length === 1 ? `Remove ${names[0]}` : "Remove constraints", () => { this.sk.constraints = this.sk.constraints.filter((c) => !gone.has(c.id)); });
+    for (const id of ids) this.selection.delete(id);
+    if (this.held) { this.held.cons = this.held.cons.filter((id) => !gone.has(id)); if (!this.held.cons.length) this.held = null; }
+    this.render(); this.host.changed();
+  }
+  /**
+   * What's selected, in plain words, with what can be done about it — a constraint says what it does (Remove, and
+   * Change for a dimension); a point says what it's joined to (Disconnect).
+   */
+  selectionInfo(): { say: string; actions: { icon: string; label: string; title?: string; primary?: boolean; danger?: boolean; run: () => void }[]; onlyCons: boolean } | null {
+    const ids = [...this.selection]; if (!ids.length) return null;
+    const cons = ids.map((id) => this.sk.constraints.find((c) => c.id === id)).filter(Boolean) as SkConstraint[];
+    if (cons.length === ids.length) {
+      if (cons.length === 1) {
+        const c = cons[0], dim = DIMENSIONAL.includes(c.type);
+        const say = dim ? `${this.conName(c)} — ${this.conSays(c)}` : `${this.conName(c)}: ${this.conSays(c)}`;
+        const actions: { icon: string; label: string; title?: string; primary?: boolean; danger?: boolean; run: () => void }[] = [];
+        if (dim) actions.push({ icon: "edit", label: "Change", primary: true, run: () => this.editDimension(c) });
+        actions.push({ icon: "trash", label: "Remove", danger: true, title: dim ? "Remove this dimension — the size is free again" : "Remove this constraint — it's free to change again", run: () => this.removeConstraints([c.id]) });
+        return { say, actions, onlyCons: true };
+      }
+      return { say: `${cons.length} constraints: ${cons.map((c) => this.conName(c)).join(" · ")}`, actions: [{ icon: "trash", label: "Remove all", danger: true, run: () => this.removeConstraints(cons.map((c) => c.id)) }], onlyCons: true };
+    }
+    const actions: { icon: string; label: string; title?: string; run: () => void }[] = [];
+    if (this.canDisconnect()) actions.push({ icon: "unjoin", label: "Disconnect", title: "Take apart where it's joined — the ends stay put until you drag them", run: () => this.disconnectSelection() });
+    let say = "";
+    if (ids.length === 1 && this.sk.points.some((p) => p.id === ids[0])) {
+      const pid = ids[0], p = this.pt(pid), k = this.connectionsAt(pid);
+      const bits: string[] = [];
+      if (k.shared.length > 1) bits.push(`where ${k.shared.length} ${k.shared.every((id) => this.ent(id)?.kind === "line") ? "lines" : "shapes"} meet`);
+      for (const c of k.cons) bits.push(c.type === "coincident" ? "joined to another point" : c.type === "midpoint" ? "held at the middle of a line" : `held ${this.conName(c).toLowerCase()}`);
+      const locks = this.sk.constraints.filter((c) => c.refs.includes(pid) && !k.cons.includes(c)).map((c) => this.conName(c));
+      if (pid === ORIGIN) say = "The origin — the sketch's fixed centre";
+      else if (p.fixed) say = "Projected from the model — it stays where the model is";
+      else say = `Point${bits.length ? " " + bits.join(", ") : ""}${locks.length ? ` · held by ${locks.join(" · ")}` : ""}`;
+    } else if (ids.length === 1 && this.ent(ids[0]) && !isSystem(ids[0])) {
+      // a line or curve: what holds it (its own constraints and sizes — the badges round it say the same)
+      const e = this.ent(ids[0])!;
+      const on = this.sk.constraints.filter((c) => c.refs.includes(e.id)).map((c) => this.conName(c));
+      const kind = e.ref ? "Projected from the model" : e.kind === "line" ? "Line" : e.kind === "circle" ? "Circle" : e.kind === "arc" ? "Arc" : e.kind === "spline" ? "Spline" : "Point";
+      say = `${kind}${e.construction ? " (construction)" : ""}${on.length ? ` · held by ${on.join(" · ")}` : this.freedom && this.isFixed(e.id) ? " · fixed in place by what it's joined to" : e.ref ? "" : " · nothing holds it yet: add a constraint below, or a dimension"}`;
+    }
+    return actions.length || say ? { say, actions, onlyCons: false } : null;
   }
 
   // -------------------------------------------------------------- hit testing
@@ -1397,7 +1853,7 @@ export class Sketcher {
     this.pendingBase = this.pts.map((p) => [p[0], p[1]] as V2);
     this.acceptPending();
   }
-  private showPill(at: V2 | null, fields: { key: string; label: string; value: string }[], onOk: (v: Record<string, string>) => void, focus: boolean | "edit", toggles?: { label: string; active: boolean; on: () => void }[]) {
+  private showPill(at: V2 | null, fields: { key: string; label: string; value: string }[], onOk: (v: Record<string, string>) => void, focus: boolean | "edit", toggles?: { label: string; active: boolean; on: () => void }[], next?: (dir: 1 | -1) => void) {
     this.closePill();
     const wrap = h("div", { class: "dim-pill" });
     this.pillInputs = [];
@@ -1436,6 +1892,9 @@ export class Sketcher {
         valid: (s, j) => { try { evaluate(s, { ...this.host.ctx(), units, angle: kindOf(fields[j]?.label ?? "") !== "len" }); return true; } catch { return false; } },
         onLive: (j, s) => { const p = inputs[j]; if (!p || this.pill !== wrap) return; p.input.value = s; (p.input as any).dirty = true; p.input.classList.remove("ready"); this.previewTyped(); },
         onDone: (vals) => { if (this.pill !== wrap) return; vals.forEach((v, j) => { const p = inputs[j]; if (p && p.input.value !== v) { p.input.value = v; (p.input as any).dirty = true; } }); submit(); },
+        // the box being typed into is lit in the tag (W or H, say)
+        onIndex: (j) => inputs.forEach((p, k) => p.input.classList.toggle("typing", k === j && inputs.length > 1)),
+        next,
       });
     };
     (wrap as any).openPad = openPad;
@@ -1576,6 +2035,9 @@ export class Sketcher {
       const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: COL.fill, transparent: true, opacity: 0.13, depthTest: false, side: THREE.DoubleSide }));
       m.renderOrder = 10; this.drawGroup.add(m);
     }
+    // a constraint that's selected (its badge tapped): light up what it holds
+    const lit = new Set<string>();
+    for (const id of this.selection) { const c = this.sk.constraints.find((x) => x.id === id); if (c) for (const r of c.refs) lit.add(r); }
     const normal: number[] = [], constr: number[] = [], sel: number[] = [], hov: number[] = [], ref: number[] = [], refC: number[] = [], broken: number[] = [];
     const done: number[] = [], doneC: number[] = [], free: number[] = [], freeC: number[] = [];
     const brokenIds = this.brokenEnts();
@@ -1583,7 +2045,7 @@ export class Sketcher {
       if (isSystem(e.id) || e.kind === "point") continue;
       const s = this.entitySegs(e);
       if (this.selection.has(e.id)) sel.push(...s);
-      else if (this.hoverId === e.id || this.opHighlight.has(e.id)) hov.push(...s);
+      else if (this.hoverId === e.id || this.opHighlight.has(e.id) || lit.has(e.id)) hov.push(...s);
       else if (brokenIds.has(e.id)) broken.push(...s);
       else if (e.ref) (e.construction ? refC : ref).push(...s);
       else if (this.isFixed(e.id)) (e.construction ? doneC : done).push(...s);
@@ -1617,7 +2079,7 @@ export class Sketcher {
     for (const p of this.sk.points) {
       if (!used.has(p.id)) continue;
       pPos.push(p.x, p.y, 0);
-      c.set(this.selection.has(p.id) ? COL.sel : this.hoverId === p.id || this.opTarget === p.id ? COL.hover : p.id === ORIGIN ? 0xc8473f : p.fixed ? (dark ? COL.refDark : COL.ref) : this.isFixed(p.id) ? doneCol : this.showFree ? freeCol : base);
+      c.set(this.selection.has(p.id) ? COL.sel : this.held?.pts.includes(p.id) ? 0xd9534f : this.hoverId === p.id || this.opTarget === p.id || lit.has(p.id) ? COL.hover : p.id === ORIGIN ? 0xc8473f : p.fixed ? (dark ? COL.refDark : COL.ref) : this.isFixed(p.id) ? doneCol : this.showFree ? freeCol : base);
       pCol.push(c.r, c.g, c.b);
     }
     const pg = new THREE.BufferGeometry();
@@ -1641,7 +2103,8 @@ export class Sketcher {
       const at = c.label && (c.label[0] !== 0 || c.label[1] !== 0) && c.type !== "hdistance" ? c.label : this.dimAnchor(c);
       const v = c.value ?? 0;
       const txt = (c.type === "diameter" ? "Ø" : c.type === "radius" ? "R" : "") + (c.type === "angle" ? `${trimNum(v, 2)}°` : fmtBare(v, units));
-      const el = h("button", { class: "dim-label" + (this.selection.has(c.id) ? " sel" : "") + (c.expr && /[a-z_]/i.test(c.expr.replace(/\b(mm|cm|in|ft|deg)\b/g, "")) ? " param" : ""), title: c.expr ?? "" }, txt);
+      const held = !!this.held?.cons.includes(c.id);
+      const el = h("button", { class: "dim-label" + (this.selection.has(c.id) ? " sel" : "") + (held ? " held" : "") + (c.expr && /[a-z_]/i.test(c.expr.replace(/\b(mm|cm|in|ft|deg)\b/g, "")) ? " param" : ""), title: `${this.conName(c)} — ${this.conSays(c)}${c.expr && c.expr !== String(c.value) ? ` (${c.expr})` : ""}` }, txt);
       el.addEventListener("pointerdown", (e) => e.stopPropagation());
       el.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1650,27 +2113,70 @@ export class Sketcher {
       });
       this.labels.push(this.host.vp.addLabel(el, toWorld(pl, at[0], at[1])));
     }
-    // constraint badges
-    const glyph: Partial<Record<SkConstraintType, string>> = { horizontal: "H", vertical: "V", parallel: "∥", perpendicular: "⊥", equal: "=", tangent: "T", fix: "⚲", midpoint: "M", concentric: "◎", symmetric: "⇹", coincident: "", onEntity: "" };
-    if (this.tool === "select" && this.selection.size) {
-      // badges only for what's selected — keeps small screens readable
-      const seen = new Map<string, number>();
-      const selPts = new Set<string>();
-      for (const id of this.selection) { const e = this.ent(id); if (e) for (const p of this.entityPoints(e)) selPts.add(p); }
-      for (const c of this.sk.constraints) {
-        const g = glyph[c.type];
-        if (!g) continue;
-        if (!this.selection.has(c.id) && !c.refs.some((r) => this.selection.has(r) || selPts.has(r))) continue;
-        if (c.refs.some((r) => isSystem(r)) && c.type !== "parallel" && c.type !== "perpendicular") { /* still show */ }
-        const anchors = c.refs.filter((r) => !isSystem(r)).map((r) => this.badgeAnchor(r)).filter(Boolean) as V2[];
-        for (const a of anchors.slice(0, c.type === "horizontal" || c.type === "vertical" || c.type === "fix" ? 1 : 2)) {
-          const key = `${a[0].toFixed(3)},${a[1].toFixed(3)}`;
-          const k = seen.get(key) ?? 0; seen.set(key, k + 1);
-          const el = h("button", { class: "con-badge" + (this.selection.has(c.id) ? " sel" : ""), title: c.type }, g);
-          el.addEventListener("pointerdown", (e) => e.stopPropagation());
-          el.addEventListener("click", (e) => { e.stopPropagation(); if (this.selection.has(c.id)) this.selection.delete(c.id); else this.selection.add(c.id); this.render(); this.host.changed(); });
-          this.labels.push(this.host.vp.addLabel(el, toWorld(pl, a[0], a[1]), [14 + k * 20, 14]));
-        }
+    // constraint badges: every one (or, with them turned off, those on what's selected) — and always the ones
+    // holding back a drag. Tap one to select just it: what it holds lights up and the banner says what it does.
+    const sel = this.selection;
+    const selPts = new Set<string>();
+    for (const id of sel) { const e = this.ent(id); if (e) for (const p of this.entityPoints(e)) selPts.add(p); }
+    const vp = this.host.vp;
+    const passive = this.tool !== "select";
+    const mid = this.sketchCenter();
+    // what a badge mustn't cover: the sketch's points and dimension labels (and other badges, as they're placed)
+    const busy: { x: number; y: number; hw: number; hh: number }[] = [];
+    for (const p of this.sk.points) if (!isSystem(p.id) || p.id === ORIGIN) { const q = vp.worldToScreen(toWorld(pl, p.x, p.y)); busy.push({ x: q[0], y: q[1], hw: 6, hh: 6 }); }
+    for (const c of this.sk.constraints) if (DIMENSIONAL.includes(c.type)) {
+      const at = c.label && (c.label[0] !== 0 || c.label[1] !== 0) && c.type !== "hdistance" ? c.label : this.dimAnchor(c);
+      const q = vp.worldToScreen(toWorld(pl, at[0], at[1])); busy.push({ x: q[0], y: q[1], hw: 26, hh: 12 });
+    }
+    const clear = (x: number, y: number) => !busy.some((b) => Math.abs(b.x - x) < b.hw + 11 && Math.abs(b.y - y) < b.hh + 11);
+    // the ones that matter most get their places first: holding a drag, then selected
+    const rank = (c: SkConstraint) => (this.held?.cons.includes(c.id) ? 0 : sel.has(c.id) ? 1 : 2);
+    for (const c of [...this.sk.constraints].sort((x, y) => rank(x) - rank(y))) {
+      if (DIMENSIONAL.includes(c.type)) continue;
+      const held = !!this.held?.cons.includes(c.id);
+      const related = sel.has(c.id) || c.refs.some((r) => sel.has(r) || selPts.has(r));
+      if (!this.showCons && !related && !held) continue;
+      for (const spot of this.conSpots(c)) {
+        const w = toWorld(pl, spot.at[0], spot.at[1]);
+        const sp = vp.worldToScreen(w);
+        // where it could go — beside a line, on the inside of the shape first (its dimension goes outside), then
+        // outside, then further along; round a point, up and right first
+        const tries: [number, number][] = [];
+        const dl = spot.dir ? Math.hypot(spot.dir[0], spot.dir[1]) : 0;
+        if (spot.dir && dl > 1e-9) {
+          const a = vp.worldToScreen(toWorld(pl, spot.at[0] - spot.dir[0] / 2, spot.at[1] - spot.dir[1] / 2)), bb = vp.worldToScreen(toWorld(pl, spot.at[0] + spot.dir[0] / 2, spot.at[1] + spot.dir[1] / 2));
+          const lenPx = Math.hypot(bb[0] - a[0], bb[1] - a[1]);
+          // a line too short on screen to tell which it's on: no badge (zoom in, or select it, to see)
+          if (lenPx < 26 && !held && !related) continue;
+          let n: V2 = [-spot.dir[1] / dl, spot.dir[0] / dl];
+          const toC = (mid[0] - spot.at[0]) * n[0] + (mid[1] - spot.at[1]) * n[1];
+          if (toC < 0) n = [-n[0], -n[1]];
+          const k = vp.pixelSize();
+          const q = vp.worldToScreen(toWorld(pl, spot.at[0] + n[0] * k * 10, spot.at[1] + n[1] * k * 10));
+          let nx = q[0] - sp[0], ny = q[1] - sp[1]; const l = Math.hypot(nx, ny) || 1; nx /= l; ny /= l;
+          // a line through the middle of the sketch: just below (or right of) it
+          if (Math.abs(toC) < 1e-9 && (ny < 0 || (Math.abs(ny) < 0.2 && nx < 0))) { nx = -nx; ny = -ny; }
+          const ux = (bb[0] - a[0]) / (lenPx || 1), uy = (bb[1] - a[1]) / (lenPx || 1), s = Math.min(lenPx / 4, 34);
+          for (const side of [1, -1]) tries.push([nx * 19 * side, ny * 19 * side]);
+          for (const side of [1, -1]) for (const along of [s, -s]) tries.push([nx * 19 * side + ux * along, ny * 19 * side + uy * along]);
+        } else tries.push([17, -17], [-17, -17], [17, 17], [-17, 17], [36, -17], [-36, -17]);
+        let off = tries.find(([x, y]) => clear(sp[0] + x, sp[1] + y));
+        // nowhere clear: it still shows if it matters just now; otherwise it waits till there's room (zoom in)
+        if (!off) { if (!held && !related) continue; off = tries[0]; }
+        busy.push({ x: sp[0] + off[0], y: sp[1] + off[1], hw: 10, hh: 10 });
+        const el = h("button", { class: "con-badge" + (sel.has(c.id) ? " sel" : "") + (held ? " held" : "") + (passive ? " passive" : ""), title: `${this.conName(c)}: ${this.conSays(c)}`, "aria-label": this.conName(c) });
+        el.append(badgeIcon(c.type));
+        el.addEventListener("pointerdown", (e) => e.stopPropagation());
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (this.tool !== "select") return;
+          this.clearHeld();
+          if (e.shiftKey || e.ctrlKey || e.metaKey) { if (sel.has(c.id)) sel.delete(c.id); else sel.add(c.id); }
+          else if (sel.size === 1 && sel.has(c.id)) sel.clear();
+          else { sel.clear(); sel.add(c.id); }
+          this.render(); this.host.changed();
+        });
+        this.labels.push(vp.addLabel(el, w, off));
       }
     }
     if ((this as any)._pillLbl && this.pill) { /* keep pill */ }
@@ -1943,6 +2449,13 @@ function intersectLineWith(s: Sketcher, a: V2, b: V2, o: SkEntity): number[] {
   return out;
 }
 let _dot: THREE.Texture | null = null;
+/** a constraint's badge icon: its chip icon, drawn bolder to read at badge size (Lock as a padlock) */
+function badgeIcon(t: SkConstraintType): SVGSVGElement {
+  const wrap = document.createElement("div");
+  const name = t === "fix" ? "lock" : t;
+  wrap.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
+  return wrap.firstChild as SVGSVGElement;
+}
 function dotTexture() {
   if (_dot) return _dot;
   const c = document.createElement("canvas"); c.width = c.height = 32;

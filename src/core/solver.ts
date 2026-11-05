@@ -301,3 +301,34 @@ export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, budgetMs = 
   }
   return { dof, free, redundant };
 }
+
+/**
+ * What stops a drag: the constraints that, taken away one at a time, let the dragged points get (much) closer to
+ * where they're being pulled. `order`: the constraints to try, likeliest first — it stops after `budgetMs`.
+ * `lag`: how far short of the targets the points stay with everything in place. Leaves the sketch untouched.
+ */
+export function dragBlockers(sk: SketchFeature, ctx: EvalCtx, drag: DragTarget[], order: string[], budgetMs = 45): { lag: number; blockers: string[] } {
+  const t0 = performance.now();
+  if (!gcs || !drag.length) return { lag: 0, blockers: [] };
+  const src = JSON.stringify(sk);
+  const lagOf = (s: SketchFeature) => {
+    let l = 0;
+    for (const d of drag) { const p = s.points.find((q) => q.id === d.point); if (p) l = Math.max(l, Math.hypot(p.x - d.x, p.y - d.y)); }
+    return l;
+  };
+  const base = JSON.parse(src) as SketchFeature;
+  const r0 = solveSketch(base, ctx, drag);
+  const lag = r0.ok ? lagOf(base) : lagOf(sk);
+  const found: { id: string; gain: number }[] = [];
+  for (const id of order) {
+    if (performance.now() - t0 > budgetMs) break;
+    const s = JSON.parse(src) as SketchFeature;
+    s.constraints = s.constraints.filter((c) => c.id !== id);
+    const r = solveSketch(s, ctx, drag);
+    if (!r.ok) continue;
+    const l = lagOf(s);
+    if (l < lag * 0.5) found.push({ id, gain: lag - l });
+  }
+  found.sort((a, b) => b.gain - a.gain);
+  return { lag, blockers: found.map((f) => f.id) };
+}

@@ -109,6 +109,16 @@ export class HandleLayer {
   get dragging() { return !!this.drag; }
   /** the fields that have an arrow on the model */
   keys(): Set<string> { return new Set(this.all.map((h) => h.key)); }
+  /** the fields with an arrow showing, in order (Next on the keypad steps through them) */
+  order(): string[] { return this.enabled ? [...new Set(this.shown.filter((s) => s.pill.style.display !== "none").map((s) => s.h.key))] : []; }
+  /** where a field's arrow is (the first shown for it) */
+  geom(key: string): HandleGeom | null { return this.shown.find((s) => s.h.key === key)?.h ?? null; }
+  /** type a field's value, as if its tag had been tapped */
+  editKey(key: string): boolean {
+    const s = this.shown.find((x) => x.h.key === key); if (!s || !this.ev.edit) return false;
+    this.ev.edit(s.h, s.pill.getBoundingClientRect());
+    return true;
+  }
 
   set(hs: HandleGeom[]) {
     this.all = hs;
