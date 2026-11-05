@@ -93,20 +93,63 @@ export function dataUrlBytes(url: string): Uint8Array {
   return out;
 }
 
+/** a parsed XML element: local tag name (no prefix), raw attributes and children */
+interface XNode { tag: string; attrs: Record<string, string>; kids: XNode[] }
 /**
- * Read a 3MF package into binary STL buffers, one per build item (object × its build transform).
- * Components are flattened. Units are converted to millimetres.
+ * A small XML reader (enough for 3MF models): it works in a worker or in Node, where there's no DOMParser, and keeps
+ * only element names, attributes and nesting.
+ */
+export function parseXml(text: string): XNode {
+  const root: XNode = { tag: "#root", attrs: {}, kids: [] };
+  const stack = [root];
+  const tagRe = /<(\/?)([\w:.-]+)([^>]*?)(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>/g;
+  const attrRe = /([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
+  const ent = (v: string) => (v.includes("&") ? v.replace(/&(lt|gt|amp|quot|apos);/g, (_, e) => ({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" })[e as "lt"]) : v);
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(text))) {
+    if (!m[2]) continue; // comment, declaration, CDATA
+    const local = m[2].includes(":") ? m[2].slice(m[2].indexOf(":") + 1) : m[2];
+    if (m[1]) { if (stack.length > 1) stack.pop(); continue; }
+    const attrs: Record<string, string> = {};
+    if (m[3]) { let a: RegExpExecArray | null; attrRe.lastIndex = 0; while ((a = attrRe.exec(m[3]))) attrs[a[1]] = ent(a[3] ?? a[4] ?? ""); }
+    const node: XNode = { tag: local, attrs, kids: [] };
+    stack[stack.length - 1].kids.push(node);
+    if (!m[4]) stack.push(node);
+  }
+  return root;
+}
+const xAll = (n: XNode, tag: string, out: XNode[] = []): XNode[] => { for (const k of n.kids) { if (k.tag === tag) out.push(k); xAll(k, tag, out); } return out; };
+/** an attribute by its local name (3MF extensions prefix some: p:path, p:UUID) */
+const xAttr = (n: XNode, name: string): string | null => {
+  if (name in n.attrs) return n.attrs[name];
+  for (const k in n.attrs) if (k.endsWith(":" + name)) return n.attrs[k];
+  return null;
+};
+
+/**
+ * Read a 3MF package into binary STL buffers, one per build item (object × its build transform). Components are
+ * flattened, including ones kept in other model files of the package (Bambu Studio and OrcaSlicer put each object in
+ * its own file). Units are converted to millimetres. The items keep where they sit on the plate relative to each
+ * other; the plate as a whole is moved so it's centred on the origin, resting on the ground.
  */
 export function read3MF(data: Uint8Array): { name: string; stl: Uint8Array }[] {
   const files = unzipSync(data);
-  const modelPath = Object.keys(files).find((k) => /^3D\/.*\.model$/i.test(k));
-  if (!modelPath) throw new Error("No 3D model inside that 3MF");
-  const xml = new DOMParser().parseFromString(strFromU8(files[modelPath]), "application/xml");
-  if (xml.getElementsByTagName("parsererror").length) throw new Error("The 3MF model couldn't be read");
-  const model = xml.documentElement;
-  const unit = model.getAttribute("unit") || "millimeter";
-  const scale = ({ micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 } as Record<string, number>)[unit] ?? 1;
-  const byTag = (el: Element, tag: string) => [...el.getElementsByTagName("*")].filter((e) => e.localName === tag);
+  const modelPaths = Object.keys(files).filter((k) => /\.model$/i.test(k));
+  const rootPath = modelPaths.find((k) => /^3D\/3dmodel\.model$/i.test(k)) ?? modelPaths.find((k) => /^3D\//i.test(k));
+  if (!rootPath) throw new Error("No 3D model inside that 3MF");
+  const models = new Map<string, XNode | null>();
+  const modelOf = (path: string): XNode | null => {
+    const key = path.replace(/^\//, "");
+    if (models.has(key)) return models.get(key)!;
+    const f = Object.keys(files).find((k) => k.toLowerCase() === key.toLowerCase());
+    let root: XNode | null = null;
+    if (f) { const doc = parseXml(strFromU8(files[f])); root = doc.kids.find((k) => k.tag === "model") ?? null; }
+    models.set(key, root);
+    return root;
+  };
+  const model = modelOf(rootPath);
+  if (!model) throw new Error("The 3MF model couldn't be read");
+  const unitScale = (m: XNode) => ({ micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 } as Record<string, number>)[m.attrs.unit || "millimeter"] ?? 1;
   type M = number[]; // 3x4 affine, row-major (3MF order: m00 m01 m02 m10 m11 m12 m20 m21 m22 m30 m31 m32)
   const ident: M = [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
   const parseT = (s: string | null): M => { if (!s) return ident; const v = s.trim().split(/\s+/).map(Number); return v.length === 12 && v.every(Number.isFinite) ? v : ident; };
@@ -120,42 +163,61 @@ export function read3MF(data: Uint8Array): { name: string; stl: Uint8Array }[] {
     return r;
   };
   const apply = (m: M, x: number, y: number, z: number): [number, number, number] => [x * m[0] + y * m[3] + z * m[6] + m[9], x * m[1] + y * m[4] + z * m[7] + m[10], x * m[2] + y * m[5] + z * m[8] + m[11]];
-  const objects = new Map<string, Element>();
-  for (const o of byTag(model, "object")) objects.set(o.getAttribute("id") || "", o);
-  const collect = (id: string, m: M, tris: number[], depth = 0) => {
-    const o = objects.get(id); if (!o || depth > 16) return;
-    const mesh = byTag(o, "mesh")[0];
+  const objIndex = new Map<XNode, Map<string, XNode>>();
+  const objectsOf = (m: XNode) => {
+    let ix = objIndex.get(m);
+    if (!ix) { ix = new Map(); for (const o of xAll(m, "object")) ix.set(o.attrs.id || "", o); objIndex.set(m, ix); }
+    return ix;
+  };
+  const collect = (m: XNode, id: string, t: M, tris: number[], depth = 0) => {
+    const o = objectsOf(m).get(id); if (!o || depth > 16) return;
+    const tt = t;
+    const mesh = o.kids.find((k) => k.tag === "mesh");
     if (mesh) {
-      const vs = byTag(mesh, "vertex").map((v) => apply(m, +v.getAttribute("x")!, +v.getAttribute("y")!, +v.getAttribute("z")!));
-      for (const t of byTag(mesh, "triangle")) {
-        const a = vs[+t.getAttribute("v1")!], b = vs[+t.getAttribute("v2")!], c = vs[+t.getAttribute("v3")!];
+      const vs = xAll(mesh, "vertex").map((v) => apply(tt, +v.attrs.x, +v.attrs.y, +v.attrs.z));
+      for (const tr of xAll(mesh, "triangle")) {
+        const a = vs[+tr.attrs.v1], b = vs[+tr.attrs.v2], c = vs[+tr.attrs.v3];
         if (a && b && c) tris.push(...a, ...b, ...c);
       }
     }
-    for (const c of byTag(o, "component")) collect(c.getAttribute("objectid") || "", mul(parseT(c.getAttribute("transform")), m), tris, depth + 1);
+    for (const c of xAll(o, "component")) {
+      const path = xAttr(c, "path");
+      const sub = path ? modelOf(path) : m;
+      if (sub) collect(sub, c.attrs.objectid || "", mul(parseT(c.attrs.transform || null), t), tris, depth + 1);
+    }
   };
-  const items = byTag(model, "item");
-  const out: { name: string; stl: Uint8Array }[] = [];
-  const list = items.length ? items.map((it) => ({ id: it.getAttribute("objectid") || "", t: parseT(it.getAttribute("transform")) })) : [...objects.keys()].map((id) => ({ id, t: ident }));
+  const items = xAll(model, "item");
+  const list = items.length
+    ? items.filter((it) => it.attrs.printable !== "0").map((it) => ({ id: it.attrs.objectid || "", t: parseT(it.attrs.transform || null) }))
+    : [...objectsOf(model).keys()].map((id) => ({ id, t: ident }));
+  const parts: { name: string; tris: number[] }[] = [];
+  const us = unitScale(model);
   for (const it of list) {
     const tris: number[] = [];
-    collect(it.id, it.t, tris);
-    if (!tris.length) continue;
-    const n = tris.length / 9;
+    collect(model, it.id, it.t, tris);
+    if (us !== 1) for (let k = 0; k < tris.length; k++) tris[k] *= us;
+    if (tris.length) parts.push({ name: objectsOf(model).get(it.id)?.attrs.name || `Object ${parts.length + 1}`, tris });
+  }
+  if (!parts.length) throw new Error("That 3MF has no meshes");
+  // the plate's layout, centred on the origin and resting on the ground
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of parts) for (let k = 0; k < p.tris.length; k++) { const a = k % 3; if (p.tris[k] < lo[a]) lo[a] = p.tris[k]; if (p.tris[k] > hi[a]) hi[a] = p.tris[k]; }
+  const shift = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]];
+  return parts.map((p) => {
+    const n = p.tris.length / 9;
     const buf = new ArrayBuffer(84 + n * 50); const dv = new DataView(buf);
     dv.setUint32(80, n, true);
     let o = 84;
-    for (let k = 0; k < tris.length; k += 9) {
-      const ux = tris[k + 3] - tris[k], uy = tris[k + 4] - tris[k + 1], uz = tris[k + 5] - tris[k + 2];
-      const wx = tris[k + 6] - tris[k], wy = tris[k + 7] - tris[k + 1], wz = tris[k + 8] - tris[k + 2];
+    const tr = p.tris;
+    for (let k = 0; k < tr.length; k += 9) {
+      const ux = tr[k + 3] - tr[k], uy = tr[k + 4] - tr[k + 1], uz = tr[k + 5] - tr[k + 2];
+      const wx = tr[k + 6] - tr[k], wy = tr[k + 7] - tr[k + 1], wz = tr[k + 8] - tr[k + 2];
       let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
       nx /= l; ny /= l; nz /= l;
       dv.setFloat32(o, nx, true); dv.setFloat32(o + 4, ny, true); dv.setFloat32(o + 8, nz, true); o += 12;
-      for (let q = 0; q < 9; q++) { dv.setFloat32(o, tris[k + q] * scale, true); o += 4; }
+      for (let q = 0; q < 9; q++) { dv.setFloat32(o, tr[k + q] + shift[q % 3], true); o += 4; }
       o += 2;
     }
-    out.push({ name: objects.get(it.id)?.getAttribute("name") || `Object ${out.length + 1}`, stl: new Uint8Array(buf) });
-  }
-  if (!out.length) throw new Error("That 3MF has no meshes");
-  return out;
+    return { name: p.name, stl: new Uint8Array(buf) };
+  });
 }

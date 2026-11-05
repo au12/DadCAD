@@ -1,0 +1,50 @@
+name: Tests
+
+# every push and pull request: the engine tests, then a real-browser smoke test (sketch → extrude → fillet →
+# export) on a desktop and a phone screen
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Engine tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Smoke test (desktop + phone)
+        run: |
+          PORT=3000 node server/server.mjs > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:3000/ && break; sleep 1; done
+          mkdir -p smoke-shots
+          SMOKE_SHOTS=smoke-shots npm run test:smoke
+
+      - name: Keep the smoke test's pictures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-shots
+          path: |
+            smoke-shots
+            server.log

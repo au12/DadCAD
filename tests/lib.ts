@@ -1,0 +1,48 @@
+// Shared set-up for the engine tests: the geometry kernel and solver loaded in Node, an Engine, and small checks.
+import opencascade from "replicad-opencascadejs";
+import * as R from "replicad";
+import { fileURLToPath } from "url";
+import { Engine } from "../src/kernel/engine";
+import { newDoc, STD_PLANES, type CadDoc } from "../src/core/types";
+import { initSolver } from "../src/core/solver";
+
+const g = globalThis as any;
+if (!g.__dadcadOC) {
+  const wasm = fileURLToPath(new URL("../node_modules/replicad-opencascadejs/dist/replicad_single.wasm", import.meta.url));
+  g.__dadcadOC = await (opencascade as any)({ locateFile: () => wasm });
+  R.setOC(g.__dadcadOC);
+  await initSolver(fileURLToPath(new URL("../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm", import.meta.url)));
+}
+export const oc = g.__dadcadOC;
+export { R, STD_PLANES };
+g.__dadcadTests ??= { pass: 0, fail: 0, failures: [] as string[] };
+const T = g.__dadcadTests;
+
+export function check(name: string, ok: boolean, detail = "") {
+  if (ok) { T.pass++; console.log(`  ok   ${name}`); }
+  else { T.fail++; T.failures.push(name); console.log(`  FAIL ${name}${detail ? " — " + detail : ""}`); }
+}
+export const near = (a: number, b: number, tol = 1e-3) => Math.abs(a - b) <= tol * Math.max(1, Math.abs(b));
+
+/** a fresh Engine and the result of evaluating these features (plain JSON, as saved) */
+export async function build(features: any[], params: { name: string; expr: string }[] = []) {
+  const eng = new Engine();
+  const doc: CadDoc = newDoc("test"); doc.features.push(...features); doc.params = params;
+  const r = await eng.evaluate(doc);
+  const problems = r.status.filter((s) => s.error).map((s) => `${s.id}: ${s.error}`);
+  const shape = (id: string) => (eng as any).state.get(id)?.shape as R.Shape3D | undefined;
+  const volume = (id: string) => { const s = shape(id); return s ? R.measureVolume(s) : 0; };
+  return { eng, doc, r, problems, shape, volume };
+}
+
+// feature builders, in the saved-file shape
+export const XY = STD_PLANES.XY;
+export const box = (id: string, w: number, d: number, h: number, o: Partial<{ op: string; targets: string[]; at: number[] }> = {}) =>
+  ({ id, name: id, type: "primitive", shape: "box", params: { width: String(w), depth: String(d), height: String(h) }, plane: XY, offset: (o.at ?? [0, 0, 0]).map(String), rotate: "0", centered: false, op: o.op ?? "new", targets: o.targets ?? [] });
+export const cylinder = (id: string, dia: number, h: number, o: Partial<{ op: string; targets: string[]; at: number[] }> = {}) =>
+  ({ id, name: id, type: "primitive", shape: "cylinder", params: { diameter: String(dia), height: String(h) }, plane: XY, offset: (o.at ?? [0, 0, 0]).map(String), rotate: "0", centered: false, op: o.op ?? "new", targets: o.targets ?? [] });
+/** a closed polygon sketch on a plane (local 2D points) */
+export function polySketch(id: string, pts: number[][], plane: any = XY) {
+  const points = pts.map(([x, y], i) => ({ id: `${id}p${i}`, x, y }));
+  return { id, name: id, type: "sketch", plane, points, entities: points.map((p, i) => ({ id: `${id}l${i}`, kind: "line", p1: p.id, p2: points[(i + 1) % points.length].id })), constraints: [] };
+}

@@ -1082,11 +1082,14 @@ export class Engine {
           }
           const copies = xfs.map((x) => x(b.shape));
           const cosOf = (x: (s: Shape) => Shape) => b.cosmetic?.map(x);
+          // Split Face lines go with each copy, moved with it, so later steps can't merge them away
+          const imOf = (x: (s: Shape) => Shape) => b.imprints?.map(x);
           if (f.join) {
             let s = b.shape;
             for (const cp of copies) s = s.fuse(cp) as Shape;
-            state.set(bid, { ...b, shape: s, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf(x) ?? [])] });
-          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: undefined, cosmetic: cosOf(xfs[i]) }));
+            const im = b.imprints && [...b.imprints, ...xfs.flatMap((x) => imOf(x) ?? [])];
+            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf(x) ?? [])] });
+          } else copies.forEach((cp, i) => state.set(`${f.id}:${bi}:${i}`, { ...b, shape: cp, source: f.id, imprints: imOf(xfs[i]), cosmetic: cosOf(xfs[i]) }));
         });
         return state;
       }
@@ -1096,9 +1099,12 @@ export class Engine {
         f.bodies.forEach((bid, i) => {
           const b = this.body(state, bid);
           const mx = (x: Shape) => x.clone().mirror(normal as any, add(mp.origin, scale(normal, off))) as Shape;
-          const m = mx(b.shape), mc = b.cosmetic?.map(mx);
-          if (f.join) state.set(bid, { ...b, shape: b.shape.fuse(m) as Shape, cosmetic: joinCos(b.cosmetic, mc) });
-          else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: undefined, cosmetic: mc });
+          const m = mx(b.shape), mc = b.cosmetic?.map(mx), mi = b.imprints?.map(mx);
+          if (f.join) {
+            const im = b.imprints && [...b.imprints, ...mi!];
+            const s = b.shape.fuse(m) as Shape;
+            state.set(bid, { ...b, shape: im ? reimprint(s, im) : s, imprints: im, cosmetic: joinCos(b.cosmetic, mc) });
+          } else state.set(`${f.id}:${i}`, { ...b, shape: m, source: f.id, imprints: mi, cosmetic: mc });
         });
         return state;
       }
