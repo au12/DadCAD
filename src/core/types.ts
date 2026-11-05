@@ -189,7 +189,8 @@ interface EdgeSet { edges: EdgeRef[]; faces?: FaceRef[]; bodies?: string[]; /** 
  * `variable`: the radius changes evenly along each edge, from `radius` at the end nearest `from` (else the edge's own
  * start) to `radius2` at the other
  */
-export interface FilletFeature extends FeatureBase, EdgeSet { type: "fillet"; radius: Expr; variable?: boolean; radius2?: Expr; from?: Vec3 }
+/** `chamferBelow`: which way is down when it prints (in this step's frame) — edges facing down get a chamfer of the same size instead, so they print without support */
+export interface FilletFeature extends FeatureBase, EdgeSet { type: "fillet"; radius: Expr; variable?: boolean; radius2?: Expr; from?: Vec3; chamferBelow?: Vec3 }
 /** `unequal`: `distance` back along the face of each edge that faces most like `face` (else the first), `distance2` along the other */
 export interface ChamferFeature extends FeatureBase, EdgeSet { type: "chamfer"; distance: Expr; unequal?: boolean; distance2?: Expr; face?: FaceRef }
 export interface ShellFeature extends FeatureBase { type: "shell"; body: string; faces: FaceRef[]; thickness: Expr }
@@ -434,6 +435,20 @@ export interface ConstructFeature extends FeatureBase {
 }
 
 /** make bodies bigger or smaller: about the middle of their footprint on the ground (so they stay put), or the origin */
+/**
+ * Something added under an overhang so it prints without support: a pillar under the middle of a long bridge, or a
+ * 45° slope under a flat overhang with no wall to grow from (down to the part below or the bed, with a post under
+ * it if it's high up). `face.p` is where it goes.
+ */
+export interface PrintAidFeature extends FeatureBase {
+  type: "printAid";
+  kind: "pillar" | "slope";
+  face: FaceRef;
+  /** pillar Ø */
+  size: Expr;
+  /** where the pillars go (on the face), when there's more than one */
+  at?: Vec3[];
+}
 /** colour on faces or whole bodies, for multi-colour prints (3MF) */
 export interface PaintFeature extends FeatureBase {
   type: "paint";
@@ -502,7 +517,7 @@ export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
   | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
-  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature | PaintFeature
+  | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature | PaintFeature | PrintAidFeature
   | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature | LibraryFeature;
 
 export type FeatureType = Feature["type"];
@@ -579,7 +594,7 @@ export const FEATURE_LABEL: Record<FeatureType, string> = {
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
   mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
-  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale", paint: "Paint",
+  knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale", paint: "Paint", printAid: "Print aid",
 };
 
 /** today's date as a stamp shows it (YYYY-MM-DD, local time) */

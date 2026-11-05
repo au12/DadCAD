@@ -121,7 +121,8 @@ function classify(meshes: BodyMesh[], down: Vec3, maxAngleDeg: number, each?: (m
       const h0 = -(v[a] * d[0] + v[a + 1] * d[1] + v[a + 2] * d[2]), h1 = -(v[b] * d[0] + v[b + 1] * d[1] + v[b + 2] * d[2]), h2 = -(v[c] * d[0] + v[c + 1] * d[1] + v[c + 2] * d[2]);
       let kind: 0 | 1 | 2 = 0, sev = 0;
       if (nz < -0.985 && Math.max(h0, h1, h2) - minH < eps) { kind = 2; contact += area; }
-      else if (-nz > sinMax + 1e-6) { kind = 1; over += area; sev = Math.min(1, (-nz - sinMax) / Math.max(1e-6, 1 - sinMax)); }
+      // (half a degree's grace: a 45° chamfer at a 45° limit is fine, whatever its facets say)
+      else if (-nz > sinMax + 0.006) { kind = 1; over += area; sev = Math.min(1, (-nz - sinMax) / Math.max(1e-6, 1 - sinMax)); }
       each?.(m, k / 3, kind, sev);
     }
   }

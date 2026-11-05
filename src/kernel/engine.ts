@@ -796,7 +796,19 @@ export class Engine {
         if (size2 != null && !(size2 > 0)) throw new Error("Both sizes must be positive");
         const inL = (list: R.Edge[], e: R.Edge) => list.some((x) => x.isSame(e));
         const near = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+        const below = f.type === "fillet" && f.chamferBelow ? norm(f.chamferBelow) : null;
         const op = (s0: Shape, list: R.Edge[]) => {
+          if (below && size2 == null) {
+            // edges facing down (their two faces lean the bed's way) get a chamfer: it prints, a round's underside doesn't
+            const down = list.filter((e) => edgeFacing(s0, e, below) > 0.35);
+            if (down.length) {
+              const rest = list.filter((e) => !down.includes(e)).map((e) => e.pointAt(0.5).toTuple() as Vec3);
+              let s1 = s0.chamfer(size, (e) => e.inList(down)) as Shape;
+              const again = rest.map((p) => nearestEdge(s1, p)).filter(Boolean) as R.Edge[];
+              if (again.length) s1 = s1.fillet(size, (e) => e.inList(again)) as Shape;
+              return s1;
+            }
+          }
           if (size2 == null) return (f.type === "fillet" ? s0.fillet(size, (e) => e.inList(list)) : s0.chamfer(size, (e) => e.inList(list))) as Shape;
           if (f.type === "fillet") {
             const from = f.from;
@@ -1499,6 +1511,54 @@ export class Engine {
         }
         return this.applyOp(state, f.id, solid!, f.op, f.targets);
       }
+      case "printAid": {
+        const b = this.body(state, f.face.body);
+        const face = nearestFace(b.shape, f.face.p);
+        if (!face || face.geomType !== "PLANE") throw new Error("The overhang it goes under isn't there any more");
+        const n = faceNormal(face);
+        if (n[2] > -0.9) throw new Error("It goes under a flat face that faces down");
+        const top = f.face.p[2];
+        let bed = Infinity; for (const [, x] of state) bed = Math.min(bed, bboxOf(x.shape)[0][2]);
+        const floorAt = (p: Vec3) => floorBelow([...state.values()].map((x) => x.shape), p, bed);
+        const post = (p: Vec3, d: number, from: number, to: number) => {
+          // a round post, sunk a hair into what it stands on and what it holds up, so they fuse
+          const lo = from > bed + 1e-6 ? from - 0.05 : from;
+          return R.makeCylinder(d / 2, to + 0.02 - lo, [p[0], p[1], lo] as any, [0, 0, 1]) as unknown as Shape;
+        };
+        let tool: Shape;
+        if (f.kind === "pillar") {
+          const d = E(f.size || "4");
+          if (!(d > 0.5)) throw new Error("Make the pillar at least 0.5 mm across");
+          const spots = f.at?.length ? f.at : [f.face.p];
+          let t0: Shape | null = null;
+          for (const p of spots) {
+            const fl = floorAt(p);
+            if (p[2] - fl < 0.3) throw new Error("There's no room under it for a pillar");
+            const one = post(p, d, fl, p[2]);
+            t0 = t0 ? (t0.fuse(one) as Shape) : one;
+          }
+          tool = t0!;
+        } else {
+          // the face's outline (holes filled) pushed down, its sides leaned in at 45°: as deep as it can go before
+          // the sides meet, or down to what's below — and a post under the rest of the way
+          const outline = R.makeFace(face.clone().outerWire() as any) as R.Face;
+          const fl = floorAt(f.face.p), H = top - fl;
+          if (H < 0.3) throw new Error("There's no room under it");
+          const bb = bboxOf(outline);
+          let t = Math.min(H, (Math.min(bb[1][0] - bb[0][0], bb[1][1] - bb[0][1]) / 2) * 0.92);
+          let slope: Shape | null = null;
+          for (let k = 0; k < 6 && t > 0.2; k++) { slope = taperDown(outline, t); if (slope) break; t *= 0.7; }
+          if (!slope) throw new Error("Couldn't build a slope under that face");
+          tool = slope;
+          const bottom = top - t;
+          if (bottom - fl > 0.3) {
+            const c = f.face.p;
+            tool = tool.fuse(post([c[0], c[1], bottom], Math.max(2, Math.min(5, E(f.size || "4"))), fl, bottom + 0.3)) as Shape;
+          }
+        }
+        state.set(f.face.body, { ...b, shape: b.shape.fuse(tool) as Shape });
+        return state;
+      }
       case "paint": {
         if (!f.faces.length && !f.bodies.length) throw new Error("Tap the faces or bodies to paint");
         if (!/^#[0-9a-f]{6}$/i.test(f.color)) throw new Error("Pick a colour");
@@ -1887,37 +1947,92 @@ export class Engine {
             if (n[2] < -0.985 && !above) { const a = area(f); if (!foot || a > foot.a) foot = { i, a }; return; }
             if (!(-n[2] > sinMax + 1e-6) || !above) return;
             const a = area(f); if (a < 1) return;
-            // a strip this narrow prints fine (printers reach out half a millimetre or so on their own)
+            // a strip this narrow prints fine (printers reach out half a millimetre or so on their own): narrow across
+            // its box, or a thin ring or sliver (twice its area over its outline is about its width)
             if (Math.abs(n[2]) > 0.9 && Math.min(bb[1][0] - bb[0][0], bb[1][1] - bb[0][1]) < 0.6) return;
-            // the walls it hangs from: steep faces meeting it along an inside corner
+            const perim = f.edges.reduce((t, e) => { try { return t + e.length; } catch { return t; } }, 0);
+            if (perim > 0 && (2 * a) / perim < 0.6) return;
+            // the walls it hangs from: steep faces meeting it along an inside corner (the wall's outward side faces
+            // across the overhang — round stems and odd outlines included)
             const walls: R.Edge[] = [];
             for (const e of f.edges) {
               const j = other(e, i); if (j == null) continue;
               const m = e.pointAt(0.5).toTuple() as Vec3;
               let ng: Vec3; try { ng = faceNormal(faces[j], m); } catch { continue; }
-              if (Math.abs(ng[2]) < 0.6 && dot(ng, sub(c, m)) > 1e-6) walls.push(e);
+              if (Math.abs(ng[2]) >= 0.6) continue;
+              const into = intoFace(f, e, n, m, dist);
+              if (into ? dot(ng, into) > 0.2 : dot(ng, sub(c, m)) > 1e-6) walls.push(e);
             }
             // walls on opposite sides of its outline: a bridge, which prints across if it isn't too long
-            let span = Infinity;
+            let span = Infinity, pair: [R.Edge, R.Edge] | null = null;
+            const ow = (() => { try { return f.clone().outerWire(); } catch { return null; } })();
+            const inOuter = (e: R.Edge) => !!ow && ow.edges.some((x) => x.isSame(e));
             try {
-              const ow = f.clone().outerWire(), outer = walls.filter((e) => ow.edges.some((x) => x.isSame(e)) && e.geomType === "LINE");
+              const outer = walls.filter((e) => inOuter(e) && e.geomType === "LINE");
               for (let x = 0; x < outer.length; x++) for (let y = x + 1; y < outer.length; y++) {
                 const d1 = norm(sub(outer[x].endPoint.toTuple() as Vec3, outer[x].startPoint.toTuple() as Vec3)), d2 = norm(sub(outer[y].endPoint.toTuple() as Vec3, outer[y].startPoint.toTuple() as Vec3));
                 if (Math.abs(dot(d1, d2)) < 0.97) continue;
-                const d = dist(outer[x], outer[y]); if (d > 0.5) span = Math.min(span, d);
+                const d = dist(outer[x], outer[y]); if (d > 0.5 && d < span) { span = d; pair = [outer[x], outer[y]]; }
               }
             } catch { /* */ }
-            if (span < Infinity) {
-              if (span <= bridge) return;
-              out.push({ kind: "bridge", body: id, faces: [i], point: c, size: span, area: a });
+            // the middle of the face, if it's on the face (an L-shaped face's centre isn't)
+            const on = (p: Vec3) => { const v = R.makeVertex(p); try { return dist(v, f) < 0.02; } finally { v.delete(); } };
+            const onFace = on(c);
+            // a point that is on it: the middle, else somewhere across it
+            const spot = (): Vec3 | null => {
+              if (onFace) return c;
+              // a grid across its parameter box, outer rows too (a ring's material can be all near its rim)
+              const ts = [0.5, 0.3, 0.7, 0.15, 0.85, 0.04, 0.96];
+              for (const u of ts) for (const v of ts) {
+                try { const p = f.pointOnSurface(u, v).toTuple() as Vec3; if (on(p)) return p; } catch { /* */ }
+              }
+              return null;
+            };
+            if (span < Infinity && pair) {
+              // across the gap: where each wall is, and what already stands in between (pillars, ribs: inner walls)
+              const p0 = pair[0].pointAt(0.5).toTuple() as Vec3, dl = norm(sub(pair[0].endPoint.toTuple() as Vec3, pair[0].startPoint.toTuple() as Vec3));
+              const q = pair[1].pointAt(0.5).toTuple() as Vec3, w = sub(q, p0);
+              const ax = norm(sub(w, scale(dl, dot(w, dl))));
+              const at = (p: Vec3) => dot(p, ax);
+              const w1 = Math.min(at(p0), at(q)), w2 = Math.max(at(p0), at(q));
+              const held: [number, number][] = [];
+              for (const e of walls) {
+                if (inOuter(e)) continue;
+                const pts = [0, 0.25, 0.5, 0.75, 1].map((t) => at(e.pointAt(t).toTuple() as Vec3));
+                held.push([Math.min(...pts), Math.max(...pts)]);
+              }
+              held.sort((a, b) => a[0] - b[0]);
+              const gaps: [number, number][] = [];
+              let from = w1;
+              for (const [lo, hi] of held) { if (hi <= from) continue; if (lo > from) gaps.push([from, Math.min(lo, w2)]); from = Math.max(from, hi); if (from >= w2) break; }
+              if (from < w2) gaps.push([from, w2]);
+              const long = gaps.filter(([lo, hi]) => hi - lo > bridge);
+              if (!long.length) return;
+              span = Math.max(...long.map(([lo, hi]) => hi - lo));
+              // pillars: enough in each long gap that what's left between them is short enough to bridge
+              const d = Math.max(3, Math.min(6, Math.round(span * 0.12 * 2) / 2));
+              const posts: Vec3[] = [];
+              for (const [lo, hi] of long) {
+                const g = hi - lo, k = Math.max(1, Math.ceil((g - bridge) / (bridge + d)));
+                for (let m = 1; m <= k; m++) { const t = lo + (g * m) / (k + 1); posts.push(add(c, scale(ax, t - at(c)))); }
+              }
+              const ok = posts.length && posts.every(on);
+              out.push({ kind: "bridge", body: id, faces: [i], point: c, size: span, area: a, fix: ok ? { kind: "pillar", face: { body: id, p: posts[0], n }, size: d, at: posts } : undefined });
               return;
             }
-            if (!walls.length) { out.push({ kind: "ceiling", body: id, faces: [i], point: c, size: Math.sqrt(a), area: a }); return; }
+            if (!walls.length) { out.push({ kind: "ceiling", body: id, faces: [i], point: c, size: Math.sqrt(a), area: a, fix: ((p) => (p ? { kind: "slope" as const, face: { body: id, p, n } } : { kind: "orient" as const }))(spot()) }); return; }
             // a ledge: how far it reaches out from its walls (the farthest corner from the nearest wall)
             let reach = 0;
             for (const e of f.edges) for (const p of [e.startPoint.toTuple() as Vec3, e.endPoint.toTuple() as Vec3]) {
               const v = R.makeVertex(p);
               try { reach = Math.max(reach, Math.min(...walls.map((w) => dist(v, w)))); } finally { v.delete(); }
+            }
+            // and no further than the nearest of its far edges (the ones not touching a wall): a square cap on a round
+            // stem reaches furthest at its corners, but a fill can only go as far as its sides
+            for (const e of f.edges) {
+              if (walls.some((w) => w.isSame(e))) continue;
+              const dw = Math.min(...walls.map((w) => dist(e, w)));
+              if (dw > 0.05) reach = Math.min(reach, dw);
             }
             if (reach <= 0.6) return; // a lip this small prints fine
             // (a hair short of the edge: a chamfer the whole width of the face would swallow it and fail)
@@ -1941,9 +2056,17 @@ export class Engine {
                 fix: { kind: "teardrop", face: { body: id, p: add(mid, scale(up, r)) } } });
               return;
             }
-            // round outside, lying on its side: its underside overhangs
-            if (bb[0][2] - bed < r + 0.05 && r <= 6 && above) { rounded.push(i); roundedArea += area(f) / 2; }
-            else if (above || bb[1][2] - bed > 2 * r - 0.1) { curved.push(i); curvedArea += area(f) / 2; }
+            // round outside, lying on its side: only the part of it that faces down overhangs (a round along a top
+            // edge faces up and sideways, and is fine)
+            let down = 0;
+            try {
+              for (let k = 0; k <= 8; k++) if (-faceNormal(f, f.pointOnSurface(k / 8, 0.5).toTuple() as Vec3)[2] > sinMax + 1e-6) down++;
+            } catch { down = 1; }
+            if (!down) return;
+            const share = Math.max(0.15, down / 9);
+            // along the bottom (a fillet on an edge on the bed, a rod lying down): its lower half flares out from the bed
+            if (bb[0][2] - bed < r + 0.05 && r <= 6) { rounded.push(i); roundedArea += area(f) * share; }
+            else { curved.push(i); curvedArea += area(f) * share; }
             return;
           }
           // anything else curved that faces down where it is
@@ -1951,7 +2074,7 @@ export class Engine {
           let n: Vec3; try { n = faceNormal(f, c); } catch { return; }
           if (-n[2] > sinMax + 1e-6) { curved.push(i); curvedArea += area(f); }
         });
-        if (rounded.length) out.push({ kind: "roundEdge", body: id, faces: rounded, point: faces[rounded[0]].center.toTuple() as Vec3, size: 0, area: roundedArea });
+        if (rounded.length) out.push({ kind: "roundEdge", body: id, faces: rounded, point: faces[rounded[0]].center.toTuple() as Vec3, size: 0, area: roundedArea, fix: { kind: "chamferRounds" } });
         if (curved.length) out.push({ kind: "curved", body: id, faces: curved, point: faces[curved[0]].center.toTuple() as Vec3, size: 0, area: curvedArea, fix: { kind: "orient" } });
         const ft = foot as { i: number; a: number } | null;
         if (ft && ft.a > 20) {
@@ -1998,7 +2121,10 @@ export interface PrintIssue {
   /** hole Ø, how far a ledge reaches, a bridge's span; the chamfer for a foot */
   size: number;
   area: number;
-  fix?: { kind: "teardrop"; face: FaceRef } | { kind: "fill"; edges: EdgeRef[]; distance: number } | { kind: "foot"; face: FaceRef; distance: number } | { kind: "orient" };
+  fix?: { kind: "teardrop"; face: FaceRef } | { kind: "fill"; edges: EdgeRef[]; distance: number } | { kind: "foot"; face: FaceRef; distance: number } | { kind: "orient" }
+    | { kind: "pillar"; face: FaceRef; size: number; at: Vec3[] } | { kind: "slope"; face: FaceRef }
+    /** rounds that come from fillet steps: chamfer the ones facing down instead */
+    | { kind: "chamferRounds" };
 }
 
 export type MeasureRef =
@@ -2966,6 +3092,82 @@ function knurlLines(o: { r: number; length: number; pitch: number; angle: number
   }
   return R.makeCompound(wires as any) as unknown as Shape;
 }
+// ---------------------------------------------------------------- print aids
+/** the direction from an edge into a flat face (across the edge, in the face), found by testing a point each side */
+function intoFace(f: R.Face, e: R.Edge, n: Vec3, m: Vec3, dist: (a: R.AnyShape, b: R.AnyShape) => number): Vec3 | null {
+  try {
+    const tg = norm(e.tangentAt(0.5).toTuple() as Vec3);
+    const side = norm(cross(n, tg));
+    const eps = Math.max(0.02, Math.min(0.2, e.length * 0.05));
+    for (const sgn of [1, -1]) {
+      const v = R.makeVertex(add(m, scale(side, sgn * eps)));
+      const d = dist(v, f); v.delete();
+      if (d < eps * 0.2) return scale(side, sgn);
+    }
+  } catch { /* */ }
+  return null;
+}
+/** the highest material straight below `p` (the bed if there's none) */
+function floorBelow(shapes: Shape[], p: Vec3, bed: number): number {
+  const top = p[2] - 0.05;
+  if (top <= bed) return bed;
+  const oc = R.getOC() as any;
+  const line = R.makeLine([p[0], p[1], top] as any, [p[0], p[1], bed - 1] as any);
+  let best = bed;
+  for (const s of shapes) {
+    const bb = bboxOf(s);
+    if (p[0] < bb[0][0] || p[0] > bb[1][0] || p[1] < bb[0][1] || p[1] > bb[1][1] || bb[0][2] > top) continue;
+    const progress = new oc.Message_ProgressRange();
+    try {
+      const op = new oc.BRepAlgoAPI_Common(s.wrapped, line.wrapped, progress);
+      if (op.IsDone()) {
+        const ex = new oc.TopExp_Explorer(op.Shape(), oc.TopAbs_ShapeEnum.TopAbs_VERTEX, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+        for (; ex.More(); ex.Next()) { const z = oc.BRep_Tool.Pnt(oc.TopoDS.Vertex(ex.Current())).Z() as number; if (z < top - 1e-6 && z > best) best = z; }
+        ex.delete();
+      }
+      op.delete();
+    } catch { /* */ } finally { progress.delete(); }
+  }
+  return best;
+}
+/** a flat outline pushed down by `t` with its sides leaned in at 45°, or null if the sides would meet */
+function taperDown(outline: R.Face, t: number): Shape | null {
+  const oc = R.getOC() as any;
+  try {
+    const prism = R.basicFaceExtrusion(outline, new R.Vector([0, 0, -t])) as Shape;
+    const z0 = bboxOf(outline)[0][2];
+    for (const sign of [1, -1]) {
+      const algo = new oc.BRepOffsetAPI_DraftAngle(prism.wrapped);
+      const dir = new oc.gp_Dir(0, 0, 1), pln = new oc.gp_Pln(new oc.gp_Pnt(0, 0, z0), dir);
+      let ok = true;
+      for (const fc of prism.faces) {
+        if (Math.abs(faceNormal(fc)[2]) > 0.99) continue; // top and bottom stay flat
+        algo.Add(fc.wrapped, dir, (sign * 45 * Math.PI) / 180, pln, true);
+        if (!algo.AddDone()) { ok = false; break; }
+      }
+      if (ok) {
+        const progress = new oc.Message_ProgressRange();
+        algo.Build(progress);
+        const res = algo.IsDone() ? (R.cast(algo.Shape()) as Shape) : null;
+        algo.delete(); progress.delete();
+        // the right way leans in: less than the straight prism, and still a whole solid
+        if (res && !isEmpty(res)) {
+          const v = R.measureVolume(res as any), v0 = R.measureVolume(prism as any);
+          if (v > 0 && v < v0 * 0.999 && new oc.BRepCheck_Analyzer(res.wrapped, true, false).IsValid()) return res;
+        }
+      } else algo.delete();
+    }
+  } catch { /* */ }
+  return null;
+}
+/** how much an edge faces `dir` (the mean of its two faces' normals there, 1 = straight that way) */
+function edgeFacing(s: Shape, e: R.Edge, dir: Vec3): number {
+  const m = e.pointAt(0.5).toTuple() as Vec3;
+  const adj = s.faces.filter((fc) => fc.edges.some((x) => x.isSame(e)));
+  if (adj.length < 2) return 0;
+  try { return dot(norm(add(faceNormal(adj[0], m), faceNormal(adj[1], m))), dir); } catch { return 0; }
+}
+
 // ---------------------------------------------------------------- paint
 /** paint spots moved the way a body's shape is (by turning each into a vertex and back) */
 function xfPaint(p: PaintMark[] | undefined, xf: (s: Shape) => Shape): PaintMark[] | undefined {

@@ -313,6 +313,8 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "toggle", key: "variable", label: "Radius changes along the edge", onChange: (f) => { if (f.variable && !f.radius2) f.radius2 = f.radius; } },
       { kind: "expr", key: "radius2", label: "Radius at the other end", unit: "len", show: (f) => !!f.variable },
       { kind: "note", text: () => "Each edge goes evenly from the first radius at one end to this one at the other.", show: (f) => !!f.variable },
+      { kind: "toggle", key: "chamferBelow", label: "Chamfer the edges underneath", show: (f) => !f.variable, onChange: (f, app) => { if (f.chamferBelow) f.chamferBelow = app.downAt(f); else delete f.chamferBelow; } },
+      { kind: "note", text: () => "Edges facing down as it prints get a 45° chamfer the same size instead — a round's underside needs support, a chamfer doesn't.", show: (f) => !!f.chamferBelow && !f.variable },
     ],
   },
   chamfer: {
@@ -747,6 +749,16 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "note", text: (f) => `About the axis (${f.axis.map((v: number) => trimNum(v, 3)).join(", ")}) through the bodies' centre.` },
       { kind: "toggle", key: "drop", label: "Sit on the bed (Z = 0)" },
       { kind: "toggle", key: "center", label: "Centre on the origin" },
+    ],
+  },
+  printAid: {
+    type: "printAid", label: "Print aid", icon: "supports",
+    help: "A pillar under a long bridge, or a 45° slope under a flat overhang, so it prints without support. Made by Avoid supports (Inspect → Avoid supports).",
+    create: (app) => { app.enterSupports(); return null; },
+    fields: () => [
+      { kind: "expr", key: "size", label: "Pillar Ø", unit: "len", show: (f) => f.kind === "pillar" },
+      { kind: "expr", key: "size", label: "Post Ø (when it's high up)", unit: "len", show: (f) => f.kind === "slope" },
+      { kind: "note", text: (f) => f.kind === "pillar" ? `${f.at?.length > 1 ? `${f.at.length} pillars` : "A pillar"} from what's below (or the bed) up to the bridge.` : "Builds up from what's below at 45°, so every layer sits on the one before." },
     ],
   },
   paint: {

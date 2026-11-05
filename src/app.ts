@@ -2768,7 +2768,7 @@ export class App {
   // ---------------------------------------------------------------- avoid supports
   // Each spot that would need support, with the fix that suits it — applied one at a time or all at once, each as
   // an ordinary step in the timeline (so undo, edit or delete it like any other).
-  private supState: { issues: PrintIssue[] | null; focus: number | null; label: { remove(): void } | null; run: number; pending: string[] } = { issues: null, focus: null, label: null, run: 0, pending: [] };
+  private supState: { issues: PrintIssue[] | null; focus: number | null; label: { remove(): void } | null; run: number; pending: string[]; restore?: Map<string, Feature> } = { issues: null, focus: null, label: null, run: 0, pending: [] };
   enterSupports() {
     if (this.viewOnly()) return;
     if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet"); return; }
@@ -2782,12 +2782,13 @@ export class App {
   }
   private async runSupports() {
     const st = this.supState, run = ++st.run;
-    // fixes just added that didn't work: take them back out and say so
+    // fixes just added that didn't work: take them back out (or put a changed step back as it was) and say so
     if (st.pending.length) {
       const bad = st.pending.filter((id) => this.status.get(id)?.error);
       st.pending = [];
       if (bad.length) {
-        this.doc.features = this.doc.features.filter((f) => !bad.includes(f.id));
+        this.doc.features = this.doc.features.flatMap((f) => !bad.includes(f.id) ? [f] : st.restore?.has(f.id) ? [st.restore.get(f.id)!] : []);
+        st.restore = undefined;
         this.toast(bad.length === 1 ? "That fix didn't work on this shape — left it out" : `${bad.length} fixes didn't work on this shape — left them out`, "warn");
         this.commit("Undo failed fixes");
         return;
@@ -2798,8 +2799,8 @@ export class App {
     let res: PrintIssue[] = [];
     try { res = await this.kernel.printIssues(ids, this.printState.maxAngle); } catch (e: any) { if (run === st.run) this.toast("Couldn't check the part: " + (e?.message ?? e), "error"); }
     if (run !== st.run || this.mode !== "supports") return;
-    // the ones with a fix first, then by size
-    st.issues = res.sort((a, b) => Number(!!b.fix && b.fix.kind !== "orient") - Number(!!a.fix && a.fix.kind !== "orient") || b.area - a.area);
+    // biggest first (the panel groups them into fixable here and turn the part)
+    st.issues = res.sort((a, b) => b.area - a.area);
     if (st.focus != null && st.focus >= res.length) st.focus = null;
     this.markSupports();
     this.renderSupports();
@@ -2810,63 +2811,131 @@ export class App {
     const it = st.focus != null ? st.issues?.[st.focus] : null;
     this.vp.setMarks(it ? it.faces.map((i) => ({ pick: { kind: "face", body: it.body, index: i, point: it.point } as Pick, color: "#2d8ee0", strong: true })) : []);
   }
-  private supportText(it: PrintIssue): { title: string; text: string; action?: string } {
+  /** what each spot is called, why it needs support, and what its fix does */
+  private supportText(it: PrintIssue): { title: string; text: string; action?: string; icon: string } {
     const u = this.doc.units;
+    const fillets = this.filletsOn(it.body).length > 0;
     switch (it.kind) {
-      case "hole": return { title: `Sideways hole Ø${fmt(it.size, u)}`, text: "Its top sags without support inside. A teardrop gives it a pointed 45° roof that prints on its own.", action: "Make teardrop" };
-      case "ledge": return { title: `Ledge sticking out ${fmt(it.size, u)}`, text: "Nothing under it to build on. Filling underneath at 45° lets it grow out of the wall below.", action: "Fill at 45°" };
-      case "bridge": return { title: `Long bridge, ${fmt(it.size, u)} across`, text: "Printers bridge about 10 mm cleanly; longer droops. Narrow the gap, add a pillar under the middle, or turn the part." };
-      case "ceiling": return { title: "Flat overhang", text: "A flat face over thin air. Turn the part so it faces up or sits on the bed, or slope it at 45°.", action: "Turn the part…" };
-      case "curved": return { title: "Curved underside", text: "Round faces underneath droop where they face down. Turn the part so they face up or sideways.", action: "Turn the part…" };
-      case "roundEdge": return { title: "Rounded bottom edges", text: "The lower half of a round near the bed overhangs. A chamfer there prints cleaner — edit the fillet, or chamfer instead." };
-      case "foot": return { title: "First-layer flare", text: `The first layers squash out a little ("elephant's foot"). A ${fmt(it.size, u)} chamfer round the bottom keeps the edge true and makes it easy to lift off the bed.`, action: "Chamfer bottom" };
+      case "hole": return { icon: "teardrop", title: `Sideways hole Ø${fmt(it.size, u)}`, text: "Its round top sags with nothing inside to hold it up. A teardrop gives it a pointed 45° roof that prints on its own.", action: "Teardrop" };
+      case "ledge": return { icon: "chamfer", title: `Ledge ${fmt(it.size, u)} out`, text: "Nothing under it to build on. Filling the corner underneath at 45° lets it grow out of the wall below.", action: "Fill 45°" };
+      case "bridge": {
+        const n = it.fix?.kind === "pillar" ? it.fix.at.length : 0;
+        return { icon: "supports", title: `Bridge ${fmt(it.size, u)} long`, text: n ? `Printers bridge about 10 mm cleanly; longer droops. ${n === 1 ? "A pillar under the middle splits it" : `${n} pillars under it split it`} into short spans that print across.` : "Printers bridge about 10 mm cleanly; longer droops. Narrow the gap, or turn the part.", action: n ? (n === 1 ? "Add pillar" : `Add ${n} pillars`) : undefined };
+      }
+      case "ceiling": return { icon: "overhang", title: "Flat overhang", text: it.fix?.kind === "slope" ? "A flat face over thin air, with no wall to grow from. A 45° slope under it builds up from below (with a post if it's high up)." : "A flat face over thin air. Turn the part so it faces up or sits on the bed.", action: it.fix?.kind === "slope" ? "Slope 45°" : "Turn…" };
+      case "curved": return fillets
+        ? { icon: "fillet", title: "Rounds underneath", text: "Rounded edges that face down droop. Chamfering just those — the same size, at 45° — prints clean; the rest stay round.", action: "Chamfer" }
+        : { icon: "orient", title: "Curved underside", text: "Round faces underneath droop where they face down. Turn the part so they face up or sideways.", action: "Turn…" };
+      case "roundEdge": return { icon: "fillet", title: "Rounded bottom edges", text: fillets ? "The lower half of a round near the bed flares out over nothing. Chamfering the rounds that face down — same size, at 45° — prints clean." : "The lower half of a round near the bed flares out over nothing. Lay it on a flat side, or cut a flat along the bottom.", action: fillets ? "Chamfer" : undefined };
+      case "foot": return { icon: "chamfer", title: "First-layer flare", text: `The first layers squash out a little ("elephant's foot"). A ${fmt(it.size, u)} chamfer round the bottom keeps the edge true and helps it lift off the bed.`, action: "Chamfer bottom" };
     }
   }
-  /** the step a fix adds to the timeline */
+  /** the fillet steps that shaped a body (before the end of the timeline) */
+  private filletsOn(body: string): Feature[] {
+    const end = this.doc.rollback ?? this.doc.features.length;
+    return this.doc.features.slice(0, end).filter((f) => f.type === "fillet" && !f.suppressed && !(f as any).variable && (this.status.get(f.id)?.bodies?.includes(body) || (f as any).bodies?.includes(body) || (f as any).edges?.some((e: EdgeRef) => e.body === body) || (f as any).faces?.some((e: FaceRef) => e.body === body)));
+  }
+  /** which way is down when printed, as seen by a step: undoing the print orientations (and turns) after it */
+  downAt(f: Feature): Vec3 {
+    const end = this.doc.rollback ?? this.doc.features.length, i = this.doc.features.findIndex((g) => g.id === f.id);
+    const later = (i < 0 ? [] : this.doc.features.slice(i + 1, end)).filter((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
+    const rot = (v: Vec3, ax: Vec3, deg: number): Vec3 => {
+      const a = (deg * Math.PI) / 180, l = Math.hypot(...ax) || 1, k: Vec3 = [ax[0] / l, ax[1] / l, ax[2] / l], c = Math.cos(a), sn = Math.sin(a);
+      const kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2], cr: Vec3 = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+      return [v[0] * c + cr[0] * sn + k[0] * kv * (1 - c), v[1] * c + cr[1] * sn + k[1] * kv * (1 - c), v[2] * c + cr[2] * sn + k[2] * kv * (1 - c)];
+    };
+    let d: Vec3 = [0, 0, -1];
+    const bodies = new Set<string>(this.status.get(f.id)?.bodies ?? []);
+    for (const g of later.reverse()) {
+      const gb = (g as any).bodies as string[];
+      if (bodies.size && !gb.some((b) => bodies.has(b))) continue;
+      let ang = 0;
+      try { ang = evaluate(g.type === "orient" ? g.angle : (g as any).angle || "0", { units: "mm" }); } catch { /* */ }
+      if (Math.abs(ang) < 1e-9) continue;
+      const ax: Vec3 = g.type === "orient" ? g.axis : ((g as any).axis === "X" ? [1, 0, 0] : (g as any).axis === "Y" ? [0, 1, 0] : [0, 0, 1]);
+      d = rot(d, ax, -ang);
+    }
+    return d.map((x) => +x.toFixed(9)) as Vec3;
+  }
+  /** the step a fix adds to the timeline (null for one that changes steps already there) */
   private supportFix(it: PrintIssue): Feature | null {
     const fx = it.fix; if (!fx) return null;
-    const n = (t: string) => `${t} ${this.doc.features.filter((x) => FEATURE_LABEL[x.type] === t).length + 1}`;
+    const n = (t: string) => `${t} ${this.doc.features.filter((x) => x.name.startsWith(t)).length + 1}`;
     if (fx.kind === "teardrop") return { id: uid("f"), name: n("Teardrop"), type: "teardrop", faces: [fx.face], up: [0, 0, 1], angle: "45" } as Feature;
     if (fx.kind === "fill") return { id: uid("f"), name: "Fill under ledge", type: "chamfer", edges: fx.edges, faces: [], bodies: [], pickMode: "edges", distance: `${fx.distance}mm` } as Feature;
     if (fx.kind === "foot") return { id: uid("f"), name: "Elephant's foot chamfer", type: "chamfer", edges: [], faces: [fx.face], bodies: [], pickMode: "faces", distance: `${fx.distance}mm` } as Feature;
+    if (fx.kind === "pillar") return { id: uid("f"), name: n(fx.at.length > 1 ? "Pillars" : "Pillar"), type: "printAid", kind: "pillar", face: fx.face, size: `${fx.size}mm`, at: fx.at } as Feature;
+    if (fx.kind === "slope") return { id: uid("f"), name: n("Slope"), type: "printAid", kind: "slope", face: fx.face, size: "4mm" } as Feature;
     return null;
+  }
+  /** has a fix that can be done here (not just "turn the part") */
+  private fixable(it: PrintIssue) {
+    const k = it.fix?.kind;
+    if (!k || k === "orient") return it.kind === "curved" && this.filletsOn(it.body).length > 0;
+    if (k === "chamferRounds") return this.filletsOn(it.body).length > 0;
+    return true;
   }
   private applySupportFixes(list: PrintIssue[]) {
     const fs = list.map((it) => this.supportFix(it)).filter(Boolean) as Feature[];
-    if (!fs.length) return;
     // teardrops for several holes go in as one step
     const tds = fs.filter((f) => f.type === "teardrop") as any[];
     const steps = tds.length > 1 ? [{ ...tds[0], faces: tds.flatMap((t) => t.faces) }, ...fs.filter((f) => f.type !== "teardrop")] : fs;
+    // rounds facing down: the fillet steps that made them chamfer those edges instead
+    const changed: Feature[] = [];
+    const st = this.supState;
+    st.restore = new Map();
+    for (const it of list) {
+      if (!(it.kind === "roundEdge" || it.kind === "curved") || !this.fixable(it)) continue;
+      for (const f of this.filletsOn(it.body)) {
+        if ((f as any).chamferBelow || changed.includes(f)) continue;
+        st.restore.set(f.id, JSON.parse(JSON.stringify(f)));
+        (f as any).chamferBelow = this.downAt(f);
+        changed.push(f);
+      }
+    }
+    if (!steps.length && !changed.length) return;
     let at = this.doc.rollback ?? this.doc.features.length;
     for (const f of steps) { this.doc.features.splice(at++, 0, f); if (this.doc.rollback != null) this.doc.rollback++; }
-    this.supState.pending = steps.map((f) => f.id);
-    this.supState.focus = null;
-    this.commit(steps.length === 1 ? steps[0].name : `${steps.length} print fixes`);
-    this.toast(steps.length === 1 ? `Added ${steps[0].name} to the timeline` : `Added ${steps.length} fixes to the timeline — undo takes them all back`);
+    st.pending = [...steps, ...changed].map((f) => f.id);
+    st.focus = null;
+    const count = steps.length + changed.length;
+    this.commit(count === 1 ? (steps[0]?.name ?? "Chamfer rounds underneath") : `${count} print fixes`);
+    this.toast(count === 1 ? (steps[0] ? `Added ${steps[0].name} to the timeline` : `${changed[0].name} now chamfers its edges underneath`) : `${count} fixes made — undo takes them all back`);
   }
   private renderSupports() {
     if (this.mode !== "supports") return;
-    const st = this.supState, panel = this.el.panel;
+    const st = this.supState, panel = this.el.panel, u = this.doc.units;
     clear(panel);
-    panel.append(
-      h("header", { class: "panel-head" }, icon("supports", 20), h("h2", null, "Avoid supports"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("p", { class: "note" }, "Places that would need support printed the way the part sits now (Z up). Pick the fixes you want — each goes into the timeline, so it can be undone or changed later."));
+    panel.append(h("header", { class: "panel-head" }, icon("supports", 20), h("h2", null, "Avoid supports"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))));
     if (!st.issues) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Checking the part…")); return; }
-    const issues = st.issues;
-    if (!issues.length) { panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, "Nothing here needs support — it should print as it is."))); return; }
-    const fixable = issues.filter((i) => i.fix && i.fix.kind !== "orient");
-    panel.append(h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, `${issues.length} thing${issues.length === 1 ? "" : "s"} to look at${fixable.length ? ` · ${fixable.length} with a fix` : ""}`)));
-    if (fixable.length > 1) panel.append(h("button", { class: "btn primary", onclick: () => this.applySupportFixes(fixable) }, icon("magic", 18), `Apply all ${fixable.length} fixes`));
-    panel.append(h("div", { class: "suggestions" }, ...issues.map((it, i) => {
+    const all = st.issues.map((it, i) => ({ it, i }));
+    const spots = all.filter((x) => x.it.kind !== "foot"), extras = all.filter((x) => x.it.kind === "foot");
+    const here = spots.filter((x) => this.fixable(x.it)), turn = spots.filter((x) => !this.fixable(x.it));
+    const many = new Set(st.issues.map((x) => x.body)).size > 1;
+    const row = ({ it, i }: { it: PrintIssue; i: number }, fix: boolean) => {
       const t = this.supportText(it), on = st.focus === i;
-      const act = it.fix?.kind === "orient"
-        ? h("button", { class: "chip", onclick: (e: Event) => { e.stopPropagation(); this.enterPrint(); } }, t.action ?? "Turn")
-        : it.fix ? h("button", { class: "chip primary", onclick: (e: Event) => { e.stopPropagation(); this.applySupportFixes([it]); } }, t.action ?? "Fix") : null;
-      return h("div", { class: "suggestion sup" + (on ? " on" : ""), role: "button", tabindex: "0",
+      const act = fix && t.action ? h("button", { class: "chip primary", onclick: (e: Event) => { e.stopPropagation(); this.applySupportFixes([it]); } }, t.action) : null;
+      return h("div", { class: "sup-row" + (on ? " on" : ""), role: "button", tabindex: "0", "aria-expanded": String(on),
         onclick: () => { st.focus = on ? null : i; this.markSupports(); this.renderSupports(); if (!on) this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, it.point, Math.min(this.vp.distance, 90)); } },
-        h("div", null, h("strong", null, t.title), h("span", { class: "sub" }, `${this.bodyName(it.body)} — ${t.text}`)), act);
-    })));
-    panel.append(h("p", { class: "note sm" }, `Overhangs steeper than ${this.printState.maxAngle}° from upright count (set in Print Check). Bridges up to 10 mm are fine and aren't listed.`));
+        h("span", { class: "sup-icon" }, icon(t.icon, 18)),
+        h("div", { class: "sup-text" }, h("strong", null, t.title), many ? h("span", { class: "sub" }, this.bodyName(it.body)) : null, on ? h("p", { class: "sup-why" }, t.text) : null),
+        act);
+    };
+    if (!spots.length) panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, "Nothing needs support — it prints as it sits.")));
+    else {
+      const fixes = here.map((x) => x.it);
+      const what = new Map<string, number>();
+      for (const it of fixes) { const a = this.supportText(it).action ?? "Fix"; const k = a.replace(/^Add \d+ pillars$/, "Add pillar"); what.set(k, (what.get(k) ?? 0) + 1); }
+      panel.append(h("div", { class: "sup-summary" },
+        h("div", { class: "sup-count" }, h("b", null, String(spots.length)), h("span", null, spots.length === 1 ? "spot needs support" : "spots need support"), h("small", null, `as it sits now · steeper than ${this.printState.maxAngle}°`)),
+        fixes.length ? h("button", { class: "btn primary sup-all", onclick: () => this.applySupportFixes(fixes) }, icon("magic", 18), fixes.length === spots.length ? (fixes.length === 1 ? "Fix it" : `Fix all ${fixes.length}`) : `Fix ${fixes.length} of them`) : null));
+      if (here.length) panel.append(h("h3", { class: "browser-sub" }, "Fix here"), h("div", { class: "sup-list" }, ...here.map((x) => row(x, true))));
+      if (turn.length) panel.append(
+        h("div", { class: "sup-head" }, h("h3", { class: "browser-sub" }, "Turn the part for these"), h("button", { class: "chip", onclick: () => this.enterPrint() }, icon("orient", 16), "Print Check")),
+        h("div", { class: "sup-list" }, ...turn.map((x) => row(x, false))));
+    }
+    if (extras.length) panel.append(h("h3", { class: "browser-sub" }, "Nice to have"), h("div", { class: "sup-list" }, ...extras.map((x) => row(x, true))));
+    if (all.length) panel.append(h("p", { class: "note sm" }, `Tap a spot to see it and why. Each fix is a step on the timeline — undo it, or tap it there to change it. Bridges up to 10 ${u === "in" ? "mm (0.4 in)" : "mm"} print fine and aren't listed.`));
   }
 
   // ---------------------------------------------------------------- body actions
