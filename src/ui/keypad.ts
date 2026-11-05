@@ -203,8 +203,7 @@ export function openKeypad(o: KeypadOpts) {
   } }, icon("keyboard", 20));
   const close = h("button", { class: "kp-mini", "aria-label": "Close without changing", title: "Close without changing (Esc)", onclick: () => closeKeypad(false) }, icon("close", 18));
   const docked = touch && window.innerWidth < 600;
-  // docked along the bottom of a phone, a row of W / H boxes above the value is clutter (the sketch's tag shows them
-  // all): the value box says which one it is instead
+  // no row of W / H boxes above the value (the sketch's size tag shows them all): the value box says which it is
   const which = h("span", { class: "kp-which" });
   const el = h("div", { class: "keypad" + (docked ? " docked" : ""), role: "dialog", "aria-label": "Number keypad", "data-key": o.key ?? null },
     h("div", { class: "kp-head" }, tabs, h("div", { class: "kp-display" }, fields.length > 1 ? which : null, input, kbBtn, close)),

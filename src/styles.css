@@ -819,10 +819,9 @@ body[data-readonly] .doc-title { pointer-events: none; }
 .kp-next-arrow { font-size: 20px; line-height: 1; color: var(--marigold); }
 .kp-next-l { font-size: 11px; font-weight: 700; letter-spacing: .02em; line-height: 1; }
 /* which value it is (W, H), beside the box, when the tabs above aren't shown */
-.kp-which { display: none; padding-left: 12px; font-weight: 800; font-size: 15px; color: var(--marigold); }
-.keypad.docked .kp-which { display: block; }
+.kp-which { padding-left: 12px; font-weight: 800; font-size: 15px; color: var(--marigold); }
 /* docked on a phone: the value shows where it lives (the tag on the model, the box in the sketch) — no copy up top */
-.keypad.docked .kp-tabs:has(.kp-tab) { display: none; }
+.kp-tabs:has(.kp-tab) { display: none; } /* no row of W / H boxes: the size tag shows them all, the value box says which */
 .kp-mini { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; color: #9fb0bb; flex: none; }
 .kp-mini:hover { background: #2a343c; color: #fff; }
 .kp-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
