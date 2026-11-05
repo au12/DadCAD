@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.8.1 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.9.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -22,9 +22,9 @@ Things that don't work well enough today, most important first.
 
 | Problem | What goes wrong | Direction |
 |---|---|---|
-| **Mesh import: what's left** | Meshes are now repaired (welded, re-oriented, small gaps closed, slivers dropped) and rebuilt into editable solids, but units are still guessed, 3MF build-plate transforms come in oddly, and very big or mostly-freeform meshes stay meshes | Ask for units when a file doesn't say (a 2 mm part was probably inches); bring 3MF objects in at their plate positions; build freeform areas as a few smooth patches instead of thousands of facets; recognise variable fillets, unequal chamfers, slots and pockets as steps |
-| Pattern / mirror copies don't keep Split Face lines through later steps | The copies get the split faces, but a later change to a copy can merge them back | Carry the split lines over to the copies, transformed with them |
-| Automated regression tests in CI | Engine and UI checks run by hand today, so a change can quietly break an older feature | Run the engine tests and a Playwright smoke test (sketch → extrude → fillet → export, on desktop and phone) on every push |
+| Mesh import: variable fillets from other CAD | DadCAD's own variable fillets come back, but one made in another program is a canal surface the recognition sees as many cylinders, so it stays part of the solid | Fit a varying-radius rolling ball along the chain of thin cylinders |
+| Mesh import: big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes still stay meshes (patching them would take too long on a phone) | Patch in a background pass after the import, region by region |
+| Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
 
 ## Next up
 
@@ -36,7 +36,7 @@ again and again in design guides and forums, and none of them is something a sli
 | 1 | **Test-print a feature** (fit coupons and tolerance ladders) | The biggest frustration in every thread: hours of printing between iterations, and a whole part reprinted because one clip or hole was wrong | Select a feature (or drag a box round an area) → *Test print*: DadCAD cuts out just that region with a thin base, in the orientation the real part prints, and exports it. Optional **ladder**: 3–5 copies side by side at −0.1 … +0.2 mm offsets, each engraved with its value; whichever fits, tap it and the offset goes into the design |
 | 2 | **My printer: calibration gauge** | Export can now widen every round hole by one measured amount — but how much a hole shrinks depends on its size, the material and whether it prints sideways | Settings → *My printer* prints a small gauge (holes and pegs 2–12 mm, vertical and sideways, labelled); you type what you measured, or tap the smallest peg that fit. DadCAD fits a curve per printer + material and uses it in place of the single number — for holes, inserts, nut traps, fits and threads. Profiles per material / nozzle, picked when exporting |
 | 3 | **Fixes from the thin-wall check** | Inspect → *Thin walls & details* now finds walls too thin, one-line walls and gaps that will close — but leaves the fixing to you | Each finding offers a fix: thicken to 2 / 3 perimeters, deepen an engraving, widen a gap; also flag letter strokes too fine and heights that fall between layers |
-| 4 | **More connectors and fasteners** | Split Body places pegs or dowel holes, and Hole has crush ribs, hex press, self-tap, magnet, bearing, dowel and slot | Dovetail keys and screw bosses with inserts across a split; *Fit to bed* cut planes from a bed size; thread-forming lobes and square press-fit holes; block magnets |
+| 4 | **Snap-fits that check the layers** | A snap-fit beam printed standing up snaps at a layer line the first time it's used | The snap-fit generator warns when its beam would bend across the layers, and offers the orientation that doesn't (uses the new load checks) |
 
 ## Ideas
 
@@ -46,8 +46,6 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| **Layer lines and load direction** | Parts can be around 3× weaker pulled across the layers than along them, and slicers orient for supports and bed contact, never for strength | Show layer lines on the model as it sits; drop a load arrow (pull, bend, twist) on a face and DadCAD says whether it runs along or across the layers, and which orientation fixes it. Print check's *best orientation* weighs strength too. The snap-fit generator warns when its beam would bend across layers |
-| **Preflight on export** | Beginners only find out about a problem when the print fails | Exporting runs a short checklist first: closed solid, overlapping bodies, thin walls, unsupported areas, part size (a 2 mm-wide part was probably meant to be inches), fits the bed, tiny text. Green ticks go straight through; anything else shows one line each with *Fix* or *Export anyway* |
 | **Strength modifiers in 3MF** | Walls matter far more than infill (CNC Kitchen), and a boss or clip often wants more of both than the rest of the part | Mark a body or a region *strong*; the 3MF carries more walls / infill for just that region as a modifier (per-object settings that PrusaSlicer, Bambu Studio and OrcaSlicer read from their 3MFs) |
 | **Sacrificial bridges and stepped counterbores** | A counterbore or hole in a ceiling (printed upside down) needs support — or a trick most people don't know | New Avoid-supports fixes: a one-layer sacrificial bridge you drill out, or the stepped-bridge counterbore (two one-layer steps of crossing bridges) that needs no clean-up at all |
 | **Mouse ears** | Thin corners lift; a full brim is a chore to clean off | One tap adds small one-layer discs under sharp corners that touch the bed, easy to snap off |
@@ -74,21 +72,15 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Import DXF / SVG into a sketch | Laser, Cricut and drawing files become printable parts | Lines, arcs and Béziers come in as sketch geometry at true size |
-| Export a face or sketch as DXF / SVG | Laser cutting and vinyl from the same design | |
 | Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
 | Edge tracing from the photo | Turn a high-contrast outline straight into sketch geometry | Contour detection → spline fit; always editable afterwards |
-| Photo underlay: auto-detect the paper's corners | Saves four taps | Edge detection on the photo, then fine-tune with the magnifier |
-| Photo underlay: lens-distortion correction | Wide phone lenses bow straight edges near the corners | Perspective correction is done; barrel distortion isn't |
 
 ### Printing
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Multi-colour by face for 3MF | Multi-material printers are common now | Paint faces or bodies; export colour groups in 3MF |
 | Flush multi-colour text and logos | Text inlaid flush in another colour — on the bed face or the top — is one of the most asked-for prints | Text / imported SVG as its own body sunk flush to a depth in whole layers, exported as a separate coloured part of the same 3MF object |
 | Image → relief or lithophane | Photo gifts are a favourite first print | Image to height map on a flat or curved panel; lithophane with frame and stand |
-| More Avoid-supports fixes | Some spots are only explained today | Swap a bottom-edge fillet for a chamfer, a pillar under the middle of a long bridge, 45° slopes under flat overhangs with no wall (see also sacrificial bridges above; Round for printing now covers the bottom-edge chamfer) |
 | Estimated print time and filament | Decide before slicing | Rough estimate from volume, walls and layer height; exact numbers come with slicer hand-off |
 
 ### Files and workflow
@@ -107,7 +99,7 @@ Rough order within each group: most useful for printing first.
 | Idea | Deferred because | Revisit when |
 |---|---|---|
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
-| Printer bed profiles in Print check (bed-fit warning, plate arrangement) | Bundled with the slicer hand-off work (a plain bed-size setting comes forward with *Fit to bed* in More connectors and fasteners) | Alongside the slicer hand-off |
+| Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
 
@@ -115,6 +107,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| Export check (closed, overlaps, thin walls, supports, size, bed fit, tiny text) with fixes; layer lines and pull / bend / twist loads checked against them, with strength in best orientation; Paint and multi-colour 3MF (colour groups plus PrusaSlicer / Bambu / Orca paint); dovetail keys, screws into inserts and Fit to bed across a split; lobed, square and block-magnet holes; Avoid supports redone, with pillars, 45° slopes and chamfered rounds; DXF / SVG in and out; Scale; the photo underlay finds the paper and corrects lens bulge; mesh import asks for units, keeps 3MF plate positions, patches freeform areas and finds pockets, slots and unequal chamfers; Split Face lines kept by pattern and mirror copies; tests in CI | v0.9.0 |
 | Constraint badges for every constraint (tap to see what it does and remove it), drag to connect, "why won't this move?", Disconnect, clash and repeat checks; named snaps and snapping to the model's holes, corners, edge midpoints and face centers; sizes of what's selected; Extrude on Auto; fillets and chamfers next to earlier ones; the keypad's Next key and the view keeping the value in sight; a camera that frames the work, orbit round what you grab; double-click to look square-on; deleting a sketch keeps its bodies | v0.8.1 |
 | Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | v0.8.0 |
 | Double-click (double-tap) a flat face or construction plane to sketch on it; the timeline starts hidden | v0.7.2 |

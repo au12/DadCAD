@@ -71,7 +71,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 <p align="center">
   <img src="docs/screenshots/desk-sketch.png" width="74%" alt="Sketching a shelf bracket's profile: lines with horizontal and vertical constraints, lengths driven by the variable t, and an angle">
-  <img src="docs/screenshots/phone-photo-trace.png" width="24%" alt="Tracing a photo on a phone: tapping the corners of the sheet of paper the part lies on, with a magnifier under the finger">
+  <img src="docs/screenshots/phone-photo-trace.png" width="24%" alt="Tracing a photo on a phone: the sheet of paper found by itself, a corner being fine-tuned under the magnifier, Letter picked as its size">
 </p>
 
 - **Built for thumbs:** line (chained), rectangle (2-corner or centred), circle, 3-point arc, spline, polygon, slot, point, dimension and construction geometry. Press to drop a point and slide your finger to fine-tune it, with a live X/Y readout.
@@ -83,7 +83,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **It says why something won't move:** when a drag is held back, the constraints holding it flash red, a tag by your finger names them (*Held by 20 mm · Lock*), and after you let go there's a button to remove each.
 - **It won't let you tie a knot:** a constraint that clashes with ones already there is turned down with their names (*"That clashes with Horizontal"*), with a *Replace* button when swapping them out would work; one that only repeats what's already held says what by.
 - **See how constrained it is:** whatever's fixed in place turns green, and a chip by Undo counts how many ways the sketch can still move (*4 free*). Tap it and everything that can still move lights up blue; add dimensions or constraints until it reads *Fully defined* — or don't, a sketch works either way. A constraint that only repeats others is flagged (*1 repeated*) and one tap selects it for deleting.
-- **Trace a photo:** take a picture of the part on a sheet of paper, tap the paper's corners, and DadCAD straightens the photo and sets its scale in one go (or set the scale with two points on a ruler). A magnifier follows your finger.
+- **Trace a photo:** take a picture of the part on a sheet of paper and tap *Straighten*: DadCAD finds the paper by itself, takes out the camera's angle *and* the lens's bulge (from how much the paper's edges bow), and sets the scale from the paper size you pick — Letter, A4, Legal, A5, A3 or a card. Drag a corner to fine-tune it with the magnifier, or set the scale with two points on a ruler instead.
+- **DXF and SVG in and out:** bring a laser, Cricut or drawing file into a sketch as ordinary lines, arcs and splines at true size (it asks for the units when the file doesn't say), and save any sketch or flat face as a DXF, an SVG outline or a filled SVG for laser cutting and vinyl.
 - **Profiles found for you:** overlapping shapes and crossing lines become separate tappable regions, and a circle inside a rectangle is a hole.
 - **Sketch on any flat face** or an origin plane. A sketch on a face moves with that face when an earlier step changes it.
 - **Snapping that says what it found:** a tag by your finger names it — *Endpoint, Midpoint, Center, On line, Horizontal, Perpendicular* — and on a face of the part it also snaps to the model's *hole centers, corners, edge midpoints and face centers*. A line can snap square to the one before it, or to meet another line at a right angle. Pick what snaps in Settings → Snapping.
@@ -102,7 +103,7 @@ The tools, roughly in the order you'll reach for them:
 - **Fillet and chamfer next to earlier ones:** round the top edges, then the side edges (or the other way round) and the roundings meet cleanly — DadCAD rebuilds them in the order that works.
 - **Change sizes from what you tap:** select a face or edge and the sizes of the step that made it (a box's width, an extrusion's distance, a hole's diameter) are right there in the action bar to type into.
 - **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
-- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**.
+- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**, **thread-forming lobes** (three ribs a screw cuts into), **square press-fit** holes and **block magnet** pockets.
 - **Embed hardware with an automatic pause:** tick *Embed* on a nut, magnet or bearing pocket and the part is closed over it; the exported 3MF tells PrusaSlicer to pause on the layer before the pocket is covered, so you drop the part in and print on.
 - **Round for printing:** one step that rounds the vertical edges, chamfers the bottom edges (no elephant's foot, no support) and rounds the top — each part optional.
 - **Version stamp:** engraves the project name, revision and date (`{name} r{rev} {date}`); the revision goes up by itself each time you export a changed design.
@@ -110,7 +111,9 @@ The tools, roughly in the order you'll reach for them:
 - **Text:** emboss or engrave, multi-line, on any flat face or **wrapped round a cylinder**.
 - **Move / rotate / copy**, **Pattern** (row, grid or circle) and **Mirror** bodies.
 - **Revolve** around a sketch line or axis; **Sweep** a profile along a path or edges; **Loft** between sketches.
-- **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces — with **pegs or dowel holes** placed across the cut for you, where there's wall round them — and **Split Face** along a sketch to push/pull just part of it.
+- **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces — with **pegs, dowel holes, dovetail keys** (bowtie keys you print separately and tap in) or **screws into heat-set inserts** (with bosses grown for them in a hollow part) placed across the cut for you — or **Fit to bed**, which cuts a part too big for your printer into equal pieces that each fit, joined the same way. **Split Face** along a sketch to push/pull just part of it.
+- **Scale** bodies by a factor (×25.4 turns a part modelled in inches into millimetres), about their base or the origin.
+- **Paint** faces or whole bodies for multi-colour prints: the colours travel with the body through moves, patterns and joins, and the 3MF carries them (below).
 - **Draft** walls a few degrees; **Teardrop** sideways holes; **Delete body** (it's a step, so it can come back).
 
 ### Construction planes, axes and points
@@ -139,14 +142,20 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Ready for the printer
 
 <p align="center">
-  <img src="docs/screenshots/desk-print-check.png" width="49%" alt="Print check on the shelf bracket: overhangs shaded amber to red, the face on the bed in teal, with overhang area, bed contact and the best orientations listed">
-  <img src="docs/screenshots/desk-avoid-supports.png" width="49%" alt="Avoid supports on the bracket: every spot that would need support listed with its fix, like a teardrop for a sideways hole">
+  <img src="docs/screenshots/desk-print-check.png" width="49%" alt="Print check on the shelf bracket with layer lines drawn on it: a bend on the shelf runs along the layers (green), a pull on top of the wall leg runs across them (red), with Turn it">
+  <img src="docs/screenshots/desk-avoid-supports.png" width="49%" alt="Avoid supports on the bracket: two spots need support, Fix all 2, each sideways hole with a Teardrop button, and a first-layer chamfer as a nice-to-have">
+</p>
+<p align="center">
+  <img src="docs/screenshots/desk-paint.png" width="74%" alt="Painting the Pi case for a multi-colour print: its front face picked and painted black from a row of filament colours, the lid's top already white">
 </p>
 
 - **Export 3MF** (best for slicers — every body its own object, with its colour), **STL** or **STEP**; draft, normal or fine.
+- **A quick check before every STL / 3MF:** a closed solid, no overlapping bodies, no walls too thin, nothing that needs support, a sensible size (a 2 mm part was probably drawn in inches), fits your bed, no text too small. All green goes straight through; otherwise each line has a *Fix* (or *Show me*), and *Export anyway* is always there. Your printer's bed, nozzle and layer height are in Settings.
+- **Multi-colour 3MF:** painted faces and bodies of different colours come out as a 3MF colour group, with every triangle also painted the way PrusaSlicer, Bambu Studio and OrcaSlicer read it — each colour on its own filament, numbered in the Export dialog.
 - **Print check** (`P`): overhangs shaded amber → red, faces on the bed in teal, for the steepest overhang your printer manages; overhang area, bed contact, height and a brim hint.
-- **Avoid supports** lists every spot that would need support, each with its fix: a **teardrop** roof for a sideways hole, a **45° fill** under a ledge, an **elephant's-foot chamfer** round the bottom. Apply one or all; each is an ordinary step.
-- **Best orientation** ranks the ways up (least support, then most bed contact, then lowest height), and **Lay flat on a face** turns a part onto the face you tap.
+- **Layer lines and loads:** Print check draws the layer lines on the model as it sits. Mark how the part gets used — a **pull**, a **bend** or a **twist** on a face — and it says whether that runs along the layers (strong) or across them (it can split along a layer at a fraction of the plastic's strength), with *Turn it* to lay it the strong way.
+- **Avoid supports** counts the spots that would need support and fixes them in one tap — or one at a time: a **teardrop** roof for a sideways hole, a **45° fill** under a ledge, **pillars** under a long bridge (as many as it takes to get each span under 10 mm), a **45° slope** under a flat overhang with no wall to grow from, and **chamfers instead of rounds** on edges that face down. Spots only turning the part will fix are kept apart, with a way to Print check; tap any spot to see it and why. Each fix is an ordinary step.
+- **Best orientation** ranks the ways up (strength first when you've marked loads, then least support, most bed contact, lowest height), and **Lay flat on a face** turns a part onto the face you tap.
 - **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
 - **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
 - **Calibrated for your printer:** turn on *Compensate holes for my printer* when exporting and every round hole in the STL or 3MF is widened by the amount you measured from a test print — your design keeps its true sizes, and STEP stays exact.
@@ -204,6 +213,8 @@ Import an STL, 3MF or OBJ — a part someone shared, an old print, a download �
 - **Real faces, not triangles.** Flat, round, conical, ball and doughnut-shaped faces are found and rebuilt exactly, so you can push/pull, sketch on, drill and measure them.
 - **Fillets, chamfers, holes and threads come back as steps.** Change their size, or delete them to take them off. Threads are matched to the closest standard size (ISO coarse/fine, UNC, UNF) with the print clearance they were made with — as if made with the Thread tool.
 - **It always matches the mesh.** DadCAD puts the steps back on with its own engine and checks the result against the mesh's volume before anything goes into your timeline; anything that wouldn't go back on cleanly stays part of the solid.
+- **Units asked, not guessed:** STL and OBJ files don't say what units they're in, so DadCAD shows the size each choice would give and picks the likely one (a part 2 mm across was probably inches). 3MF objects come in where they sat on the plate.
+- **Pockets and slots, two-distance chamfers and freeform patches:** flat-floored pockets and slots come back as a sketch and a cut you can edit, unequal chamfers as two-distance chamfers, and freeform areas as a few smooth surface patches instead of thousands of facets.
 - **Small repairs on the way:** gaps closed, flipped triangles turned round, paper-thin leftovers dropped, hollow insides kept as cavities.
 - **Sculpted or scanned shapes stay meshes** — there's nothing flat or round to find — and you can still move, cut, combine and print them. **Keep as mesh instead** does the same for any import.
 - Exports from CAD work best. The recognition engine is a TypeScript port of [Unfacet](https://github.com/au12/unfacet), extended with feature recognition, and it runs on your device, offline.
@@ -375,7 +386,11 @@ npm run dev          # Vite dev server on :5173 (proxies /api to :3000)
 node server/server.mjs   # in another terminal, for sync
 npm run build        # type-check, bundle, pre-compress into dist/
 npm start            # serve dist/ + API on :3000
+npm test             # engine tests (OpenCascade in Node): modelling, export, mesh import, connectors, paint, supports…
+npm run test:smoke   # Playwright: sketch → extrude → fillet → export, on a desktop and a phone (needs a running build)
 ```
+
+Both run in CI on every push (`.github/workflows/tests.yml`).
 
 The screenshots in this README are made by `node scripts/screenshots.mjs`, which builds the parts shown (the Pi case, the shelf bracket, the bolt and nut, the gears; the imported meshes are those parts exported as STLs) in a running DadCAD and photographs them — `npx playwright install chromium` first, and add a comma-separated list of shot groups to redo just those.
 
@@ -388,7 +403,8 @@ src/sketcher/   the touch-first sketcher and its editing operations (fillet, off
 src/view/       Three.js viewport, picking, view cube, section caps, print analysis
 src/ui/         feature definitions & forms, icons, DOM helpers
 src/storage/    IndexedDB + server sync
-src/io/         STL / 3MF writers, 3MF reader
+src/io/         STL / 3MF writers (colour groups, slicer paint), 3MF reader, DXF / SVG reader and writer
+tests/          engine tests (npm test) and the Playwright smoke test
 server/         zero-dependency Node server + build-time pre-compression
 unraid/         Unraid container template
 .github/        CI: builds the image (amd64 + arm64) and publishes to GHCR
@@ -404,7 +420,8 @@ unraid/         Unraid container template
 - **Sketch offsets and patterns aren't linked to a single driving value.** Offsets stay parallel/concentric/tangent to the original and pattern copies keep their shape, but changing the original's size doesn't resize the copies' spacing.
 - **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
-- **Imported meshes:** only analytic faces (planes, cylinders, cones, balls, tori) and ISO-style threads are recognised; freeform areas (text, sculpted detail) stay as small flat facets, and meshes that are mostly freeform stay meshes. Fillets and chamfers come back as steps only when they're constant-size and equal-distance, holes only when they open onto flat faces. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, more on a phone).
+- **Imported meshes:** analytic faces (planes, cylinders, cones, balls, tori), ISO-style threads, pockets and slots are recognised; freeform areas become smooth patches when they're modest, but heavily sculpted or scanned meshes stay meshes. Fillets come back as steps only when they're constant-size (a variable fillet made in another CAD isn't recognised yet), holes only when they open onto flat faces.
+- **Lens correction needs the paper.** The photo underlay measures the lens's bulge from the sheet's straight edges, so a photo with only a ruler in it is straightened for scale but not for lens bulge. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, more on a phone).
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 
 ## Roadmap

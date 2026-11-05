@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.9.0 — 2026-11-05
+
+### Added
+- **A quick check before exporting** — STL and 3MF exports run a short checklist first: a closed solid, no overlapping bodies, no walls too thin for your nozzle, nothing that needs support, a sensible size (a part a couple of millimetres across was probably drawn in inches), fits your printer's bed, no text too small to print. All green goes straight through. Otherwise each line has a fix — *Join them*, *Scale ×25.4*, *Fit to bed*, *Show me* — and *Export anyway*. Settings has a new *Your printer* section (bed size, nozzle, layer height, and this check on or off).
+- **Layer lines and loads** (Print check) — the layer lines are drawn on the model as it sits, every layer when you're close, every 5th or 10th further out. Mark a **pull**, **bend** or **twist** on a face and DadCAD says whether it runs along the layers (the strong way) or across them (it can split along a layer line), with *Turn it* to lay the part the strong way. *Find best orientation* puts strength first when there are loads.
+- **Paint** (Modify › Faces, a face's action bar, or a body's menu) — colour faces or whole bodies from a row of filament colours (or any colour). It's a step in the timeline, and the paint travels with the body through moves, patterns, mirrors, joins, scaling and print orientation.
+- **Multi-colour 3MF** — bodies and painted faces of more than one colour export as a 3MF colour group (for viewers and Cura), and every triangle is also painted the way PrusaSlicer, Bambu Studio and OrcaSlicer read it, so each colour lands on its own filament. The Export dialog numbers the colours as filaments.
+- **More connectors across a split** — Split Body can add **dovetail keys** (bowtie recesses across the cut, and the keys to print and tap in) or **screws into heat-set inserts** (an insert hole in one piece, a counterbored clearance hole in the other; in a hollow part, bosses grow from the walls to hold them). **Fit to bed** cuts a part too big for your printer into equal pieces that each fit, turned a quarter if that makes fewer, with the same connectors.
+- **More holes** — **thread-forming lobes** (three ribs a screw cuts its own thread into), **square press-fit** holes, and **block magnet** pockets (10×5×2 to 40×10×4, with a fit allowance).
+- **Avoid supports, new fixes** — **pillars** under a long bridge (as many as needed to bring each span under 10 mm), a **45° slope** under a flat overhang with no wall to grow from (with a post under it when it's high up), and **chamfer the rounds underneath**: fillets facing down turn into chamfers of the same size, while the rest stay round. Fillet has the same switch, *Chamfer the edges underneath*.
+- **DXF and SVG** — *DXF / SVG* in the sketch toolbar brings a drawing in at true size as lines, arcs, splines and points (DXF lines, arcs, circles, polylines with bulges, splines, ellipses and blocks; SVG paths, shapes and transforms), asking for the units when the file doesn't say. Select a sketch or a flat face and *DXF / SVG* saves it as a DXF, an SVG outline, or a filled SVG with its holes cut out.
+- **Scale** (Modify › Bodies, or a body's menu) — make bodies bigger or smaller by a factor, about their base or the origin.
+- **Photo underlay: the paper is found for you** — *Straighten* finds the sheet the part is lying on and puts the corners on it (drag one to fine-tune with the magnifier, or tap them yourself if it isn't found). Its edges, found by edge detection, also give the **lens's bulge** (barrel distortion), which is taken out along with the camera's angle. More paper sizes (Letter, A4, Legal, A5, A3, card), picked from a list and remembered.
+- **Mesh import** — STL and OBJ files ask what units they're in, showing the size each choice gives, with the likely one picked (a 2 mm part was probably inches). 3MF objects come in where they sat on the build plate (each object file, components and all). Freeform areas are rebuilt as a few smooth surface patches instead of thousands of facets; **pockets and slots** come back as a sketch and a cut, and **unequal chamfers** as two-distance chamfers.
+- **Two-distance chamfers and variable fillets** — Chamfer's *Two distances* (and which face the first runs along); Fillet's *Radius changes along the edge*.
+- **Tests on every push** — engine tests (modelling, export, mesh import, connectors, paint, supports, DXF / SVG, paper finding) and a Playwright smoke test (sketch → extrude → fillet → export, on a desktop and a phone) run in CI.
+
+### Changed
+- **Avoid supports, redone** — a count of the spots and one *Fix all* button up top; the spots it can fix listed apart from the ones only turning the part will fix (with a way to Print check); each row short, with the why when you tap it; the first-layer chamfer moved to *Nice to have*.
+- **Avoid supports finds more, and less wrongly** — an overhang hanging from a round stem (a cap, a mushroom) is a ledge with a fill now; rounds along top edges are no longer counted as overhangs; slivers a fill leaves behind aren't flagged; a 45° slope at a 45° limit isn't shaded as an overhang.
+
+### Fixed
+- **Pattern and mirror copies keep Split Face lines**, so a later step can't merge a copy's split faces back together.
+- **Quick-look thread lines and Split Face lines stayed behind when a print orientation turned the body** — they turn with it now.
+
 ## v0.8.1 — 2026-11-04
 
 ### Added

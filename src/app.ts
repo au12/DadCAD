@@ -2587,7 +2587,7 @@ export class App {
       let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < m.vertices.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], m.vertices[i + k]); hi[k] = Math.max(hi[k], m.vertices[i + k]); }
       const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-      out.push({ l, p: fr.p, n: fr.n, s, c, fit: layerFit(c), size: Math.max(6, Math.min(60, diag * 0.32)) });
+      out.push({ l, p: fr.p, n: fr.n, s, c, fit: layerFit(c), size: Math.max(6, Math.min(50, diag * 0.25)) });
     }
     return out;
   }
@@ -2721,7 +2721,7 @@ export class App {
       box.append(h("div", { class: "load-item " + x.fit },
         h("i", { class: "swatch", style: { background: App.FIT_COLOR[x.fit] } }),
         h("div", { class: "load-text" }, h("strong", null, `${name} on ${this.bodyName(x.l.body)}`), h("span", { class: "sub" }, this.loadText(x.l.kind, x.fit))),
-        x.fit !== "along" && !this.readOnly ? h("button", { class: "chip", onclick: () => this.turnForLoads(x.l.body) }, "Turn it") : "",
+        x.fit !== "along" && !this.readOnly ? h("button", { class: "chip primary", onclick: () => this.turnForLoads(x.l.body) }, "Turn it") : "",
         this.readOnly ? "" : h("button", { class: "icon-btn", "aria-label": "Remove load", onclick: () => {
           this.doc.loads = (this.doc.loads ?? []).filter((l) => l.id !== x.l.id);
           this.commit("Remove load", false); this.renderPrint();

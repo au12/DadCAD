@@ -277,6 +277,8 @@ if (want("trace")) {
   await chooser.setFiles({ name: "opener.jpg", mimeType: "image/jpeg", buffer: Buffer.from(png.split(",")[1], "base64") });
   await page.waitForFunction(() => !!window.dadcad.sketcher.sk.underlay); await page.waitForTimeout(1200);
   await page.evaluate(() => { document.querySelectorAll(".toast, .toasts > *").forEach((t) => t.remove()); window.dadcad.sketcher.photo.startMode("corners"); window.dadcad["renderSketchUI"](); });
+  // Straighten finds the paper by itself: fine-tune a corner with the magnifier
+  await page.waitForFunction(() => window.dadcad.sketcher.photo["marks"].length === 4, null, { timeout: 15000 }); await page.waitForTimeout(400);
   const ip = (ix, iy) => page.evaluate(([ix, iy]) => {
     const a = window.dadcad, u = a.sketcher.sk.underlay, im = a.sketcher.photo["img"]();
     const s = u.w / im.naturalWidth, X = (ix - im.naturalWidth / 2) * s, Y = -(iy - im.naturalHeight / 2) * s;
@@ -284,9 +286,8 @@ if (want("trace")) {
   }, [ix, iy]);
   const cdp = await page.context().newCDPSession(page);
   const tp = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
-  for (const q of [[150, 1430], [1090, 1380], [930, 330]]) { const [x, y] = await ip(...q); await tp("touchStart", x, y); await tp("touchEnd", 0, 0); await page.waitForTimeout(200); }
   const [x, y] = await ip(300, 360);
-  await tp("touchStart", x - 14, y + 10); for (let i = 1; i <= 5; i++) { await tp("touchMove", x - 14 + 14 * i / 5, y + 10 - 10 * i / 5); await page.waitForTimeout(40); }
+  await tp("touchStart", x, y); for (let i = 1; i <= 5; i++) { await tp("touchMove", x + 2 * i / 5, y - 1 * i / 5); await page.waitForTimeout(40); }
   await page.waitForTimeout(300);
   await shot(page, "phone-photo-trace");
   await tp("touchEnd", 0, 0);
@@ -397,12 +398,38 @@ if (want("construct")) {
 if (want("print")) {
   const page = await open(SMALL);
   await part(page, bracket());
-  await page.evaluate(() => window.dadcad.enterPrint()); await page.waitForTimeout(1500); await idle(page);
+  // loads: a shelf pushed down (bend) and the wall leg pulled from its top (across the layers) — checked against the layer lines
+  await page.evaluate(() => {
+    const a = window.dadcad, m = a.lastResult.bodies[0];
+    const face = (want) => { for (let g = 0; g < m.faceGroups.length / 2; g++) { const t = m.faceGroups[g * 2], i = m.triangles[t * 3] * 3; const n = [m.normals[i], m.normals[i + 1], m.normals[i + 2]], p = [m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]]; if (want(n, p)) return g; } return -1; };
+    const shelf = face((n, p) => n[2] > 0.99 && p[2] > 4 && p[2] < 6 && p[1] > 30);
+    const wall = face((n, p) => n[2] > 0.99 && p[2] > 70);
+    a.doc.loads = [{ id: "l1", body: m.id, face: shelf, tri: 0, kind: "bend" }, { id: "l2", body: m.id, face: wall, tri: 0, kind: "pull" }].filter((l) => l.face >= 0);
+    a.enterPrint();
+  });
+  await page.waitForTimeout(1500); await idle(page);
   await view(page, [-1.1, 1.4, 0.9], 1.0, [12, 0, 0]);
+  await page.evaluate(() => document.querySelector(".strength")?.scrollIntoView({ block: "center" }));
   await shot(page, "desk-print-check");
   await page.evaluate(() => { window.dadcad.exitMode(); window.dadcad.enterSupports(); }); await page.waitForTimeout(1500); await idle(page);
   await view(page, [-0.6, -1.4, 0.7], 1.0, [12, 0, 0]);
   await shot(page, "desk-avoid-supports");
+  await page.context().close();
+}
+
+// ---- multi-colour: paint the lid's top on the Pi case
+if (want("paint")) {
+  const page = await open(SMALL);
+  const pc = enclosure();
+  const lid = "lid", lx = 96 + 18;
+  pc.features.push({ id: id("f"), name: "Paint 1", type: "paint", faces: [{ body: lid, p: [lx - 40, 20, 2.4] }], bodies: [], color: "#f2f2ee", pickMode: "faces" });
+  await part(page, pc);
+  await view(page, [0.5, -1, 0.9], 0.8, [20, 0, 0]);
+  const [x, y] = await scr(page, [30, -33, 15]);
+  await page.mouse.click(x, y); await page.waitForTimeout(300);
+  await page.evaluate(() => window.dadcad.startFeature("paint")); await idle(page);
+  await page.locator(".paint-swatch[title=Black]").click(); await idle(page);
+  await shot(page, "desk-paint");
   await page.context().close();
 }
 
