@@ -13,21 +13,26 @@ import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
 import { numBox } from "./keypad";
-import { holeDiagram, type DiagramRole, type DiagramField } from "./holediagram";
+import { holeDiagram, type DiagramField } from "./holediagram";
+import { gearPicture, hingePicture, knurlPicture, snapPicture, threadPicture, type PicField } from "./pictures";
 import { ALLOWED_STRAIN, snapStrain } from "../kernel/generators";
 
 // ------------------------------------------------------------------ field model
 export type Field =
-  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string; diagram?: DiagramRole }
+  /** `diagram`: which line of the tool's picture this size is (shown there, by its line, rather than as a row) */
+  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string; diagram?: string }
   /** the Hole tool's sizes as a picture (the expr fields with a `diagram` role are shown in it, not as rows) */
   | { kind: "holeDiagram" }
+  /** another tool's sizes as a picture, the same way (pictures.ts) */
+  | { kind: "picture"; which: "knurl" | "gear" | "hinge" | "snapfit"; show?: (f: any) => boolean }
   | { kind: "segment"; key: string; label?: string; options: { value: any; label: string; icon?: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "select"; key: string; label: string; options: (f: any, app: App) => { value: string; label: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "toggle"; key: string; label: string; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "text"; key: string; label: string; multiline?: boolean; show?: (f: any) => boolean }
   | { kind: "vec"; key: string; label: string; n: 2 | 3; unit?: "len"; show?: (f: any) => boolean }
   | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean }
-  | { kind: "thread"; key: string; show?: (f: any) => boolean }
+  /** `picture`: its major Ø, pitch and clearance drawn on a few turns of the thread (the Thread tool) */
+  | { kind: "thread"; key: string; show?: (f: any) => boolean; picture?: boolean }
   | { kind: "holePoints"; key: string }
   | { kind: "note"; text: (f: any, app: App) => string; show?: (f: any) => boolean }
   | { kind: "color"; key: string; label: string; show?: (f: any) => boolean }
@@ -425,7 +430,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     },
     fields: () => [
       { kind: "pick", key: "face", label: "Round face", filter: "cylFace", multi: false, what: "a shaft or hole" },
-      { kind: "thread", key: "spec" },
+      { kind: "thread", key: "spec", picture: true },
       { kind: "toggle", key: "full", label: "Full length" },
       { kind: "expr", key: "length", label: "Length", unit: "len", show: (f) => !f.full },
       { kind: "expr", key: "offset", label: "Start offset", unit: "len", show: (f) => !f.full },
@@ -674,9 +679,10 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [
       { kind: "pick", key: "face", label: "Round face", filter: "cylFace", multi: false, what: "the outside of a shaft" },
       { kind: "segment", key: "pattern", options: [{ value: "diamond", label: "Diamond" }, { value: "straight", label: "Straight" }] },
-      { kind: "expr", key: "pitch", label: "Pitch", unit: "len", step: 0.1 },
-      { kind: "expr", key: "depth", label: "Depth", unit: "len", step: 0.1 },
-      { kind: "expr", key: "angle", label: "Groove angle", unit: "angle", show: (f) => f.pattern === "diamond", step: 5 },
+      { kind: "picture", which: "knurl" },
+      { kind: "expr", diagram: "pitch", key: "pitch", label: "Pitch", unit: "len", step: 0.1 },
+      { kind: "expr", diagram: "depth", key: "depth", label: "Depth", unit: "len", step: 0.1 },
+      { kind: "expr", diagram: "angle", key: "angle", label: "Groove angle", unit: "angle", show: (f) => f.pattern === "diamond", step: 5 },
       { kind: "toggle", key: "full", label: "Full length" },
       { kind: "expr", key: "length", label: "Length", unit: "len", show: (f) => !f.full },
       { kind: "expr", key: "offset", label: "From the top", unit: "len", show: (f) => !f.full },
@@ -692,13 +698,14 @@ export const FEATURES: Record<string, FeatureDef> = {
     },
     fields: () => [
       { kind: "expr", key: "teeth", label: "Teeth", unit: "count" },
-      { kind: "expr", key: "module", label: "Module (tooth size)", unit: "count", step: 0.25, hint: "mm" },
+      { kind: "picture", which: "gear" },
+      { kind: "expr", diagram: "module", key: "module", label: "Module (tooth size)", unit: "count", step: 0.25, hint: "mm" },
       { kind: "expr", key: "thickness", label: "Thickness", unit: "len" },
       { kind: "expr", key: "bore", label: "Bore Ø (0 = solid)", unit: "len" },
       { kind: "expr", key: "helix", label: "Helix angle", unit: "angle", signed: true, step: 5 },
       { kind: "toggle", key: "herringbone", label: "Herringbone (V-shaped teeth)", show: (f) => String(f.helix).trim() !== "0" },
-      { kind: "expr", key: "pressure", label: "Pressure angle", unit: "angle", step: 2.5 },
-      { kind: "expr", key: "backlash", label: "Print clearance (backlash)", unit: "count", step: 0.05, hint: "mm" },
+      { kind: "expr", diagram: "pressure", key: "pressure", label: "Pressure angle", unit: "angle", step: 2.5 },
+      { kind: "expr", diagram: "backlash", key: "backlash", label: "Print clearance (backlash)", unit: "count", step: 0.05, hint: "mm" },
       { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
       { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
       { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
@@ -716,10 +723,11 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [
       { kind: "expr", key: "length", label: "Length (along the pin)", unit: "len" },
       { kind: "expr", key: "width", label: "Leaf width", unit: "len" },
-      { kind: "expr", key: "thickness", label: "Leaf thickness", unit: "len" },
-      { kind: "expr", key: "diameter", label: "Knuckle Ø", unit: "len" },
       { kind: "expr", key: "knuckles", label: "Knuckles (odd)", unit: "count", step: 2 },
-      { kind: "expr", key: "clearance", label: "Print clearance", unit: "count", step: 0.05, hint: "mm" },
+      { kind: "picture", which: "hinge" },
+      { kind: "expr", diagram: "thickness", key: "thickness", label: "Leaf thickness", unit: "len" },
+      { kind: "expr", diagram: "diameter", key: "diameter", label: "Knuckle Ø", unit: "len" },
+      { kind: "expr", diagram: "clearance", key: "clearance", label: "Print clearance", unit: "count", step: 0.05, hint: "mm" },
       { kind: "toggle", key: "holes", label: "Countersunk screw holes" },
       { kind: "expr", key: "holeD", label: "Screw hole Ø", unit: "len", show: (f) => f.holes },
       { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
@@ -737,12 +745,13 @@ export const FEATURES: Record<string, FeatureDef> = {
     },
     fields: () => [
       { kind: "expr", key: "length", label: "Beam length", unit: "len" },
-      { kind: "expr", key: "thickness", label: "Beam thickness", unit: "len", step: 0.1 },
       { kind: "expr", key: "width", label: "Width", unit: "len" },
-      { kind: "expr", key: "overhang", label: "Hook overhang", unit: "len", step: 0.1 },
-      { kind: "expr", key: "insertion", label: "Lead-in angle", unit: "angle", step: 5 },
       { kind: "segment", key: "retention", label: "Hold", options: [{ value: "90", label: "Permanent (90°)" }, { value: "45", label: "Removable (45°)" }] },
-      { kind: "expr", key: "rootR", label: "Root fillet", unit: "len", step: 0.1 },
+      { kind: "picture", which: "snapfit" },
+      { kind: "expr", diagram: "thickness", key: "thickness", label: "Beam thickness", unit: "len", step: 0.1 },
+      { kind: "expr", diagram: "overhang", key: "overhang", label: "Hook overhang", unit: "len", step: 0.1 },
+      { kind: "expr", diagram: "insertion", key: "insertion", label: "Lead-in angle", unit: "angle", step: 5 },
+      { kind: "expr", diagram: "rootR", key: "rootR", label: "Root fillet", unit: "len", step: 0.1 },
       { kind: "pick", key: "plane", label: "Placed on", filter: "plane", multi: false, what: "a face or plane" },
       { kind: "vec", key: "offset", label: "Offset (X, Y, up)", n: 3, unit: "len" },
       { kind: "expr", key: "rotate", label: "Rotate", unit: "angle", signed: true },
@@ -1039,7 +1048,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
   clear(root);
   const u = app.doc.units;
   const all = def.fields(f, app);
-  const pictured = all.some((x) => x.kind === "holeDiagram");
+  const pictured = all.some((x) => x.kind === "holeDiagram" || (x.kind === "picture" && (!x.show || x.show(f))));
   for (const fld of all) {
     if ((fld as any).show && !(fld as any).show(f)) continue;
     if (skip?.(fld)) continue;
@@ -1049,6 +1058,13 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         // the sizes the hole has just now, each where it is in the picture
         const dims = all.filter((x) => x.kind === "expr" && x.diagram && (!x.show || x.show(f))) as DiagramField[];
         root.append(holeDiagram(app, f, dims, (d) => valueBox(app, f, d.key, d.label, d.unit === "angle" ? "angle" : d.unit === "count" ? "count" : "len", false, u)));
+        break;
+      }
+      case "picture": {
+        const dims = all.filter((x) => x.kind === "expr" && x.diagram && (!x.show || x.show(f))) as PicField[];
+        const box = (d: PicField) => valueBox(app, f, d.key, d.label, d.unit === "angle" ? "angle" : d.unit === "count" ? "count" : "len", false, u);
+        const make = { knurl: knurlPicture, gear: gearPicture, hinge: hingePicture, snapfit: snapPicture }[fld.which];
+        root.append(make(app, f, dims, box));
         break;
       }
       case "segment": {
@@ -1095,7 +1111,7 @@ export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElemen
         break;
       }
       case "pick": root.append(pickField(app, f, fld)); break;
-      case "thread": root.append(threadField(app, getPath(f, fld.key) as ThreadSpec)); break;
+      case "thread": root.append(threadField(app, getPath(f, fld.key) as ThreadSpec, fld.picture ? { internal: !!f.internalHint } : undefined)); break;
       case "holePoints": root.append(holePointsField(app, f)); break;
       case "note": { const t = fld.text(f, app); if (t) root.append(h("p", { class: "note" }, t)); break; }
       case "color": {
@@ -1197,7 +1213,7 @@ function pickField(app: App, f: any, fld: Extract<Field, { kind: "pick" }>) {
     chips.length ? h("div", { class: "chips" }, ...chips) : null);
 }
 
-function threadField(app: App, spec: ThreadSpec) {
+function threadField(app: App, spec: ThreadSpec, pic?: { internal: boolean }) {
   const std = h("div", { class: "segmented" }, ...(["ISO", "UNC", "UNF", "custom"] as const).map((s) => h("button", {
     class: "seg" + (spec.standard === s ? " on" : ""), onclick: () => {
       spec.standard = s;
@@ -1210,11 +1226,17 @@ function threadField(app: App, spec: ThreadSpec) {
     const sel = h("select", { class: "input", onchange: (e: Event) => { spec.label = (e.target as HTMLSelectElement).value; app.draftChanged(true); } },
       ...THREADS[spec.standard].map((t) => h("option", { value: t.label, selected: t.label === spec.label }, t.label)));
     rows.push(h("label", { class: "field" }, h("div", { class: "field-label" }, "Size"), sel));
-  } else {
-    rows.push(exprField(app, spec, { kind: "expr", key: "major", label: "Major Ø", unit: "len" }, "mm"));
-    rows.push(exprField(app, spec, { kind: "expr", key: "pitch", label: "Pitch", unit: "len", step: 0.25 }, "mm"));
   }
-  rows.push(exprField(app, spec, { kind: "expr", key: "clearance", label: "Print clearance", unit: "len", step: 0.05 }, "mm"));
+  if (pic) {
+    // the sizes on a few turns of the thread: a standard size's Ø and pitch shown, a custom one's typed; the clearance always typed
+    rows.push(threadPicture(app, spec, pic.internal, (d) => valueBox(app, spec, d.key, d.label, "len", false, "mm")));
+  } else {
+    if (spec.standard === "custom") {
+      rows.push(exprField(app, spec, { kind: "expr", key: "major", label: "Major Ø", unit: "len" }, "mm"));
+      rows.push(exprField(app, spec, { kind: "expr", key: "pitch", label: "Pitch", unit: "len", step: 0.25 }, "mm"));
+    }
+    rows.push(exprField(app, spec, { kind: "expr", key: "clearance", label: "Print clearance", unit: "len", step: 0.05 }, "mm"));
+  }
   rows.push(h("button", { class: "toggle-row" + (spec.leftHand ? " on" : ""), onclick: () => { spec.leftHand = !spec.leftHand; app.draftChanged(true); } }, h("span", null, "Left-hand thread"), h("span", { class: "switch" }, h("span", { class: "knob" }))));
   return h("div", { class: "group" }, ...rows);
 }
