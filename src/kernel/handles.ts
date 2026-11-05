@@ -36,6 +36,8 @@ export interface HandleGeom {
   color?: string;
   /** screen pixels between `at` and the arrow's tail (spreads out arrows that share a starting point) */
   gap?: number;
+  /** shown before the value in its tag ("Ø" for a diameter) */
+  prefix?: string;
 }
 
 /** one arrow of the position control: moves the thing along `dir` as its field changes */
@@ -284,7 +286,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const radial = (key: string, value: number, r: number, z: number, rate: number, inward = false) => {
         for (const d of [X, Y, neg(X), neg(Y)] as Vec3[]) {
           const axis = P.dir(d);
-          lin(key, value, P.pt(add(scale(d, r), [0, 0, z])), axis, rate, { group: key, facing: inward ? neg(axis) : axis, min: 0.01 });
+          lin(key, value, P.pt(add(scale(d, r), [0, 0, z])), axis, rate, { group: key, facing: inward ? neg(axis) : axis, min: 0.01, prefix: "Ø" });
         }
       };
       const height = (h: number, topExtra = 0) => {
@@ -330,8 +332,8 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         }
         case "sphere": {
           const d = p("diameter"), r = d / 2, zc = z0(d) + r;
-          lin("params.diameter", d, P.pt([0, 0, zc + r]), P.dir(Z), hr, { group: "params.diameter", facing: P.dir(Z), min: 0.01 });
-          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.diameter", d, P.pt(add(scale(e, r), [0, 0, zc])), P.dir(e), 0.5, { group: "params.diameter", facing: P.dir(e), min: 0.01 });
+          lin("params.diameter", d, P.pt([0, 0, zc + r]), P.dir(Z), hr, { group: "params.diameter", facing: P.dir(Z), min: 0.01, prefix: "Ø" });
+          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.diameter", d, P.pt(add(scale(e, r), [0, 0, zc])), P.dir(e), 0.5, { group: "params.diameter", facing: P.dir(e), min: 0.01, prefix: "Ø" });
           break;
         }
         case "cone": {
@@ -344,7 +346,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         case "torus": {
           const R0 = p("diameter") / 2, t = p("tube"), zc = z0(t) + t / 2;
           radial("params.diameter", p("diameter"), R0 + t / 2, zc, 0.5);
-          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.tube", t, P.pt(add(scale(e, R0), [0, 0, zc + t / 2])), P.dir(Z), hr, { group: "params.tube", facing: norm(add(P.dir(e), scale(P.dir(Z), 0.6))), min: 0.01 });
+          for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("params.tube", t, P.pt(add(scale(e, R0), [0, 0, zc + t / 2])), P.dir(Z), hr, { group: "params.tube", facing: norm(add(P.dir(e), scale(P.dir(Z), 0.6))), min: 0.01, prefix: "Ø" });
           break;
         }
       }
@@ -390,23 +392,19 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     case "hole": {
       if (!f.plane || !f.points.length) break;
       const pl = f.plane, n = norm(pl.normal), xd = norm(pl.xDir), yd = norm(cross(n, xd));
-      const T = toWorld(pl, E(f.points[0][0]), E(f.points[0][1]));
+      // on the hole you're working on (the last one placed — where the move dot is too); its sizes go for them all
+      const last = f.points[f.points.length - 1];
+      const T = toWorld(pl, E(last[0]), E(last[1]));
       const d = E(f.diameter);
-      // (on the diagonals: the position control's X and Y arrows stand along the hole's own axes)
+      // just the two main sizes on the model — the hole's Ø and how deep it goes; a counterbore's or countersink's
+      // head, a nut pocket and the rest are in the picture in Parameters (a crowd of arrows on a small hole is
+      // hard to read and harder to hit)
       const diag = [norm(add(xd, yd)), norm(sub(yd, xd)), norm(neg(add(xd, yd))), norm(sub(xd, yd))];
-      const rim = (key: string, value: number, r: number, z: number) => {
-        for (const e of diag) lin(key, value, add(add(T, scale(e, r)), scale(n, z)), e, 0.5, { group: key, facing: neg(e), min: 0.01 });
-      };
-      if (!f.tapped) rim("diameter", d, d / 2, 0);
+      // (a hair above the face: exactly on it, the arrow can't tell the open side from the material, and ends up
+      // squeezed inside a small hole)
+      const up = 0.02;
+      if (!f.tapped) for (const e of diag) lin("diameter", d, add(add(T, scale(e, d / 2)), scale(n, up)), e, 0.5, { group: "diameter", facing: neg(e), min: 0.01, prefix: "Ø" });
       if (!f.through) lin("depth", E(f.depth), sub(T, scale(n, E(f.depth))), neg(n), 1, { min: 0.01 });
-      if (f.kind === "counterbore") {
-        const cd = E(f.cbDiameter), ch = E(f.cbDepth);
-        rim("cbDiameter", cd, cd / 2, 0);
-        lin("cbDepth", ch, add(sub(T, scale(n, ch)), scale(xd, (cd + (f.tapped ? 0 : d)) / 4)), neg(n), 1, { min: 0.01 });
-      } else if (f.kind === "countersink") {
-        const cd = E(f.csDiameter);
-        rim("csDiameter", cd, cd / 2, 0);
-      }
       break;
     }
     case "thread": case "knurl": {
@@ -523,7 +521,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         const rx = bore / 2 + (ra - bore / 2) * 0.45;
         face("thickness", t, [rx, 0, lb[1][2]], Z, 1, 0);
         face("thickness", t, [rx, 0, lb[0][2]], neg(Z), 0, 1);
-        for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("bore", bore, P.pt(add(scale(e, bore / 2), [0, 0, lb[1][2]])), P.dir(e), 0.5, { group: "bore", facing: P.dir(neg(e)), min: 0 });
+        for (const e of [X, Y, neg(X), neg(Y)] as Vec3[]) lin("bore", bore, P.pt(add(scale(e, bore / 2), [0, 0, lb[1][2]])), P.dir(e), 0.5, { group: "bore", facing: P.dir(neg(e)), min: 0, prefix: "Ø" });
       } else if (f.type === "hinge") {
         const L = E(ff.length), W = E(ff.width), t = E(ff.thickness), D = E(ff.diameter);
         face("length", L, [L, -W * 0.6, t / 2], X, 1, 0);

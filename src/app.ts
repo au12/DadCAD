@@ -615,8 +615,9 @@ export class App {
     const turned = this.chooseDir(cur.dir, foc.normals, foc.depth);
     if (turned) { const d = turned.toArray() as Vec3; this.vp.goTo(this.workShot(foc, d, this.upFor(d, cur.up), 0.6)); return true; }
     const tips = (foc.arrows ?? []).map((a) => a.at.clone().addScaledVector(a.axis, this.vp.unitsPerPx(cur) * 110));
-    const on = this.vp.pointsOnScreen([...foc.pts, ...tips], cur, 24), onW = this.vp.pointsOnScreen(work, cur, 24);
-    if (on.inView && onW.frac >= 0.3 && onW.frac <= 0.8) return false; // already well placed: don't touch it
+    // (the arrows' far ends well clear of the edges — the buttons over the view sit there)
+    const on = this.vp.pointsOnScreen(foc.pts, cur, 24), onT = this.vp.pointsOnScreen(tips, cur, 64), onW = this.vp.pointsOnScreen(work, cur, 24);
+    if (on.inView && onT.inView && onW.frac >= 0.3 && onW.frac <= 0.8) return false; // already well placed: don't touch it
     const ideal = this.workShot(foc, cur.dir, cur.up, 0.6);
     if (!on.inView && onW.frac >= 0.3 && onW.frac <= 0.85) {
       // the right size, just off to one side: slide it into view without zooming

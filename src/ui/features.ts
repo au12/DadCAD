@@ -13,11 +13,14 @@ import { planeFromNormal, toLocal } from "../core/vec";
 import type { Pick, PickFilter } from "../view/viewport";
 import { h, icon, clear } from "./dom";
 import { numBox } from "./keypad";
+import { holeDiagram, type DiagramRole, type DiagramField } from "./holediagram";
 import { ALLOWED_STRAIN, snapStrain } from "../kernel/generators";
 
 // ------------------------------------------------------------------ field model
 export type Field =
-  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string }
+  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string; diagram?: DiagramRole }
+  /** the Hole tool's sizes as a picture (the expr fields with a `diagram` role are shown in it, not as rows) */
+  | { kind: "holeDiagram" }
   | { kind: "segment"; key: string; label?: string; options: { value: any; label: string; icon?: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "select"; key: string; label: string; options: (f: any, app: App) => { value: string; label: string }[]; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "toggle"; key: string; label: string; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
@@ -385,27 +388,29 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "select", key: "nutSize", label: "Nut", show: (f) => f.kind === "nutTrap", options: () => NUTS.map((n) => ({ value: n.label, label: `${n.label} hex nut — ${n.af} mm across flats` })), onChange: (f) => setNut(f, f.nutSize) },
       { kind: "toggle", key: "tapped", label: "Threaded (tapped)", show: (f) => f.kind === "simple" || f.kind === "counterbore" || f.kind === "countersink" },
       { kind: "thread", key: "thread", show: (f) => f.tapped },
-      { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && ["simple", "counterbore", "countersink", "slot"].includes(f.kind) },
-      { kind: "expr", key: "diameter", label: "Part Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "crushRibs" || f.kind === "hexPress" },
-      { kind: "expr", key: "diameter", label: "Pilot Ø", unit: "len", show: (f) => f.kind === "selfTap" || f.kind === "lobes" },
-      { kind: "expr", key: "diameter", label: "Pin Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "square" },
-      { kind: "expr", key: "diameter", label: "Pocket Ø", unit: "len", show: (f) => f.kind === "magnet" || f.kind === "dowel" },
-      { kind: "expr", key: "diameter", label: "Hole through Ø (clears the inner race)", unit: "len", show: (f) => f.kind === "bearing" },
-      { kind: "expr", key: "cbDiameter", label: "Seat Ø", unit: "len", show: (f) => f.kind === "bearing" },
-      { kind: "expr", key: "cbDepth", label: "Seat depth", unit: "len", show: (f) => f.kind === "bearing" },
-      { kind: "expr", key: "diameter", label: "Hole Ø (for the insert)", unit: "len", show: (f) => f.kind === "insert" },
-      { kind: "expr", key: "diameter", label: "Bolt hole Ø", unit: "len", show: (f) => f.kind === "nutTrap" },
-      { kind: "expr", key: "nutAF", label: "Nut across flats", unit: "len", show: (f) => f.kind === "nutTrap" },
-      { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
+      // (its sizes: the hole drawn in section, each size's value beside its line)
+      { kind: "holeDiagram" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && ["simple", "counterbore", "countersink", "slot"].includes(f.kind) },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Part Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "crushRibs" || f.kind === "hexPress" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Pilot Ø", unit: "len", show: (f) => f.kind === "selfTap" || f.kind === "lobes" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Pin Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "square" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Pocket Ø", unit: "len", show: (f) => f.kind === "magnet" || f.kind === "dowel" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Hole through Ø (clears the inner race)", unit: "len", show: (f) => f.kind === "bearing" },
+      { kind: "expr", diagram: "headD", key: "cbDiameter", label: "Seat Ø", unit: "len", show: (f) => f.kind === "bearing" },
+      { kind: "expr", diagram: "headDepth", key: "cbDepth", label: "Seat depth", unit: "len", show: (f) => f.kind === "bearing" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Hole Ø (for the insert)", unit: "len", show: (f) => f.kind === "insert" },
+      { kind: "expr", diagram: "bore", key: "diameter", label: "Bolt hole Ø", unit: "len", show: (f) => f.kind === "nutTrap" },
+      { kind: "expr", diagram: "headD", key: "nutAF", label: "Nut across flats", unit: "len", show: (f) => f.kind === "nutTrap" },
+      { kind: "expr", diagram: "headDepth", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing", "lobes", "square"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
       { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => f.embed || ["nutTrap", "magnet", "bearing", "blockMagnet"].includes(f.kind) || (!f.through && ["dowel", "square", "hexPress"].includes(f.kind)) },
-      { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
+      { kind: "expr", diagram: "depth", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
       { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap", "lobes"].includes(f.kind) && !f.tapped },
-      { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
-      { kind: "expr", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
-      { kind: "expr", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
-      { kind: "expr", key: "csAngle", label: "Countersink angle", unit: "angle", show: (f) => f.kind === "countersink" },
+      { kind: "expr", diagram: "headD", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
+      { kind: "expr", diagram: "headDepth", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
+      { kind: "expr", diagram: "headD", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
+      { kind: "expr", diagram: "headAngle", key: "csAngle", label: "Countersink angle", unit: "angle", show: (f) => f.kind === "countersink" },
       { kind: "note", text: (f, app) => holeNote(f, app) },
     ],
   },
@@ -1033,11 +1038,19 @@ export function setPath(o: any, path: string, v: any) {
 export function renderFields(app: App, f: any, def: FeatureDef, root: HTMLElement, skip?: (fld: Field) => boolean) {
   clear(root);
   const u = app.doc.units;
-  for (const fld of def.fields(f, app)) {
+  const all = def.fields(f, app);
+  const pictured = all.some((x) => x.kind === "holeDiagram");
+  for (const fld of all) {
     if ((fld as any).show && !(fld as any).show(f)) continue;
     if (skip?.(fld)) continue;
     switch (fld.kind) {
-      case "expr": root.append(exprField(app, f, fld, u)); break;
+      case "expr": if (!(pictured && fld.diagram)) root.append(exprField(app, f, fld, u)); break;
+      case "holeDiagram": {
+        // the sizes the hole has just now, each where it is in the picture
+        const dims = all.filter((x) => x.kind === "expr" && x.diagram && (!x.show || x.show(f))) as DiagramField[];
+        root.append(holeDiagram(app, f, dims, (d) => valueBox(app, f, d.key, d.label, d.unit === "angle" ? "angle" : d.unit === "count" ? "count" : "len", false, u)));
+        break;
+      }
       case "segment": {
         const cur = getPath(f, fld.key) ?? fld.options[0]?.value; // nothing saved yet (older parts): the first choice
         root.append(h("div", { class: "field" }, fld.label ? h("div", { class: "field-label" }, fld.label) : null,

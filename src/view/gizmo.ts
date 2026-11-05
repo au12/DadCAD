@@ -8,6 +8,7 @@
 // tool's arrows step aside — and finish with Confirm (keep the move) or Cancel (put it back), from the keyboard
 // or the top bar; the arrows then go away again.
 import { placePill } from "./pills";
+import { touchR } from "./controls";
 import * as THREE from "three";
 import type { GizmoGeom } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
@@ -16,7 +17,10 @@ import type { Viewport } from "./viewport";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 /** screen pixels: where an arrow starts (from the dot), how long it is, the turning ring's radius */
-const START = 24, LEN = 40, RING = 66, DOT = 17;
+const RING = 66, DOT = 17;
+/** (with a finger, a little more room between the dot and its arrows, so each is a target of its own) */
+let START = 24, LEN = 40;
+const sizeForPointer = () => { const coarse = matchMedia("(pointer: coarse)").matches; START = coarse ? 34 : 24; LEN = coarse ? 42 : 40; };
 /** how much of an arrow must show (its length on screen over its full length) to be drawn at all, and fully */
 const SEEN_MIN = 0.2, SEEN_FULL = 0.72;
 type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
@@ -133,6 +137,8 @@ export class GizmoLayer {
   }
 
   get dragging() { return !!this.drag; }
+  /** showing on the model just now */
+  get active() { return !!this.g; }
   /** the move arrows are out in a tool that isn't Move (the tool's own arrows step aside meanwhile) */
   get isOpen() { return this.open; }
   private setOpen(on: boolean) {
@@ -280,6 +286,7 @@ export class GizmoLayer {
   update() {
     const g = this.drag?.base ?? this.g;
     if (!g) return;
+    sizeForPointer();
     const E = this.els;
     const center = this.centerNow()!;
     const ndc = center.clone().project(this.vp.camera);
@@ -291,6 +298,8 @@ export class GizmoLayer {
     const [cx, cy] = c;
     E.dot.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)})`);
     E.dot.classList.toggle("active", this.drag?.kind === "free");
+    // the dot's room on the model: the size arrows keep clear of it (see controls.ts)
+    if (!g.turnOnly) this.vp.room.add({ k: "circle", c: [cx, cy], r: Math.max(DOT + 3, touchR()), owner: "gz-dot" });
     if (this.folded) {
       // just the dot: the arrows, their values and the turn button wait until it's tapped
       for (const a of E.arrows) a.style.display = "none";
@@ -335,6 +344,7 @@ export class GizmoLayer {
       (a.querySelector(".gz-shape") as SVGPathElement).setAttribute("d", ARROW(START, len));
       (a.querySelector(".gz-hit") as SVGCircleElement).setAttribute("cx", String(START + Math.max(len, 24) / 2 + 2));
       if (op > 0.35) { sx += d.ux; sy += d.uy; }
+      if (op > 0.35) this.vp.room.add({ k: "cap", a: [cx + d.ux * (START + 4), cy + d.uy * (START + 4)], b: [cx + d.ux * (START + len), cy + d.uy * (START + len)], r: 12, owner: "gz-" + ax.label });
       // its value, just past the tip
       const p = E.pills[i];
       const ed = this.editing?.key === ax.key ? this.editing : null;
@@ -343,6 +353,7 @@ export class GizmoLayer {
       if (p.textContent !== txt) p.textContent = txt;
       p.classList.toggle("editing", !!ed);
       if (p.dataset.key !== ax.key) p.dataset.key = ax.key;
+      p.dataset.owner = "gz-" + ax.label;
       p.style.setProperty("--c", COLORS[ax.label]);
       const tw = p.offsetWidth || 60, th = p.offsetHeight || 30;
       const r = START + len + 10 + Math.abs(d.ux) * tw / 2 + Math.abs(d.uy) * th / 2;

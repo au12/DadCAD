@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.9.8 — 2026-11-05
+
+On-model controls rebuilt so they're easy to grab on a phone, and the Hole tool's sizes as a picture.
+
+### Changed
+- **Arrows, tags and the move dot no longer sit on each other, in any tool.** One layout pass now places every control on the model together. When an arrow would land on another arrow, the move dot, a tag, or a button over the view (view cube, undo / redo, the layers and timeline buttons, Parameters, the keypad), it slides out along its own line — or steps to the side if the line has no room — and a dashed line with a dot leads back to where it acts. Dragging still follows your finger exactly. On a phone, across 49 tool setups, no tap now lands on the wrong control (before: arrows under the move dot on holes, Ø arrows on top of each other on small holes, tags covering arrows).
+- **Every arrow has a finger-sized target** along its whole length (44 px wide on a touch screen), not just its head.
+- **Value tags find a clear spot:** never over an arrow, the move dot, another tag or a button, and they don't jump about while you drag.
+- **Diameter arrows pick the side you see side-on**, instead of one pointing at you (which shrinks to a stub), and not one under a button.
+- **The Hole tool shows two sizes on the model:** the hole's Ø and its depth. Head Ø, head depth, countersink angle, nut flats and the bearing seat move to the new picture in Parameters (below).
+- **Diameters read Ø on the model** — *Ø4.5 mm* — for holes, cylinders, spheres, a torus's tube and a gear's bore.
+- **On a touch screen the move control's X / Y / Z arrows start further from the dot**, so the dot and the arrows are each easy to hit.
+- **Framing a tool leaves room for the arrows' tips**, so they don't end under the screen's edge.
+
+### Added
+- **A picture of the hole in Parameters**, drawn in section for the kind you've picked — simple, counterbore, countersink, nut trap, bearing seat, heat-set insert, crush ribs, threaded; through or blind, flat-bottomed or drilled to a point — with a dimension line for each size and its value beside it, like a drawing. Tap a value or its line to type it; the line lights up while you edit. Sized for a thumb on a phone, and in the dark theme too.
+
 ## v0.9.7 — 2026-11-05
 
 A deep pass over every tool, on a desktop and on a phone, trying to break things.

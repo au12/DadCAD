@@ -3,6 +3,7 @@
 // their own pointer events (a drag on an arrow never orbits the camera).
 import * as THREE from "three";
 import { placePill } from "./pills";
+import { rectAt, touchR, worst, type Foot, type Pt } from "./controls";
 import type { HandleGeom } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
 import type { Viewport } from "./viewport";
@@ -26,7 +27,7 @@ const OUTLINE: [number, number][] = [[-1, -6.75], [23, -6.75], [23, -14.25], [46
 const FLASH_RISE = 0.27;
 /** 0 below a, 1 above b, smooth in between */
 const ease = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-let clipIds = 0;
+let clipIds = 0, handleIds = 0;
 
 export interface HandleEvents {
   /** a new value while dragging (already snapped and clamped) */
@@ -60,7 +61,7 @@ const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
 interface Shown {
   h: HandleGeom; el: SVGGElement; sh: SVGPathElement; opacity: number;
   /** the arrow's outline, its (invisible) grab area and its seen-from-behind dot */
-  path: SVGPathElement; hit: SVGCircleElement; dot: SVGCircleElement;
+  path: SVGPathElement; hit: SVGPathElement; dot: SVGCircleElement;
   /**
    * Which side of its base the arrow stands on — always the open side, never inside the material: `sign` +1 along
    * the handle's axis, −1 against it (the axis runs into the material, as for fillets, cuts and hole depths); and
@@ -79,6 +80,22 @@ interface Shown {
   clip: SVGPathElement;
   /** the value tag beside the arrowhead (tap it to type the number) */
   pill: HTMLElement;
+  /** who it is in the frame's layout (controls.ts), and where the layout put it: `e` px further out along its line,
+   *  or (seen end-on) moved by `d` */
+  id: string;
+  slide: { e: number; d: Pt };
+  /** where it's drawn: gliding to `slide` over a few frames (null: not drawn yet, so it starts there) */
+  shownSlide: { e: number; d: Pt } | null;
+  /** the line back to where it acts, and a small mark there, when the layout has slid it out */
+  leader: SVGPathElement; anchor: SVGCircleElement;
+}
+/** an arrow as it would stand by itself this frame (before the layout) */
+interface Geo {
+  s: Shown; pos: { at: THREE.Vector3; axis: THREE.Vector3 }; axis: THREE.Vector3; at: THREE.Vector3;
+  /** its anchor on screen, mm per pixel there, the air under its tail (mm), how much of its length fits */
+  x: number; y: number; mpp: number; gapMm: number; fit: number;
+  /** its tail on screen, its direction there (unit), its length there (px), and screen px per mm along its line */
+  A: Pt; u: Pt; pl: number; k: number;
 }
 const sameHandle = (a: HandleGeom, b: HandleGeom) => a.key === b.key && (a.group ?? "") === (b.group ?? "") && Math.abs(a.axis[0] - b.axis[0]) + Math.abs(a.axis[1] - b.axis[1]) + Math.abs(a.axis[2] - b.axis[2]) < 0.2;
 
@@ -107,6 +124,8 @@ export class HandleLayer {
   }
 
   get dragging() { return !!this.drag; }
+  /** anything on the model just now */
+  get active() { return this.shown.length > 0; }
   /** the fields that have an arrow on the model */
   keys(): Set<string> { return new Set(this.all.map((h) => h.key)); }
   /** the fields with an arrow showing, in order (Next on the keypad steps through them) */
@@ -128,24 +147,40 @@ export class HandleLayer {
   /** show what's being typed for a value in its tag (null: back to the value) */
   setEditing(key: string | null, text = "") { this.editing = key ? { key, text } : null; this.vp.requestRender(); }
 
-  /** pick one handle per group: the alternative that faces the camera most */
+  /**
+   * One handle per group: of the alternatives, the one that lies most side-on to you — the longest on screen, and
+   * the easiest to drag along (an arrow pointing at you hardly moves under the finger) — and, between equals (a box's
+   * two opposite faces), the one on the side facing you. The one showing keeps its place until another is clearly
+   * better, so orbiting doesn't flick it from side to side.
+   */
   private choose(): HandleGeom[] {
     const cam = this.vp.camera.position;
     const look = this.vp.camera.getWorldDirection(new THREE.Vector3());
     const ortho = this.vp.isOrtho;
+    // (one whose arrow would end up under a button or a panel, or off the screen, is a last resort)
+    const W = this.vp.el.clientWidth, H = this.vp.el.clientHeight, chrome = this.vp.room.chrome;
+    const blocked = (h: HandleGeom) => {
+      const at = v3(h.at), mpp = this.mmPerPx(at);
+      const tip = this.vp.worldToScreen(at.clone().addScaledVector(v3(h.axis).normalize(), mpp * (PAD + LEN)).toArray() as Vec3);
+      const base = this.vp.worldToScreen(h.at);
+      const under = (p: number[]) => p[0] < 8 || p[0] > W - 8 || p[1] < 8 || p[1] > H - 8 || chrome.some((f) => f.k === "rect" && p[0] > f.l && p[0] < f.r && p[1] > f.t && p[1] < f.b);
+      return under(tip) || under(base);
+    };
     const score = (h: HandleGeom) => {
       const f = v3(h.facing ?? h.axis);
       const toCam = ortho ? look.clone().negate() : cam.clone().sub(v3(h.at)).normalize();
-      return f.dot(toCam);
+      const side = new THREE.Vector3().crossVectors(v3(h.axis).normalize(), toCam).length();
+      return side + 0.3 * f.dot(toCam) - (blocked(h) ? 0.8 : 0);
     };
-    const groups = new Map<string, HandleGeom>();
+    const showing = { has: (h: HandleGeom) => this.shown.some((s) => s.h === h || sameHandle(s.h, h)) };
+    const groups = new Map<string, { h: HandleGeom; v: number }>();
     const out: HandleGeom[] = [];
     for (const h of this.all) {
       if (!h.group) { out.push(h); continue; }
-      const cur = groups.get(h.group);
-      if (!cur || score(h) > score(cur) + 1e-6) groups.set(h.group, h);
+      const cur = groups.get(h.group), v = score(h) + (showing.has(h) ? 0.08 : 0);
+      if (!cur || v > cur.v + 1e-6) groups.set(h.group, { h, v });
     }
-    return [...out, ...groups.values()];
+    return [...out, ...[...groups.values()].map((g) => g.h)];
   }
 
   private rebuild() {
@@ -183,19 +218,25 @@ export class HandleLayer {
       if (s && !this.drag) this.ev.edit?.(s.h, pill.getBoundingClientRect());
     });
     this.vp.el.append(pill);
-    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null, pending: null, lastAxis: null, pill };
+    return { h, el, sh, opacity: 1, surface: null, cover: 0, clip, path: el.querySelector(".arrow")!, hit: el.querySelector(".hit")!, dot: el.querySelector(".end-on")!, side: null, pending: null, lastAxis: null, pill,
+      id: `h${++handleIds}`, slide: { e: 0, d: [0, 0] }, shownSlide: null, leader: el.querySelector(".leader")!, anchor: el.querySelector(".anchor")! };
   }
   private makeEl(h: HandleGeom): SVGGElement {
     const g = document.createElementNS(SVGNS, "g") as SVGGElement;
     g.setAttribute("class", "vp-handle");
-    const hit = document.createElementNS(SVGNS, "circle");
-    hit.setAttribute("class", "hit"); hit.setAttribute("cx", "22"); hit.setAttribute("cy", "0"); hit.setAttribute("r", matchMedia("(pointer: coarse)").matches ? "30" : "22");
+    const leader = document.createElementNS(SVGNS, "path");
+    leader.setAttribute("class", "leader");
+    const anchor = document.createElementNS(SVGNS, "circle");
+    anchor.setAttribute("class", "anchor"); anchor.setAttribute("r", "3.5");
+    // (a finger-wide band along the arrow: see draw())
+    const hit = document.createElementNS(SVGNS, "path");
+    hit.setAttribute("class", "hit");
     const dot = document.createElementNS(SVGNS, "circle");
     dot.setAttribute("class", "end-on"); dot.setAttribute("cx", "0"); dot.setAttribute("cy", "0"); dot.setAttribute("r", "11");
     const path = document.createElementNS(SVGNS, "path");
     path.setAttribute("class", "arrow");
-    if (h.color) path.style.fill = h.color;
-    g.append(hit, dot, path);
+    if (h.color) { path.style.fill = h.color; leader.style.stroke = h.color; anchor.style.fill = h.color; }
+    g.append(leader, anchor, hit, dot, path);
     g.addEventListener("pointerdown", (e) => this.down(e, g));
     g.addEventListener("pointermove", (e) => this.move(e));
     g.addEventListener("pointerup", (e) => this.up(e));
@@ -247,6 +288,8 @@ export class HandleLayer {
     const look = now - this.seenAt >= every;
     if (look) this.seenAt = now;
     else if (!this.seenTimer) this.seenTimer = window.setTimeout(() => { this.seenTimer = 0; this.vp.requestRender(); }, every);
+    // 1 — where each arrow would stand by itself
+    const geos: Geo[] = [];
     for (const s of this.shown) {
       const pos = this.posOf(s.h);
       // which side the arrow stands on, worked out from the model as shown, a few times a second
@@ -275,80 +318,194 @@ export class HandleLayer {
       const ndc = at.clone().project(this.vp.camera);
       if (!this.enabled || ndc.z > 1 || ndc.z < -1) { s.el.style.display = "none"; s.sh.style.display = "none"; s.pill.style.display = "none"; continue; }
       s.el.style.display = "";
+      if (s.el.dataset.key !== s.h.key) s.el.dataset.key = s.h.key;
       const x = ((ndc.x + 1) / 2) * W, y = ((1 - ndc.y) / 2) * H;
       const mpp = this.mmPerPx(at);
-      // The arrow is a flat shape standing straight out of its face along `axis`, turned about that axis to face you
-      // as squarely as it can — and drawn in true perspective: it shortens as it turns towards you, until, seen from
-      // its tip, it's just a thin line (its width, edge-on). Seen from behind (pointing straight away) it's a dot.
-      const cam = this.vp.camera;
-      const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(at).normalize();
-      // it points in at its surface (still standing off it, in the open) when its handle's direction runs into the
-      // material — fillets, chamfers, cuts, hole depths — and for any negative value, which is also drawn in red
-      const negv = (this.drag?.el === s.el ? this.drag.value : s.h.value) < 0;
-      s.el.classList.toggle("neg", negv);
-      s.path.style.fill = negv ? "" : s.h.color ?? "";
-      const inward = s.side.sign < 0 || negv;
-      const facing = axis.dot(toCam) * (inward ? -1 : 1); // +1: points at you · −1: points away
-      const flat = this.squareOn(axis, toCam);
       const gapMm = mpp * ((s.h.gap ?? 0) + PAD); // a little air between the surface and the arrow's tail
       // in a narrow space (a bore, a slot) the arrow shrinks to fit the room there is, rather than run into the far wall
       const fit = Math.max(0.3, Math.min(1, (s.side.free * 0.92 - gapMm) / (mpp * LEN)));
       const tail3 = at.clone().addScaledVector(axis, gapMm), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN * fit);
-      const A = this.vp.worldToScreen(tail3.toArray() as Vec3);
-      const T = this.vp.worldToScreen(tip3.toArray() as Vec3), Sd = this.vp.worldToScreen(tail3.clone().addScaledVector(flat, mpp).toArray() as Vec3);
-      let ux = (T[0] - A[0]) / LEN, uy = (T[1] - A[1]) / LEN; // screen pixels per arrow pixel, along it and across it
-      const vx = Sd[0] - A[0], vy = Sd[1] - A[1];
-      const pl = Math.hypot(ux, uy) * LEN;
-      const endOn = facing < 0 && pl < LEN * 0.22; // from behind: the dot
-      s.el.classList.toggle("end-on", endOn);
-      // head-on it never quite vanishes: at least a thin line's worth of depth, across its width
-      const MINLEN = 3;
-      if (pl < MINLEN) {
-        const vl = Math.hypot(vx, vy) || 1, px = -vy / vl, py = vx / vl;
-        const sg = ux * px + uy * py < 0 ? -1 : 1;
-        ux = ((pl / MINLEN) * ux) + (1 - pl / MINLEN) * sg * px * (MINLEN / LEN);
-        uy = ((pl / MINLEN) * uy) + (1 - pl / MINLEN) * sg * py * (MINLEN / LEN);
-      }
-      const P = (u: number, v: number) => { if (inward) u = LEN - u; return `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`; };
-      s.path.setAttribute("d", "M" + ARROW_PTS.map(([u, v]) => P(u, v)).join("L") + "Z");
-      s.hit.setAttribute("cx", (A[0] + ux * LEN / 2).toFixed(1)); s.hit.setAttribute("cy", (A[1] + uy * LEN / 2).toFixed(1));
-      if (endOn) { s.hit.setAttribute("cx", x.toFixed(1)); s.hit.setAttribute("cy", y.toFixed(1)); }
-      s.dot.setAttribute("cx", x.toFixed(1)); s.dot.setAttribute("cy", y.toFixed(1));
-      s.el.classList.toggle("active", this.drag?.el === s.el);
-      if (look) this.lookAt(s, at, axis, endOn ? [at] : [0, 0.25, 0.5, 0.75, 1].map((t) => tail3.clone().lerp(tip3, t)));
-      const op = this.drag?.el === s.el ? Math.max(0.75, s.opacity) : s.opacity;
-      s.el.style.opacity = op.toFixed(2);
-      // the value tag sits just past the arrowhead, along the arrow (beside it when the arrow points at you)
-      {
-        const head = inward ? [A[0], A[1]] : [A[0] + ux * LEN, A[1] + uy * LEN];
-        const base = inward ? [A[0] + ux * LEN, A[1] + uy * LEN] : [A[0], A[1]];
-        let dx = head[0] - base[0], dy = head[1] - base[1];
-        const dl = Math.hypot(dx, dy);
-        let px: number, py: number;
-        if (endOn || dl < 14) { px = x + 30; py = y - 26; }
-        else { dx /= dl; dy /= dl; const tw = s.pill.offsetWidth || 56, th = s.pill.offsetHeight || 30; px = head[0] + dx * (12 + Math.abs(dx) * tw / 2 + Math.abs(dy) * th / 2); py = head[1] + dy * (12 + Math.abs(dx) * tw / 2 + Math.abs(dy) * th / 2); }
-        const ed = this.editing && this.editing.key === s.h.key ? this.editing : null;
-        const v = this.drag?.el === s.el ? this.drag.value : s.h.value;
-        const txt = ed ? (ed.text || "—") : this.ev.format(s.h, v);
-        if (s.pill.textContent !== txt) s.pill.textContent = txt;
-        s.pill.classList.toggle("editing", !!ed);
-        s.pill.classList.toggle("neg", v < 0);
-        s.pill.style.display = "";
-        s.pill.style.opacity = Math.max(op, 0.9).toFixed(2); // (the arrow may fade inside the part; its value stays readable)
-        if (s.pill.dataset.key !== s.h.key) s.pill.dataset.key = s.h.key;
-        placePill(s.pill, px, py, ed ? 3 : 1);
-      }
-      // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
-      // shadow is its outline as the light sees it — the profile turned square-on to the light
-      const along = (u: number) => gapMm + (inward ? LEN - u : u) * mpp * fit;
-      const light = this.lightAt(at);
-      const side = this.squareOn(axis, light.clone().negate());
-      const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
-      const shadow = this.castShadow(s, outline3, axis, endOn);
-      if (look) s.cover = shadow ? this.coverage(shadow.pts) : 0;
-      this.drawShadow(s, shadow, op);
+      const A = this.vp.worldToScreen(tail3.toArray() as Vec3), T = this.vp.worldToScreen(tip3.toArray() as Vec3);
+      const pl = Math.hypot(T[0] - A[0], T[1] - A[1]);
+      // (how many screen pixels one mm along the arrow's line is, here: how far it has to slide to move a pixel)
+      const k = pl / Math.max(1e-6, mpp * LEN * fit);
+      geos.push({ s, pos, axis, at, x, y, mpp, gapMm, fit, A, u: pl > 1e-3 ? [(T[0] - A[0]) / pl, (T[1] - A[1]) / pl] : [0, -1], pl, k });
     }
+    // 2 — laid out together, clear of the move dot and of each other (see controls.ts)
+    this.layout(geos, W, H);
+    // 3 — drawn where the layout put them
+    for (const g of geos) this.draw(g, look, W, H);
     if (this.drag) this.placeBubble();
+  }
+
+  /**
+   * Where each arrow goes so that none of them sits on another control: an arrow slides further out along its own
+   * line (where its drag runs, so dragging still follows the finger exactly) until it and its tag are clear of the
+   * move dot and of the arrows and tags placed before it; one seen end-on (a dot) steps aside instead. A slid arrow
+   * gets a leader back to where it acts. While a drag is on, nothing moves (things jumping under the finger would be
+   * worse than a little crowding), and an arrow only moves back in when there's clearly room again.
+   */
+  private layout(geos: Geo[], W: number, H: number) {
+    const room = this.vp.room, R = touchR();
+    const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1);
+    // (the buttons and panels over the view count too: an arrow under the Parameters sheet can't be reached)
+    const placed = [...room.chrome, ...room.feet];
+    const off = (p: Pt) => Math.max(0, 8 - p[0], p[0] - (W - 8), top + 8 - p[1], p[1] - (H - 8)); // off the screen by
+    for (const g of geos) {
+      const s = g.s, own = s.id;
+      const tw = (s.pill.offsetWidth || 56) + 6, th = (s.pill.offsetHeight || 30) + 6;
+      const short = g.pl < 14; // seen (almost) end-on: a dot, or a stub
+      /** the arrow (and its tag) placed `e` px further out along its line, or moved by (dx, dy) when it's a dot */
+      const feetAt = (e: number, dx = 0, dy = 0): Foot[] => {
+        if (short) {
+          const c: Pt = [g.x + dx, g.y + dy];
+          return [{ k: "circle", c, r: R, owner: own }, rectAt(c[0] + 30, c[1] - 26, tw, th, own)];
+        }
+        const a: Pt = [g.A[0] + g.u[0] * e + dx, g.A[1] + g.u[1] * e + dy], b: Pt = [a[0] + g.u[0] * g.pl, a[1] + g.u[1] * g.pl];
+        const r = 10 + Math.abs(g.u[0]) * tw / 2 + Math.abs(g.u[1]) * th / 2;
+        return [{ k: "cap", a, b, r: R, owner: own }, rectAt(b[0] + g.u[0] * r, b[1] + g.u[1] * r, tw, th, own)];
+      };
+      // (worse than clear: overlapping another control, or running off the screen)
+      const cost = (f: Foot[]) => {
+        const out = Math.max(0, ...f.map((x) => x.k === "rect" ? Math.max(off([x.l, x.t]), off([x.r, x.b])) : x.k === "cap" ? Math.max(off(x.b), off(x.a)) : off(x.c)));
+        return Math.max(worst(f, placed, 2), out > 0 ? out : -1e9);
+      };
+      let pick: { e: number; d: Pt } = { e: s.slide.e, d: s.slide.d };
+      if (!this.drag) {
+        const cands: { e: number; d: Pt }[] = [];
+        if (short) {
+          cands.push({ e: 0, d: [0, 0] });
+          for (const rr of [36, 56, 78, 100]) for (let i = 0; i < 8; i++) { const t = (i / 8) * Math.PI * 2 - Math.PI / 2; cands.push({ e: 0, d: [Math.cos(t) * rr, Math.sin(t) * rr] }); }
+        } else {
+          // (no further than a few arrow-lengths out along the line in the model: seen nearly end-on, sliding hardly
+          // moves it on screen)
+          const maxE = Math.min(170, g.k * g.mpp * LEN * 5);
+          for (let e = 0; e <= maxE; e += 6) cands.push({ e, d: [0, 0] });
+          // no room out along its line (a short screen, the edge of the view): beside it, parallel — a drag along
+          // it still runs the same way, so it still follows the finger
+          const side: Pt = [-g.u[1], g.u[0]], more: { e: number; d: Pt; c: number }[] = [];
+          for (const e of [0, 12, 24, 40, 60]) for (const w of [40, -40, 64, -64, 92, -92]) more.push({ e, d: [side[0] * w, side[1] * w], c: e + Math.abs(w) * 1.4 });
+          more.sort((p, q) => p.c - q.c);
+          cands.push(...more.map(({ e, d }) => ({ e, d })));
+        }
+        const keep = cost(feetAt(s.slide.e, s.slide.d[0], s.slide.d[1])) <= 0;
+        let best: { e: number; d: Pt; c: number } | null = null;
+        for (const c of cands) {
+          const v = cost(feetAt(c.e, c.d[0], c.d[1]));
+          if (v <= 0) { best = { ...c, c: v }; break; }
+          if (!best || v < best.c) best = { ...c, c: v };
+        }
+        // (stay put while that's still clear, unless there's room nearer in by a good margin — no flicker)
+        const dist = (c: { e: number; d: Pt }) => c.e + Math.hypot(c.d[0], c.d[1]);
+        pick = keep && best && !(best.c <= 0 && dist(best) < dist(s.slide) - 14) ? s.slide : best ? { e: best.e, d: best.d } : s.slide;
+      }
+      s.slide = pick;
+      placed.push(...feetAt(pick.e, pick.d[0], pick.d[1]));
+    }
+    // what's settled is shared: the tags are laid out clear of these (pills.ts)
+    for (const f of placed.slice(room.chrome.length + room.feet.length)) if (f.k !== "rect") room.add(f);
+  }
+
+  /** an arrow, its leader, its tag and its shadow, where the layout put it */
+  private draw(g: Geo, look: boolean, W: number, H: number) {
+    const { s, axis, at, x, y, mpp, gapMm, fit } = g;
+    const short = g.pl < 14;
+    // where the layout put it — gliding there rather than jumping, when it moves out of another's way
+    const to = s.slide, was = s.shownSlide ?? to;
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const glide = (a: number, b: number) => (still || Math.abs(b - a) < 0.6 ? b : a + (b - a) * 0.35);
+    const sl = { e: glide(was.e, to.e), d: [glide(was.d[0], to.d[0]), glide(was.d[1], to.d[1])] as Pt };
+    s.shownSlide = sl;
+    if (sl.e !== to.e || sl.d[0] !== to.d[0] || sl.d[1] !== to.d[1]) this.vp.requestRender();
+    // slid out along its line: how far that is in the model; and moved aside on screen (a dot, or no room on its line)
+    const extra = !short && g.k > 1e-6 ? sl.e / g.k : 0;
+    const shift: Pt = sl.d;
+    const cam = this.vp.camera;
+    const toCam = this.vp.isOrtho ? cam.getWorldDirection(new THREE.Vector3()).negate() : cam.position.clone().sub(at).normalize();
+    // it points in at its surface (still standing off it, in the open) when its handle's direction runs into the
+    // material — fillets, chamfers, cuts, hole depths — and for any negative value, which is also drawn in red
+    const negv = (this.drag?.el === s.el ? this.drag.value : s.h.value) < 0;
+    s.el.classList.toggle("neg", negv);
+    s.path.style.fill = negv ? "" : s.h.color ?? "";
+    const inward = s.side!.sign < 0 || negv;
+    const facing = axis.dot(toCam) * (inward ? -1 : 1); // +1: points at you · −1: points away
+    const flat = this.squareOn(axis, toCam);
+    // The arrow is a flat shape standing straight out of its face along `axis`, turned about that axis to face you
+    // as squarely as it can — and drawn in true perspective: it shortens as it turns towards you, until, seen from
+    // its tip, it's just a thin line (its width, edge-on). Seen from behind (pointing straight away) it's a dot.
+    const tail3 = at.clone().addScaledVector(axis, gapMm + extra), tip3 = tail3.clone().addScaledVector(axis, mpp * LEN * fit);
+    let A = this.vp.worldToScreen(tail3.toArray() as Vec3);
+    const T = this.vp.worldToScreen(tip3.toArray() as Vec3), Sd = this.vp.worldToScreen(tail3.clone().addScaledVector(flat, mpp).toArray() as Vec3);
+    let ux = (T[0] - A[0]) / LEN, uy = (T[1] - A[1]) / LEN; // screen pixels per arrow pixel, along it and across it
+    const vx = Sd[0] - A[0], vy = Sd[1] - A[1];
+    const pl = Math.hypot(ux, uy) * LEN;
+    A = [A[0] + shift[0], A[1] + shift[1]];
+    const endOn = facing < 0 && pl < LEN * 0.22; // from behind: the dot
+    s.el.classList.toggle("end-on", endOn);
+    // head-on it never quite vanishes: at least a thin line's worth of depth, across its width
+    const MINLEN = 3;
+    if (pl < MINLEN) {
+      const vl = Math.hypot(vx, vy) || 1, px = -vy / vl, py = vx / vl;
+      const sg = ux * px + uy * py < 0 ? -1 : 1;
+      ux = ((pl / MINLEN) * ux) + (1 - pl / MINLEN) * sg * px * (MINLEN / LEN);
+      uy = ((pl / MINLEN) * uy) + (1 - pl / MINLEN) * sg * py * (MINLEN / LEN);
+    }
+    const P = (u: number, v: number) => { if (inward) u = LEN - u; return `${(A[0] + ux * u + vx * v).toFixed(1)},${(A[1] + uy * u + vy * v).toFixed(1)}`; };
+    s.path.setAttribute("d", "M" + ARROW_PTS.map(([u, v]) => P(u, v)).join("L") + "Z");
+    const dx = x + shift[0], dy = y + shift[1];
+    // its target: a finger-wide band along the arrow (a dot seen end-on: a finger-wide circle)
+    const R = touchR();
+    const ha: Pt = endOn ? [dx, dy] : [A[0], A[1]], hb: Pt = endOn ? [dx + 0.01, dy] : [A[0] + ux * LEN, A[1] + uy * LEN];
+    s.hit.setAttribute("d", `M${ha[0].toFixed(1)},${ha[1].toFixed(1)}L${hb[0].toFixed(1)},${hb[1].toFixed(1)}`);
+    s.hit.style.strokeWidth = String(R * 2);
+    s.dot.setAttribute("cx", dx.toFixed(1)); s.dot.setAttribute("cy", dy.toFixed(1));
+    // slid out of the crowd: a leader back to where it acts
+    const led = extra > 0 || Math.hypot(shift[0], shift[1]) > 1;
+    if (led) {
+      const from: Pt = [x, y], to: Pt = endOn || short ? [dx, dy] : (inward ? [A[0] + ux * LEN, A[1] + uy * LEN] : [A[0], A[1]]);
+      // (an arrow pointing in has its head at the near end: the leader runs to its tip, along its line)
+      const near: Pt = endOn || short ? to : [A[0], A[1]];
+      s.leader.setAttribute("d", `M${from[0].toFixed(1)},${from[1].toFixed(1)}L${near[0].toFixed(1)},${near[1].toFixed(1)}`);
+      s.anchor.setAttribute("cx", from[0].toFixed(1)); s.anchor.setAttribute("cy", from[1].toFixed(1));
+      void to;
+    }
+    s.leader.style.display = led ? "" : "none"; s.anchor.style.display = led ? "" : "none";
+    s.el.classList.toggle("active", this.drag?.el === s.el);
+    if (look) this.lookAt(s, at, axis, endOn ? [at] : [0, 0.25, 0.5, 0.75, 1].map((t) => tail3.clone().lerp(tip3, t)));
+    const op = this.drag?.el === s.el ? Math.max(0.75, s.opacity) : s.opacity;
+    s.el.style.opacity = (led ? Math.max(op, 0.85) : op).toFixed(2); // (out in the open, slid clear: always easy to see)
+    // the value tag sits past the arrow's outer end, along it (beside it when the arrow points at you) — never
+    // between the arrow and the surface, where a small part's other controls crowd
+    {
+      const outer = [A[0] + ux * LEN, A[1] + uy * LEN];
+      let ex = ux * LEN, ey = uy * LEN;
+      const dl = Math.hypot(ex, ey);
+      let px: number, py: number;
+      if (endOn || dl < 14) { px = dx + 30; py = dy - 26; }
+      else { ex /= dl; ey /= dl; const tw = s.pill.offsetWidth || 56, th = s.pill.offsetHeight || 30; const r = 10 + Math.abs(ex) * tw / 2 + Math.abs(ey) * th / 2; px = outer[0] + ex * r; py = outer[1] + ey * r; }
+      const ed = this.editing && this.editing.key === s.h.key ? this.editing : null;
+      const v = this.drag?.el === s.el ? this.drag.value : s.h.value;
+      const txt = ed ? (ed.text || "—") : (s.h.prefix ?? "") + this.ev.format(s.h, v);
+      if (s.pill.textContent !== txt) s.pill.textContent = txt;
+      s.pill.classList.toggle("editing", !!ed);
+      s.pill.classList.toggle("neg", v < 0);
+      s.pill.style.display = "";
+      s.pill.style.opacity = Math.max(op, 0.9).toFixed(2); // (the arrow may fade inside the part; its value stays readable)
+      if (s.pill.dataset.key !== s.h.key) s.pill.dataset.key = s.h.key;
+      if (s.pill.dataset.owner !== s.id) s.pill.dataset.owner = s.id;
+      placePill(s.pill, px, py, ed ? 3 : 1);
+    }
+    // the arrow as a round solid (shaft and cone) standing in the model, as long and as thick as it's drawn; its
+    // shadow is its outline as the light sees it — the profile turned square-on to the light (none for a dot stepped
+    // aside: it's no longer standing where its shadow would fall)
+    const along = (u: number) => gapMm + extra + (inward ? LEN - u : u) * mpp * fit;
+    const light = this.lightAt(at);
+    const side = this.squareOn(axis, light.clone().negate());
+    const outline3 = OUTLINE.map(([u, v]) => at.clone().addScaledVector(axis, along(u)).addScaledVector(side, v * mpp));
+    const shadow = shift[0] || shift[1] ? null : this.castShadow(s, outline3, axis, endOn);
+    if (look) s.cover = shadow ? this.coverage(shadow.pts) : 0;
+    this.drawShadow(s, shadow, op);
+    void W; void H;
   }
 
   /**

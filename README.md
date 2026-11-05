@@ -53,6 +53,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*. The likeliest action comes first, the rest under *More*, and the sizes of the step that made what you tapped are right there to change (on a phone, on a row of their own).
 - **The view follows your work — and only when it has to.** Open a tool and the view frames exactly what it's working on (the edge you're rounding, the face you're pushing, the sketch you're extruding, with room for the arrows), turning to a comfortable three-quarter angle only if it's hidden, edge-on or, for depth, dead on. Already well placed? Nothing moves. Move the view yourself and it backs off; Cancel puts it back. Sketches open square-on, centred on your work (zoomed in on a big face, it keeps your zoom where you tapped), and finishing returns to where you were. Orbit turns round the middle of the object you grab (or, zoomed in, the feature you grab — a hole, a boss, a face), with a small marker at the turning point, and zoom goes to the point under the pointer. Prefer a fixed turntable? *Settings → Orbit* switches from *Object Oriented* to *Classic*, which always turns round the middle of the view. The Fit button frames what you're working on; tap again for everything.
 - **Sizes live on the model.** Every size in a tool has an arrow with its value in a tag: drag the arrow, or tap the tag to key in a number. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
+- **Controls that never sit on each other.** Every arrow, tag and move dot has a finger-sized target, and in every tool they're laid out together: when one would land on another — two arrows on a small hole, an arrow under the move dot, a tag over an arrow, anything under the view cube, undo or Parameters — it slides out along its own line (or steps aside), with a dashed line back to where it acts. Dragging still follows your finger exactly. Tools with many sizes keep the main one or two on the model and draw the rest as a picture in Parameters.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
 - **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
@@ -93,8 +94,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 ### Model
 
 <p align="center">
-  <img src="docs/screenshots/desk-fillet.png" width="49%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, the radius on a tag by its arrow and in the panel">
-  <img src="docs/screenshots/desk-hole.png" width="49%" alt="The Hole tool on the bracket's wall leg: two countersunk screw holes, with simple, counterbore, countersink, insert and nut-trap options">
+  <img src="docs/screenshots/desk-hole.png" width="74%" alt="The Hole tool on the bracket's wall leg: two countersunk screw holes, the hole's Ø on a tag by its arrow, and in Parameters a picture of the countersink with its head Ø, head angle and hole Ø beside their dimension lines">
+  <img src="docs/screenshots/phone-hole.png" width="24%" alt="The same holes on a phone: one Ø arrow on the model, and in Parameters the countersink drawn in section with a value box beside each size">
 </p>
 
 The tools, roughly in the order you'll reach for them:
@@ -103,7 +104,7 @@ The tools, roughly in the order you'll reach for them:
 - **Fillet and chamfer next to earlier ones:** round the top edges, then the side edges (or the other way round) and the roundings meet cleanly — DadCAD rebuilds them in the order that works.
 - **Change sizes from what you tap:** select a face or edge and the sizes of the step that made it (a box's width, an extrusion's distance, a hole's diameter) are right there in the action bar to type into.
 - **Fillet** and **Chamfer** edges — or every edge of a face, or a whole body, in one pick.
-- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**, **thread-forming lobes** (three ribs a screw cuts into), **square press-fit** holes and **block magnet** pockets.
+- **Hole:** simple, counterbore, countersink, **heat-set insert** (sized for CNC Kitchen / ruthex inserts) or **nut trap**; through or to a depth, flat-bottomed or drill-pointed, **tapped**, with a **fit** (press · snug · sliding · loose). And for fastening without glue: **crush-rib** press-fit holes, **hex press** pockets for a nut pushed in, **self-tapping** pilots (0.8 × the screw, as EJOT recommend for plastics), **magnet** pockets, **bearing** seats (608, 625, 688…), **dowel** holes and **slots**, **thread-forming lobes** (three ribs a screw cuts into), **square press-fit** holes and **block magnet** pockets. On the model you get the hole's Ø and depth; the rest — head Ø and depth, countersink angle, nut flats, bearing seat — are on a **picture of the hole** in Parameters, drawn in section for the kind you picked (counterbored, countersunk, drilled to a point, threaded…), each value beside its dimension line like a drawing. Tap a value or its line to type.
 - **Embed hardware with an automatic pause:** tick *Embed* on a nut, magnet or bearing pocket and the part is closed over it; the exported 3MF tells PrusaSlicer to pause on the layer before the pocket is covered, so you drop the part in and print on.
 - **Round for printing:** one step that rounds the vertical edges, chamfers the bottom edges (no elephant's foot, no support) and rounds the top — each part optional.
 - **Version stamp:** engraves the project name, revision and date (`{name} r{rev} {date}`); the revision goes up by itself each time you export a changed design.
@@ -133,6 +134,10 @@ References to build on, from the **Construct** button. They aren't part of the s
 - Angled and tangent planes turn with the same **curved arrow** as rotations: drag it round, or tap its value to type.
 
 ### Change anything later
+
+<p align="center">
+  <img src="docs/screenshots/desk-fillet.png" width="74%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, the radius on a tag by its arrow and in the panel">
+</p>
 
 - **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
 - **Variables** (Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.

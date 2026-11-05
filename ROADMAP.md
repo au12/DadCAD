@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.9.7 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.9.8 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -24,6 +24,7 @@ Things that don't work well enough today, most important first.
 |---|---|---|
 | Mesh import: variable fillets from other CAD | DadCAD's own variable fillets come back, but one made in another program is a canal surface the recognition sees as many cylinders, so it stays part of the solid | Fit a varying-radius rolling ball along the chain of thin cylinders |
 | Mesh import: big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes still stay meshes (patching them would take too long on a phone) | Patch in a background pass after the import, region by region |
+| Knurl on a phone with Parameters open | When the shaft's top sits under the layers / selection buttons at the top left, the knurl's offset arrow can start under them — it slides, but its first few millimetres are still covered | Frame tools with the buttons counted as covered space, as the sketch tools already are |
 | Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
 
 ## Next up
@@ -41,6 +42,21 @@ again and again in design guides and forums, and none of them is something a sli
 ## Ideas
 
 Rough order within each group: most useful for printing first.
+
+### On-model controls
+
+Today every size on the model is an arrow. Arrows suit a push (a face out, a cut deeper); for a diameter, a stretch of shaft, a rounded edge, a wall or a count, a shape that looks like what it changes says more. Ranked by what you'd get for the work; each keeps the rules from v0.9.8 (finger-sized, laid out with everything else, at most two or three on the model, a leader when moved, tap the tag to type).
+
+| # | Shape | For | Why |
+|---|---|---|---|
+| 1 | **Rim ring** — a ring on the round edge, dragged in or out | Hole Ø, cylinder, tube (two rings), cone (base and top), sphere, gear bore, hinge knuckle | A radial arrow seen end-on shrinks to a dot; a ring reads from any angle, and on a hole it sits on the edge, clear of the move dot in the middle. Falls back to a short arrow edge-on. Every round tool after the first is quick |
+| 2 | **Sleeve band** — a band on the shaft drawn with the knurl or the thread, an end ring each side and a tooth for depth | Knurl, thread; later text wrapped round a cylinder | One shape that *is* the result replaces two or three arrows pointing the same way |
+| 3 | **Profile handle** — the round (or bevel) drawn on the edge, with a ball to drag along the corner | Fillet, chamfer, round for printing, sketch fillet | The most-used Modify tool; today's arrow points into the corner, which reads as "smaller" |
+| 4 | **More pictures in Parameters**, like the Hole's | Snap-fit (hook profile), thread (pitch, major / minor Ø), knurl (pitch, angle), gear tooth, hinge | The sizes nobody drags, where you can see what each one is |
+| 5 | **Count chip and ghost copy** — − / + on the model, a grip on the last copy for spacing | Pattern, gear teeth, hinge knuckles, crush ribs | A count can't be dragged well; a thumb-sized − / + can be tapped |
+| 6 | **Plane tab** — a tab on the plane's edge | Mirror, Split, offset plane, Section | The plane is what's being placed |
+| 7 | **Wall caliper** — two jaws across the wall | Shell, a tube's wall | A thickness is a gap between surfaces, not a push of one |
+| 8 | **Turn arcs** for Revolve and Draft; **corner grip** for text size and Scale | Revolve, Draft, Teardrop, Text, Scale | The arc is the sweep; a corner grip is what everyone knows from resizing photos |
 
 ### Fit, strength and printing tricks
 
@@ -109,6 +125,7 @@ Rough order within each group: most useful for printing first.
 
 | Idea | Version |
 |---|---|
+| One layout for every on-model control (arrows slide clear with a leader, finger-sized targets, tags clear of controls and buttons); the Hole tool shows Ø and depth on the model and the rest as a picture in Parameters | v0.9.8 |
 | A beta-test pass over every tool: long-press menus, Confirm with nothing picked, undo after reload, unit maths, shell / thread / fillet robustness, hangs and crashes on odd values and files, the phone action bar and Parameters sheet, landscape keypad, Mirror plane and Revolve axis on the model, shortcuts list, new-failure notices | v0.9.7 |
 | Deleted construction geometry kept for what's built on it; Restore, and Restore what it's built on for failing steps | v0.9.6 |
 | On a phone, closing Parameters opens the keypad on the tool's first size tag | v0.9.5 |

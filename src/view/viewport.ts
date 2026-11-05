@@ -8,6 +8,7 @@ import type { ConstructGeom, PlaneDef, V2, Vec3 } from "../core/types";
 import type { HandleLayer } from "./handles";
 import type { GizmoLayer } from "./gizmo";
 import { layoutPills } from "./pills";
+import { ControlRoom } from "./controls";
 import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
 
@@ -97,6 +98,8 @@ export class Viewport {
   handler: InputHandler | null = null;
   /** drag arrows for the feature being edited (set up by the app) */
   handles: HandleLayer | null = null;
+  /** where the controls on the model are this frame (see controls.ts) */
+  readonly room = new ControlRoom();
   gizmo: GizmoLayer | null = null;
   filter: PickFilter = "any";
   rotateEnabled = true;
@@ -1666,9 +1669,12 @@ export class Viewport {
     // inside render(), so they'd otherwise trail a frame behind — and stay there once the view stops moving)
     this.camera.updateMatrixWorld();
     this.updateLabels();
-    this.handles?.update();
+    // the controls on the model, laid out together: the move control first (it stays put), then the size arrows
+    // round it, then every value tag clear of all of them
+    this.room.reset(this.handles?.active || this.gizmo?.active ? this.el : undefined);
     this.gizmo?.update();
-    layoutPills(this.el);
+    this.handles?.update();
+    layoutPills(this.el, this.room);
     ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
     if (LAYERS.h.value > 0) {
       // at least ~4 px between lines at the orbit target: zoomed out, every 2nd, 5th, 10th… layer

@@ -1,10 +1,15 @@
 /**
  * The value tags on the model (handle values and the gizmo's X / Y / Z) are placed by whoever owns them, then
- * laid out together once a frame: tags that would overlap are nudged apart, and every tag is kept inside the
- * viewport (below the banner) so it can always be read and tapped.
+ * laid out together once a frame: each tag goes to the nearest spot to where it wants to be that's clear of the
+ * other tags, of every arrow and dot on the model (but its own arrow), and of the buttons floating over the view —
+ * kept inside the viewport, below the banner, so it can always be read and tapped.
  */
+import { chromeFeet, overlap, type ControlRoom, type Foot } from "./controls";
+
 type Want = { x: number; y: number; pri: number };
 const want = new WeakMap<HTMLElement, Want>();
+/** where each tag ended up last frame, relative to where it wanted to be (it stays there while that's clear) */
+const lastOff = new WeakMap<HTMLElement, [number, number]>();
 
 /** where a tag would like its centre to be (px in the viewport), and how firmly it holds that spot */
 export function placePill(el: HTMLElement, x: number, y: number, pri = 0): void {
@@ -12,10 +17,8 @@ export function placePill(el: HTMLElement, x: number, y: number, pri = 0): void 
 }
 
 const GAP = 4;
-/** what floats over the view (and the move dot, which a tag must never cover) */
-const OBSTACLES = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".stage > .hist-btns", ".tut-mark > span", ".vp-gizmo .gz-dot .gz-hit", ".gz-axes"];
 
-export function layoutPills(root: HTMLElement): void {
+export function layoutPills(root: HTMLElement, room?: ControlRoom): void {
   const els = Array.from(root.querySelectorAll<HTMLElement>(":scope > .vp-pill"));
   const items: { e: HTMLElement; x: number; y: number; w: number; h: number; pri: number }[] = [];
   for (const e of els) {
@@ -24,56 +27,48 @@ export function layoutPills(root: HTMLElement): void {
     items.push({ e, x: w.x, y: w.y, w: e.offsetWidth || 56, h: e.offsetHeight || 28, pri: w.pri });
   }
   if (!items.length) return;
-  // overlaps: push the looser tag away along whichever direction frees it soonest
-  for (let iter = 0; iter < 10; iter++) {
-    let moved = false;
-    for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
-      const a = items[i], b = items[j];
-      const ox = (a.w + b.w) / 2 + GAP - Math.abs(a.x - b.x), oy = (a.h + b.h) / 2 + GAP - Math.abs(a.y - b.y);
-      if (ox <= 0 || oy <= 0) continue;
-      moved = true;
-      const [lo, hi] = a.pri < b.pri ? [a, b] : b.pri < a.pri ? [b, a] : [null, null];
-      if (oy <= ox) {
-        const s = Math.sign(b.y - a.y) || (j % 2 ? 1 : -1);
-        if (lo && hi) lo.y += (lo === b ? s : -s) * oy; else { a.y -= (s * oy) / 2; b.y += (s * oy) / 2; }
-      } else {
-        const s = Math.sign(b.x - a.x) || 1;
-        if (lo && hi) lo.x += (lo === b ? s : -s) * ox; else { a.x -= (s * ox) / 2; b.x += (s * ox) / 2; }
-      }
-    }
-    if (!moved) break;
-  }
-  // inside the viewport, clear of the banner and of the buttons floating over the view (a tag under the view
-  // cube can't be tapped)
   const W = root.clientWidth, H = root.clientHeight;
   // (the banner is drawn at the UI size: its height is in its own, zoomed pixels)
   const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui")) || 1);
-  const rr = root.getBoundingClientRect();
-  const obstacles: { l: number; t: number; r: number; b: number }[] = [];
-  for (const sel of OBSTACLES) document.querySelectorAll<HTMLElement>(sel).forEach((o) => {
-    if (!o.getClientRects().length) return; // not showing (display: none here or further up)
-    const r = o.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return;
-    obstacles.push({ l: r.left - rr.left - 4, t: r.top - rr.top - 4, r: r.right - rr.left + 4, b: r.bottom - rr.top + 4 });
-  });
+  const blocks: Foot[] = room?.chrome.length ? room.chrome : chromeFeet(root);
+  // the arrows and dots on the model (a tag may sit against its own arrow, never on another control)
+  const feet = room?.feet.filter((f) => f.k !== "rect") ?? [];
   const m = 6;
-  const clamp = (it: (typeof items)[number]) => {
-    it.x = Math.min(Math.max(it.x, it.w / 2 + m), W - it.w / 2 - m);
-    it.y = Math.min(Math.max(it.y, top + it.h / 2 + m), H - it.h / 2 - m);
-  };
+  const inside = (x: number, y: number, w: number, h: number) => x - w / 2 >= m && x + w / 2 <= W - m && y - h / 2 >= top + m && y + h / 2 <= H - m;
+  // firmest first (the one being typed into, then the move control's, then the sizes'), each to the nearest clear spot
+  items.sort((a, b) => b.pri - a.pri);
+  const done: Foot[] = [];
   for (const it of items) {
-    clamp(it);
-    for (let pass = 0; pass < 3; pass++) {
-      const o = obstacles.find((o) => it.x + it.w / 2 > o.l && it.x - it.w / 2 < o.r && it.y + it.h / 2 > o.t && it.y - it.h / 2 < o.b);
-      if (!o) break;
-      // the shortest way out that stays on screen
-      const ways = [
-        { x: o.l - it.w / 2, y: it.y }, { x: o.r + it.w / 2, y: it.y },
-        { x: it.x, y: o.t - it.h / 2 }, { x: it.x, y: o.b + it.h / 2 },
-      ].filter((p) => p.x >= it.w / 2 + m && p.x <= W - it.w / 2 - m && p.y >= top + it.h / 2 + m && p.y <= H - it.h / 2 - m);
-      if (!ways.length) break;
-      ways.sort((a, b) => Math.hypot(a.x - it.x, a.y - it.y) - Math.hypot(b.x - it.x, b.y - it.y));
-      it.x = ways[0].x; it.y = ways[0].y;
+    const own = it.e.dataset.owner ?? "";
+    const box = (x: number, y: number): Foot => ({ k: "rect", l: x - it.w / 2, t: y - it.h / 2, r: x + it.w / 2, b: y + it.h / 2, owner: "tag" });
+    const clear = (x: number, y: number) => {
+      if (!inside(x, y, it.w, it.h)) return false;
+      const b = box(x, y);
+      // (against its own arrow it may sit close, but never on top of it: only the arrow's drawn width counts there)
+      for (const f of feet) if (overlap(b, f.owner !== own ? f : f.k === "circle" ? { ...f, r: Math.min(f.r, 12) } : f.k === "cap" ? { ...f, r: Math.min(f.r, 9) } : f, 2) > 0) return false;
+      for (const f of blocks) if (overlap(b, f) > 0) return false;
+      for (const f of done) if (overlap(b, f, GAP) > 0) return false;
+      return true;
+    };
+    const lo = lastOff.get(it.e) ?? [0, 0];
+    let spot: [number, number] | null = null;
+    if (clear(it.x, it.y)) spot = [it.x, it.y];
+    else if ((lo[0] || lo[1]) && clear(it.x + lo[0], it.y + lo[1])) spot = [it.x + lo[0], it.y + lo[1]];
+    else {
+      // rings round where it wants to be, nearest first; up and down are tried before sideways (tags are wide)
+      search: for (let r = 8; r <= 160; r += 8) {
+        const n = Math.max(8, Math.round(r / 6));
+        for (let i = 0; i < n; i++) {
+          const t = (i / n) * Math.PI * 2;
+          const x = it.x + Math.sin(t) * r * 1.6, y = it.y - Math.cos(t) * r;
+          if (clear(x, y)) { spot = [x, y]; break search; }
+        }
+      }
     }
-    it.e.style.transform = `translate(${it.x.toFixed(1)}px, ${it.y.toFixed(1)}px) translate(-50%, -50%)`;
+    // nowhere clear: just keep it on the screen
+    if (!spot) spot = [Math.min(Math.max(it.x, it.w / 2 + m), W - it.w / 2 - m), Math.min(Math.max(it.y, top + it.h / 2 + m), H - it.h / 2 - m)];
+    lastOff.set(it.e, [spot[0] - it.x, spot[1] - it.y]);
+    done.push(box(spot[0], spot[1]));
+    it.e.style.transform = `translate(${spot[0].toFixed(1)}px, ${spot[1].toFixed(1)}px) translate(-50%, -50%)`;
   }
 }

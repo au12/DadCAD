@@ -169,7 +169,8 @@ if (want("hero")) {
 
 const SMALL = { width: 1280, height: 800 };
 const edit = async (page, name) => { await page.evaluate((n) => { const a = window.dadcad; a.editFeature(a.doc.features.find((f) => f.name === n)); }, name); await idle(page); };
-const params = async (page) => { await page.click(".topbar .params-btn"); await page.waitForTimeout(600); };
+// (Parameters open with the tool now: open it only if it isn't)
+const params = async (page) => { if (!(await page.evaluate(() => window.dadcad.paramsOpen))) await page.click(".topbar .params-btn"); await page.waitForTimeout(600); };
 const tapAt = async (page, p) => { const q = await scr(page, p); await page.touchscreen.tap(q[0], q[1]); await page.waitForTimeout(400); };
 /** a part exported as an STL through the app's own Export, saved to a temporary file */
 async function exportSTL(page, def, name, quality = "Fine") {
@@ -327,6 +328,16 @@ if (want("model")) {
   await look(page, [-0.55, -1.4, 0.6], [0, 30, 34], 0.9);
   await shot(page, "desk-hole");
   await page.context().close();
+  // the same holes on a phone: the picture of the hole in Parameters, its sizes beside their lines
+  const ph = await open(PHONE);
+  await part(ph, bracket());
+  await edit(ph, "Wall screws");
+  await params(ph);
+  await look(ph, [-0.55, -1.4, 0.6], [0, 30, 34], 0.75);
+  await ph.evaluate(() => { const b = document.querySelector(".params-body"), d = document.querySelector(".hole-diagram"); if (b && d) b.scrollTop += d.getBoundingClientRect().top - b.getBoundingClientRect().top - 6; });
+  await ph.waitForTimeout(400);
+  await shot(ph, "phone-hole");
+  await ph.context().close();
 }
 if (want("phonemodel")) {
   const page = await open(PHONE);

@@ -152,7 +152,12 @@ body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 .vp-handle { pointer-events: auto; cursor: grab; touch-action: none; transition: opacity .18s ease-out; }
 .vp-handle-shadow { fill: rgba(0, 0, 0, .24); filter: blur(1px); pointer-events: none; transition: opacity .45s ease-out; }
 .vp-handle.active { cursor: grabbing; }
-.vp-handle .hit { fill: transparent; pointer-events: all; }
+.vp-handle .hit { fill: none; stroke: transparent; stroke-linecap: round; pointer-events: stroke; }
+/* slid out of a crowd: a dashed line back to the spot it acts on, marked with a small dot */
+.vp-handle .leader { fill: none; stroke: #2d8ee0; stroke-width: 2; stroke-dasharray: 4 3; stroke-linecap: round; pointer-events: none; filter: drop-shadow(0 0 1.5px rgba(255,255,255,.95)); }
+.vp-handle .anchor { fill: #2d8ee0; stroke: #fff; stroke-width: 1.5; pointer-events: none; }
+.vp-handle.neg .leader { stroke: #e0483d; }
+.vp-handle.neg .anchor { fill: #e0483d; }
 .vp-handle .arrow { fill: #2d8ee0; stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: fill .12s; }
 .vp-handle .end-on { display: none; fill: #2d8ee0; stroke: #fff; stroke-width: 3; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); }
 .vp-handle.end-on .arrow { display: none; }
@@ -1239,3 +1244,41 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .sc-group { display: flex; flex-direction: column; gap: 4px; }
 .sc-row { display: flex; align-items: baseline; gap: 10px; font-size: 14px; }
 .sc-row kbd { flex: none; min-width: 64px; font: 700 12px var(--font); padding: 2px 7px; border-radius: 6px; background: var(--chip); box-shadow: inset 0 -1px 0 var(--line); white-space: nowrap; }
+
+/* ---------------------------------------------------------------- the Hole tool's picture (holediagram.ts) */
+.hole-diagram { position: relative; margin: 2px 0 4px; --hd-dim: #2d8ee0; }
+.hd-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.hd-part { fill: color-mix(in srgb, var(--fg) 7%, var(--surface)); }
+.hd-hatch { stroke: color-mix(in srgb, var(--fg) 16%, transparent); stroke-width: 1.1; }
+.hd-void { fill: var(--surface); }
+.hd-outline { fill: none; stroke: color-mix(in srgb, var(--fg) 72%, transparent); stroke-width: 2; stroke-linejoin: round; }
+.hd-face { fill: none; stroke: color-mix(in srgb, var(--fg) 72%, transparent); stroke-width: 2; }
+.hd-thread { fill: none; stroke: color-mix(in srgb, var(--fg) 55%, transparent); stroke-width: 1.4; stroke-linejoin: round; }
+.hd-axis { fill: none; stroke: color-mix(in srgb, var(--fg) 30%, transparent); stroke-width: 1; stroke-dasharray: 8 3 2 3; }
+.hd-ext { fill: none; stroke: color-mix(in srgb, var(--fg) 38%, transparent); stroke-width: 1.2; }
+.hd-ext.dashed { stroke-dasharray: 3 3; }
+.hd-line { fill: none; stroke: var(--hd-dim); stroke-width: 2; }
+.hd-head { fill: var(--hd-dim); }
+.hd-leader { fill: none; stroke: color-mix(in srgb, var(--fg) 35%, transparent); stroke-width: 1.2; }
+.hd-dim { cursor: pointer; }
+.hd-hit { fill: none; stroke: transparent; stroke-width: 26; stroke-linecap: round; pointer-events: stroke; }
+@media (hover: hover) { .hd-dim:hover .hd-line { stroke-width: 3; } }
+.hd-row { position: absolute; transform: translateY(-50%); display: flex; flex-direction: column; gap: 2px; }
+.hd-cap { font-size: 11.5px; font-weight: 700; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.1; padding-left: 4px; }
+.hd-cap .unit { margin-left: 4px; font-weight: 600; }
+/* each value: a tag like the ones on the model — a rounded box with a blue edge */
+.hole-diagram .hd-box { width: 100%; min-height: 40px; height: 40px; border-radius: 999px; background: var(--surface); box-shadow: inset 0 0 0 1.5px var(--hd-dim); border: 0; font-size: 15px; padding: 0 10px; }
+/* (a mouse doesn't need a thumb-height box: shorter, so the values clear each other in the narrower desktop panel) */
+@media (pointer: fine) { .hole-diagram .hd-box { min-height: 34px; height: 34px; } }
+.hole-diagram .hd-box.editing { box-shadow: inset 0 0 0 3px var(--marigold); background: color-mix(in srgb, var(--marigold) 12%, var(--surface)); }
+/* the size being typed: its line in the picture lit up too */
+.hole-diagram:has(.hd-row[data-role="bore"] .editing) .hd-dim[data-role="bore"],
+.hole-diagram:has(.hd-row[data-role="depth"] .editing) .hd-dim[data-role="depth"],
+.hole-diagram:has(.hd-row[data-role="headD"] .editing) .hd-dim[data-role="headD"],
+.hole-diagram:has(.hd-row[data-role="headDepth"] .editing) .hd-dim[data-role="headDepth"],
+.hole-diagram:has(.hd-row[data-role="headAngle"] .editing) .hd-dim[data-role="headAngle"] { --hd-dim: var(--marigold); }
+.hole-diagram:has(.hd-row[data-role="bore"] .editing) .hd-leader[data-role="bore"],
+.hole-diagram:has(.hd-row[data-role="depth"] .editing) .hd-leader[data-role="depth"],
+.hole-diagram:has(.hd-row[data-role="headD"] .editing) .hd-leader[data-role="headD"],
+.hole-diagram:has(.hd-row[data-role="headDepth"] .editing) .hd-leader[data-role="headDepth"],
+.hole-diagram:has(.hd-row[data-role="headAngle"] .editing) .hd-leader[data-role="headAngle"] { stroke: var(--marigold); stroke-width: 2; }
