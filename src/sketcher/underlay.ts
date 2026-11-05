@@ -1,6 +1,7 @@
 // Photo underlay for tracing: a picture lying on the sketch plane under the geometry.
 // Bring in a photo of a part (next to a ruler, or sitting on a sheet of paper), set its real size with two
-// points — or straighten the camera's perspective with the four corners of the paper — then trace over it.
+// points — or straighten it with the paper it's lying on: the sheet is found by itself (corners to fine-tune with the
+// magnifier), and its edges also give the lens's bulge, which is taken out along with the camera's angle.
 import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -12,6 +13,7 @@ import { d2 } from "../core/vec";
 import type { Viewport } from "../view/viewport";
 import { h, icon, readyInput, touchUI } from "../ui/dom";
 import { closeKeypad, openKeypad } from "../ui/keypad";
+import { cornersFromSides, distort, edgePoints, findPaper, fitLens, toGray, undistort, type Gray, type Lens } from "./paper";
 
 export interface UnderlayHost {
   vp: Viewport;
@@ -30,8 +32,10 @@ export interface UnderlayAction { label: string; icon: string; run: () => void; 
 type Mode = "adjust" | "scale" | "corners";
 /** paper / card sizes in mm (width × height, portrait) */
 const PAPERS: { label: string; w: number; h: number; inch?: boolean }[] = [
-  { label: "Letter", w: 215.9, h: 279.4, inch: true }, { label: "A4", w: 210, h: 297 }, { label: "Card", w: 53.98, h: 85.6 },
+  { label: "Letter", w: 215.9, h: 279.4, inch: true }, { label: "A4", w: 210, h: 297 }, { label: "Legal", w: 215.9, h: 355.6, inch: true },
+  { label: "A5", w: 148, h: 210 }, { label: "A3", w: 297, h: 420 }, { label: "Card", w: 53.98, h: 85.6 },
 ];
+const PAPER_KEY = "dadcad.paper";
 const MAX_SIDE = 2400;       // stored photos are at most this many pixels on their long side
 const LOUPE = 140, ZOOM = 4; // magnifier size (px) and magnification
 
@@ -52,7 +56,9 @@ export class UnderlayEditor {
   private drag: { kind: "move" | "rotate" | "scale" | "mark"; start: V2; u0: Underlay; mark?: number; moved: boolean; pointerId: number; touch: boolean } | null = null;
   private loupe: HTMLCanvasElement | null = null;
   private pill: HTMLElement | null = null;
-  private paper = 0;           // selected preset in the corners pill
+  private paper = (() => { try { const i = PAPERS.findIndex((p) => p.label === localStorage.getItem(PAPER_KEY)); return i >= 0 ? i : 0; } catch { return 0; } })(); // the paper size picked last time
+  private found = false;       // the corners came from finding the paper (not taps)
+  private grays = new Map<string, Gray>();
   busy = false;                // straightening in progress
 
   constructor(private host: UnderlayHost) {
@@ -111,6 +117,44 @@ export class UnderlayEditor {
     const iw = im.naturalWidth, ih = im.naturalHeight, s = u.w / iw;
     const l = rot2(sub2(p, [u.cx, u.cy]), (-u.rot * Math.PI) / 180);
     return [iw / 2 + l[0] / (s * (u.flip ? -1 : 1)), ih / 2 - l[1] / s];
+  }
+  /** pixel in the stored photo → sketch point */
+  private fromImg(q: V2, u = this.u!): V2 | null {
+    const im = this.img(); if (!im) return null;
+    const iw = im.naturalWidth, ih = im.naturalHeight, s = u.w / iw;
+    const l: V2 = [(q[0] - iw / 2) * s * (u.flip ? -1 : 1), -(q[1] - ih / 2) * s];
+    return add2([u.cx, u.cy], rot2(l, (u.rot * Math.PI) / 180));
+  }
+  /** the photo in grey, at most 1600 px on its long side (for finding the paper and its edges) */
+  private gray(): { g: Gray; s: number } | null {
+    const u = this.u, im = this.img(); if (!u || !im) return null;
+    const s = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+    let g = this.grays.get(u.asset);
+    if (!g) {
+      const w = Math.max(1, Math.round(im.naturalWidth * s)), h = Math.max(1, Math.round(im.naturalHeight * s));
+      const c = document.createElement("canvas"); c.width = w; c.height = h;
+      const cg = c.getContext("2d", { willReadFrequently: true })!;
+      cg.drawImage(im, 0, 0, w, h);
+      g = toGray(cg.getImageData(0, 0, w, h).data, w, h);
+      this.grays.set(u.asset, g);
+    }
+    return { g, s };
+  }
+  /** look for the sheet the part is lying on, and put the corner marks on its corners */
+  findCorners(quiet = false): boolean {
+    const gr = this.gray(); if (!gr) return false;
+    let q: V2[] | null = null;
+    try { q = findPaper(gr.g); } catch { q = null; }
+    const pts = q?.map((p) => this.fromImg([p[0] / gr.s, p[1] / gr.s])).filter(Boolean) as V2[] | undefined;
+    if (!pts || pts.length !== 4 || !convex(orderQuad(pts))) {
+      if (!quiet) this.host.toast("Couldn't find the paper's edges — tap its four corners instead", "info");
+      return false;
+    }
+    this.marks = pts; this.found = true;
+    this.sync(true);
+    this.openCalPill();
+    this.host.changed();
+    return true;
   }
   private corners(u = this.u!): V2[] {
     const hw = u.w / 2, hh = (u.w * u.aspect) / 2, a = (u.rot * Math.PI) / 180;
@@ -322,8 +366,10 @@ export class UnderlayEditor {
 
   // -------------------------------------------------------------- calibration
   startMode(m: Mode) {
-    this.mode = m; this.marks = []; this.closePill(); this.hideLoupe();
+    this.mode = m; this.marks = []; this.found = false; this.closePill(); this.hideLoupe();
     this.sync(true); this.host.changed();
+    // straightening: look for the paper first (the corners can still be dragged, or tapped if it isn't found)
+    if (m === "corners") setTimeout(() => { if (this.mode === "corners" && !this.marks.length) this.findCorners(true); }, 30);
   }
   private openCalPill() {
     this.closePill();
@@ -373,11 +419,14 @@ export class UnderlayEditor {
       const p = PAPERS[this.paper] ?? PAPERS[0];
       const fv = (mm: number) => (units === "in" ? trimNum(mm / 25.4, 3) : trimNum(mm, 2));
       wrap.append(field("w", "Width", fv(p.w)), field("h", "Height", fv(p.h)));
-      const chips = PAPERS.map((q, i) => h("button", { class: "chip" + (i === this.paper ? " on" : ""), onclick: (e: Event) => {
-        e.stopPropagation(); this.paper = i; inputs.w.value = fv(q.w); inputs.h.value = fv(q.h);
-        chips.forEach((c, j) => c.classList.toggle("on", j === i));
-      } }, q.label));
-      wrap.append(h("div", { class: "dim-toggles" }, ...chips));
+      // the paper's size from a list (remembered), or typed
+      const sel = h("select", { class: "dim-select", "aria-label": "Paper size", onchange: (e: Event) => {
+        const i = +(e.target as HTMLSelectElement).value; if (!(i >= 0)) return;
+        const q = PAPERS[i]; this.paper = i; inputs.w.value = fv(q.w); inputs.h.value = fv(q.h);
+        try { localStorage.setItem(PAPER_KEY, q.label); } catch { /* */ }
+      } }, ...PAPERS.map((q, i) => h("option", { value: String(i), selected: i === this.paper }, q.label))) as HTMLSelectElement;
+      sel.addEventListener("pointerdown", (e) => e.stopPropagation());
+      wrap.append(h("div", { class: "dim-toggles" }, sel));
     }
     wrap.append(h("button", { class: "dim-ok", "aria-label": "Apply", onclick: (e: Event) => { e.stopPropagation(); ok(); } }, icon("check", 18)));
     wrap.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -416,12 +465,28 @@ export class UnderlayEditor {
     if (q.length !== 4 || !convex(q)) { this.host.toast("Tap the four corners of the paper, going around it", "warn"); return; }
     const horiz = (d2(q[0], q[1]) + d2(q[3], q[2])) / 2, vert = (d2(q[1], q[2]) + d2(q[0], q[3])) / 2;
     if ((horiz > vert) !== (W > H)) [W, H] = [H, W];   // longer sides of the paper go with the longer sides you tapped
-    const imgPts = q.map((p) => this.toImg(p, u)!) as V2[];
+    let imgPts = q.map((p) => this.toImg(p, u)!) as V2[];
     this.busy = true; this.closePill();
     this.host.toast("Straightening the photo…");
     await new Promise((r) => setTimeout(r, 30)); // let the toast paint
     try {
-      const res = rectify(im, imgPts, W, H);
+      // the sheet's edges, found exactly: how much they bow gives the lens bulge to take out, and where they meet
+      // gives the corners (each kept only if it's close to the mark — a part lying over an edge can fool it)
+      let lens: Lens | undefined;
+      const gr = this.gray();
+      if (gr) {
+        try {
+          const qg = imgPts.map((p) => [p[0] * gr.s, p[1] * gr.s] as V2);
+          const sides = edgePoints(gr.g, qg);
+          const L = fitLens(sides, gr.g.w, gr.g.h);
+          const exact = cornersFromSides(sides, L, qg);
+          const tol = Math.hypot(gr.g.w, gr.g.h) * 0.02;
+          const corners = qg.map((p, i) => (Math.hypot(...(sub2(distort(exact[i], L), p) as [number, number])) < tol ? exact[i] : undistort(p, L)));
+          imgPts = corners.map((p) => [p[0] / gr.s, p[1] / gr.s] as V2);
+          if (L.k) lens = { k: L.k, c: [L.c[0] / gr.s, L.c[1] / gr.s], R: L.R / gr.s };
+        } catch { /* straighten without */ }
+      }
+      const res = rectify(im, imgPts, W, H, lens);
       const id = this.host.addAsset(res.url);
       // put the paper where you tapped it, turned the way its edges run
       const th = (Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]) + Math.atan2(q[2][1] - q[3][1], q[2][0] - q[3][0])) / 2;
@@ -433,7 +498,7 @@ export class UnderlayEditor {
       this.host.commit("Straighten photo");
       this.busy = false;
       this.startMode("adjust");
-      this.host.toast(`Straightened to a ${fmtBare(W, this.host.units())} × ${fmtBare(H, this.host.units())} ${this.host.units()} sheet — trace away`);
+      this.host.toast(`Straightened to a ${fmtBare(W, this.host.units())} × ${fmtBare(H, this.host.units())} ${this.host.units()} sheet${lens ? ", lens bulge taken out" : ""} — trace away`);
       // frame the paper (at its real size now) with a little room round it
       const box = new THREE.Box3();
       this.group.updateMatrixWorld(true);
@@ -472,7 +537,8 @@ export class UnderlayEditor {
     }
     if (this.mode === "corners") {
       const n = this.marks.length;
-      return { hint: n < 4 ? `Tap the 4 corners of the paper or card the part sits on (${n}/4) — press and slide to fine-tune` : "Check the paper size, then ✓ — drag a corner to adjust it", actions: [cancel] };
+      const find: UnderlayAction = { label: "Find the paper", icon: "magic", run: () => { this.marks = []; this.closePill(); this.findCorners(); } };
+      return { hint: n < 4 ? `Tap the 4 corners of the paper or card the part sits on (${n}/4) — press and slide to fine-tune` : this.found ? "Found the paper — drag a corner to fine-tune (the magnifier helps), pick its size, then ✓" : "Check the paper size, then ✓ — drag a corner to adjust it", actions: n < 4 ? [find, cancel] : [cancel] };
     }
     return {
       hint: u.calibrated ? "Drag to move · round handle turns · corner handle resizes" : "Set the photo's real size to trace accurately",
@@ -568,7 +634,7 @@ const applyH = (H: number[], x: number, y: number): [number, number, number] => 
  * Straighten a photo: `quad` (BL, BR, TR, TL, in photo pixels) is a W×H mm rectangle seen at an angle.
  * Returns the whole photo re-projected flat (paper frame, mm, y up), clamped to a sensible area round the paper.
  */
-export function rectify(im: HTMLImageElement, quad: V2[], W: number, H: number): { url: string; width: number; height: number; ppm: number; minX: number; maxX: number; minY: number; maxY: number } {
+export function rectify(im: HTMLImageElement, quad: V2[], W: number, H: number, lens?: Lens): { url: string; width: number; height: number; ppm: number; minX: number; maxX: number; minY: number; maxY: number } {
   // work from a copy no bigger than 3000 px
   const iw = im.naturalWidth, ih = im.naturalHeight;
   const ss = Math.min(1, 3000 / Math.max(iw, ih));
@@ -578,12 +644,15 @@ export function rectify(im: HTMLImageElement, quad: V2[], W: number, H: number):
   sg.drawImage(im, 0, 0, sw, sh);
   const src = sg.getImageData(0, 0, sw, sh).data;
   const q = quad.map((p) => [p[0] * ss, p[1] * ss] as V2);
+  // corners are in lens-corrected pixels; the photo's own pixels are found by bending back (in the working copy's scale)
+  const L: Lens | null = lens && lens.k ? { k: lens.k, c: [lens.c[0] * ss, lens.c[1] * ss], R: lens.R * ss } : null;
   const paper: V2[] = [[0, 0], [W, 0], [W, H], [0, H]];
   const Hm = homography(paper, q);           // paper mm → photo px
   const Hi = homography(q, paper);           // photo px → paper mm
   // how much of the photo to keep: all of it, but no further than 1.5 sheets beyond the paper on any side
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const [x, y] of [[0, 0], [sw, 0], [sw, sh], [0, sh]] as V2[]) {
+  for (const c0 of [[0, 0], [sw, 0], [sw, sh], [0, sh]] as V2[]) {
+    const [x, y] = L ? undistort(c0, L) : c0;
     const [u, v, w] = applyH(Hi, x, y);
     if (w <= 0 || !isFinite(u) || !isFinite(v)) continue;
     minX = Math.min(minX, u); maxX = Math.max(maxX, u); minY = Math.min(minY, v); maxY = Math.max(maxY, v);
@@ -604,7 +673,9 @@ export function rectify(im: HTMLImageElement, quad: V2[], W: number, H: number):
     for (let uu = 0; uu < ow; uu++) {
       const mx = minX + (uu + 0.5) / ppm;
       const w = Hm[6] * mx + Hm[7] * my + Hm[8];
-      const x = (Hm[0] * mx + Hm[1] * my + Hm[2]) / w - 0.5, y = (Hm[3] * mx + Hm[4] * my + Hm[5]) / w - 0.5;
+      let x = (Hm[0] * mx + Hm[1] * my + Hm[2]) / w, y = (Hm[3] * mx + Hm[4] * my + Hm[5]) / w;
+      if (L) [x, y] = distort([x, y], L);
+      x -= 0.5; y -= 0.5;
       const k = (v * ow + uu) * 4;
       if (w <= 0 || x < 0 || y < 0 || x >= sw - 1 || y >= sh - 1) { o[k] = o[k + 1] = o[k + 2] = 200; o[k + 3] = 255; continue; }
       const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0;

@@ -234,6 +234,9 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .dim-input:focus { outline: 2px solid var(--marigold); background: #3d4d5a; }
 .dim-ok { width: 34px; height: 34px; border-radius: 50%; background: var(--marigold); color: var(--marigold-ink); display: grid; place-items: center; }
 .dim-toggles { display: flex; gap: 2px; }
+.dim-select { min-height: 32px; padding: 0 26px 0 10px; border: 0; border-radius: 999px; font: inherit; font-size: 13px; font-weight: 700; color: #fff; cursor: pointer; appearance: none; -webkit-appearance: none;
+  background: #33414c url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E") no-repeat right 9px center; }
+.dim-select option { color: #000; }
 .dim-toggles .chip { min-height: 28px; padding: 0 8px; font-size: 12px; background: #33414c; color: #fff; }
 .dim-toggles .chip.on { background: var(--marigold); color: var(--marigold-ink); }
 .dim-label {
