@@ -18,7 +18,7 @@ import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type Pro
 import { entityBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
-import { fitAdd } from "../core/fasteners";
+import { BLOCK_MAGNETS, INSERTS, NUTS, fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
 import { librarySolid } from "./library";
@@ -863,7 +863,7 @@ export class Engine {
         // nothing tapped yet: leave the part as it is (the panel already says to tap a face)
         if (!f.plane || !f.points.length) return state;
         // room for what goes in: plain holes, counterbores and nut pockets (an insert's hole is sized for the insert)
-        const press = f.kind === "crushRibs" || f.kind === "hexPress";
+        const press = f.kind === "crushRibs" || f.kind === "hexPress" || f.kind === "square" || f.kind === "lobes";
         const room = !f.tapped && f.kind !== "insert" && !press ? fitAdd(f.fit) : 0;
         const d = E(f.diameter) + room;
         const through = f.through;
@@ -901,6 +901,31 @@ export class Engine {
           const ribs: Shape[] = [];
           for (let i = 0; i < n; i++) { const a = (2 * Math.PI * i) / n; ribs.push(R.makeCylinder(rr, depth + 0.1).translate((tip + rr) * Math.cos(a), (tip + rr) * Math.sin(a), -depth - 0.05) as Shape); }
           proto = proto.cut(compoundOf(ribs)) as Shape;
+        } else if (f.kind === "lobes") {
+          // thread-forming: a hole a little over the screw's core, with three ribs standing in to the pilot size. The
+          // screw forms its thread in the ribs only — far less driving torque, and the wall between them doesn't split
+          const rh = d / 2 + Math.max(0.3, d * 0.12), rr = Math.max(0.45, d * 0.16);
+          proto = R.makeCylinder(rh, depth + 0.02).translate(0, 0, -depth) as Shape;
+          const ribs: Shape[] = [];
+          for (let i = 0; i < 3; i++) { const a = (2 * Math.PI * i) / 3 + Math.PI / 2; ribs.push(R.makeCylinder(rr, depth + 0.1).translate((d / 2 + rr) * Math.cos(a), (d / 2 + rr) * Math.sin(a), -depth - 0.05) as Shape); }
+          proto = proto.cut(compoundOf(ribs)) as Shape;
+          if (!through && !f.flat) {
+            const tipH = (rh) / Math.tan((59 * Math.PI) / 180);
+            proto = proto.fuse(R.draw([0, 0]).hLine(rh).lineTo([0, -tipH]).close().sketchOnPlane("XZ").revolve([0, 0, 1]).translate(0, 0, -depth) as Shape) as Shape;
+          }
+        } else if (f.kind === "square") {
+          // a round pin pressed into a square a touch under its size: four flats grip, the corners give room
+          const side = d - 0.1;
+          proto = R.drawRectangle(side, side).sketchOnPlane("XY").extrude(depth + 0.02).translate(0, 0, -depth) as Shape;
+          const ang = A(f.slotAngle || "0");
+          if (Math.abs(ang) > 1e-9) proto = proto.rotate(ang, [0, 0, 0], [0, 0, 1]) as Shape;
+        } else if (f.kind === "blockMagnet") {
+          // a block magnet's pocket: its length and width (plus the fit), turned on the face
+          const m = BLOCK_MAGNETS.find((x) => x.label === f.blockSize) ?? BLOCK_MAGNETS[0];
+          const add = fitAdd(f.fit);
+          proto = R.drawRectangle(m.l + add, m.w + add).sketchOnPlane("XY").extrude(depth + 0.02).translate(0, 0, -depth) as Shape;
+          const ang = A(f.slotAngle || "0");
+          if (Math.abs(ang) > 1e-9) proto = proto.rotate(ang, [0, 0, 0], [0, 0, 1]) as Shape;
         } else if (f.kind === "hexPress") {
           // a hexagon the round part fits across its flats (a touch tight): the flats grip, the corners leave the
           // wall room to give
@@ -1184,51 +1209,57 @@ export class Engine {
       }
       case "split": {
         const b = this.body(state, f.body);
+        const opts: JoinOpts = {
+          kind: f.connectors ?? "none", size: E(f.connSize || "5"), depth: E(f.connDepth || "6"), clear: Math.max(0, E(f.connClear || "0.2")),
+          count: Math.max(1, Math.min(8, Math.round(N(f.connCount || "2")))), screw: f.connScrew || "M3",
+        };
+        if (opts.kind !== "none" && (!(opts.size > 0) || !(opts.depth > 0))) throw new Error("Connector size and depth must be more than zero");
+        if (f.fitBed) {
+          // cut into pieces that each fit the bed: equal pieces along each direction that's too long
+          const bed = String(f.bed || "256x256x256").split(/[x×*, ]+/).map(Number).filter((v) => v > 0);
+          if (bed.length !== 3) throw new Error("Give the bed size as X × Y × Z, e.g. 256x256x256");
+          const m = 2; // a little room on the bed
+          const bb = exactBox(b.shape), ext = [0, 1, 2].map((k) => bb[1][k] - bb[0][k]);
+          const cuts = (len: number, room: number) => Math.max(1, Math.ceil(len / Math.max(1, room - m) - 1e-9));
+          // (turned a quarter on the bed if that takes fewer pieces)
+          const a = cuts(ext[0], bed[0]) * cuts(ext[1], bed[1]), bswap = cuts(ext[0], bed[1]) * cuts(ext[1], bed[0]);
+          const per: [number, number, number] = a <= bswap ? [cuts(ext[0], bed[0]), cuts(ext[1], bed[1]), cuts(ext[2], bed[2])] : [cuts(ext[0], bed[1]), cuts(ext[1], bed[0]), cuts(ext[2], bed[2])];
+          if (per.every((k) => k === 1)) throw new Warning(`It already fits a ${bed.join(" × ")} mm bed — no cuts needed`, state);
+          let pieces: Shape[] = [b.shape];
+          const keys: Shape[] = [];
+          let warn = "";
+          for (let k = 0; k < 3; k++) for (let i = 1; i < per[k]; i++) {
+            const nrm: Vec3 = [0, 0, 0]; nrm[k] = 1;
+            const xd: Vec3 = k === 0 ? [0, 1, 0] : [1, 0, 0];
+            const po: Vec3 = [0, 0, 0]; po[k] = bb[0][k] + (ext[k] * i) / per[k];
+            const next: Shape[] = [];
+            for (const pc of pieces) {
+              const pb = bboxOf(pc);
+              if (!(pb[0][k] < po[k] - 1e-6 && pb[1][k] > po[k] + 1e-6)) { next.push(pc); continue; }
+              const sp = splitByPlane(pc, po, nrm, xd);
+              if (isEmpty(sp.pos) || isEmpty(sp.neg)) { next.push(pc); continue; }
+              const j = joinAcross(pc, sp.pos!, sp.neg!, po, nrm, xd, opts);
+              if (j.warn) warn = j.warn;
+              keys.push(...j.keys);
+              next.push(...[j.neg, j.pos].flatMap((x) => ((x as any).solids?.length > 1 ? (x as any).solids : [x])));
+            }
+            pieces = next;
+          }
+          state.set(f.body, { ...b, shape: pieces[0] });
+          pieces.slice(1).forEach((pc, i) => state.set(i === 0 ? f.id : `${f.id}:${i}`, { ...b, shape: pc, source: f.id, imprints: undefined }));
+          keys.forEach((kk, i) => state.set(`${f.id}:key${i}`, { shape: kk, source: f.id }));
+          if (warn) throw new Warning(warn, state);
+          return state;
+        }
         const off = E(f.offset || "0");
         const sp = namedOrConstructPlane(f.plane, this.cons);
         const po = add(sp.origin, scale(sp.normal, off));
-        const res: any = (b.shape as any).split(new R.Plane(po, sp.xDir, sp.normal));
-        let pos = res.positive as Shape | null, neg = res.negative as Shape | null;
-        if (!isEmpty(res.on) || isEmpty(pos) || isEmpty(neg)) {
-          // replicad sorts the pieces by the middle of their bounding box, which can land on the wrong side of
-          // (or right on) a slanted plane: sort them by their centre of mass instead — a piece lies wholly on
-          // one side of the cut, so its centre of mass does too
-          const pieces: Shape[] = [];
-          for (const r of [res.positive, res.negative, res.on] as (Shape | null)[]) if (!isEmpty(r)) pieces.push(...((r as any).solids?.length ? (r as any).solids : [r]));
-          const P: Shape[] = [], N: Shape[] = [];
-          for (const pc of pieces) {
-            let c: Vec3; try { c = R.measureShapeVolumeProperties(pc).centerOfMass as Vec3; } catch { c = mid3(bboxOf(pc)); }
-            (dot(sub(c, po), sp.normal) > 0 ? P : N).push(pc);
-          }
-          const one = (l: Shape[]) => (!l.length ? null : l.length === 1 ? l[0] : (R.makeCompound(l as any) as unknown as Shape));
-          pos = one(P); neg = one(N);
-        }
+        let { pos, neg } = splitByPlane(b.shape, po, sp.normal, sp.xDir);
         let connWarn = "";
-        if (f.connectors && f.connectors !== "none" && !isEmpty(pos) && !isEmpty(neg)) {
-          // pegs / dowel holes across the cut, where there's wall round them, as far apart as the cut allows
-          const dia = E(f.connSize || "5"), dep = E(f.connDepth || "6"), clr = Math.max(0, E(f.connClear || "0.2"));
-          const count = Math.max(1, Math.min(8, Math.round(N(f.connCount || "2"))));
-          if (!(dia > 0) || !(dep > 0)) throw new Error("Connector size and depth must be more than zero");
-          const n = sp.normal, x = norm(sp.xDir), y = norm(cross(n, x));
-          const spots = connectorSpots(b.shape, po, n, x, dia / 2 + Math.max(1.2, dia * 0.3), count);
-          if (!spots.length) connWarn = "There's no room for connectors on this cut (they need a little wall round them) — try a smaller size";
-          else {
-            if (spots.length < count) connWarn = `Room for ${spots.length} connector${spots.length === 1 ? "" : "s"} on this cut, not ${count}`;
-            const at = (s: [number, number]) => add(add(po, scale(x, s[0])), scale(y, s[1]));
-            const holeR = dia / 2 + clr / 2;
-            // holes into the positive piece (along the normal); and into the negative one too for dowels
-            const intoPos = spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, -0.01)), n) as Shape);
-            pos = cutTogether(pos!, intoPos);
-            if (f.connectors === "dowels") {
-              const intoNeg = spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, 0.01)), scale(n, -1)) as Shape);
-              neg = cutTogether(neg!, intoNeg);
-            } else {
-              // pegs on the negative piece, a little shorter than their holes so the cut faces close up
-              let s0 = neg!;
-              for (const s of spots) s0 = s0.fuse(R.makeCylinder(dia / 2, Math.max(0.5, dep - 0.4) + 0.01, add(at(s), scale(n, -0.01)), n) as Shape) as Shape;
-              neg = s0;
-            }
-          }
+        if (opts.kind !== "none" && !isEmpty(pos) && !isEmpty(neg)) {
+          const j = joinAcross(b.shape, pos!, neg!, po, sp.normal, sp.xDir, opts);
+          pos = j.pos; neg = j.neg; connWarn = j.warn;
+          j.keys.forEach((kk, i) => state.set(`${f.id}:key${i}`, { shape: kk, source: f.id }));
         }
         if (isEmpty(pos) || isEmpty(neg)) throw new Error("The plane doesn't cut through this body");
         state.set(f.body, { ...b, shape: neg! });
@@ -1979,7 +2010,156 @@ function copyHandle(s: Shape): Shape {
  * Where to put connectors across a cut: the cut's outline (a thin slab through the plane, traced as 2D segments in
  * the plane's x / y), then points inside it with at least `need` to the outline, spread as far apart as they'll go.
  */
-function connectorSpots(shape: Shape, o: Vec3, n: Vec3, x: Vec3, need: number, count: number): [number, number][] {
+interface JoinOpts { kind: string; size: number; depth: number; clear: number; count: number; screw: string }
+/** cut a body by a plane into the piece on its normal's side (pos) and the other (neg) */
+function splitByPlane(shape: Shape, po: Vec3, normal: Vec3, xDir: Vec3): { pos: Shape | null; neg: Shape | null } {
+  const res: any = (shape as any).split(new R.Plane(po, xDir, normal));
+  let pos = res.positive as Shape | null, neg = res.negative as Shape | null;
+  if (!isEmpty(res.on) || isEmpty(pos) || isEmpty(neg)) {
+    // replicad sorts the pieces by the middle of their bounding box, which can land on the wrong side of
+    // (or right on) a slanted plane: sort them by their centre of mass instead — a piece lies wholly on
+    // one side of the cut, so its centre of mass does too
+    const pieces: Shape[] = [];
+    for (const r of [res.positive, res.negative, res.on] as (Shape | null)[]) if (!isEmpty(r)) pieces.push(...((r as any).solids?.length ? (r as any).solids : [r]));
+    const P: Shape[] = [], Nn: Shape[] = [];
+    for (const pc of pieces) {
+      let c: Vec3; try { c = R.measureShapeVolumeProperties(pc).centerOfMass as Vec3; } catch { c = mid3(bboxOf(pc)); }
+      (dot(sub(c, po), normal) > 0 ? P : Nn).push(pc);
+    }
+    const one = (l: Shape[]) => (!l.length ? null : l.length === 1 ? l[0] : (R.makeCompound(l as any) as unknown as Shape));
+    pos = one(P); neg = one(Nn);
+  }
+  return { pos, neg };
+}
+
+/**
+ * What holds two pieces of a split together, placed where the cut has room for it:
+ * - pegs on one piece into holes in the other; dowels: holes in both for separate pins
+ * - keys: butterfly (dovetail) keys printed separately, pressed into matching recesses across the seam on an outside
+ *   face that crosses the cut (the bottom where there is one, so they don't show)
+ * - screws: a clearance hole with a counterbore for the head through one piece, a heat-set insert in the other — and,
+ *   where the cut crosses a hollow, a boss standing up from the floor (and down from the ceiling) to put them in
+ */
+function joinAcross(whole: Shape, pos: Shape, neg: Shape, po: Vec3, n: Vec3, x0: Vec3, o: JoinOpts): { pos: Shape; neg: Shape; keys: Shape[]; warn: string } {
+  const keys: Shape[] = [];
+  let warn = "";
+  n = norm(n);
+  const x = norm(sub(x0, scale(n, dot(x0, n)))), y = norm(cross(n, x));
+  const at = (s: [number, number]) => add(add(po, scale(x, s[0])), scale(y, s[1]));
+  if (o.kind === "pegs" || o.kind === "dowels") {
+    const dia = o.size, dep = o.depth;
+    const spots = connectorSpots(whole, po, n, x, dia / 2 + Math.max(1.2, dia * 0.3), o.count);
+    if (!spots.length) return { pos, neg, keys, warn: "There's no room for connectors on this cut (they need a little wall round them) — try a smaller size" };
+    if (spots.length < o.count) warn = `Room for ${spots.length} connector${spots.length === 1 ? "" : "s"} on this cut, not ${o.count}`;
+    const holeR = dia / 2 + o.clear / 2;
+    // holes into the positive piece (along the normal); and into the negative one too for dowels
+    pos = cutTogether(pos, spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, -0.01)), n) as Shape));
+    if (o.kind === "dowels") neg = cutTogether(neg, spots.map((s) => R.makeCylinder(holeR, dep + 0.01, add(at(s), scale(n, 0.01)), scale(n, -1)) as Shape));
+    else {
+      // pegs on the negative piece, a little shorter than their holes so the cut faces close up
+      let s0 = neg;
+      for (const s of spots) s0 = s0.fuse(R.makeCylinder(dia / 2, Math.max(0.5, dep - 0.4) + 0.01, add(at(s), scale(n, -0.01)), n) as Shape) as Shape;
+      neg = s0;
+    }
+    return { pos, neg, keys, warn };
+  }
+  if (o.kind === "keys") {
+    // the outside face to inlay them in: flat, standing across the cut — the bottom by preference, else the biggest
+    const cand = whole.faces.filter((fc) => {
+      if (fc.geomType !== "PLANE") return false;
+      let fn: Vec3; try { fn = faceNormal(fc); } catch { return false; }
+      if (Math.abs(dot(fn, n)) > 0.02) return false;
+      const bb = bboxOf(fc); let lo = Infinity, hi = -Infinity;
+      for (const cx of [bb[0][0], bb[1][0]]) for (const cy of [bb[0][1], bb[1][1]]) for (const cz of [bb[0][2], bb[1][2]]) { const d = dot(sub([cx, cy, cz], po), n); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+      return lo < -o.size / 2 && hi > o.size / 2;
+    });
+    if (!cand.length) return { pos, neg, keys, warn: "No flat outside face crosses the cut where the keys could go — try pegs or dowels" };
+    const area = (fc: R.Face) => { try { return R.measureArea(fc); } catch { return 0; } };
+    const face = cand.reduce((a, b) => { const na = -faceNormal(a)[2], nb = -faceNormal(b)[2]; return nb > na + 0.1 || (Math.abs(nb - na) <= 0.1 && area(b) > area(a)) ? b : a; });
+    const fn = faceNormal(face), v = norm(cross(fn, n));
+    // the seam on that face: how far it runs (where the face crosses the cut)
+    const c = face.center.toTuple() as Vec3, c0 = sub(c, scale(n, dot(sub(c, po), n)));
+    let vlo = Infinity, vhi = -Infinity;
+    try {
+      const L = diag(bboxOf(whole)) * 2 + 10;
+      const sheet = placeOnPlane(R.makeBaseBox(L, L, 0.02).translate(0, 0, -0.01) as Shape, { origin: po, xDir: x, normal: n });
+      const strip = sectionOf(face, sheet) as any;
+      for (const e of strip?.edges ?? []) for (let i = 0; i <= 8; i++) { const p = e.pointAt(i / 8).toTuple() as Vec3; const t = dot(sub(p, c0), v); vlo = Math.min(vlo, t); vhi = Math.max(vhi, t); }
+    } catch { /* */ }
+    if (!(vhi > vlo)) return { pos, neg, keys, warn: "Couldn't find where the cut crosses the outside — try pegs or dowels" };
+    const Lk = o.size, We = Lk * 0.5, Ww = Lk * 0.25, dep = o.depth, clr = o.clear;
+    const room = vhi - vlo - We - 4;
+    if (room < 0) return { pos, neg, keys, warn: "The seam is too short for keys this size — try a smaller key" };
+    const k = Math.max(1, Math.min(o.count, Math.floor(room / (We + 4)) + 1));
+    if (k < o.count) warn = `Room for ${k} key${k === 1 ? "" : "s"} on this seam, not ${o.count}`;
+    const bow = (l: number, we: number, ww: number) => R.draw([-l / 2, -we / 2]).lineTo([0, -ww / 2]).lineTo([l / 2, -we / 2]).lineTo([l / 2, we / 2]).lineTo([0, ww / 2]).lineTo([-l / 2, we / 2]).close();
+    const recesses: Shape[] = [];
+    for (let i = 0; i < k; i++) {
+      const t = k === 1 ? (vlo + vhi) / 2 : vlo + We / 2 + 2 + (room * i) / (k - 1);
+      const pl = { origin: add(c0, scale(v, t)), xDir: n, normal: fn };
+      recesses.push(placeOnPlane(bow(Lk + clr, We + clr, Ww + clr).sketchOnPlane("XY").extrude(dep + 0.2 + 0.01).translate(0, 0, -(dep + 0.2)) as Shape, pl));
+      keys.push(placeOnPlane(bow(Lk, We, Ww).sketchOnPlane("XY").extrude(dep).translate(0, 0, -dep) as Shape, pl));
+    }
+    pos = cutTogether(pos, recesses); neg = cutTogether(neg, recesses);
+    return { pos, neg, keys, warn };
+  }
+  if (o.kind === "screws") {
+    const ins = INSERTS.find((i) => i.label === o.screw) ?? INSERTS[2], nut = NUTS.find((x) => x.label === o.screw) ?? NUTS[2];
+    const d = parseFloat(o.screw.replace(/^M/, "")) || 3;
+    const headD = d * 1.9 + 0.6, headH = d + 0.4;
+    const bossR = ins.outer / 2 + 1.6;
+    const L = diag(bboxOf(whole)) * 2 + 10;
+    // along the screw's line: where's material, either side of the cut?
+    const along = (s: [number, number]) => {
+      const p = at(s), segs: [number, number][] = [];
+      try {
+        const ray = R.makeCylinder(0.05, L, sub(p, scale(n, L / 2)), n) as Shape;
+        const hit = whole.intersect(ray) as any;
+        for (const so of hit.solids?.length ? hit.solids : isEmpty(hit) ? [] : [hit]) { const bb = bboxOf(so); let lo = Infinity, hi = -Infinity; for (const cx of [bb[0][0], bb[1][0]]) for (const cy of [bb[0][1], bb[1][1]]) for (const cz of [bb[0][2], bb[1][2]]) { const t = dot(sub([cx, cy, cz], po), n); lo = Math.min(lo, t); hi = Math.max(hi, t); } segs.push([lo, hi]); }
+      } catch { /* */ }
+      return segs;
+    };
+    // first choice: solid wall at the cut, room for the insert's wall round it
+    let spots = connectorSpots(whole, po, n, x, bossR, o.count).map((s) => ({ s, boss: null as null | [number, number] }));
+    if (spots.length < o.count) {
+      // a hollow part: bosses inside, standing up from the floor and down from the ceiling
+      const inner = connectorSpots(whole, po, n, x, bossR + 0.5, o.count * 3, true);
+      for (const s of inner) {
+        if (spots.length >= o.count) break;
+        if (spots.some((q) => Math.hypot(q.s[0] - s[0], q.s[1] - s[1]) < 2 * bossR + 2)) continue;
+        const segs = along(s);
+        if (segs.some(([a, b]) => a < 0 && b > 0)) continue; // solid here after all
+        const below = Math.max(-Infinity, ...segs.filter(([, b]) => b <= 1e-6).map(([, b]) => b));
+        const above = Math.min(Infinity, ...segs.filter(([a]) => a >= -1e-6).map(([a]) => a));
+        if (!Number.isFinite(below) || !Number.isFinite(above)) continue;
+        spots.push({ s, boss: [below, above] });
+      }
+    }
+    if (!spots.length) return { pos, neg, keys, warn: "There's no room for screws on this cut — try a smaller screw" };
+    if (spots.length < o.count) warn = `Room for ${spots.length} screw${spots.length === 1 ? "" : "s"} on this cut, not ${o.count}`;
+    for (const { s, boss } of spots) {
+      const p = at(s);
+      if (boss) {
+        // bosses from the floor and the ceiling up to the cut, a little into each so they fuse
+        if (boss[0] < -0.01) neg = neg.fuse(R.makeCylinder(bossR, -boss[0] + 0.5, add(p, scale(n, boss[0] - 0.5)), n) as Shape) as Shape;
+        if (boss[1] > 0.01) pos = pos.fuse(R.makeCylinder(bossR, boss[1] + 0.5, p, n) as Shape) as Shape;
+      }
+    }
+    // the insert's hole into the negative piece; through the positive one a clearance hole, its head's counterbore
+    // from the far side
+    const segsTop = (s: [number, number]) => Math.max(0, ...along(s).map(([, b]) => b));
+    neg = cutTogether(neg, spots.map(({ s }) => R.makeCylinder(ins.hole / 2, ins.length + 1 + 0.01, add(at(s), scale(n, 0.01)), scale(n, -1)) as Shape));
+    pos = cutTogether(pos, spots.flatMap(({ s }) => {
+      const top = segsTop(s), p = at(s);
+      return [R.makeCylinder(nut.clearance / 2, top + 1, add(p, scale(n, -0.01)), n) as Shape,
+        R.makeCylinder(headD / 2, headH + 1, add(p, scale(n, Math.max(0.6 * top, top - headH))), n) as Shape];
+    }));
+    return { pos, neg, keys, warn };
+  }
+  return { pos, neg, keys, warn };
+}
+
+function connectorSpots(shape: Shape, o: Vec3, n: Vec3, x: Vec3, need: number, count: number, outerOnly = false): [number, number][] {
   const y = norm(cross(n, x));
   const L = diag(bboxOf(shape)) * 2 + 10;
   const slab = placeOnPlane(R.makeBaseBox(L, L, 0.02).translate(0, 0, -0.01) as Shape, { origin: o, xDir: x, normal: n });
@@ -1991,7 +2171,8 @@ function connectorSpots(shape: Shape, o: Vec3, n: Vec3, x: Vec3, need: number, c
   for (const fc of sec.faces) {
     let fn: Vec3; try { fn = faceNormal(fc); } catch { continue; }
     if (dot(fn, n) < 0.99) continue; // the slab's face on the far side of the cut
-    for (const e of fc.edges) {
+    // (outer outlines only: hollows count as inside — where a boss can stand)
+    for (const e of outerOnly ? fc.clone().outerWire().edges : fc.edges) {
       const k = e.geomType === "LINE" ? 1 : 24;
       let prev = loc(e.pointAt(0).toTuple() as Vec3);
       for (let i = 1; i <= k; i++) { const q = loc(e.pointAt(i / k).toTuple() as Vec3); segs.push([prev[0], prev[1], q[0], q[1]]); prev = q; }

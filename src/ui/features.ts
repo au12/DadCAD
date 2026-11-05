@@ -1,5 +1,5 @@
 // Feature definitions: defaults, form fields and pick behaviour for every modeling tool.
-import { BEARINGS, DOWELS, FITS, INSERTS, MAGNETS, NUTS, SELF_TAP } from "../core/fasteners";
+import { BEARINGS, DOWELS, FITS, INSERTS, MAGNETS, BLOCK_MAGNETS, NUTS, SELF_TAP } from "../core/fasteners";
 import { BOARDS, LIBRARY_KINDS, SCREW_LENGTHS, defaultSize, sizeLabel, type LibraryKind } from "../core/library";
 import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
@@ -350,20 +350,23 @@ export const FEATURES: Record<string, FeatureDef> = {
     fields: () => [
       { kind: "holePoints", key: "points" },
       { kind: "select", key: "kind", label: "Kind", options: () => HOLE_KINDS.map((k) => ({ value: k.value, label: k.label })), onChange: (f) => setHoleKind(f) },
-      { kind: "select", key: "screwSize", label: "Screw", show: (f) => f.kind === "selfTap", options: () => SELF_TAP.map((x) => ({ value: x.label, label: `${x.label} — pilot Ø${x.pilot}` })), onChange: (f) => setSelfTap(f, f.screwSize) },
+      { kind: "select", key: "screwSize", label: "Screw", show: (f) => f.kind === "selfTap" || f.kind === "lobes", options: () => SELF_TAP.map((x) => ({ value: x.label, label: `${x.label} — pilot Ø${x.pilot}` })), onChange: (f) => setSelfTap(f, f.screwSize) },
       { kind: "select", key: "magnetSize", label: "Magnet (Ø × thick)", show: (f) => f.kind === "magnet", options: () => MAGNETS.map((x) => ({ value: x.label, label: `${x.label} mm` })), onChange: (f) => setMagnet(f, f.magnetSize) },
       { kind: "select", key: "bearingSize", label: "Bearing", show: (f) => f.kind === "bearing", options: () => BEARINGS.map((x) => ({ value: x.label, label: `${x.label} — ${x.d}×${x.D}×${x.B}` })), onChange: (f) => setBearing(f, f.bearingSize) },
       { kind: "select", key: "dowelSize", label: "Dowel pin", show: (f) => f.kind === "dowel", options: () => DOWELS.map((x) => ({ value: String(x), label: `Ø${x} mm` })), onChange: (f) => setDowel(f, f.dowelSize) },
+      { kind: "select", key: "blockSize", label: "Magnet (L × W × thick)", show: (f) => f.kind === "blockMagnet", options: () => BLOCK_MAGNETS.map((x) => ({ value: x.label, label: `${x.label} mm` })), onChange: (f) => setBlockMagnet(f, f.blockSize) },
       { kind: "expr", key: "ribs", label: "Ribs", unit: "count", show: (f) => f.kind === "crushRibs" },
       { kind: "expr", key: "slotLength", label: "Slot length (centre to centre)", unit: "len", show: (f) => f.kind === "slot" },
       { kind: "expr", key: "slotAngle", label: "Slot turned", unit: "angle", signed: true, show: (f) => f.kind === "slot" },
+      { kind: "expr", key: "slotAngle", label: "Turned on the face", unit: "angle", signed: true, show: (f) => f.kind === "square" || f.kind === "blockMagnet" },
       { kind: "select", key: "insertSize", label: "Heat-set insert", show: (f) => f.kind === "insert", options: () => INSERTS.map((i) => ({ value: i.label, label: `${i.label} — hole Ø${i.hole}, ${i.length} mm long` })), onChange: (f) => setInsert(f, f.insertSize) },
       { kind: "select", key: "nutSize", label: "Nut", show: (f) => f.kind === "nutTrap", options: () => NUTS.map((n) => ({ value: n.label, label: `${n.label} hex nut — ${n.af} mm across flats` })), onChange: (f) => setNut(f, f.nutSize) },
       { kind: "toggle", key: "tapped", label: "Threaded (tapped)", show: (f) => f.kind === "simple" || f.kind === "counterbore" || f.kind === "countersink" },
       { kind: "thread", key: "thread", show: (f) => f.tapped },
       { kind: "expr", key: "diameter", label: "Diameter", unit: "len", show: (f) => !f.tapped && ["simple", "counterbore", "countersink", "slot"].includes(f.kind) },
       { kind: "expr", key: "diameter", label: "Part Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "crushRibs" || f.kind === "hexPress" },
-      { kind: "expr", key: "diameter", label: "Pilot Ø", unit: "len", show: (f) => f.kind === "selfTap" },
+      { kind: "expr", key: "diameter", label: "Pilot Ø", unit: "len", show: (f) => f.kind === "selfTap" || f.kind === "lobes" },
+      { kind: "expr", key: "diameter", label: "Pin Ø (what's pressed in)", unit: "len", show: (f) => f.kind === "square" },
       { kind: "expr", key: "diameter", label: "Pocket Ø", unit: "len", show: (f) => f.kind === "magnet" || f.kind === "dowel" },
       { kind: "expr", key: "diameter", label: "Hole through Ø (clears the inner race)", unit: "len", show: (f) => f.kind === "bearing" },
       { kind: "expr", key: "cbDiameter", label: "Seat Ø", unit: "len", show: (f) => f.kind === "bearing" },
@@ -372,11 +375,11 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", key: "diameter", label: "Bolt hole Ø", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "expr", key: "nutAF", label: "Nut across flats", unit: "len", show: (f) => f.kind === "nutTrap" },
       { kind: "expr", key: "nutDepth", label: "Pocket depth", unit: "len", show: (f) => f.kind === "nutTrap" },
-      { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
+      { kind: "segment", key: "fit", label: "Fit", show: (f) => !f.tapped && !["insert", "crushRibs", "hexPress", "selfTap", "bearing", "lobes", "square"].includes(f.kind), options: FITS.map((x) => ({ value: x.value, label: x.label })) },
       { kind: "toggle", key: "through", label: "Through all" },
-      { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => !f.through || ["nutTrap", "magnet", "bearing"].includes(f.kind) },
+      { kind: "toggle", key: "embed", label: "Embed: pause the print to drop it in", show: (f) => !f.through || ["nutTrap", "magnet", "bearing", "blockMagnet"].includes(f.kind) },
       { kind: "expr", key: "depth", label: "Depth", unit: "len", show: (f) => !f.through },
-      { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap"].includes(f.kind) && !f.tapped },
+      { kind: "toggle", key: "flat", label: "Flat bottom", show: (f) => !f.through && ["simple", "counterbore", "countersink", "selfTap", "lobes"].includes(f.kind) && !f.tapped },
       { kind: "expr", key: "cbDiameter", label: "Counterbore Ø", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
@@ -462,21 +465,35 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   split: {
     type: "split", label: "Split Body", icon: "split",
-    help: "Cut a body into two separate bodies along a plane — handy for printing big parts in pieces.",
-    create: (app) => { const pl = selectedConstruct(app, "plane"); return { id: uid("f"), name: "", type: "split", body: app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: pl ?? "XY", offset: pl ? "0" : LEN(app.doc.units, 5) } as Feature; },
+    help: "Cut a body into separate bodies — along a plane, or into as many pieces as it takes to fit your printer's bed — with pegs, pins, dovetail keys or screws to put it back together.",
+    create: (app, opt) => {
+      const pl = selectedConstruct(app, "plane");
+      const f: any = { id: uid("f"), name: "", type: "split", body: opt?.body ?? app.selectedBodies()[0] ?? app.bodyIds()[0] ?? "", plane: pl ?? "XY", offset: pl ? "0" : LEN(app.doc.units, 5) };
+      if (opt?.fitBed) { f.fitBed = true; f.bed = app.bedSize().join("x"); f.connectors = "pegs"; setConnDefaults(f, app); }
+      return f as Feature;
+    },
     fields: (f, app) => [
       { kind: "pick", key: "body", label: "Body", filter: "body", multi: false, what: "a body" },
-      constructsBefore(app, f, "plane").length || isConstructId(f.plane) ? planeChoice("plane", "Plane") : { kind: "segment", key: "plane", label: "Plane", options: PLANES3 },
-      { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true },
-      { kind: "segment", key: "connectors", label: "Connectors", options: [{ value: "none", label: "None" }, { value: "pegs", label: "Pegs" }, { value: "dowels", label: "Dowel holes" }],
-        onChange: (g, app) => { const u = app.doc.units; g.connSize ??= LEN(u, 5); g.connDepth ??= LEN(u, 6); g.connCount ??= "2"; g.connClear ??= "0.2mm"; } },
-      { kind: "expr", key: "connSize", label: "Peg / pin Ø", unit: "len", show: (g) => g.connectors && g.connectors !== "none" },
-      { kind: "expr", key: "connDepth", label: "Depth into each piece", unit: "len", show: (g) => g.connectors && g.connectors !== "none" },
+      { kind: "segment", key: "fitBed", label: "Cut", options: [{ value: false, label: "Along a plane" }, { value: true, label: "To fit the bed" }],
+        onChange: (g, a) => { if (g.fitBed && !g.bed) g.bed = a.bedSize().join("x"); } },
+      { kind: "select", key: "bed", label: "Bed size", show: (g) => !!g.fitBed, options: (g, a) => {
+        const opts = ["180x180x180", "220x220x250", "256x256x256", "350x350x350"].map((v) => ({ value: v, label: v.replace(/x/g, " × ") + " mm" }));
+        const cur = a.bedSize().join("x");
+        return opts.some((o) => o.value === cur) ? opts : [{ value: cur, label: cur.replace(/x/g, " × ") + " mm (yours)" }, ...opts];
+      } },
+      ...(f.fitBed ? [] : [constructsBefore(app, f, "plane").length || isConstructId(f.plane) ? planeChoice("plane", "Plane") : { kind: "segment", key: "plane", label: "Plane", options: PLANES3 } as Field,
+        { kind: "expr", key: "offset", label: "Offset", unit: "len", signed: true } as Field]),
+      { kind: "select", key: "connectors", label: "Connectors", options: () => [{ value: "none", label: "None" }, { value: "pegs", label: "Pegs" }, { value: "dowels", label: "Dowel holes" }, { value: "keys", label: "Dovetail keys" }, { value: "screws", label: "Screws + heat-set inserts" }],
+        onChange: (g, a) => setConnDefaults(g, a) },
+      { kind: "expr", key: "connSize", label: "Peg / pin Ø", unit: "len", show: (g) => g.connectors === "pegs" || g.connectors === "dowels" },
+      { kind: "expr", key: "connSize", label: "Key length", unit: "len", show: (g) => g.connectors === "keys" },
+      { kind: "select", key: "connScrew", label: "Screw", show: (g) => g.connectors === "screws", options: () => INSERTS.map((i) => ({ value: i.label, label: `${i.label} — insert ${i.hole} × ${i.length} mm` })) },
+      { kind: "expr", key: "connDepth", label: "Depth into each piece", unit: "len", show: (g) => g.connectors === "pegs" || g.connectors === "dowels" },
+      { kind: "expr", key: "connDepth", label: "Key thickness", unit: "len", show: (g) => g.connectors === "keys" },
       { kind: "expr", key: "connCount", label: "How many", unit: "count", show: (g) => g.connectors && g.connectors !== "none" },
-      { kind: "expr", key: "connClear", label: "Hole clearance", unit: "len", step: 0.05, show: (g) => g.connectors && g.connectors !== "none" },
-      { kind: "note", show: (g) => g.connectors && g.connectors !== "none", text: (g, app) => g.connectors === "pegs"
-        ? "Pegs stand on one piece and fit holes in the other (the holes get the clearance; pegs are 0.4 mm shorter so the faces close). They're placed where the cut has wall round them, as far apart as it allows."
-        : `Holes in both pieces for separate pins — cut a pin (or a length of filament for small ones) about ${(() => { try { return `${trimNum(evaluate(g.connDepth, { ...app.evalCtx(), units: app.doc.units }) * 2 - 0.5, 1)} mm`; } catch { return "twice the depth"; } })()} long. Placed where the cut has wall round them, as far apart as it allows.` },
+      { kind: "expr", key: "connClear", label: "Clearance", unit: "len", step: 0.05, show: (g) => g.connectors && g.connectors !== "none" && g.connectors !== "screws" },
+      { kind: "note", show: (g) => g.connectors && g.connectors !== "none", text: (g, a) => connNote(g, a) },
+      { kind: "note", show: (g) => !!g.fitBed, text: () => "Cut into equal pieces along each direction that's too big (turned a quarter on the bed if that takes fewer). The first piece stays this body; the rest become new bodies." },
     ],
   },
   splitFace: {
@@ -789,6 +806,22 @@ function edgeSetFields(sizeKey: string, sizeLabel: string): Field[] {
   ];
 }
 
+/** sensible sizes for the connector kind just picked */
+function setConnDefaults(g: any, app: App) {
+  const u = app.doc.units;
+  g.connCount ??= "2"; g.connClear ??= "0.2mm";
+  if (g.connectors === "keys") { if (!g.connSize || g._connKind !== "keys") { g.connSize = LEN(u, 16); g.connDepth = LEN(u, 4); } }
+  else if (g.connectors === "screws") { g.connScrew ??= "M3"; }
+  else if ((g.connectors === "pegs" || g.connectors === "dowels") && g._connKind !== "pegs") { g.connSize = LEN(u, 5); g.connDepth = LEN(u, 6); }
+  g._connKind = g.connectors === "dowels" ? "pegs" : g.connectors;
+}
+function connNote(g: any, app: App): string {
+  if (g.connectors === "pegs") return "Pegs stand on one piece and fit holes in the other (the holes get the clearance; pegs are 0.4 mm shorter so the faces close). They're placed where the cut has wall round them, as far apart as it allows.";
+  if (g.connectors === "dowels") return `Holes in both pieces for separate pins — cut a pin (or a length of filament for small ones) about ${(() => { try { return `${trimNum(evaluate(g.connDepth, { ...app.evalCtx(), units: app.doc.units }) * 2 - 0.5, 1)} mm`; } catch { return "twice the depth"; } })()} long. Placed where the cut has wall round them, as far apart as it allows.`;
+  if (g.connectors === "keys") return "Butterfly keys, printed as bodies of their own: glue the pieces, then press a key into each recess across the seam — they stop it pulling apart. They go on an outside face the cut crosses, the bottom if there is one, so they don't show.";
+  const ins = INSERTS.find((i) => i.label === (g.connScrew ?? "M3"));
+  return `A ${g.connScrew ?? "M3"} screw through one piece (with a counterbore for its head) into a heat-set insert (${ins?.hole ?? 4} × ${ins?.length ?? 5.7} mm) in the other. Where the cut crosses a hollow, bosses stand up from the floor and down from the ceiling to take them. Choose screws as long as the piece they go through, plus the insert.`;
+}
 function textNote(f: any, app: App): string {
   const tips: string[] = f.stamp
     ? [`A version stamp: {name} is the part's name, {rev} its revision and {date} the day it was exported — now "${fillStamp(f.text, app.doc)}". The revision goes up by one each time you export after changing the part.`]
@@ -826,6 +859,7 @@ export const HOLE_KINDS = [
   { value: "insert", label: "Heat-set insert" }, { value: "nutTrap", label: "Nut trap" }, { value: "selfTap", label: "Self-tapping screw (pilot)" },
   { value: "crushRibs", label: "Press fit — crush ribs" }, { value: "hexPress", label: "Press fit — hexagon" }, { value: "dowel", label: "Dowel pin" },
   { value: "magnet", label: "Magnet pocket" }, { value: "bearing", label: "Bearing seat" }, { value: "slot", label: "Slot" },
+  { value: "lobes", label: "Thread-forming screw (lobes)" }, { value: "square", label: "Press fit — square" }, { value: "blockMagnet", label: "Block magnet pocket" },
 ];
 /** switching kind: fill in that kind's sizes */
 function setHoleKind(f: any) {
@@ -839,6 +873,9 @@ function setHoleKind(f: any) {
     case "dowel": setDowel(f, f.dowelSize ?? "3"); break;
     case "crushRibs": case "hexPress": f.ribs ??= "4"; f.fit = "exact"; break;
     case "slot": f.slotLength ??= "10"; f.slotAngle ??= "0"; break;
+    case "lobes": setSelfTap(f, f.screwSize ?? "M3"); break;
+    case "square": f.fit = "exact"; f.slotAngle ??= "0"; break;
+    case "blockMagnet": setBlockMagnet(f, f.blockSize ?? "10 × 5 × 2"); f.slotAngle ??= "0"; break;
   }
 }
 function setSelfTap(f: any, label: string) {
@@ -849,6 +886,11 @@ function setSelfTap(f: any, label: string) {
 function setMagnet(f: any, label: string) {
   const m = MAGNETS.find((x) => x.label === label) ?? MAGNETS[2];
   f.magnetSize = m.label; f.diameter = `${m.d}mm`; f.depth = `${+(m.t + 0.1).toFixed(1)}mm`; f.through = false; f.flat = true; if (!f.fit || f.fit === "exact") f.fit = "press";
+}
+/** a block magnet's pocket: a hair deeper than the magnet so it sits flush */
+function setBlockMagnet(f: any, label: string) {
+  const m = BLOCK_MAGNETS.find((x) => x.label === label) ?? BLOCK_MAGNETS[0];
+  f.blockSize = m.label; f.depth = `${+(m.t + 0.1).toFixed(1)}mm`; f.through = false; f.flat = true; if (!f.fit || f.fit === "exact") f.fit = "press";
 }
 /** a seat the bearing's outside size and width (a press fit), and a hole through that clears its inner race */
 function setBearing(f: any, label: string) {
@@ -885,6 +927,9 @@ function holeNote(f: any, app: App): string {
   if (f.kind === "magnet") return `${n} for ${f.magnetSize ?? ""} mm magnets, 0.1 mm deeper than the magnet so it sits flush.${fitTxt} Press fit holds them on its own; choose Loose for a drop of glue.`;
   if (f.kind === "bearing") return `${n} seating ${f.bearingSize ?? ""} bearings: a seat 0.1 mm over the bearing's outside (a press fit) and its width deep, with a hole through wide enough that the inner race turns without rubbing.`;
   if (f.kind === "dowel") return `${n} for Ø${f.dowelSize ?? ""} mm dowel pins, twice the pin's diameter deep.${fitTxt}`;
+  if (f.kind === "lobes") return `${n} for thread-forming screws: three ribs stand in to the pilot size and the screw cuts its thread in them only — it drives in with far less force and doesn't split the wall. Good for screws you'll take out and put back.`;
+  if (f.kind === "square") return `${n} shaped as a square 0.1 mm under the pin: its four flats grip and the corners leave room, so a round pin presses in firmly without cracking the wall. Prints cleanly upright, too.`;
+  if (f.kind === "blockMagnet") return `${n} for ${f.blockSize ?? ""} mm block magnets, 0.1 mm deeper than the magnet so it sits flush.${fitTxt} Turn it on the face to line it up.`;
   if (f.kind === "slot") return `${n} as slots: the width across, the length centre to centre — a screw through it can slide that far for adjustment.`;
   if (fitTxt && !f.tapped) return `${f.points.length} hole${f.points.length === 1 ? "" : "s"}.${fitTxt} Tap the face again to add more.`;
   if (f.tapped) {

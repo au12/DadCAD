@@ -48,6 +48,13 @@ export const MAGNETS: { label: string; d: number; t: number }[] = [
   { label: "15 × 3", d: 15, t: 3 }, { label: "20 × 3", d: 20, t: 3 },
 ];
 
+/** rectangular (block) neodymium magnets: length × width × thickness (mm) */
+export const BLOCK_MAGNETS: { label: string; l: number; w: number; t: number }[] = [
+  { label: "10 × 5 × 2", l: 10, w: 5, t: 2 }, { label: "10 × 5 × 3", l: 10, w: 5, t: 3 }, { label: "15 × 5 × 3", l: 15, w: 5, t: 3 },
+  { label: "20 × 10 × 2", l: 20, w: 10, t: 2 }, { label: "20 × 10 × 3", l: 20, w: 10, t: 3 }, { label: "20 × 10 × 5", l: 20, w: 10, t: 5 },
+  { label: "25 × 10 × 3", l: 25, w: 10, t: 3 }, { label: "30 × 10 × 5", l: 30, w: 10, t: 5 }, { label: "40 × 10 × 4", l: 40, w: 10, t: 4 },
+];
+
 /** deep-groove ball bearings: bore d, outside D, width B (mm). 688 and MR105 are the shielded (ZZ / 2RS) widths, the
  * way hobby bearings are usually sold — open ones are 4 and 3 mm wide */
 export const BEARINGS: { label: string; d: number; D: number; B: number }[] = [

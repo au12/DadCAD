@@ -213,7 +213,11 @@ export interface HoleFeature extends FeatureBase {
    * grip and corners give); selfTap: a pilot for a screw straight into plastic; magnet / bearing / dowel: pockets
    * sized for them; slot: an oblong hole for adjustment
    */
-  kind: "simple" | "counterbore" | "countersink" | "insert" | "nutTrap" | "crushRibs" | "hexPress" | "selfTap" | "magnet" | "bearing" | "dowel" | "slot";
+  kind: "simple" | "counterbore" | "countersink" | "insert" | "nutTrap" | "crushRibs" | "hexPress" | "selfTap" | "magnet" | "bearing" | "dowel" | "slot"
+    /** lobes: a pilot with three ribs a thread-forming screw cuts into (less torque, no split wall); square: a pin
+     * pressed into a square that grips it on four flats; blockMagnet: a rectangular pocket for a block magnet */
+    | "lobes" | "square" | "blockMagnet";
+  blockSize?: string;         // blockMagnet: "10 × 5 × 2"
   ribs?: Expr;                // crush ribs: how many (3–6)
   screwSize?: string;         // selfTap: "M3"
   magnetSize?: string;        // magnet: "6 × 3"
@@ -303,7 +307,12 @@ export interface SplitFeature extends FeatureBase {
    * connectors across the cut, so the pieces line up when they're glued: pegs on one piece into holes in the other,
    * or holes in both for separate dowel pins. Placed automatically, as far apart as the cut allows with wall round them.
    */
-  connectors?: "none" | "pegs" | "dowels";
+  connectors?: "none" | "pegs" | "dowels" | "keys" | "screws";
+  /** screws: the size (M2…M6): its heat-set insert, clearance hole and head */
+  connScrew?: string;
+  /** cut into as many pieces as it takes to fit a bed this size ("256x256x256"), instead of along one plane */
+  fitBed?: boolean;
+  bed?: string;
   connSize?: Expr;           // peg / pin diameter
   connDepth?: Expr;          // how far into each piece
   connCount?: Expr;
