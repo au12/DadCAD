@@ -7,13 +7,13 @@ import { evaluate, fmt, fmtBare, trimNum, wrapDeg, wrapTurn, type EvalCtx, type 
 import { findRegions, pointInRegion } from "./core/regions";
 import {
   activeFeatures, BODY_COLORS, stampToday, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
-  type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type SketchFeature, type V2, type Vec3,
+  type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type PrintLoad, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { measureThin, thinColors, type ThinResult } from "./view/thin";
-import { analyze as analyzePrint, rotationTo, suggest as suggestOrientation, type Suggestion } from "./view/print";
+import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo, stressDir, suggest as suggestOrientation, triAt, type LayerFit, type LoadKind, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
@@ -1255,7 +1255,7 @@ export class App {
         if (e.key === "Escape") { (document.activeElement as HTMLElement)?.blur?.(); this.cancelFeature(); } else this.okFeature();
         return;
       }
-      if (this.mode === "print" && this.printState.picking) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
+      if (this.mode === "print" && (this.printState.picking || this.printState.loadPick)) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.printState.loadPick = null; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
       if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports" || this.mode === "thin") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
@@ -1301,7 +1301,8 @@ export class App {
       if (this.clearState.xrayed) { this.clearState.xrayed = false; this.setXray(false, true); }
     }
     if (m === "print") {
-      this.vp.setOverhang(null); this.printState.picking = false; this.printState.suggestions = null;
+      this.vp.setOverhang(null); this.printState.picking = false; this.printState.loadPick = null; this.printState.suggestions = null;
+      this.vp.setLayers(null); this.vp.setLoads([]); this.vp.onLayerStep = null;
       // back to where you were looking before the print check swung the camera underneath
       const v = this.printState.view;
       if (v) { this.vp.setView(v.dir, [0, 0, 1], true, v.target, v.dist); this.printState.view = null; }
@@ -2558,7 +2559,65 @@ export class App {
   }
 
   // ---------------------------------------------------------------- print check
-  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null; view: { dir: Vec3; target: Vec3; dist: number } | null } = { maxAngle: 45, picking: false, suggestions: null, view: null };
+  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null; view: { dir: Vec3; target: Vec3; dist: number } | null; layers: boolean; loadPick: LoadKind | null } = { maxAngle: 45, picking: false, suggestions: null, view: null, layers: true, loadPick: null };
+  private layerHeight() { const v = +(this.settings.layer ?? 0.2); return v > 0 ? v : 0.2; }
+  /** the loads on bodies that are still there, with where they sit and which way their stress runs right now */
+  private printLoads() {
+    const out: { l: PrintLoad; p: Vec3; n: Vec3; s: Vec3; c: number; fit: LayerFit; size: number }[] = [];
+    for (const l of this.doc.loads ?? []) {
+      const m = this.vp.getBodyMesh(l.body); if (!m || !this.printableIds().includes(l.body)) continue;
+      const fr = loadFrame(m, l); if (!fr) continue;
+      const s = stressDir(m, l.kind, fr.n), c = acrossLayers(s);
+      let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < m.vertices.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], m.vertices[i + k]); hi[k] = Math.max(hi[k], m.vertices[i + k]); }
+      const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+      out.push({ l, p: fr.p, n: fr.n, s, c, fit: layerFit(c), size: Math.max(6, Math.min(60, diag * 0.32)) });
+    }
+    return out;
+  }
+  private static FIT_COLOR: Record<LayerFit, string> = { along: "#2e8c86", angle: "#e8a33d", across: "#e5484d" };
+  private drawLoads() {
+    this.vp.setLoads(this.mode === "print" ? this.printLoads().map((x) => ({ p: x.p, n: x.n, kind: x.l.kind, color: App.FIT_COLOR[x.fit], size: x.size })) : []);
+  }
+  private loadText(kind: LoadKind, fit: LayerFit): string {
+    const t: Record<LoadKind, Record<LayerFit, string>> = {
+      pull: {
+        along: "Pulls along the layers — the strong way.",
+        angle: "Pulls partly across the layers. Laying it so the pull runs flat in the layers makes it a good deal stronger.",
+        across: "Pulls the layers apart — the weakest way to load a print. It can split along a layer line at a fraction of the plastic's strength.",
+      },
+      bend: {
+        along: "Bends with the layers running along the part — the strong way.",
+        angle: "The layers cross the part at an angle; a bend can crack it along one. Lying it down would be stronger.",
+        across: "The layers run across the part, so a bend snaps it along a layer line — like a hook printed standing up.",
+      },
+      twist: {
+        along: "Twists across the layers — they can't slide over each other. Strong.",
+        angle: "Twists at an angle to the layers — fair. Square to them is stronger.",
+        across: "Twists about the build direction — the layers can shear off one another. Turn it so it twists on its side.",
+      },
+    };
+    return t[kind][fit];
+  }
+  /** the orientation that keeps this body's loads along the layers, with as little support as possible */
+  private turnForLoads(body: string) {
+    const m = this.vp.getBodyMesh(body); if (!m) return;
+    const stresses = this.printLoads().filter((x) => x.l.body === body).map((x) => x.s);
+    const [best] = suggestOrientation([m], this.printState.maxAngle, 1, stresses);
+    if (!best) return;
+    if (rotationTo(best.down).angle < 0.01) { this.toast(best.strength != null && best.strength < 0.35 ? "It's already the strong way round" : "There's no way to lay it that keeps every load along the layers — this is the closest", "info"); return; }
+    if (best.strength != null && best.strength >= 0.35) this.toast("No way keeps every load along the layers — turned it to the closest", "info");
+    this.addOrient([body], best.down, `Print orientation: strong way (${this.bodyName(body)})`);
+  }
+  private startLoadPick(kind: LoadKind | null) {
+    const ps = this.printState;
+    ps.picking = false;
+    ps.loadPick = ps.loadPick === kind ? null : kind;
+    this.vp.filter = ps.loadPick ? "face" : "none";
+    const what: Record<LoadKind, string> = { pull: "Tap the face that gets pulled", bend: "Tap the face that gets pushed sideways", twist: "Tap the face that gets twisted (a knob's top, a shaft's end)" };
+    this.renderHint(ps.loadPick ? what[ps.loadPick] : null, ps.loadPick ? () => this.startLoadPick(null) : undefined);
+    this.renderPrint();
+  }
   enterPrint() {
     if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet", "info"); return; }
     this.printState.view = { dir: this.vp.viewDir(), target: this.vp.target.toArray() as Vec3, dist: this.vp.distance };
@@ -2603,32 +2662,77 @@ export class App {
         h("dt", null, "Height"), h("dd", null, fmt(stats.height, u)),
         h("dt", null, "Footprint"), h("dd", null, `${fmtBare(stats.footprint[0], u)} × ${fmtBare(stats.footprint[1], u)} ${u}`)),
       stats.contactArea < fpArea * 0.08 && stats.height > 0 ? h("p", { class: "note" }, "Small first layer for its size — a brim will help it stay put.") : "",
+      this.printStrength(),
       h("h3", { class: "browser-sub" }, "Orientation"),
       h("p", { class: "note sm" }, targets.length === visible.length ? "Applies to everything shown. Select a body first to turn just that one." : `Applies to ${targets.map((id) => this.bodyName(id)).join(", ")}.`),
       h("div", { class: "row-actions" },
         h("button", { class: "chip" + (ps.picking ? " on" : ""), onclick: () => this.togglePrintPick() }, icon("orient", 18), ps.picking ? "Tap a flat face…" : "Lay flat on a face"),
-        h("button", { class: "chip primary", onclick: () => { ps.suggestions = suggestOrientation(this.printMeshes(targets), ps.maxAngle, 3); this.renderPrint(); } }, icon("bolt", 18), "Find best orientation")),
+        h("button", { class: "chip primary", onclick: () => { ps.suggestions = suggestOrientation(this.printMeshes(targets), ps.maxAngle, 3, this.printLoads().filter((x) => targets.includes(x.l.body)).map((x) => x.s)); this.renderPrint(); } }, icon("bolt", 18), "Find best orientation")),
       sugg ? h("div", { class: "suggestions" }, ...sugg.map((sg, i) => {
         const rot = rotationTo(sg.down);
         const same = rot.angle < 0.01;
         const st = sg.stats;
         const over = st.totalArea && st.overhangArea / st.totalArea > 0.005 ? `${area(st.overhangArea)} overhang` : "no supports";
+        const strong = sg.strength == null ? "" : { along: " · strong way", angle: " · loads at an angle to the layers", across: " · loads across the layers" }[layerFit(sg.strength)];
         return h("div", { class: "suggestion" },
-          h("div", null, h("strong", null, `${i + 1}. ${same ? "Current orientation" : sg.label}`), h("span", { class: "sub" }, `${over} · ${fmt(st.height, u)} tall · ${area(st.contactArea)} on the bed`)),
+          h("div", null, h("strong", null, `${i + 1}. ${same ? "Current orientation" : sg.label}`), h("span", { class: "sub" }, `${over} · ${fmt(st.height, u)} tall · ${area(st.contactArea)} on the bed${strong}`)),
           same ? h("span", { class: "sub" }, "already") : h("button", { class: "chip", onclick: () => this.addOrient(targets, sg.down, `Print orientation: ${sg.label}`) }, "Use"));
       })) : "",
       h("p", { class: "note" }, "Orientation changes go into the timeline as a Print orientation step — undo or edit them any time."),
       this.readOnly ? "" : h("button", { class: "chip", onclick: () => this.enterSupports() }, icon("supports", 18), "Avoid supports…"),
     );
   }
+  /** layer lines on the model, and the loads marked on it checked against them */
+  private printStrength(): HTMLElement {
+    const ps = this.printState, lh = this.layerHeight();
+    this.vp.setLayers(ps.layers ? lh : null);
+    const every = h("span", { class: "sub" });
+    const say = (st: number) => { every.textContent = !ps.layers ? "" : st > 1 ? `every ${st === 2 ? "2nd" : `${st}th`} layer shown — zoom in for each one` : `${lh} mm layers`; };
+    this.vp.onLayerStep = say; say(this.vp.layerStep || 1);
+    const loads = this.printLoads();
+    this.drawLoads();
+    const kinds: [LoadKind, string][] = [["pull", "Pull"], ["bend", "Bend"], ["twist", "Twist"]];
+    const box = h("div", { class: "strength" },
+      h("h3", { class: "browser-sub" }, "Strength"),
+      h("div", { class: "row-actions" },
+        h("button", { class: "chip" + (ps.layers ? " on" : ""), "aria-pressed": String(ps.layers), onclick: () => { ps.layers = !ps.layers; this.renderPrint(); } }, icon("layers", 18), "Layer lines"),
+        every),
+      h("p", { class: "note sm" }, "Prints are weakest between layers. Mark how the part gets used, and DadCAD checks it against them."),
+      this.readOnly ? "" : h("div", { class: "row-actions" }, ...kinds.map(([k, label]) =>
+        h("button", { class: "chip" + (ps.loadPick === k ? " on" : ""), onclick: () => this.startLoadPick(k) }, icon(`load-${k}`, 18), ps.loadPick === k ? "Tap a face…" : label))));
+    for (const x of loads) {
+      const name = { pull: "Pull", bend: "Bend", twist: "Twist" }[x.l.kind];
+      box.append(h("div", { class: "load-item " + x.fit },
+        h("i", { class: "swatch", style: { background: App.FIT_COLOR[x.fit] } }),
+        h("div", { class: "load-text" }, h("strong", null, `${name} on ${this.bodyName(x.l.body)}`), h("span", { class: "sub" }, this.loadText(x.l.kind, x.fit))),
+        x.fit !== "along" && !this.readOnly ? h("button", { class: "chip", onclick: () => this.turnForLoads(x.l.body) }, "Turn it") : "",
+        this.readOnly ? "" : h("button", { class: "icon-btn", "aria-label": "Remove load", onclick: () => {
+          this.doc.loads = (this.doc.loads ?? []).filter((l) => l.id !== x.l.id);
+          this.commit("Remove load", false); this.renderPrint();
+        } }, icon("close", 18))));
+    }
+    return box;
+  }
   private togglePrintPick() {
     const ps = this.printState;
+    ps.loadPick = null;
     ps.picking = !ps.picking;
     this.vp.filter = ps.picking ? "planarFace" : "none";
     this.renderHint(ps.picking ? "Tap the flat face that should sit on the bed" : null, ps.picking ? () => this.togglePrintPick() : undefined);
     this.renderPrint();
   }
   private onPrintPick(p: Pick | null) {
+    const ps = this.printState;
+    if (ps.loadPick && p) {
+      if (p.kind !== "face") { this.toast("Tap a face of the part", "info"); return; }
+      const m = this.vp.getBodyMesh(p.body); if (!m) return;
+      const kind = ps.loadPick;
+      (this.doc.loads ??= []).push({ id: uid("l"), body: p.body, face: p.index, tri: triAt(m, p.index, p.point), kind });
+      ps.loadPick = null; this.vp.filter = "none"; this.renderHint(null);
+      this.commit(`Add ${kind} load`, false);
+      this.renderPrint();
+      return;
+    }
     if (!this.printState.picking || !p) return;
     if (p.kind !== "face" || p.faceType !== "PLANE") { this.toast("Pick a flat face", "info"); return; }
     this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null);

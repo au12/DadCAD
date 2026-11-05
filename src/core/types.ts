@@ -506,6 +506,9 @@ export interface BodyMeta {
 export interface Component { id: string; name: string; visible?: boolean; color?: string }
 export interface Param { name: string; expr: Expr; comment?: string }
 
+/** a load marked on a face in Print Check (how the part gets used), so its layers can be laid the strong way */
+export interface PrintLoad { id: string; body: string; face: number; /** triangle within the face that was tapped */ tri: number; kind: "pull" | "bend" | "twist" }
+
 export interface CadDoc {
   format: "dadcad";
   version: 1;
@@ -527,6 +530,8 @@ export interface CadDoc {
   stampKey?: string;
   /** pictures used by sketches (photo underlays), as data URLs — kept out of undo snapshots and kernel payloads */
   assets?: Record<string, string>;
+  /** loads marked in Print Check */
+  loads?: PrintLoad[];
   /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
   focus?: string;
 }

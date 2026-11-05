@@ -218,6 +218,9 @@ export const ICONS: Record<string, string> = {
   sweep: `<circle cx="6" cy="17" r="3"/><path d="M9 17c5 0 4-11 11-11"/><circle cx="20" cy="6" r="1.5"/>`,
   loft: `<rect x="4" y="15" width="16" height="5" rx="1"/><circle cx="12" cy="6" r="3"/><path d="M4 15l5-7M20 15l-5-7"/>`,
   overhang: `<path d="M3 20h18"/><path d="M6 20V9h12l-4 6"/><path d="M14 15l-1.5-1M16 12l-1.6-1" opacity=".6"/>`,
+  "load-pull": `<path d="M4 20h10"/><path d="M6 20v-6h6v6"/><path d="M9 14V3M5.5 6.5L9 3l3.5 3.5"/><path d="M15 15h5M15 11h5"/>`,
+  "load-bend": `<path d="M4 21h8"/><path d="M8 21v-9c0-4 2-7 5-8"/><path d="M21 11h-7M17 8l-3 3 3 3"/>`,
+  "load-twist": `<path d="M9 21V11h6v10"/><path d="M5 8a7 3 0 0 1 14 0"/><path d="M19 8l-3-1M19 8l1-3"/>`,
   orient: `<path d="M3 20h18"/><path d="M8 20l-2-8 9-4 3 8z"/><path d="M17 4a6 6 0 0 1 3 5M20 9l-1.8-.5M20 9l.4-1.9"/>`,
   knurl: `<ellipse cx="12" cy="5" rx="6" ry="2"/><path d="M6 5v14c0 1.1 2.7 2 6 2s6-.9 6-2V5"/><path d="M7 8l4 4-4 4M11 8l4 4-4 4M15 8l2 2M17 14l-2 2" opacity=".75"/>`,
   // a 10-tooth spur gear: every tooth the same tapered shape, evenly spaced (one straight up)

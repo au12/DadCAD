@@ -1,7 +1,8 @@
 // 3D-printing analysis on the display meshes: overhangs, bed contact, height — and orientation suggestions.
 // Everything runs on the UI thread from the triangulated bodies the viewport already has.
 import type { BodyMesh } from "../kernel/engine";
-import type { Vec3 } from "../core/types";
+import type { PrintLoad, Vec3 } from "../core/types";
+export type { PrintLoad };
 
 export interface PrintStats {
   overhangArea: number;   // mm² of surface steeper than the printable angle, facing down
@@ -10,7 +11,77 @@ export interface PrintStats {
   height: number;         // mm along the build direction
   footprint: [number, number];
 }
-export interface Suggestion { down: Vec3; stats: PrintStats; label: string }
+export interface Suggestion { down: Vec3; stats: PrintStats; label: string; /** worst |stress · build direction| over the loads (0 = all along the layers) */ strength?: number }
+
+// ------------------------------------------------------------------ loads and layers
+// FDM parts are weakest between layers: a pull that runs up the build direction peels layers apart at a fraction of
+// the plastic's strength. Each load has a direction its stress runs in; what matters is how much of it runs along Z.
+export type LoadKind = "pull" | "bend" | "twist";
+export type LayerFit = "along" | "angle" | "across";
+export const layerFit = (c: number): LayerFit => (c < 0.35 ? "along" : c < 0.75 ? "angle" : "across");
+
+/** the triangle (counted within the face) nearest a tapped point */
+export function triAt(m: BodyMesh, face: number, p: Vec3): number {
+  const s = m.faceGroups[face * 2], c = m.faceGroups[face * 2 + 1], v = m.vertices, t = m.triangles;
+  let best = 0, bd = Infinity;
+  for (let k = 0; k < c; k++) {
+    const a = t[(s + k) * 3] * 3, b = t[(s + k) * 3 + 1] * 3, cc = t[(s + k) * 3 + 2] * 3;
+    const d = Math.hypot((v[a] + v[b] + v[cc]) / 3 - p[0], (v[a + 1] + v[b + 1] + v[cc + 1]) / 3 - p[1], (v[a + 2] + v[b + 2] + v[cc + 2]) / 3 - p[2]);
+    if (d < bd) { bd = d; best = k; }
+  }
+  return best;
+}
+
+/** where a load sits on its body now (the tapped triangle's middle) and the face's outward normal there */
+export function loadFrame(m: BodyMesh, l: PrintLoad): { p: Vec3; n: Vec3 } | null {
+  const fg = m.faceGroups; if (l.face * 2 + 1 >= fg.length) return null;
+  const s = fg[l.face * 2], c = fg[l.face * 2 + 1]; if (!c) return null;
+  const v = m.vertices, t = m.triangles, nn = m.normals;
+  const tri = s + Math.min(Math.max(0, l.tri), c - 1);
+  const a = t[tri * 3] * 3, b = t[tri * 3 + 1] * 3, cc = t[tri * 3 + 2] * 3;
+  const p: Vec3 = [(v[a] + v[b] + v[cc]) / 3, (v[a + 1] + v[b + 1] + v[cc + 1]) / 3, (v[a + 2] + v[b + 2] + v[cc + 2]) / 3];
+  const n = norm([nn[a] + nn[b] + nn[cc], nn[a + 1] + nn[b + 1] + nn[cc + 1], nn[a + 2] + nn[b + 2] + nn[cc + 2]]);
+  return { p, n };
+}
+
+/** the body's long direction across `n`: where a bending load's stress runs (principal axis of the surface, ⟂ n) */
+function longAxis(m: BodyMesh, n: Vec3): Vec3 {
+  const v = m.vertices, t = m.triangles;
+  let W = 0; const mu: Vec3 = [0, 0, 0]; const pts: { p: Vec3; w: number }[] = [];
+  for (let k = 0; k < t.length; k += 3) {
+    const a = t[k] * 3, b = t[k + 1] * 3, c = t[k + 2] * 3;
+    const cr = cross([v[b] - v[a], v[b + 1] - v[a + 1], v[b + 2] - v[a + 2]], [v[c] - v[a], v[c + 1] - v[a + 1], v[c + 2] - v[a + 2]]);
+    const w = Math.hypot(cr[0], cr[1], cr[2]) / 2; if (!(w > 0)) continue;
+    const p: Vec3 = [(v[a] + v[b] + v[c]) / 3, (v[a + 1] + v[b + 1] + v[c + 1]) / 3, (v[a + 2] + v[b + 2] + v[c + 2]) / 3];
+    pts.push({ p, w }); W += w; mu[0] += p[0] * w; mu[1] += p[1] * w; mu[2] += p[2] * w;
+  }
+  const u = norm(n);
+  const ref: Vec3 = Math.abs(u[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const e1 = norm(cross(ref, u)), e2 = cross(u, e1);
+  if (!W) return e1;
+  mu[0] /= W; mu[1] /= W; mu[2] /= W;
+  // 2×2 covariance in the plane across n, then its main axis
+  let sxx = 0, sxy = 0, syy = 0;
+  for (const { p, w } of pts) {
+    const d: Vec3 = [p[0] - mu[0], p[1] - mu[1], p[2] - mu[2]];
+    const x = dot(d, e1), y = dot(d, e2);
+    sxx += w * x * x; sxy += w * x * y; syy += w * y * y;
+  }
+  const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return norm([e1[0] * Math.cos(ang) + e2[0] * Math.sin(ang), e1[1] * Math.cos(ang) + e2[1] * Math.sin(ang), e1[2] * Math.cos(ang) + e2[2] * Math.sin(ang)]);
+}
+
+/**
+ * The direction the load's stress runs in. A pull stretches straight out of the face; a bend stretches the part
+ * along its length (across the push); a twist shears across planes square to its axis — layer planes, when the axis
+ * is the build direction.
+ */
+export function stressDir(m: BodyMesh, kind: LoadKind, n: Vec3): Vec3 {
+  return kind === "bend" ? longAxis(m, n) : norm(n);
+}
+
+/** how much of a stress runs across the layers for a given "down" (0 along them, 1 straight across) */
+export const acrossLayers = (s: Vec3, down: Vec3 = [0, 0, -1]) => Math.abs(dot(norm(s), norm(down)));
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const norm = (a: Vec3): Vec3 => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
@@ -110,12 +181,29 @@ function candidates(meshes: BodyMesh[]): { d: Vec3; label: string }[] {
   return uniq;
 }
 
-/** best few orientations: least overhang, then most bed contact, then lowest height */
-export function suggest(meshes: BodyMesh[], maxAngleDeg: number, n = 3): Suggestion[] {
-  const scored = candidates(meshes).map((c) => ({ down: c.d, label: c.label, stats: analyze(meshes, c.d, maxAngleDeg) }));
+/**
+ * Best few orientations: least overhang, then most bed contact, then lowest height. With loads (`stresses`, the
+ * directions their stress runs in), strength comes first: an orientation that puts a load across the layers ranks
+ * below any that keeps every load along them, whatever its supports.
+ */
+export function suggest(meshes: BodyMesh[], maxAngleDeg: number, n = 3, stresses: Vec3[] = []): Suggestion[] {
+  const cands = candidates(meshes);
+  // directions that lay each stress flat in the layers, in case no face or axis happens to
+  for (const s0 of stresses) {
+    const s = norm(s0);
+    const e: Vec3 = Math.abs(s[0]) < 0.6 ? [1, 0, 0] : Math.abs(s[1]) < 0.6 ? [0, 1, 0] : [0, 0, 1];
+    const a = norm(cross(s, e)), b = cross(s, a);
+    for (const d of [a, b, [-a[0], -a[1], -a[2]] as Vec3, [-b[0], -b[1], -b[2]] as Vec3])
+      if (!cands.some((c) => dot(c.d, d) > 0.9994)) cands.push({ d, label: "Load along the layers" });
+  }
+  const scored: Suggestion[] = cands.map((c) => ({
+    down: c.d, label: c.label, stats: analyze(meshes, c.d, maxAngleDeg),
+    strength: stresses.length ? Math.max(...stresses.map((s) => acrossLayers(s, c.d))) : undefined,
+  }));
   const total = scored[0]?.stats.totalArea || 1;
   const bucket = (x: number) => Math.round((x / total) * 100); // 1 % of the surface is "the same"
-  scored.sort((a, b) => bucket(a.stats.overhangArea) - bucket(b.stats.overhangArea) || b.stats.contactArea - a.stats.contactArea || a.stats.height - b.stats.height);
+  const cls = (s?: number) => (s == null ? 0 : s < 0.35 ? 0 : s < 0.75 ? 1 : 2);
+  scored.sort((a, b) => cls(a.strength) - cls(b.strength) || bucket(a.stats.overhangArea) - bucket(b.stats.overhangArea) || b.stats.contactArea - a.stats.contactArea || a.stats.height - b.stats.height);
   return scored.slice(0, n);
 }
 

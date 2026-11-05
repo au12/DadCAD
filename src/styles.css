@@ -272,6 +272,14 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .suggestion { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chip); }
 .suggestion > div { display: flex; flex-direction: column; min-width: 0; }
 .suggestion .sub { font-size: 13px; color: var(--muted); }
+.strength { display: flex; flex-direction: column; gap: 8px; }
+.strength .row-actions .sub { font-size: 13px; color: var(--muted); }
+.load-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); background: var(--chip); }
+.load-item .swatch { flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%; }
+.load-item .load-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.load-item .sub { font-size: 13px; color: var(--muted); line-height: 1.35; }
+.load-item .chip { flex-shrink: 0; }
+.load-item.across { box-shadow: inset 3px 0 0 #e5484d; }
 .measure-tag { background: var(--ink); color: #fff; padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 13px; pointer-events: none; }
 
 /* ---------------------------------------------------------------- sheet (feature editor) */

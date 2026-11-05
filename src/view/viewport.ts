@@ -52,6 +52,8 @@ export const HOME_VIEW: Vec3 = [1, -1, 1];
 
 /** shared by every zebra material: stripe width follows the zoom so stripes stay ~10 px wide */
 const ZEBRA_PERIOD = { value: 4 };
+/** layer lines (print check), shared by every body material: height 0 = off; every `step`-th layer when zoomed out */
+const LAYERS = { h: { value: 0 }, base: { value: 0 }, step: { value: 1 } };
 
 const C = {
   bgTop: new THREE.Color("#eef2f3"), bgBottom: new THREE.Color("#cfd8de"),
@@ -484,6 +486,25 @@ export class Viewport {
       color: "#7aa2c9", roughness: 0.55, metalness: 0.05, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
       clippingPlanes: this.section ? [this.clip] : [], side: THREE.DoubleSide,
     });
+    mat.onBeforeCompile = (sh) => {
+      sh.uniforms.layerH = LAYERS.h; sh.uniforms.layerBase = LAYERS.base; sh.uniforms.layerStep = LAYERS.step;
+      sh.vertexShader = sh.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying float vLayerZ;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvLayerZ = (modelMatrix * vec4(position, 1.0)).z;");
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\nvarying float vLayerZ;\nuniform float layerH;\nuniform float layerBase;\nuniform float layerStep;")
+        .replace("#include <opaque_fragment>", `#include <opaque_fragment>
+          if (layerH > 0.0) {
+            // a thin dark line at the top of every layer, measured from the bed; antialiased, and faded out where
+            // the lines would crowd into a grey wash (flat tops have no lines: the whole face is one layer)
+            float lz = (vLayerZ - layerBase) / (layerH * layerStep);
+            float lw = fwidth(lz);
+            float ld = abs(fract(lz + 0.5) - 0.5) / max(lw, 1e-6);
+            float la = (1.0 - smoothstep(0.35, 1.25, ld)) * (1.0 - smoothstep(0.3, 0.55, lw)) * step(2e-4, lw);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb * 0.45, la * 0.8);
+          }`);
+    };
+    mat.customProgramCacheKey = () => "dadcad-body";
     const solid = new THREE.Mesh(g, mat);
     solid.userData = { body: m.id };
     const eg = new THREE.BufferGeometry();
@@ -537,6 +558,61 @@ export class Viewport {
   }
 
   // ------------------------------------------------------------------ print check
+  /** told when zoom changes which layers are drawn (1 = every layer) */
+  onLayerStep: ((step: number) => void) | null = null;
+  /** layer lines on the model as it sits, from the lowest point of everything shown; 0 / null turns them off */
+  setLayers(height: number | null) {
+    LAYERS.h.value = height && height > 0 ? height : 0;
+    let lo = Infinity;
+    for (const b of this.bodies.values()) if (b.group.visible) { const bb = b.solid.geometry.boundingBox; if (bb) lo = Math.min(lo, bb.min.z); }
+    LAYERS.base.value = isFinite(lo) ? lo : 0;
+    LAYERS.step.value = 0; // re-pick on the next frame
+    this.requestRender();
+  }
+  get layerStep() { return LAYERS.step.value; }
+  private loadGroup = new THREE.Group();
+  /**
+   * Load arrows (print check): a pull is an arrow leaving the face, a bend an arrow pressing on it from the side it
+   * faces, a twist a ring arrow turning about the face's normal. `size` is the arrow length in mm.
+   */
+  setLoads(loads: { p: Vec3; n: Vec3; kind: "pull" | "bend" | "twist"; color: string; size: number }[]) {
+    for (const o of [...this.loadGroup.children]) { this.loadGroup.remove(o); disposeObj(o); }
+    if (!this.loadGroup.parent) this.scene.add(this.loadGroup);
+    for (const l of loads) {
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(l.color), depthTest: false, transparent: true, opacity: 0.95 });
+      const g = new THREE.Group();
+      const s = l.size, r = s * 0.045, head = s * 0.28;
+      const shaft = (len: number) => new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 12), mat);
+      const cone = () => new THREE.Mesh(new THREE.ConeGeometry(r * 2.6, head, 18), mat);
+      // built along +Y, then turned onto the face normal
+      if (l.kind === "pull") {
+        const sh = shaft(s - head); sh.position.y = (s - head) / 2;
+        const c = cone(); c.position.y = s - head / 2;
+        g.add(sh, c);
+      } else if (l.kind === "bend") {
+        const sh = shaft(s - head); sh.position.y = head + (s - head) / 2;
+        const c = cone(); c.rotation.x = Math.PI; c.position.y = head / 2;
+        g.add(sh, c);
+      } else {
+        // a ring three-quarters round, lifted off the face, with the head carrying on round it
+        const R = s * 0.42, arc = Math.PI * 1.5, y = s * 0.35;
+        const t = new THREE.Mesh(new THREE.TorusGeometry(R, r, 8, 40, arc), mat);
+        t.rotation.x = -Math.PI / 2; t.position.y = y;
+        const end = new THREE.Vector3(R * Math.cos(arc), y, -R * Math.sin(arc));
+        const tangent = new THREE.Vector3(-Math.sin(arc), 0, -Math.cos(arc));
+        const c = cone();
+        c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tangent);
+        c.position.copy(end).addScaledVector(tangent, head / 2);
+        const stem = shaft(y); stem.position.y = y / 2;
+        g.add(t, c, stem);
+      }
+      g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...l.n).normalize());
+      g.position.set(...l.p);
+      g.traverse((o) => { o.renderOrder = 20; o.raycast = () => {}; });
+      this.loadGroup.add(g);
+    }
+    this.requestRender();
+  }
   private overhang: number | null = null;
   /** shade down-facing surfaces steeper than `maxAngle` (deg from vertical); null turns it off */
   setOverhang(maxAngle: number | null) { this.overhang = maxAngle; this.applyOverhang(); }
@@ -1561,6 +1637,12 @@ export class Viewport {
     this.gizmo?.update();
     layoutPills(this.el);
     ZEBRA_PERIOD.value = Math.max(1e-4, this.pixelSize() * 10); // each stripe ~10 px wide at the orbit target
+    if (LAYERS.h.value > 0) {
+      // at least ~4 px between lines at the orbit target: zoomed out, every 2nd, 5th, 10th… layer
+      const need = (this.pixelSize() * 4) / LAYERS.h.value;
+      let st = 1; for (const k of [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]) { st = k; if (k >= need) break; }
+      if (st !== LAYERS.step.value) { LAYERS.step.value = st; this.onLayerStep?.(st); }
+    }
     this.renderer.render(this.scene, this.camera);
     this.viewCube?.render();
   }
@@ -1584,8 +1666,9 @@ export class Viewport {
     cam.lookAt(sphere.center);
     const light = new THREE.DirectionalLight(0xffffff, 1.4); light.position.set(0.6, -0.4, 1);
     cam.add(light); this.scene.add(cam);
-    const hide = [this.helpers, this.sketchGroup, this.constructGroup, this.overlayGroup, this.capGroup].filter((o) => o.visible);
+    const hide = [this.helpers, this.sketchGroup, this.constructGroup, this.overlayGroup, this.capGroup, this.loadGroup].filter((o) => o.visible);
     for (const o of hide) o.visible = false;
+    const layerH = LAYERS.h.value; LAYERS.h.value = 0;
     const bg = this.scene.background; this.scene.background = null;
     const clip = this.renderer.localClippingEnabled; this.renderer.localClippingEnabled = false;
     const prevColor = this.renderer.getClearColor(new THREE.Color()), prevAlpha = this.renderer.getClearAlpha();
@@ -1605,6 +1688,7 @@ export class Viewport {
       this.renderer.localClippingEnabled = clip;
       this.scene.background = bg;
       for (const o of hide) o.visible = true;
+      LAYERS.h.value = layerH;
       this.scene.remove(cam);
       rt.dispose();
       this.requestRender();
