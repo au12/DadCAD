@@ -1,4 +1,4 @@
-import { ICONS3D } from "./icons3d";
+import { ICONS3D } from "./icons";
 // Minimal DOM helpers — no framework, just fast.
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Attrs = Record<string, any>;

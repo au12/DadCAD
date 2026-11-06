@@ -1,4 +1,4 @@
-/* DadCAD — "filament marigold on graphite ink". One family: Atkinson Hyperlegible. */
+/* DadCAD — "filament marigold on graphite ink". Geist for words, Geist Mono for values. */
 :root {
   --ink: #1f2933;
   --ink-2: #3a4752;
@@ -26,7 +26,8 @@
   --dock: 64px;
   --tl: 44px;
   --safe-b: env(safe-area-inset-bottom, 0px);
-  --font: "Atkinson Hyperlegible", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 :root[data-theme="dark"] {
@@ -1378,3 +1379,8 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* (Settings keeps one height whichever tab is open, so the tabs don't jump about) */
 .modal-card:has(> .settings) { height: calc(86vh / var(--ui, 1)); }
 @media (min-width: 820px) { .modal-card:has(> .settings) { height: min(calc(86vh / var(--ui, 1)), 760px); } }
+
+/* values (numbers, expressions, dimensions, key caps) in Geist Mono: they line up and read as measurements */
+.numbox, .input.num, .num-row input, .dim-input, .dim-label, .vp-pill, .vp-handle-val, .vp-count .cc-val, .kp-input, .kp-tab-v,
+.readout dd, .coord-tag, .bed-dim .input, .sup-count b, kbd { font-family: var(--mono); letter-spacing: -.01em; }
+.numbox, .input.num, .num-row input, .readout dd, .vp-pill, .vp-handle-val, .coord-tag, .dim-input { font-weight: 600; }

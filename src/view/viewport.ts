@@ -1815,7 +1815,7 @@ class ViewCube {
       g.clearRect(0, 0, 128, 128);
       g.fillStyle = dark ? "#33404a" : "#f6f7f5"; g.fillRect(0, 0, 128, 128);
       g.strokeStyle = dark ? "#5d6e7a" : "#8a99a4"; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
-      g.fillStyle = dark ? "#e6ecef" : "#1f2933"; g.font = "bold 30px 'Atkinson Hyperlegible', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillStyle = dark ? "#e6ecef" : "#1f2933"; g.font = "600 30px 'Geist Sans', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
       g.fillText(c.dataset.label ?? "", 64, 66);
       t.needsUpdate = true;
     }

@@ -58,8 +58,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Pictures of the sizes nobody drags.** Hole, Knurl, Thread, Gear, Hinge and Snap-fit draw what they make in Parameters — a hole in section, the knurl's pattern with a close-up of its teeth, a few turns of the thread with its nut or screw, gear teeth meshing with a rack, a cut through a hinge's knuckle, a snap hook side-on — each size in a box by its dimension line. Tap the box or the line to type it.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
-- **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
-- **Icons you can read at a glance:** every tool is a small grayscale solid — a block with its edge rounded for Fillet, a slab pulled up for Extrude, a bored block for Hole — so you see what it does before you read its name.
+- **Easy to read.** Geist type with Geist Mono for every number, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
+- **Icons you can read at a glance:** ink-and-pencil drawings — a block with its edge rounded for Fillet, a slab pulled up for Extrude, a bored block for Hole, flat front-on drawings for sketch tools and constraints — so you see what each does before you read its name.
 - **Settings in tabs:** Printer, Display, Snapping, This part and About. Pick your printer from the list (Bambu Lab, Prusa, Creality, Elegoo…) and the bed size is set for the export check and Fit to bed — or choose **Custom** and type in any bed's width, depth and height.
 - **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Mass & Size, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
 
@@ -449,7 +449,7 @@ DadCAD is released under the **MIT License** (see [LICENSE](LICENSE)). It stands
 - [planegcs](https://github.com/Salusoft89/planegcs) (from FreeCAD) — LGPL-2.0-or-later
 - [three.js](https://threejs.org/) — MIT
 - [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT · [Clipper](https://github.com/junmer/clipper-lib) (Angus Johnson, JS port by Timo) — Boost Software License 1.0
-- [Atkinson Hyperlegible](https://brailleinstitute.org/freefont) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
+- [Geist and Geist Mono](https://vercel.com/font) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
 
 The LGPL components are shipped unmodified as separate WebAssembly modules and can be swapped out.
 

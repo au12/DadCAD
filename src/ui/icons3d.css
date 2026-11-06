@@ -1,23 +1,24 @@
-/* Graphite tool icons (icons3d.ts): small grayscale solids, shaded in flat tones. The tones are theme tokens. */
+/* Pencil-drawing tool icons (icons3d.ts): solids drawn with ink outlines and flat, even shading. The tones are theme
+   tokens: light theme = graphite on paper, dark theme = chalk on slate (ink and faces swap ends). */
 :root {
-  --i-top: #737a85;
-  --i-left: #555b64;
-  --i-mid: #434850;
-  --i-right: #33373e;
-  --i-cut: #121417;
+  --i-top: #8f97a2;
+  --i-left: #6f7782;
+  --i-mid: #5c636d;
+  --i-right: #4a5059;
+  --i-cut: #23272c;
   --i-glint: #ffffff;
-  --i-hi: #eef1f5;
-  --i-edge: rgba(255, 255, 255, .22);
+  --i-hi: #f4f6f8;
+  --i-edge: #eef2f6;
 }
 :root[data-theme="light"] {
-  --i-top: #c4c9d0;
-  --i-left: #9da4ad;
-  --i-mid: #858c96;
-  --i-right: #6c737d;
-  --i-cut: #3a3f46;
+  --i-top: #ffffff;
+  --i-left: #e3e6ea;
+  --i-mid: #cdd2d8;
+  --i-right: #b1b8c1;
+  --i-cut: #5a626c;
   --i-glint: #ffffff;
-  --i-hi: #2a2f37;
-  --i-edge: rgba(0, 0, 0, .2);
+  --i-hi: #1c2127;
+  --i-edge: #1c2127;
 }
 .i3 { overflow: visible; }
 .i3 .t { fill: var(--i-top); }
@@ -35,7 +36,7 @@
 .i3 .r.j { stroke: var(--i-right); }
 .i3 .c.j { stroke: var(--i-cut); }
 .i3 .s { fill: none; stroke: var(--i-hi); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-.i3 .e { fill: none; stroke: var(--i-edge); stroke-width: .6; stroke-linejoin: round; stroke-linecap: round; }
+.i3 .e { fill: none; stroke: var(--i-edge); stroke-width: 1; stroke-linejoin: round; stroke-linecap: round; }
 .i3 circle.e { fill: var(--i-edge); stroke: none; }
 .i3 .w { stroke-width: 1.05; }
 .i3 .d { stroke-dasharray: 1.7 1.5; }
@@ -44,3 +45,8 @@
 .i3 .ms { stroke: var(--i-mid); }
 .i3 .rs { stroke: var(--i-right); }
 .i3 .cs { stroke: var(--i-cut); }
+/* ink: drawn lines (k), a thinner one (kw), filled ink (kf), a paper fill (p) — for the flat drawings */
+.i3 .k { fill: none; stroke: var(--i-edge); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+.i3 .kw { stroke-width: 1; }
+.i3 .kf { fill: var(--i-edge); }
+.i3 .p { fill: var(--i-top); }

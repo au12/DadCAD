@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.2 — 2026-11-05
+
+New type, and the icons redrawn as clear ink-and-pencil drawings.
+
+### Changed
+- **Geist, with Geist Mono for values:** the whole interface is set in Geist; every number you read or type — fields, the values on the model's arrows, dimensions, the keypad, Mass & Size, shortcut keys — is in Geist Mono, so digits line up and read as measurements.
+- **Icons redrawn, ink and pencil:** every tool icon now has dark ink outlines and flat, even pencil shading (white tops, light and mid-grey sides) — much higher contrast in light and dark (in the dark theme the ink and shading swap ends, chalk on slate). Sketch tools and constraints are flat, front-on drawings of what they do — a line between two points, a rectangle, an arc, ⊥, //, = — instead of marks on a tilted sheet. App, view and timeline icons are plain single-weight line drawings: ▶ and |◀ ▶| for play and stepping, three linked steps for the timeline (rolled back: the later ones dashed), faders for Parameters, a checklist for picks, a page with a folded corner, two sheets for copy — and Import, Export, Download and Upload are now four different arrows instead of four look-alike trays. Many solids are simpler and say more: Sweep is a round bar along an S, Mirror the part, its mirror line and its copy, Mass & Size a part on a scale, Snap-fit a hook on its base; threads and knurls are plain ink lines, gears have fewer, chunkier teeth.
+
 ## v0.10.1 — 2026-11-05
 
 A new logo, grayscale 3D icons right through the app, a tidier Settings, and any printer's bed.

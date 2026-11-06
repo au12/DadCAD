@@ -265,8 +265,7 @@ function arc3(f: Frame, cx: number, cy: number, r: number, h: number, a0: number
 /** a thread on an upright cylinder: dark roots with light crests between */
 function threads(b: Ic, r: number, lo: number, hi: number, pitch: number) {
   for (let z = lo - pitch; z < hi; z += pitch) {
-    for (const seg of helix(r + 0.04, z, pitch, -45, 135, lo, hi, 20)) b.line("cs", seg, ' stroke-width="1.1"');
-    for (const seg of helix(r + 0.04, z + pitch / 2, pitch, -45, 135, lo, hi, 20)) b.line("s w", seg, ' opacity=".6"');
+    for (const seg of helix(r + 0.04, z, pitch, -45, 135, lo, hi, 20)) b.line("e", seg);
   }
 }
 /** a helix on an upright cylinder, the side facing you only (z kept within lo..hi) */
@@ -279,6 +278,15 @@ function helix(r: number, z0: number, rise: number, a0 = -45, a1 = 135, lo = -In
   }
   if (cur.length > 1) out.push(cur);
   return out;
+}
+
+/** the ink outline of an upright turned solid, profile [z, r] bottom to top: its two sides, the front of its foot, its top */
+function lathe(b: Ic, prof: [number, number][]) {
+  const k = 1.2247, side = (sg: number) => prof.map(([z, r]) => [sg * k * r, -z] as V2);
+  const [z0, r0] = prof[0], [z1, r1] = prof[prof.length - 1];
+  const foot = arc3(FZ(), 0, 0, r0, z0, 135, -45, 24).map(proj);
+  b.path("e", [...side(-1).reverse(), ...foot, ...side(1)], false);
+  b.path("e", circ(0, 0, r1, 36).map(([x, y]) => proj([x, y, z1])));
 }
 
 // ================================================================ the icons
@@ -297,6 +305,7 @@ I.torus = () => {
   b.rings("l", [ring(R + r * 0.72, 0.38 * r), ring(R - r * 0.6, 0.72 * r)]);
   b.rings("t", [ring(R + r * 0.45, 0.82 * r), ring(R - r * 0.38, 0.92 * r)]);
   b.path("e", ring(R + r, -0.55 * r));
+  b.path("e", ring(R - r * 0.38, 0.92 * r));
   return b;
 };
 I.tube = () => new Ic().cyl(FZ(), 0, 0, 6.2, 0, 11, { holes: [{ c: [0, 0], r: 3.7 }] });
@@ -330,18 +339,26 @@ I.revolve = () => {
     const [z0, r0] = prof[k], [z1, r1] = prof[k + 1];
     b.frustum(FZ(), 0, 0, r0, r1, z0, z1, { caps: k === prof.length - 2 ? "top" : "none", holes: k === prof.length - 2 ? [{ c: [0, 0], r: 2.2, depth: 3 }] : undefined, edges: false });
   }
+  lathe(b, prof);
   b.arrow(arc3(FZ(), 0, 0, 8.8, 4.2, 168, -62, 30), 3.2);
   return b;
 };
 I.sweep = () => {
-  const b = new Ic(), r = 2.3;
-  const P = (t: number): V3 => [-9 + 18 * t, 3.4 * Math.sin(t * Math.PI * 2) - 0.6, r];
-  const N = 14, segs: { a: V3; d: V3; len: number; k: number }[] = [];
-  for (let k = 0; k < N; k++) { const a = P(k / N), c = P((k + 1) / N), d = sub(c, a); segs.push({ a, d, len: Math.hypot(...d), k }); }
-  // the path it follows, on the floor where it starts
-  b.line("s w d", [P(-0.18), P(-0.07), P(0)]);
-  segs.sort((x, y) => dot(add(x.a, mul(x.d, 0.5)), VIEW) - dot(add(y.a, mul(y.d, 0.5)), VIEW));
-  for (const sgm of segs) b.cyl(along(sgm.a, sgm.d), 0, 0, r, sgm.k ? -0.25 : 0, sgm.len + (sgm.k < N - 1 ? 0.25 : 0), { caps: sgm.k === N - 1 ? "top" : "none", edges: false, seg: 24 });
+  const b = new Ic(), r = 2.4, R = r * 1.2247, N = 48;
+  const P = (t: number): V3 => [-8 + 16 * t, 0, 4.2 * Math.sin(t * Math.PI * 2)];
+  const c = Array.from({ length: N + 1 }, (_, i) => proj(P(i / N)));
+  const nrm = c.map((_, i) => {
+    const p0 = c[Math.max(0, i - 1)], p1 = c[Math.min(N, i + 1)], dx = p1[0] - p0[0], dy = p1[1] - p0[1], l = Math.hypot(dx, dy) || 1;
+    return [dy / l, -dx / l] as V2;   // the side towards the top of the screen
+  });
+  const off = (k: number) => c.map((p, i) => [p[0] + nrm[i][0] * R * k, p[1] + nrm[i][1] * R * k] as V2);
+  const band = (k0: number, k1: number) => [...off(k0), ...off(k1).reverse()];
+  b.path("m", band(1, -1));
+  b.path("t", band(0.92, 0.25));
+  b.path("r", band(-0.45, -1));
+  b.path("e", band(1, -1));
+  const end = P(1), d = sub(P(1), P(1 - 1 / N));
+  b.prism(along(end, d), circ(0, 0, r, 28), null, 0, 0.01, { caps: "top" });
   return b;
 };
 I.loft = () => {
@@ -391,8 +408,8 @@ I.libInsert = () => {
   const b = new Ic(), r = 4.6;
   b.frustum(FZ(), 0, 0, r - 0.8, r, 0, 2.2, { caps: "none" });
   b.cyl(FZ(), 0, 0, r, 2.2, 10.5, { holes: [{ c: [0, 0], r: 2.4 }] });
-  for (const z of [4.6, 7.6]) b.line("cs", arc3(FZ(), 0, 0, r + 0.02, z, -45, 135, 24), ' stroke-width="1.5"');
-  for (let k = 0; k < 7; k++) { const a = -30 + k * 25; for (const [z0, z1] of [[2.6, 4], [5.2, 7], [8.2, 10.1]]) b.line("s w", [[r * Math.cos(a * D2R), r * Math.sin(a * D2R), z0], [r * Math.cos((a + 9) * D2R), r * Math.sin((a + 9) * D2R), z1]], ' opacity=".4"'); }
+  for (const z of [4.6, 7.6]) b.line("e", arc3(FZ(), 0, 0, r + 0.02, z, -45, 135, 24), ' stroke-width="1.6"');
+  for (let k = 0; k < 6; k++) { const a = -25 + k * 30; for (const [z0, z1] of [[2.7, 4], [5.4, 7], [8.4, 10]]) b.line("e", [[r * Math.cos(a * D2R), r * Math.sin(a * D2R), z0], [r * Math.cos((a + 10) * D2R), r * Math.sin((a + 10) * D2R), z1]]); }
   return b;
 };
 I.libMagnet = () => {
@@ -423,13 +440,13 @@ I.libBoard = () => {
 
 // ------------------------------------------------ generators
 I.gear = () => {
-  const b = new Ic(), n = 10, ro = 9, ri = 7.2, T = (Math.PI * 2) / n;
+  const b = new Ic(), n = 8, ro = 9, ri = 6.8, T = (Math.PI * 2) / n;
   const pts: V2[] = [];
   for (let k = 0; k < n; k++) {
     const a = k * T;
-    for (const [rr, f] of [[ri, 0], [ro, 0.16], [ro, 0.36], [ri, 0.52]] as [number, number][]) pts.push([rr * Math.cos(a + f * T), rr * Math.sin(a + f * T)]);
+    for (const [rr, f] of [[ri, 0], [ro, 0.12], [ro, 0.4], [ri, 0.52]] as [number, number][]) pts.push([rr * Math.cos(a + f * T), rr * Math.sin(a + f * T)]);
   }
-  b.prism(FZ(), pts, null, 0, 3.6, { holes: [{ c: [0, 0], r: 2.6 }] });
+  b.prism(FZ(), pts, null, 0, 3.6, { holes: [{ c: [0, 0], r: 2.6 }], smooth: true });
   return b;
 };
 I.hinge = () => {
@@ -439,7 +456,13 @@ I.hinge = () => {
   for (const [y0, y1] of [[0, 3.7], [4.15, 7.85], [8.3, 12]]) b.cyl(FY(), 1.9, 0, 2.5, y0, y1);
   return b;
 };
-I.snapfit = () => new Ic().prism(FY(), xz([[0, 0], [12, 0], [12, 3], [5, 3], [5, 10.5], [8.2, 11.2], [5, 15], [2.8, 15], [2.8, 3], [0, 3]]), null, 0, 6);
+I.snapfit = () => {
+  // flat: a cantilever hook standing on its base
+  const b = new Ic();
+  const hook: V2[] = [[0, 16], [14, 16], [14, 13], [6.2, 13], [6.2, 3.6], [9.8, 2.6], [6.2, -1], [3.6, -1], [3.6, 13], [0, 13]];
+  b.path("l", hook).path("e", hook);
+  return b;
+};
 
 // ------------------------------------------------ edges
 /** a bar along y whose top right edge is rounded (fillet) / bevelled (chamfer) — its end shows the profile */
@@ -492,9 +515,9 @@ I.draft = () => {
 I.knurl = () => {
   const b = new Ic(), r = 6, h = 10;
   b.cyl(FZ(), 0, 0, r, 0, h);
-  for (let k = -6; k < 10; k++) {
-    for (const seg of helix(r + 0.03, -h + k * 2.4, 40, -45, 135, 0.4, h - 0.4, 30)) b.line("s w", seg, ' opacity=".5"');
-    for (const seg of helix(r + 0.03, k * 2.4, -40, -45, 135, 0.4, h - 0.4, 30)) b.line("cs", seg, ' stroke-width="1"');
+  for (let k = -3; k < 5; k++) {
+    for (const seg of helix(r + 0.03, -h + k * 4.6, 40, -45, 135, 0.4, h - 0.4, 30)) b.line("e", seg);
+    for (const seg of helix(r + 0.03, k * 4.6, -40, -45, 135, 0.4, h - 0.4, 30)) b.line("e", seg);
   }
   return b;
 };
@@ -541,10 +564,13 @@ I.pattern = () => {
   return b;
 };
 I.mirror = () => {
+  // flat: the part, the mirror line, and its copy (dashed) the other side
   const b = new Ic();
-  b.prism(FY(), xz([[-10, 0], [-1.2, 0], [-1.2, 8]]), null, 0, 10, { shift: 0 });
-  b.plane([[0, -1.5, 0], [0, 11.5, 0], [0, 11.5, 11.5], [0, -1.5, 11.5]], { opacity: 0.14, line: "s w d" });
-  b.prism(FY(), xz([[1.2, 0], [10, 0], [1.2, 8]]), null, 0, 10);
+  const L: V2[] = [[-11, 12], [-1.8, 12], [-1.8, 7.6], [-6.4, 7.6], [-6.4, 0], [-11, 0]];
+  b.path("l", L);
+  b.path("e", L);
+  b.path("s w d", [[0, -2], [0, 14]], false);
+  b.path("e d", L.map(([x, y]) => [-x, y] as V2));
   return b;
 };
 I.size = () => {
@@ -731,11 +757,12 @@ I.section = () => {
   return b;
 };
 I.props = () => {
+  // a part on a weighing scale
   const b = new Ic();
-  b.cyl(FZ(), 0, 0, 6.2, 0, 1.5, { shift: 1 });
-  b.cyl(FZ(), 0, 0, 1.6, 1.5, 4.6, { shift: 1 });
-  b.cyl(FZ(), 0, 0, 8.4, 4.6, 6.1, { shift: 1 });
-  b.box(-3.6, -3.6, 6.1, 3.6, 3.6, 13.3);
+  b.box(-7, -7, 0, 7, 7, 2.4, { shift: 1 });
+  b.cyl(FZ(), 0, 0, 1.5, 2.4, 4.4, { shift: 1 });
+  b.box(-8.5, -8.5, 4.4, 8.5, 8.5, 5.6);
+  b.box(-3.8, -3.8, 5.6, 3.8, 3.8, 13);
   return b;
 };
 I.interfere = () => {
@@ -1210,3 +1237,7 @@ I.stepFwd = () => pointer(new Ic(), 1);
 
 /** every tool icon, as the inside of a 24 × 24 svg */
 export const ICONS3D: Record<string, string> = Object.fromEntries(Object.entries(I).map(([k, f]) => [k, f().svg()]));
+
+// the builder, for the icon sets drawn in other files (icons-flat.ts, icons-app.ts)
+export { Ic, FZ, FY, FX, along, at, xz, circ, rect, rrect, arc3, helix, threads, proj, add, sub, mul, dot, cross, norm, D2R };
+export type { V2, V3, Frame, PrismOpts };
