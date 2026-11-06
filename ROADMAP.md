@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.10.2 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.10.3 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---

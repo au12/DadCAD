@@ -10,6 +10,26 @@
   --i-hi: #f4f6f8;
   --i-edge: #eef2f6;
 }
+:root {
+  --g-t0: #a9b1bb; --g-t1: #8b939e;
+  --g-l0: #858d98; --g-l1: #6a727c;
+  --g-m0: #6e7680; --g-m1: #575e67;
+  --g-r0: #5a616b; --g-r1: #40464e;
+  --g-c0: #31353b; --g-c1: #1c1f23;
+  --g-v0: #69717b; --g-v1: #a7afb9; --g-v2: #5e656f; --g-v3: #3c4249;
+  --g-d0: #4e555e; --g-d1: #707882; --g-d2: #464c54; --g-d3: #2f343a;
+  --g-b0: #c9cfd6; --g-b1: #7c848e; --g-b2: #3d434a;
+}
+:root[data-theme="light"] {
+  --g-t0: #ffffff; --g-t1: #e8ebef;
+  --g-l0: #eef1f4; --g-l1: #cfd5dc;
+  --g-m0: #dbe0e6; --g-m1: #bac1ca;
+  --g-r0: #c3cad2; --g-r1: #98a1ac;
+  --g-c0: #747c86; --g-c1: #464d56;
+  --g-v0: #d3d9e0; --g-v1: #fbfcfd; --g-v2: #c1c8d0; --g-v3: #96a0ab;
+  --g-d0: #b2bac4; --g-d1: #d7dce2; --g-d2: #a0a9b4; --g-d3: #78818d;
+  --g-b0: #ffffff; --g-b1: #d6dbe1; --g-b2: #8f98a4;
+}
 :root[data-theme="light"] {
   --i-top: #ffffff;
   --i-left: #e3e6ea;
@@ -21,11 +41,17 @@
   --i-edge: #1c2127;
 }
 .i3 { overflow: visible; }
-.i3 .t { fill: var(--i-top); }
-.i3 .l { fill: var(--i-left); }
-.i3 .m { fill: var(--i-mid); }
-.i3 .r { fill: var(--i-right); }
-.i3 .c { fill: var(--i-cut); }
+.i3 .t { fill: url(#dc-t) var(--i-top); }
+.i3 .l { fill: url(#dc-l) var(--i-left); }
+.i3 .m { fill: url(#dc-m) var(--i-mid); }
+.i3 .r { fill: url(#dc-r) var(--i-right); }
+.i3 .c { fill: url(#dc-c) var(--i-cut); }
+/* a curved side (cylinder, cone), a ball — and their darker-material versions */
+.i3 .cv { fill: url(#dc-cv) var(--i-left); }
+.i3 .cd { fill: url(#dc-cd) var(--i-right); }
+.i3 .bl { fill: url(#dc-bl) var(--i-left); }
+.i3 .bd { fill: url(#dc-bd) var(--i-right); }
+.i3 .cv.j, .i3 .cd.j { stroke: none; }
 .i3 .g { fill: var(--i-glint); }
 .i3 .h { fill: var(--i-hi); }
 /* joined faces: a hair of their own colour round them, so no seam shows between them */

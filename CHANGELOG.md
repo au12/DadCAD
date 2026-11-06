@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.3 — 2026-11-06
+
+Icons with real shading, and a round of them redrawn to look like the thing.
+
+### Changed
+- **Shaded icons:** the icons' faces are now soft gradients instead of flat tones — tops lit, sides falling into shade, round things (cylinders, cones, balls, the torus) shaded round. One shared set of gradients is put in the page once and every icon refers to it, so repeated and hidden icons never clash; the colours are theme variables, so light and dark each get their own.
+- **Redrawn:** Sketch (a pencil drawing a curve on a sheet of paper), Torus, Extrude (a sharp-edged block and its arrow), Revolve (a turned vase, its axis and the turn round it), Text (a capital A), Round for printing (a block with every edge rounded, no bed), Delete bodies and Suppress (the part with a big ✕ / ⊘ badge beside it rather than over it), Create (a plain block), X-ray (a threaded hole seen through its block), Gear (a real helical gear), Knurl (an even diamond knurl), Hinge, Library part (a Raspberry Pi-style board), Print Check (a close-up of the nozzle laying a bead) and Print aid (an overhang held up by supports).
+
 ## v0.10.2 — 2026-11-05
 
 New type, and the icons redrawn as clear ink-and-pencil drawings.

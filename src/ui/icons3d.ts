@@ -129,7 +129,9 @@ class Ic {
       o.inner?.();
     }
     // the sides that face you: smooth ones in runs of one tone (no seams); creased ones face by face, back to front
-    const vis = faces.map((x) => x.vis), tones = faces.map((x) => x.tone);
+    const vis = faces.map((x) => x.vis);
+    const curved = o.smooth === true && !o.sideCls;
+    const tones = faces.map((x) => (curved ? (shift ? "cd" : "cv") : x.tone));
     const groups = runs(vis, tones, (i) => sm(i));
     groups.sort((a, b) => depth(a.idx, Bw, Tw) - depth(b.idx, Bw, Tw));
     for (const g of groups) {
@@ -171,11 +173,7 @@ class Ic {
   ball(c: V3, r: number, o: { shift?: number; edge?: boolean } = {}) {
     const p = proj(c), s = o.shift ?? 0;
     const disc = (dx: number, dy: number, k: number) => circ(p[0] + dx * r, p[1] + dy * r, k * r, 40);
-    this.path(TONES[Math.min(4, 3 + s)], disc(0, 0, 1));
-    this.path(TONES[Math.min(4, 2 + s)], disc(-0.08, -0.09, 0.88));
-    this.path(TONES[Math.min(4, 1 + s)], disc(-0.17, -0.2, 0.7));
-    this.path(TONES[Math.min(4, 0 + s)], disc(-0.27, -0.31, 0.46));
-    this.path("g", disc(-0.36, -0.42, 0.17), true, ' opacity=".5"');
+    this.path(s ? "bd" : "bl", disc(0, 0, 1));
     if (o.edge !== false) this.path("e", disc(0, 0, 1));
     return this;
   }
@@ -289,6 +287,16 @@ function lathe(b: Ic, prof: [number, number][]) {
   b.path("e", circ(0, 0, r1, 36).map(([x, y]) => proj([x, y, z1])));
 }
 
+/** the convex hull of points on the screen (the outline of a convex solid) */
+function hull(pts: V2[]): V2[] {
+  const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o: V2, a: V2, b: V2) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo: V2[] = [], up: V2[] = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of [...p].reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+  return [...lo.slice(0, -1), ...up.slice(0, -1)];
+}
+
 // ================================================================ the icons
 const I: Record<string, () => Ic> = {};
 
@@ -298,14 +306,18 @@ I.cylinder = () => new Ic().cyl(FZ(), 0, 0, 6, 0, 11);
 I.sphere = () => new Ic().ball([0, 0, 0], 9);
 I.cone = () => new Ic().frustum(FZ(), 0, 0, 7, 0, 0, 12.5);
 I.torus = () => {
-  const b = new Ic(), R = 6.4, r = 2.9;
-  const ring = (rad: number, z: number) => circ(0, 0, rad, 40).map(([x, y]) => proj([x, y, z]));
-  b.rings("r", [ring(R + r, -0.55 * r), ring(R - r * 0.92, 0.15 * r)]);
-  b.rings("m", [ring(R + r * 0.9, -0.12 * r), ring(R - r * 0.78, 0.42 * r)]);
-  b.rings("l", [ring(R + r * 0.72, 0.38 * r), ring(R - r * 0.6, 0.72 * r)]);
-  b.rings("t", [ring(R + r * 0.45, 0.82 * r), ring(R - r * 0.38, 0.92 * r)]);
-  b.path("e", ring(R + r, -0.55 * r));
-  b.path("e", ring(R - r * 0.38, 0.92 * r));
+  // drawn as an illustration: the ring in the ball shading, its hole cut through, the far inside wall in shadow
+  const b = new Ic(), R = 6.2, r = 2.5, k = 1.2247;
+  const ell = (cx: number, cy: number, rx: number, ry: number, a0 = 0, a1 = 360, n = 48): V2[] =>
+    Array.from({ length: n + 1 }, (_, i) => { const a = (a0 + ((a1 - a0) * i) / n) * D2R; return [cx + rx * Math.cos(a), cy + ry * Math.sin(a)] as V2; });
+  const outer = ell(0, 0, k * (R + r), 0.707 * (R + r) + 0.62 * r, 0, 360, 64).slice(0, -1);
+  const hx = k * (R - r) * 1.08, hy = 0.707 * (R - r) * 1.05, hc = -0.5 * r;
+  const hole = ell(0, hc, hx, hy, 0, 360, 48).slice(0, -1);
+  b.rings("bl", [outer, hole]);
+  // the far inside wall: the top of the hole, down to where the near side of the ring hides it
+  const d = 1.05 * r, t = Math.asin(Math.min(1, d / (2 * hy))) / D2R;
+  b.path("cd", [...ell(0, hc, hx, hy, 180 - t, 360 + t, 36), ...ell(0, hc + d, hx, hy, 360 - t, 180 + t, 36)]);
+  b.path("e", outer).path("e", hole);
   return b;
 };
 I.tube = () => new Ic().cyl(FZ(), 0, 0, 6.2, 0, 11, { holes: [{ c: [0, 0], r: 3.7 }] });
@@ -314,33 +326,49 @@ I.wedge = () => new Ic().prism(FX(), [[0, 0], [11, 0], [0, 9]], null, 0, 10);
 
 // ------------------------------------------------ from a sketch
 I.sketch = () => {
+  // a sheet of paper, a curvy line drawn on it, and the pencil drawing it (flat)
   const b = new Ic();
-  b.box(0, 0, 0, 15, 15, 0.9, { shift: 1 });
-  // what's drawn on it
-  b.line("s w", arc3(FZ(), 5, 5.5, 3.4, 0.9, 0, 360, 36));
-  b.line("s w", [[3, 12, 0.9], [11.5, 12, 0.9], [11.5, 7, 0.9]]);
-  // the pencil, still drawing
-  const f = along([11.5, 7, 0.95], [0.5, -0.55, 0.68]);
-  b.frustum(f, 0, 0, 0, 1.9, 0, 3.4, { seg: 6, edges: false, caps: "none" });
-  b.prism(f, circ(0, 0, 1.9, 6), null, 3.4, 12.5);
-  b.prism(f, circ(0, 0, 1.9, 6), null, 12.5, 14.6, { shift: 2 });
+  const sheet: V2[] = [[0, 3], [16, 3], [16, 21], [0, 21]];
+  b.path("t", sheet).path("e", sheet);
+  const curve: V2[] = Array.from({ length: 41 }, (_, i) => { const t = i / 40; return [2.6 + 9.4 * t, 18 - 9.6 * t - 2.8 * Math.sin(t * Math.PI * 2)] as V2; });
+  b.path("k", curve, false);
+  // the pencil: its point at the end of the line, leaning up to the right
+  const tip = curve[curve.length - 1], u: V2 = [0.6, -0.8], v: V2 = [0.8, 0.6];
+  const P = (a: number, w: number): V2 => [tip[0] + u[0] * a + v[0] * w, tip[1] + u[1] * a + v[1] * w];
+  const W = 1.45, L = 11;
+  b.path("t", [P(0, 0), P(2.8, -W), P(2.8, W)]).path("e", [P(0, 0), P(2.8, -W), P(2.8, W)]);
+  b.path("kf", [P(0, 0), P(1.05, -0.55), P(1.05, 0.55)]);
+  b.path("l", [P(2.8, -W), P(L - 2, -W), P(L - 2, 0), P(2.8, 0)]);
+  b.path("r", [P(2.8, 0), P(L - 2, 0), P(L - 2, W), P(2.8, W)]);
+  b.path("m", [P(L - 2, -W), P(L - 1, -W), P(L - 1, W), P(L - 2, W)]);
+  b.path("c", [P(L - 1, -W), P(L, -W), P(L, W), P(L - 1, W)]);
+  b.path("e", [P(2.8, -W), P(L, -W), P(L, W), P(2.8, W)]);
+  b.path("e", [P(L - 2, -W), P(L - 2, W)], false);
   return b;
 };
 I.extrude = () => {
   const b = new Ic();
-  b.prism(FZ(), rrect(0, 0, 12, 12, 2.6, 4), null, 0, 5.5, { smooth: (i) => i % 5 !== 0 });
-  b.arrow([[6, 6, 6.5], [6, 6, 15.5]], 3.6);
+  b.box(0, 0, 0, 12, 12, 6.5);
+  b.arrow([[6, 6, 7.2], [6, 6, 16]], 3.6);
   return b;
 };
 I.revolve = () => {
-  const b = new Ic();
-  const prof: [number, number][] = [[0, 4.2], [1.5, 5.6], [3.5, 6.2], [5.5, 5.8], [7.5, 4.4], [9.2, 3.2], [10.6, 3.2]];
-  for (let k = 0; k < prof.length - 1; k++) {
-    const [z0, r0] = prof[k], [z1, r1] = prof[k + 1];
-    b.frustum(FZ(), 0, 0, r0, r1, z0, z1, { caps: k === prof.length - 2 ? "top" : "none", holes: k === prof.length - 2 ? [{ c: [0, 0], r: 2.2, depth: 3 }] : undefined, edges: false });
-  }
-  lathe(b, prof);
-  b.arrow(arc3(FZ(), 0, 0, 8.8, 4.2, 168, -62, 30), 3.2);
+  // a turned vase, its axis, and the turn round it
+  const b = new Ic(), k = 1.2247;
+  const prof: [number, number][] = [[0, 4.6], [0.8, 5.4], [2.2, 6], [4, 5.9], [6, 5], [8, 3.7], [9.6, 3.2], [10.8, 3.5], [11.6, 4.3]];
+  const [zt, rt] = prof[prof.length - 1], [z0, r0] = prof[0];
+  b.line("s w d", [[0, 0, -2.2], [0, 0, 0]]);
+  const side = (sg: number) => prof.map(([z, r]) => [sg * k * r, -z] as V2);
+  const foot = arc3(FZ(), 0, 0, r0, z0, 135, -45, 24).map(proj);
+  const rim = arc3(FZ(), 0, 0, rt, zt, -45, 135, 24).map(proj);
+  const body = [...side(-1).reverse(), ...foot, ...side(1), ...rim];
+  b.path("cv", body);
+  const lip = circ(0, 0, rt, 40).map(([x, y]) => proj([x, y, zt])), mouth = circ(0, 0, rt - 0.9, 40).map(([x, y]) => proj([x, y, zt]));
+  b.rings("t", [lip, mouth]);
+  b.path("c", mouth);
+  b.path("e", body).path("e", lip).path("e", mouth);
+  b.line("s w d", [[0, 0, zt - 1], [0, 0, zt + 3.4]]);
+  b.arrow(arc3(FZ(), 0, 0, 8.2, 3.2, 160, -70, 32), 3.2);
   return b;
 };
 I.sweep = () => {
@@ -385,7 +413,25 @@ I.thread = () => {
   threads(b, r, 0.6, 15.6, 3);
   return b;
 };
-I.text = () => new Ic().prism(FY(), xz([[0, 13], [11, 13], [11, 10], [7, 10], [7, 0], [4, 0], [4, 10], [0, 10]]), null, 0, 4.2);
+I.text = () => {
+  // a capital A standing up, face on, with its depth showing down and to the right (flat, like extruded type)
+  const b = new Ic(), D: V2 = [1.7, 1.2];
+  const A: V2[] = [[0, 16], [3.2, 16], [4.3, 12.5], [9.7, 12.5], [10.8, 16], [14, 16], [8.7, 0], [5.3, 0]];
+  const counter: V2[] = [[5.2, 9.6], [8.8, 9.6], [7, 3.9]];
+  const back = (p: V2): V2 => [p[0] + D[0], p[1] + D[1]];
+  // the sides: each edge swept back, lit by which way it faces
+  const sides: { q: V2[]; cls: string; depth: number }[] = [];
+  for (const ring of [A, counter]) for (let i = 0; i < ring.length; i++) {
+    const p = ring[i], q = ring[(i + 1) % ring.length];
+    const nx = q[1] - p[1], ny = -(q[0] - p[0]);
+    sides.push({ q: [p, q, back(q), back(p)], cls: ny < -0.2 * Math.abs(nx) ? "t" : nx > 0 ? "r" : "l", depth: p[1] + q[1] });
+  }
+  sides.sort((x, y) => x.depth - y.depth);
+  for (const sd of sides) b.path(sd.cls + " j", sd.q).path("e", sd.q);
+  b.rings("t", [A, counter]);
+  b.path("e", A).path("e", counter);
+  return b;
+};
 I.stamp = () => {
   const b = new Ic();
   b.box(0, 0, 0, 12, 12, 3.2, { shift: 1 });
@@ -484,13 +530,25 @@ I.chamfer = () => {
   return b;
 };
 I.printRound = () => {
-  const b = new Ic();
-  b.box(-2.5, -2.5, -1.2, 15.5, 15.5, 0, { shift: 2 });
-  b.prism(FZ(), rrect(0, 0, 13, 13, 3.4, 5), null, 0, 8, { smooth: true });
-  { const a = 45 * D2R; b.line("s", [[9.6 + 3.4 * Math.cos(a), 9.6 + 3.4 * Math.sin(a), 0.6], [9.6 + 3.4 * Math.cos(a), 9.6 + 3.4 * Math.sin(a), 7.4]]); }
+  // a block with every edge rounded: rounded corners up the sides, rounded top and bottom edges
+  const b = new Ic(), S = 13, H = 10, f = 2.3, n = 5;
+  const ring = (inset: number) => rrect(inset, inset, S - inset, S - inset, Math.max(0.01, f - inset), 6);
+  const layers: [number, number][] = [];                                   // [z, inset]
+  for (let i = 0; i <= n; i++) { const a = (i / n) * 90 * D2R; layers.push([f - f * Math.cos(a), f - f * Math.sin(a)]); }
+  for (let i = 0; i <= n; i++) { const a = (i / n) * 90 * D2R; layers.push([H - f + f * Math.sin(a), f - f * Math.cos(a)]); }
+  const all: V2[] = [];
+  for (let i = 0; i < layers.length - 1; i++) {
+    const [za, ia] = layers[i], [zb, ib] = layers[i + 1];
+    if (zb - za < 1e-6 && Math.abs(ia - ib) < 1e-6) continue;
+    const last = i === layers.length - 2;
+    b.prism(FZ(), ring(ia), ring(ib), za, zb, { smooth: true, edges: false, caps: last ? "top" : "none" });
+    for (const p of ring(ia)) all.push(proj([p[0], p[1], za]));
+    for (const p of ring(ib)) all.push(proj([p[0], p[1], zb]));
+  }
+  b.path("e", hull(all));
+  b.path("e", ring(f).map(([x, y]) => proj([x, y, H])));
   return b;
 };
-
 // ------------------------------------------------ faces
 I.pressPull = () => {
   const b = new Ic();
@@ -597,14 +655,15 @@ I.split = () => {
   return b;
 };
 I.deleteBody = () => {
+  // the body, and a big ✕ beside it on its own badge
   const b = new Ic();
-  b.box(0, 0, 0, 10, 10, 10, { opacity: 0.55 });
-  const c = proj([5, 5, 5]), k = 4.6;
-  b.path("s", [[c[0] - k, c[1] - k], [c[0] + k, c[1] + k]], false, ' stroke-width="2.1"');
-  b.path("s", [[c[0] + k, c[1] - k], [c[0] - k, c[1] + k]], false, ' stroke-width="2.1"');
+  b.box(0, 0, 0, 8, 8, 8);
+  const c = proj([8, 8, 0]), R = 5.2, k = 2.5;
+  const at2 = (dx: number, dy: number): V2 => [c[0] + 2.4 + dx, c[1] + 0.6 + dy];
+  b.path("p", circ(at2(0, 0)[0], at2(0, 0)[1], R, 32)).path("e", circ(at2(0, 0)[0], at2(0, 0)[1], R, 32));
+  b.path("k", [at2(-k, -k), at2(k, k)], false, ' stroke-width="2.2"').path("k", [at2(k, -k), at2(-k, k)], false, ' stroke-width="2.2"');
   return b;
 };
-
 // ------------------------------------------------ printing
 I.orient = () => {
   const b = new Ic();
@@ -808,13 +867,7 @@ const bCirc = (cx: number, cz: number, r: number, a0 = 0, a1 = 360, n = 36): V3[
   Array.from({ length: n + 1 }, (_, i) => { const a = (a0 + ((a1 - a0) * i) / n) * D2R; return [cx + r * Math.cos(a), 0, cz + r * Math.sin(a)] as V3; });
 
 // ------------------------------------------------ the tool menus
-I.create = () => {
-  const b = new Ic();
-  b.box(0, 0, 0, 10, 10, 10);
-  b.line("s", [[5, 2.2, 10], [5, 7.8, 10]]);
-  b.line("s", [[2.2, 5, 10], [7.8, 5, 10]]);
-  return b;
-};
+I.create = () => new Ic().box(0, 0, 0, 10, 10, 10);
 I.modify = () => {
   // a block with one edge rounded and one bevelled: what the Modify tools do to a part
   const b = new Ic(), p: V2[] = [[0, 0], [12, 0], [12, 5]];
@@ -1075,10 +1128,18 @@ I.look = () => {
   return b;
 };
 I.xray = () => {
-  const b = new Ic();
-  b.line("s w d", [[4, 4, 4], [14, 4, 4], [14, 14, 4]]); b.line("s w d", [[14, 4, 4], [14, 4, 14]]);
-  b.box(0, 0, 0, 10, 10, 10, { opacity: 0.6 });
-  b.box(4, 4, 4, 14, 14, 14, { opacity: 0.5 });
+  // a see-through block with a threaded hole inside it, the thread seen through the walls
+  const b = new Ic(), r = 3.4, H = 12;
+  b.box(-7, -7, 0, 7, 7, H, { opacity: 0.3 });
+  b.cyl(FZ(), 0, 0, r, 0, H, { caps: "none" });
+  threads(b, r, 0.5, H - 0.5, 2.8);
+  b.path("c", circ(0, 0, r, 36).map(([x, y]) => proj([x, y, H])));
+  b.path("e", circ(0, 0, r, 36).map(([x, y]) => proj([x, y, H])));
+  // the block's own edges, in front
+  b.line("e", [[-7, 7, H], [7, 7, H], [7, -7, H], [-7, -7, H], [-7, 7, H]]);
+  b.line("e", [[-7, 7, 0], [7, 7, 0], [7, -7, 0]]);
+  b.line("e", [[-7, 7, 0], [-7, 7, H]]); b.line("e", [[7, 7, 0], [7, 7, H]]); b.line("e", [[7, -7, 0], [7, -7, H]]);
+  b.line("e d", [[-7, -7, 0], [-7, 7, 0]]); b.line("e d", [[-7, -7, 0], [7, -7, 0]]); b.line("e d", [[-7, -7, 0], [-7, -7, H]]);
   return b;
 };
 I.component = () => {
@@ -1123,11 +1184,14 @@ I.toEnd = () => {
   return b;
 };
 I.suppress = () => {
+  // the step's part, and a big ⊘ beside it on its own badge
   const b = new Ic();
-  b.box(0, 0, 0, 10, 10, 10, { opacity: 0.55 });
-  const c = proj([5, 5, 5]);
-  b.path("s", circ(c[0], c[1], 7.4, 30));
-  b.path("s", [[c[0] - 5.2, c[1] - 5.2], [c[0] + 5.2, c[1] + 5.2]], false);
+  b.box(0, 0, 0, 8, 8, 8);
+  const c = proj([8, 8, 0]), R = 5.2, q = 3.3;
+  const o: V2 = [c[0] + 2.4, c[1] + 0.6];
+  b.path("p", circ(o[0], o[1], R, 32)).path("e", circ(o[0], o[1], R, 32));
+  b.path("k", circ(o[0], o[1], R - 1.8, 32), true, ' stroke-width="1.9"');
+  b.path("k", [[o[0] - q * 0.72, o[1] + q * 0.72], [o[0] + q * 0.72, o[1] - q * 0.72]], false, ' stroke-width="1.9"');
   return b;
 };
 I.reference = () => {

@@ -1,4 +1,4 @@
-import { ICONS3D } from "./icons";
+import { ICONS3D, ICON_DEFS } from "./icons";
 // Minimal DOM helpers — no framework, just fast.
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Attrs = Record<string, any>;
@@ -67,7 +67,17 @@ export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode
 
 /** Every Word Capitalised, for menu items ("Reference (don't print)" → "Reference (Don't Print)") */
 export const titleCase = (s: string) => s.replace(/(^|[\s(\/"“])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
+/** the icons' shared gradients, put in the page once (not display:none — gradients in a hidden svg don't paint) */
+let defsIn = false;
+export function ensureIconDefs() {
+  if (defsIn || !document.body) return;
+  defsIn = true;
+  const d = document.createElement("div");
+  d.innerHTML = `<svg aria-hidden="true" focusable="false" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none"><defs>${ICON_DEFS}</defs></svg>`;
+  document.body.prepend(d.firstChild as Node);
+}
 export function icon(name: string, size = 22, flat = false): SVGSVGElement {
+  ensureIconDefs();
   const wrap = document.createElement("div");
   const solid = !flat ? ICONS3D[name] : undefined;
   wrap.innerHTML = solid
