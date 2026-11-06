@@ -24,7 +24,7 @@ const sizeForPointer = () => { const coarse = matchMedia("(pointer: coarse)").ma
 /** how much of an arrow must show (its length on screen over its full length) to be drawn at all, and fully */
 const SEEN_MIN = 0.2, SEEN_FULL = 0.72;
 type Frame = { n: THREE.Vector3; u: THREE.Vector3; v: THREE.Vector3; R: number; facing: number };
-const COLORS: Record<string, string> = { X: "#e5554c", Y: "#45a85a", Z: "#2d8ee0" };
+const COLORS: Record<string, string> = { X: "#ff6363", Y: "#3dd68c", Z: "#5b7cff" };
 const v3 = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
 
 export interface GizmoEvents {

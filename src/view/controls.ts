@@ -74,8 +74,10 @@ export function worst(feet: Foot[], placed: Foot[], pad = 0): number {
 export const rectAt = (x: number, y: number, w: number, h: number, owner: string, grow = 0): Foot => ({ k: "rect", l: x - w / 2 - grow, t: y - h / 2 - grow, r: x + w / 2 + grow, b: y + h / 2 + grow, owner });
 
 /** what floats over the view — buttons, panels, the docked keypad: a control under one can't be reached */
-const CHROME = [".viewcube", ".view-btns", ".stage > .layers-btn", ".stage > .sel-btn", ".stage > .hist-btns", ".stage > .tl-toggle", ".tut-mark > span", ".gz-axes",
-  ".stage > .params-panel.open", ".stage > .panel.open", ".stage > .sheet.open", ".stage > .sel-pop.open", ".keypad"];
+const CHROME = [".viewcube", ".view-btns", ".stage > .sel-btn", ".stage > .hist-btns", ".tut-mark > span", ".gz-axes",
+  ".stage > .params-panel.open", ".stage > .panel.open", ".stage > .sheet.open", ".stage > .inspector.open", ".stage > .sel-pop.open", ".keypad",
+  // (a phone's glass bars float over the view: its top bar and the banner hung under it, the tab bar and the scrubber)
+  ".topbar", ".hint.banner.on", "#app > .dock", ".stage > .scrub.on", ".stage > .context-bar.on"];
 /** those, as rectangles in the view's own pixels (a little bigger, for air) */
 export function chromeFeet(root: HTMLElement): Foot[] {
   const rr = root.getBoundingClientRect(), out: Foot[] = [];

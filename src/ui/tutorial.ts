@@ -11,7 +11,7 @@ import { findRegions } from "../core/regions";
 import { isSystem, ORIGIN } from "../core/solver";
 import { STD_PLANES, type Feature, type PlaneDef, type SketchFeature, type Vec3 } from "../core/types";
 import { toLocal } from "../core/vec";
-import { clear, h, icon, uiZoom } from "./dom";
+import { clear, h, icon, uiZoom, isDesk, DESK_QUERY } from "./dom";
 import { keypadKey, keypadOpen } from "./keypad";
 
 type A = any; // the app — the tutorial drives it through its own methods
@@ -52,7 +52,7 @@ export interface TutLevel {
 let runToken = 0;
 class Cancelled extends Error {}
 const sleep = (ms: number) => { const t = runToken; return new Promise<void>((res, rej) => setTimeout(() => (t === runToken ? res() : rej(new Cancelled())), ms)); };
-const desktop = () => window.matchMedia("(min-width: 820px)").matches;
+const desktop = () => isDesk();
 const vis = (el: Element | null | undefined): el is HTMLElement => {
   if (!el || !el.isConnected) return false;
   const r = el.getBoundingClientRect();

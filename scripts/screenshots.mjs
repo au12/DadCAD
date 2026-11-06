@@ -161,7 +161,7 @@ function mechanisms() {
 if (want("hero")) {
   const page = await open(DESK);
   await part(page, enclosure());
-  await view(page, [0.5, -1.2, 0.9], 0.72, [0, 4, 0]);
+  await view(page, [0.5, -1.2, 0.9], 0.98, [0, 4, 0]);
   await shot(page, "hero-desktop");
   await page.context().close();
 }
@@ -188,6 +188,9 @@ async function exportSTL(page, def, name, quality = "Fine") {
 async function importMesh(page, file) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.evaluate(() => window.dadcad.importFile())]);
   await chooser.setFiles(file);
+  // (an STL doesn't say its units: millimetres, the first choice, is right for these)
+  await page.waitForFunction(() => document.querySelector(".unit-choices") || document.querySelector(".m2s"), null, { timeout: 60000 });
+  if (await page.locator(".unit-choices").count()) { await page.locator(".modal .btn.primary").last().click(); }
   await page.waitForFunction(() => [...document.querySelectorAll(".m2s button")].some((x) => x.textContent === "Done"), null, { timeout: 240000 });
   await idle(page); await page.waitForTimeout(800);
 }
@@ -199,8 +202,9 @@ if (want("phone")) {
   for (const dark of [false, true]) {
     const page = await open(PHONE, dark);
     await part(page, enclosure());
-    await look(page, PHONE_VIEW, [50, 0, 4], 0.62);
-    if (dark) { await shot(page, "phone-dark"); await page.context().close(); continue; }
+    await look(page, PHONE_VIEW, [50, 0, 4], 0.8);
+    // (the second pass: the History sheet up over the bottom of the view, the model framed above it)
+    if (dark) { await page.tap(".dock .history-btn"); await page.waitForTimeout(700); await shot(page, "phone-history"); await page.context().close(); continue; }
     await tapAt(page, [-14, -33, 21]); // the case's front wall: the action bar for a flat face
     await shot(page, "phone-model");
     // sketch an Ethernet port on the front wall
@@ -374,7 +378,7 @@ if (want("section")) {
 if (want("mech")) {
   const page = await open(SMALL);
   await part(page, mechanisms());
-  await look(page, [0.6, -1.2, 1.1], [30, -18, 0], 0.68);
+  await look(page, [0.6, -1.2, 1.1], [30, -18, 0], 0.95);
   await shot(page, "desk-mechanisms");
   await page.context().close();
 }
@@ -414,7 +418,10 @@ if (want("construct")) {
   const ph = await open(PHONE);
   await part(ph, bracketConstructed());
   await look(ph, [1.25, 1.1, 0.75], [0, 40, 22], 1.25);
-  await ph.click(".dock .construct-btn"); await ph.waitForTimeout(500);
+  // (a phone has no Construct tab: its planes, axes and points are at the end of Create)
+  await ph.click(".dock .create-btn"); await ph.waitForTimeout(500);
+  await ph.evaluate(() => { const b = document.querySelector(".tray-body"), h = [...document.querySelectorAll(".tray-heading")].find((x) => x.textContent.startsWith("Construct")); if (b && h) b.scrollTop += h.getBoundingClientRect().top - b.getBoundingClientRect().top - 4; });
+  await ph.waitForTimeout(300);
   await shot(ph, "phone-construct");
   await ph.context().close();
 }
@@ -467,6 +474,42 @@ if (want("paint")) {
   await page.evaluate(() => window.dadcad.startFeature("paint")); await idle(page);
   await page.locator(".paint-swatch[title=Black]").click(); await idle(page);
   await shot(page, "desk-paint");
+  await page.context().close();
+}
+
+// ---- the library: a Raspberry Pi 4 on printed standoffs, a 608 bearing and an M4 screw — ghosted references, REF
+// in the Bodies tab
+if (want("library")) {
+  const page = await open(SMALL);
+  const TOP = { origin: [0, 0, 5], xDir: [1, 0, 0], normal: [0, 0, 1] };
+  const lib = (id, name, item, size, off, extra = {}) => ({ id, name, type: "library", item, size, length: "10", standoffs: false, standoffH: "5", plane: TOP, offset: [...off, "0"], rotate: "0", ...extra });
+  await part(page, { name: "Pi mount", features: [
+    prim("Base", "box", { width: "130", depth: "84", height: "5", radius: "4" }, { id: "base" }),
+    lib("pi", "Raspberry Pi 4", "board", "rpi4", ["-18", "0"], { standoffs: true, standoffH: "5" }),
+    lib("brg", "608 bearing", "bearing", "608", ["46", "20"]),
+    lib("scr", "M4 screw", "screw", "M4", ["46", "-20"], { length: "16" }),
+  ], bodies: { base: { name: "Base", color: "#aeb5bf" } } });
+  await page.evaluate(() => window.dadcad.openLeft("bodies")); await page.waitForTimeout(400);
+  await view(page, [0.55, -1.25, 1.1], 0.85);
+  await shot(page, "desk-library");
+  await page.context().close();
+}
+// ---- how fixed a sketch is: a rectangle from the origin with only its width set — the edge that can't move green,
+// what still can lit up blue, the chip saying how many ways
+if (want("dof")) {
+  const page = await open(PHONE);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  await page.evaluate(() => {
+    const a = window.dadcad; a.doc.name = "Battery door";
+    a.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" });
+    const s = a.sketcher; s.setTool("rect");
+    s.pts = [[0, 0]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }]; s.cursor = { p: [44, 28], kind: "free" };
+    s.commitShape({ w: "44" });
+    s.setTool("select");
+  });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => { const a = window.dadcad; a.vp.fit(false); a.sketcher.toggleShowFree(); }); await page.waitForTimeout(800);
+  await shot(page, "phone-sketch-dof");
   await page.context().close();
 }
 

@@ -204,7 +204,7 @@ export class UnderlayEditor {
     // tool overlay: outline + handles, or calibration marks
     this.overlay.clear();
     if (this.active && u) {
-      const accent = 0x2d8ee0;
+      const accent = 0x5b7cff;
       const c = this.corners(u);
       if (this.mode === "adjust") {
         const hd = this.handles(u);
@@ -215,8 +215,8 @@ export class UnderlayEditor {
         const lines: V2[] = [];
         if (this.mode === "scale" && m.length === 2) lines.push(m[0], m[1]);
         if (this.mode === "corners" && m.length >= 2) { const o = orderQuad(m); for (let i = 0; i < o.length; i++) if (i < o.length - 1 || o.length === 4) lines.push(o[i], o[(i + 1) % o.length]); }
-        if (lines.length) this.overlay.add(this.segs(lines, 0xf2b33d, 2.5));
-        if (m.length) this.overlay.add(this.dots(m, 0xf2b33d, 0x1f2933, 14));
+        if (lines.length) this.overlay.add(this.segs(lines, 0x8ea5ff, 2.5));
+        if (m.length) this.overlay.add(this.dots(m, 0x8ea5ff, 0x16181b, 14));
       }
     }
     this.host.vp.requestRender();
@@ -354,7 +354,7 @@ export class UnderlayEditor {
     g.drawImage(im, -im.naturalWidth / 2, -im.naturalHeight / 2);
     g.restore();
     // crosshair with a gap in the middle so the exact spot stays visible
-    g.strokeStyle = "#f2b33d"; g.lineWidth = 2 * S / 2;
+    g.strokeStyle = "#8ea5ff"; g.lineWidth = 2 * S / 2;
     const c = LOUPE, gap = 7 * S, len = 26 * S;
     g.beginPath();
     g.moveTo(c - len, c); g.lineTo(c - gap, c); g.moveTo(c + gap, c); g.lineTo(c + len, c);

@@ -48,7 +48,7 @@ function score(c: Command, q: string): number {
   return total - label.length * 0.05;
 }
 
-export function openPalette(commands: Command[], placeholder = "Search tools and commands…") {
+export function openPalette(commands: Command[], placeholder = "Search tools and commands…", query = "") {
   closePalette();
   let sel = 0, shown: Command[] = [];
   const input = h("input", { class: "pal-input", type: "search", placeholder, "aria-label": "Search commands", autocomplete: "off", spellcheck: "false", enterkeyhint: "go" }) as HTMLInputElement;
@@ -95,6 +95,7 @@ export function openPalette(commands: Command[], placeholder = "Search tools and
   };
   document.body.append(el);
   open = { el, close };
+  input.value = query;
   render();
   // a computer: type straight away. A phone: the list is there to tap; tap the box to type (no keyboard popping up)
   if (!touchUI()) input.focus();

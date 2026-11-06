@@ -570,7 +570,11 @@ export const MATERIALS = [
   { name: "Steel", density: 7.85 }, { name: "Wood (oak)", density: 0.75 },
 ];
 
-export const BODY_COLORS = ["#7aa2c9", "#e8a25c", "#8cc084", "#d97d8f", "#b39ddb", "#e6c75a", "#5fb8b0", "#c48b6c"];
+/** new bodies' colours, in turn: a neutral graphite grey first (the iris selection reads best on it), then muted
+ *  colours that stay clear of the iris — so a picked face always stands out */
+export const BODY_COLORS = ["#aeb5bf", "#e39b57", "#7dbf8e", "#d98590", "#d8c068", "#5fb6ad", "#c58f6f", "#9aa9c2"];
+/** a body with no colour of its own */
+export const DEFAULT_BODY_COLOR = "#aeb5bf";
 
 let idCounter = 0;
 export function uid(prefix = ""): string {

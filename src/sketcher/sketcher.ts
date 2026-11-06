@@ -87,9 +87,9 @@ const CON_HELP: Partial<Record<SkConstraintType, string>> = {
 
 const COL = {
   ref: 0x8e5bd6, refDark: 0xb894f0,
-  line: 0x1f2933, lineDark: 0xe8edf0, constr: 0x6f8291, sel: 0xf2b33d, hover: 0xf2b33d, ok: 0x2e8c86, fill: 0x2e8c86, pending: 0x2e8c86,
+  line: 0x1b1e22, lineDark: 0xdfe3ea, constr: 0x7b818a, sel: 0x5b7cff, hover: 0x8ea5ff, ok: 0x5b7cff, fill: 0x5b7cff, pending: 0x8ea5ff,
   // how constrained: green for what's fixed in place; blue to point out what can still move
-  done: 0x1f8a52, doneDark: 0x5fcf8f, free: 0x2f7fe0, freeDark: 0x74afff,
+  done: 0x1f9a5c, doneDark: 0x3dd68c, free: 0x3f5ee8, freeDark: 0x8ea5ff,
 };
 
 export class Sketcher {
@@ -2577,19 +2577,19 @@ export class Sketcher {
     const ps = this.host.vp.pixelSize();
     const s = (touch ? 16 : 9) * ps;
     const mark: number[] = [p[0] - s, p[1], 0, p[0] + s, p[1], 0, p[0], p[1] - s, 0, p[0], p[1] + s, 0];
-    const snapCol = cur.kind === "point" ? 0x2e8c86 : cur.kind === "mid" || cur.kind === "on" ? 0x2e8c86 : 0x6f8291;
+    const snapCol = cur.kind === "point" ? 0x8ea5ff : cur.kind === "mid" || cur.kind === "on" ? 0x8ea5ff : 0x7b818a;
     this.previewGroup.add(this.segObj(mark, snapCol, cur.kind === "free" || cur.kind === "grid" ? 1.2 : 2));
     if (cur.kind === "point" || cur.kind === "mid") {
       const r = 7 * ps; const ring: number[] = []; let prev: V2 = [p[0] + r, p[1]];
       for (let i = 1; i <= 24; i++) { const a = 2 * Math.PI * i / 24; const q: V2 = [p[0] + r * Math.cos(a), p[1] + r * Math.sin(a)]; ring.push(prev[0], prev[1], 0, q[0], q[1], 0); prev = q; }
-      this.previewGroup.add(this.segObj(ring, 0x2e8c86, 2));
+      this.previewGroup.add(this.segObj(ring, 0x8ea5ff, 2));
     }
     if (hv) {
       const L = this.host.vp.distance * 4;
       const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
       let ux = hv === "h" ? 1 : 0, uy = hv === "v" ? 1 : 0;
       if (hv === "p") { const l = d2(a, p) || 1; ux = (p[0] - a[0]) / l; uy = (p[1] - a[1]) / l; }
-      this.previewGroup.add(this.segObj([a[0] - ux * L, a[1] - uy * L, 0, a[0] + ux * L, a[1] + uy * L, 0], 0x2e8c86, 1, true, 0.6));
+      this.previewGroup.add(this.segObj([a[0] - ux * L, a[1] - uy * L, 0, a[0] + ux * L, a[1] + uy * L, 0], 0x8ea5ff, 1, true, 0.6));
     }
     // what it's snapped to, in words, by the finger (the first point's tag says it with its X and Y)
     if (this.coordTag) this.hideSnapTag(); else this.showSnapTag(p, this.snapName(cur, hv), touch);
@@ -2654,8 +2654,8 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
     const l = new LineSegments2(lg, m); l.raycast = () => {}; l.renderOrder = 5; return l;
   };
   // (tagged so the model can light a whole sketch up when it's picked or under the pointer)
-  if (segs.length) { const l = mk(segs, opts.dark ? 0xe8edf0 : 0x1f2933, 1.8); l.userData = { lines: true, color: opts.dark ? 0xe8edf0 : 0x1f2933, width: 1.8 }; g.add(l); }
-  if (cons.length) { const l = mk(cons, 0x6f8291, 1, 0.5); l.userData = { lines: true, color: 0x6f8291, width: 1 }; g.add(l); }
+  if (segs.length) { const l = mk(segs, opts.dark ? 0xdfe3ea : 0x1b1e22, 1.8); l.userData = { lines: true, color: opts.dark ? 0xdfe3ea : 0x1b1e22, width: 1.8 }; g.add(l); }
+  if (cons.length) { const l = mk(cons, 0x7b818a, 1, 0.5); l.userData = { lines: true, color: 0x7b818a, width: 1 }; g.add(l); }
   if (opts.showFills) {
     const regions = findRegions(sk);
     for (const r of regions) {
@@ -2663,7 +2663,7 @@ export function buildSketchDisplay(sk: SketchFeature, opts: { showFills: boolean
       for (const hh of r.holes) shape.holes.push(new THREE.Path(hh.poly.map((p) => new THREE.Vector2(p[0], p[1]))));
       const hl = opts.highlightSeeds?.some((s) => pointInRegion(s, r));
       // depth-tested (nudged forward so it wins over a face it lies on) — profiles never show through the part
-      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: hl ? 0xf2b33d : 0x2e8c86, transparent: true, opacity: hl ? 0.4 : 0.18, depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide }));
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color: 0x5b7cff, transparent: true, opacity: hl ? 0.38 : 0.13, depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4, side: THREE.DoubleSide }));
       m.renderOrder = 6;
       m.userData = { sketch: sk.id, region: r };
       g.add(m);

@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.10.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.11.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -121,6 +121,7 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 | Idea | Version |
 |---|---|
+| Graphite: a new look and layout — dark by default with a light theme, grayscale 3D tool icons, a desktop with folding History · Bodies · Variables and inspector panels and a status bar; a full-screen phone with glass bars, a tab bar, menus as searchable sheets and a timeline scrubber | v0.11.0 |
 | On-model controls shaped like what they change: rings for every diameter, a band for knurls and threads, a ball on the rounding for fillets and chamfers (sketch corners too), − n + chips for counts, a grip on the last copy of a pattern, tabs on planes (Mirror, Split, offset plane, Section), a caliper for Shell, arcs for Revolve, Draft, Teardrop and circular patterns, corner grips for Text and Scale; pictures in Parameters for Knurl, Thread, Gear, Hinge and Snap-fit; a touch test for every control | v0.10.0 |
 | One layout for every on-model control (arrows slide clear with a leader, finger-sized targets, tags clear of controls and buttons); the Hole tool shows Ø and depth on the model and the rest as a picture in Parameters | v0.9.8 |
 | A beta-test pass over every tool: long-press menus, Confirm with nothing picked, undo after reload, unit maths, shell / thread / fillet robustness, hangs and crashes on odd values and files, the phone action bar and Parameters sheet, landscape keypad, Mirror plane and Revolve axis on the model, shortcuts list, new-failure notices | v0.9.7 |

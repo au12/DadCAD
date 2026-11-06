@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.11.0 — 2026-11-05
+
+**Graphite** — a new look and a new layout on every screen: a calm dark workspace with one blue accent, glass only where something floats over the model, and grayscale, slightly 3D icons for every tool. On a phone the model now has the whole screen.
+
+### Changed
+- **The look.** Neutral greys, one iris-blue accent (for what's picked, what's on, and what to press next), 1 px hairlines, and glass panes only over the model. Inter for words, JetBrains Mono for every number (on the model, in fields, on the keypad). Dark is the default; a matching light theme is in Settings. The 3D view has a soft pool of light behind the model, a quieter floor grid, a shaded view cube on a glass tile, and the iris for hover and selection. New bodies start in a neutral grey (then muted colours that stay clear of the blue), so a picked face always stands out. A new logo and app icon.
+- **Icons:** every tool, step and menu row has a grayscale, slightly 3D icon (isometric, lit from the top left) — 65 of them, from Extrude and Fillet to the construction planes and the library parts. Buttons, the tab bar and the sketch tools keep clean line icons.
+- **Desktop layout:** a 48 px top bar (the part's name and where it's saved, undo / redo, the tool menus in the middle, search, Share and Export), **History · Bodies · Variables** down the left, an **inspector** down the right and a status bar along the bottom. Both side panels fold away (the buttons at either end of the top bar, or `[` and `]`); a tool's Parameters and the Inspect panels take the right-hand column while they're open. On a tablet held sideways everything is finger-sized.
+- **Phone layout:** the view runs edge to edge. A glass bar floats over the top — the part, *Saved · N steps*, undo, redo and search; in a tool, ✕, its name, Parameters and Confirm, with what to do next hung just under it — and a glass tab bar over the bottom (**Sketch · Create · Modify · Inspect · History**) that steps aside while a tool or a sketch is open. On its side a phone keeps this layout with slimmer bars (it used to get the desktop's).
+- **Tool menus show everything at once.** No categories to open first: each menu lists all its tools in sections, with the families of look-alike things — shapes, library parts, generators — as tiles. A desktop drops it down under its button (and switches as you move along the buttons); a phone raises it as a sheet with a search box and a line under each tool saying what it does. A phone's Construct tools are at the end of Create.
+- **The timeline is a list** of steps down the left (on a phone, the History tab), each with its main size beside it (*R 3*, *⌀ 3.4*, *× 4*) and a ⋯ menu. The end-of-timeline marker is a blue bar between two steps: drag it up to step back, down to bring steps back; *Jump to end* brings everything back.
+- **Settings, Share link and Tutorials** moved into the File menu (the logo); Settings is also the gear at the top right of a desktop.
+
+### Added
+- **The inspector** (desktop): with nothing picked, the part — its overall size and X-ray / orthographic switches; with a face or an edge picked, the step that made it (tap to edit it) and its sizes to change; with a body picked, its colour, whether it's shown, see-through or a reference, its size, and what made it.
+- **A timeline scrubber** on a phone, over the tab bar: a dot for every step (red where one fails), the white handle where the model ends — drag it to step back through the part's history, with a tag saying where you are; tap a place to jump there.
+- **A status bar** (desktop): how long the last rebuild took (or how many steps need attention), units and grid, what drawing snaps to, the point under the pointer, and X-ray and camera switches.
+- **The Variables tab:** every variable with its value, and a button to edit them.
+- The smoke test now also folds the side panels, opens and switches menus, drags the timeline's marker, checks the inspector, and on a phone uses the History sheet, the scrubber and a menu's search.
+
+### Removed
+- The floating undo / redo, layers and timeline buttons over the view (undo and redo are in the top bar; Bodies is a tab beside History).
+
 ## v0.10.0 — 2026-11-05
 
 Every size on the model now has a shape that looks like what it changes, the tools with many sizes draw them as pictures in Parameters, and a touch test checks every control.

@@ -821,7 +821,7 @@ export const FEATURES: Record<string, FeatureDef> = {
     ],
   },
   delete: {
-    type: "delete", label: "Delete bodies", icon: "trash",
+    type: "delete", label: "Delete bodies", icon: "deleteBody",
     help: "Tap the bodies to remove — they light up; Confirm takes them out (it stays a step in the timeline, so you can bring them back).",
     create: (app) => ({ id: uid("f"), name: "", type: "delete", bodies: app.selectedBodies() } as Feature),
     fields: () => [{ kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" }],
