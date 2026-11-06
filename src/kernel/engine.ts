@@ -22,6 +22,7 @@ import { BLOCK_MAGNETS, INSERTS, NUTS, fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
 import { librarySolid } from "./library";
+import { fixWinding, readTriangles, weld } from "../mesh2solid/mesh";
 import { scadSolid } from "./scadbuild";
 import { runScad, scadParams } from "../core/scad";
 
@@ -2615,6 +2616,60 @@ export function readBrep(bytes: Uint8Array): Shape {
  * STL → solid. OpenCascade reads the triangles as a loose compound; we sew them into a shell, close it into a
  * solid and merge coplanar facets back into proper faces (so booleans stay quick and edges look clean).
  */
+/**
+ * A closed triangle mesh as a solid, built from its own topology: one vertex per corner, one edge per side shared by
+ * the two triangles on it, one flat face per triangle — no sewing. null if the mesh isn't closed and clean.
+ */
+function indexedMeshSolid(bytes: Uint8Array): Shape | null {
+  const oc: any = R.getOC();
+  let m: { V: Float64Array; F: Int32Array };
+  try { m = weld(readTriangles(bytes, "mesh.stl")); fixWinding(m); } catch { return null; }
+  const { V, F } = m, nf = F.length / 3;
+  // every side used exactly twice, once each way: closed and consistently wound
+  const sides = new Map<number, number>();
+  const K = 0x200000;
+  for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) { const a = F[3 * t + k], b = F[3 * t + ((k + 1) % 3)]; const key = a * K + b; sides.set(key, (sides.get(key) ?? 0) + 1); }
+  for (const [key, n] of sides) { const a = Math.floor(key / K), b = key % K; if (n !== 1 || sides.get(b * K + a) !== 1) return null; }
+  const P = (v: number) => new oc.gp_Pnt(V[3 * v], V[3 * v + 1], V[3 * v + 2]);
+  const verts = new Map<number, any>();
+  const vert = (v: number) => { let x = verts.get(v); if (!x) { const p = P(v); x = new oc.BRepBuilderAPI_MakeVertex(p).Vertex(); p.delete(); verts.set(v, x); } return x; };
+  const edges = new Map<number, any>();
+  const edge = (a: number, b: number) => {
+    const lo = Math.min(a, b), hi = Math.max(a, b), key = lo * K + hi;
+    let e = edges.get(key);
+    if (!e) { const mk = new oc.BRepBuilderAPI_MakeEdge(vert(lo), vert(hi)); if (!mk.IsDone()) { mk.delete(); return null; } e = mk.Edge(); mk.delete(); edges.set(key, e); }
+    return a === lo ? e : oc.TopoDS.Edge(e.Reversed());
+  };
+  const builder = new oc.TopoDS_Builder();
+  const shell = new oc.TopoDS_Shell(); builder.MakeShell(shell);
+  let made = 0;
+  for (let t = 0; t < nf; t++) {
+    const a = F[3 * t], b = F[3 * t + 1], c = F[3 * t + 2];
+    const ux = V[3 * b] - V[3 * a], uy = V[3 * b + 1] - V[3 * a + 1], uz = V[3 * b + 2] - V[3 * a + 2];
+    const vx = V[3 * c] - V[3 * a], vy = V[3 * c + 1] - V[3 * a + 1], vz = V[3 * c + 2] - V[3 * a + 2];
+    const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx, l = Math.hypot(nx, ny, nz);
+    if (l < 1e-14) continue;   // a sliver: its sides are still shared by its neighbours
+    const es = [edge(a, b), edge(b, c), edge(c, a)];
+    if (es.some((e) => !e)) return null;
+    const mw = new oc.BRepBuilderAPI_MakeWire(); for (const e of es) mw.Add(e);
+    if (!mw.IsDone()) { mw.delete(); return null; }
+    const p0 = P(a), dir = new oc.gp_Dir(nx / l, ny / l, nz / l), pl = new oc.gp_Pln(p0, dir);
+    const mf = new oc.BRepBuilderAPI_MakeFace(pl, mw.Wire(), true);
+    if (mf.IsDone()) { builder.Add(shell, mf.Face()); made++; }
+    mf.delete(); pl.delete(); dir.delete(); p0.delete(); mw.delete();
+  }
+  if (!made) return null;
+  try {
+    shell.Closed(true);
+    const mk = new oc.BRepBuilderAPI_MakeSolid(shell);
+    if (!mk.IsDone()) return null;
+    let solid = R.cast(mk.Solid()) as Shape;
+    mk.delete();
+    if (R.measureVolume(solid) < 0) solid = R.cast(solid.wrapped.Reversed()) as Shape;
+    return solid;
+  } catch { return null; }
+}
+
 function importStlSolid(bytes: Uint8Array): Shape {
   const oc: any = R.getOC();
   const name = `/import_${++stlSeq}.stl`;
@@ -2626,6 +2681,9 @@ function importStlSolid(bytes: Uint8Array): Shape {
   const tris = (R.cast(raw) as any).faces.length as number;
   if (!tris) throw new Error("That STL has no triangles");
   if (tris > 400_000) throw new Error("That mesh is too dense to turn into a solid here (over 400k triangles)");
+  // a big mesh: built straight from its shared corners and edges (sewing a hundred thousand loose triangles takes
+  // minutes); the sewing below stays for small or untidy ones
+  if (tris > 20_000) { const fast = indexedMeshSolid(bytes); if (fast) return fast; }
   const sew = new oc.BRepBuilderAPI_Sewing(1e-4, true, true, true, false);
   sew.Add(raw);
   const pr = new oc.Message_ProgressRange();

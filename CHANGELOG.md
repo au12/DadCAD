@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.11.3 — 2026-11-06
+
+Very finely cut CAD meshes (a FreeCAD 3MF at its finest, say) are rebuilt as solids instead of being given up on.
+
+### Fixed
+- **A fine CAD mesh was mistaken for a sculpture.** When rounded edges are cut into thousands of near-flat slivers, the region growing took them for organic surface and stopped, so most of the part stayed unrecognised and the import fell back to a mesh. A mesh with a good share of plain flat faces is now treated as CAD, and its planes, cylinders, balls and tori are found (a 155k-triangle keyboard stand: 83% → 99.8% recognised).
+- **Faces failed where a fillet meets its wall tangentially** — the corner was worked out from two surfaces that touch, which put it 0.1–0.5 mm off. Tangent neighbours now only nudge the point.
+- **Wild boundary curves.** Curved edges are fitted to evenly spaced points and checked against the mesh; one that strays falls back to straight segments, instead of making the faces round it invalid.
+- **Pinholes left after taking fillets out** are closed, so the base solid seals.
+- **"Load as a mesh" never arrived for big meshes**: sewing 150k triangles took minutes. A clean closed mesh is now built straight from its shared edges, about 3× faster.
+
+### Changed
+- For a mesh cut so finely that putting its fillets and holes back as steps would run out of memory, they stay part of the solid (you're told), and the solid is still made.
+
 ## v0.11.2 — 2026-11-06
 
 OpenSCAD's `minkowski()` and `resize()`, made natively.

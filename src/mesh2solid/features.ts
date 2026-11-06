@@ -567,7 +567,41 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
     ({ mesh, labels } = weldSame(mesh, labels, topo.scale * 1e-8));
     ({ mesh, labels } = zip(mesh, labels, topo.scale));
     ({ mesh, labels } = dropDegenerate(mesh, labels, topo.scale));
-    if (boundaryLoops(mesh.F).length) return null;
+    // a fine mesh can leave a pinhole or two where three zipped seams meet: close those with a fan
+    {
+      const bl = boundaryLoops(mesh.F);
+      if (bl.length && bl.every((l) => l.length <= 8)) {
+        const owner = new Map<number, number>();
+        for (let t = 0; t < mesh.F.length / 3; t++) for (let k = 0; k < 3; k++) owner.set(mesh.F[3 * t + k] * 0x200000 + mesh.F[3 * t + ((k + 1) % 3)], labels[t]);
+        const Fl = Array.from(mesh.F), Ll = Array.from(labels);
+        for (const loop of bl) {
+          const r = owner.get(loop[0] * 0x200000 + loop[1]) ?? owner.get(loop[1] * 0x200000 + loop[0]) ?? Ll[0];
+          for (let i = 1; i + 1 < loop.length; i++) { Fl.push(loop[0], loop[i + 1], loop[i]); Ll.push(r); }
+        }
+        mesh = { V: mesh.V, F: Int32Array.from(Fl) }; labels = Int32Array.from(Ll);
+        ({ mesh, labels } = dropDegenerate(mesh, labels, topo.scale));
+      }
+      // what's still open is a sliver of a slit (a point sitting on the opposite edge): merge its shortest edge's ends
+      for (let pass = 0; pass < 4; pass++) {
+        const left = boundaryLoops(mesh.F);
+        if (!left.length || !left.every((l) => l.length <= 8)) break;
+        const Fm = Int32Array.from(mesh.F), Vm = mesh.V;
+        const d = (u: number, w: number) => Math.hypot(Vm[3 * u] - Vm[3 * w], Vm[3 * u + 1] - Vm[3 * w + 1], Vm[3 * u + 2] - Vm[3 * w + 2]);
+        const remap = new Map<number, number>();
+        for (const loop of left) {
+          let bi = 0, bd = Infinity;
+          for (let i = 0; i < loop.length; i++) { const dd = d(loop[i], loop[(i + 1) % loop.length]); if (dd < bd) { bd = dd; bi = i; } }
+          remap.set(loop[(bi + 1) % loop.length], loop[bi]);
+        }
+        for (let i = 0; i < Fm.length; i++) Fm[i] = remap.get(Fm[i]) ?? Fm[i];
+        mesh = { V: Vm, F: Fm };
+        ({ mesh, labels } = dropDegenerate(mesh, labels, topo.scale));
+      }
+    }
+    if (boundaryLoops(mesh.F).length) {
+      if ((globalThis as any).DBG) { const bl = boundaryLoops(mesh.F); console.log("  defeature: blends left", bl.length, "open loops, sizes", bl.slice(0, 12).map((l) => l.length).join(","), "blends", blends.length, "corners", corners.length); }
+      return null;
+    }
   }
   // then holes: take out their walls
   const holeIds = new Set([...holes.flatMap((h) => h.remove), ...pockets.flatMap((p) => p.remove)]);

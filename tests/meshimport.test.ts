@@ -42,3 +42,18 @@ async function roundTrip(features: any[], id: string) {
     check("mesh import: rebuilt volume matches", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 3e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
   }
 }
+
+// a CAD part cut very finely (as FreeCAD exports at its finest): its rounded edges are thousands of near-flat
+// triangles, but it's still CAD — rebuilt as a solid, not given up on as a sculpture
+{
+  const t = await build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]);
+  const s = t.shape("b")!;
+  const m: any = (s as any).mesh({ tolerance: 0.002, angularTolerance: 0.02 });
+  const n = m.triangles.length / 3, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
+  dv.setUint32(80, n, true);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) dv.setFloat32(84 + 50 * i + 12 + 12 * k + 4 * a, m.vertices[3 * m.triangles[3 * i + k] + a], true);
+  const t0 = Date.now();
+  const r = await meshToSolid(oc, new Uint8Array(buf), "fine.stl", { units: "mm" });
+  check("mesh import: a very finely cut CAD part is rebuilt, not left as a mesh", r.kind === "solid" && r.report.recognised > 0.95,
+    `${n} triangles → ${r.kind} ${(r as any).reason ?? ""} recognised ${r.report.recognised.toFixed(3)} in ${Date.now() - t0} ms`);
+}

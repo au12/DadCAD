@@ -24,6 +24,12 @@ export interface BuildInput {
   maxFacets?: number;
   /** freeform regions as smooth patches (default) — else flat facets */
   patches?: boolean;
+  /**
+   * freeform regions whose edges are real curves (one per side, as the faces round them have) rather than a run of
+   * mesh segments: a finely cut blend has hundreds of mesh edges round it but only three or four sides. A region
+   * whose patch fails is taken out of this and built again the mesh-segment way
+   */
+  curveFree?: Set<number>;
   /** the part's size (mm), for how closely a patch must follow the mesh */
   scale?: number;
   /** how long to spend fitting smooth patches, ms */
@@ -58,8 +64,20 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
   // smooth patches get a time budget; past it, what's left comes back as facets
   (cache as any).until = Date.now() + (inp.patchMs ?? 20000);
   let splits = 0;
-  for (let attempt = 0; attempt < 12; attempt++) {
-    res = buildOnce(oc, { ...inp, L, models }, discarded, cache, splits < 7);
+  const curveFree = new Set<number>();
+  if (inp.patches !== false) {
+    const n = new Map<number, number>();
+    for (let t = 0; t < L.length; t++) if (!models.get(L[t])) n.set(L[t], (n.get(L[t]) ?? 0) + 1);
+    for (const [r, k] of n) if (k >= 12) curveFree.add(r);
+  }
+  for (let attempt = 0; attempt < 14; attempt++) {
+    res = buildOnce(oc, { ...inp, L, models, curveFree }, discarded, cache, splits < 7);
+    if (res.curveFailed.length) {
+      // its patch didn't take with curved sides: those regions go back to mesh-segment sides (and facets, or pieces)
+      for (const r of res.curveFailed) curveFree.delete(r);
+      if ((globalThis as any).DBG) console.log("  brep: curved-side patches failed", res.curveFailed.join(" "));
+      continue;
+    }
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if ((globalThis as any).DBG && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
     if (fresh.length) {
@@ -80,6 +98,7 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
     }
     break;
   }
+  if ((globalThis as any).DBG) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
   if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
   return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched };
 }
@@ -254,10 +273,14 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
     for (let i = 1; i < ch.verts.length - 1; i++) {
       const v = ch.verts[i], p0 = vtx(v);
       let q = fit.projectMulti(ms, p0);
-      if (!q.every(Number.isFinite) || dist(q, p0) > mm) { for (const r of ch.key) if (isAn(r)) failed.add(r); q = p0; }
+      if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
+        if ((globalThis as any).DBG && !(globalThis as any).__pf?.has(ch.key.join())) { ((globalThis as any).__pf ??= new Set()).add(ch.key.join()); console.log("   chain off its surfaces", ch.key.join("/"), ch.key.map((r) => inp.models.get(r)?.type ?? "free").join("/"), "by", dist(q, p0), "allowed", mm, "pts", ch.verts.length); }
+        for (const r of ch.key) if (isAn(r)) failed.add(r); q = p0;
+      }
       pos.set(v, q);
     }
-    ch.poly = ch.key.some((r) => r >= 0 && !isAn(r)) || (ch.key[1] < 0 && !isAn(ch.key[0]));
+    const cf = (r: number) => inp.curveFree?.has(r) ?? false;
+    ch.poly = ch.key.some((r) => r >= 0 && !isAn(r) && !cf(r)) || (ch.key[1] < 0 && !isAn(ch.key[0]) && !cf(ch.key[0]));
   }
 
   // ---- collapse tiny chains (several mesh corners that are one CAD vertex)
@@ -341,7 +364,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
   const facesBy = new Map<number, Map<number, any[]>>(); // solid → shell piece → faces
   let patched = 0, facets = 0;
-  const split: number[] = [];
+  const split: number[] = [], curveFailed: number[] = [];
   const addFace = (t: number, f: any) => {
     const s = inp.solidOf[t], c = inp.shellOf[t];
     let m = facesBy.get(s); if (!m) { m = new Map(); facesBy.set(s, m); }
@@ -358,12 +381,15 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
       let patch: { face: any } | { why: "loops" | "fit" | "fail" } | null = null;
       if (inp.patches !== false && tris.length >= 12) {
         // the same region (same triangles) as last round: the same answer
-        const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}`;
-        patch = cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove));
+        const curved = inp.curveFree?.has(r) ?? false;
+        const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}:${curved ? "c" : "s"}`;
+        patch = cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
         // (a face is tied to this round's edges: only the reasons it failed carry over)
         if (patch && "why" in patch) cache.set(key, patch);
       }
       if (patch && "face" in patch) { patched++; addFace(tris[0], patch.face); continue; }
+      // curved sides but no patch: its sides can't be facets' edges — build it again with mesh-segment sides
+      if (inp.curveFree?.has(r)) { curveFailed.push(r); continue; }
       // not one simple, close-fitting patch: cut it in two and try the pieces (no point building facets for it now)
       if (canSplit && patch && "why" in patch && patch.why !== "fail" && tris.length >= 24) { split.push(r); continue; }
       facets += tris.length;
@@ -380,7 +406,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
       }
     }
   }
-  if ([...failed].some((r) => !discarded.has(r)) || split.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split };
+  if ([...failed].some((r) => !discarded.has(r)) || split.length || curveFailed.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed };
 
   // ---- shells and solids
   const builder = new oc.TopoDS_Builder();
@@ -397,7 +423,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   }
   let valid = false;
   try { valid = new oc.BRepCheck_Analyzer(comp, true, false).IsValid(); } catch { /* */ }
-  return { shape: comp, failed, solids, open, valid, patched, facets, split };
+  return { shape: comp, failed, solids, open, valid, patched, facets, split, curveFailed };
 }
 
 /**
@@ -405,16 +431,32 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
  * boundary edges and passing near its inner mesh points. Only kept if it stays within a small distance of every
  * mesh point it was given, and meets its boundary — otherwise null (the region is rebuilt as facets).
  */
-function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => any, P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number): { face: any } | { why: "loops" | "fit" | "fail" } {
+function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => any, P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number,
+  cv?: { chains: Chain[]; edgeChain: Map<number, [number, number]>; corners: Set<number>; edgeForward: (a: number, b: number) => boolean }): { face: any } | { why: "loops" | "fit" | "fail" } {
   const dbg = (globalThis as any).DBG;
   const why = (w: "loops" | "fit" | "fail", m: string) => { if (dbg) console.log(`  patch (${tris.length} tris): ${m}`); return { why: w }; };
   if (loops.length !== 1) return why("loops", `${loops.length} loops`);
   const loop = loops[0];
   if (loop.length < 3) return why("fail", "tiny loop");
-  if (loop.length > 240 || tris.length > 4000) return why("loops", "too big for one patch");
-  const edges: any[] = [];
-  for (const i of loop) { const e = segmentEdge(heA[i], heB[i]); if (e === "SKIP") continue; if (!e) return why("fail", "no edge"); edges.push(e); }
-  if (edges.length < 3) return why("fail", "few edges");
+  // (what matters is how many curves bound it, not how finely the mesh cut them: a FreeCAD export at its finest
+  // has hundreds of mesh edges round a small corner blend that's still three curves)
+  if (tris.length > 60000) return why("loops", "too big for one patch");
+  // its boundary: the curves the analytic faces round it use (one edge per curve), mesh segments where there's none
+  let edges: any[] | null = cv ? chainEdges(oc, loop, heA, heB, cv.chains, cv.edgeChain, cv.corners, segmentEdge, cv.edgeForward) : null;
+  if (!edges) {
+    edges = [];
+    for (const i of loop) { const e = segmentEdge(heA[i], heB[i]); if (e === "SKIP") continue; if (!e) return why("fail", "no edge"); edges.push(e); }
+  }
+  if (edges.length < 3 && !(edges.length >= 1 && cv)) return why("fail", "few edges");
+  if (edges.length > 48) {
+    if ((globalThis as any).DBG && cv) {
+      const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
+      const cs = new Map<number, number>(); let nochain = 0;
+      for (const i of loop) { const ec = cv.edgeChain.get(ukey(heA[i], heB[i])); if (!ec) nochain++; else cs.set(ec[0], (cs.get(ec[0]) ?? 0) + 1); }
+      console.log("   loop", loop.length, "corners on loop", loop.filter((j) => cv.corners.has(heA[j])).length, "nochain", nochain, "chains", [...cs].map(([c, n]) => `${n}${cv.chains[c].edge ? "E" : cv.chains[c].poly ? "P" : cv.chains[c].collapsed ? "C" : "?"}`).join(" "));
+    }
+    return why("loops", "too many edges for one patch");
+  }
   const onEdge = new Set<number>(); for (const i of loop) { onEdge.add(heA[i]); onEdge.add(heB[i]); }
   const inner: number[] = [];
   const seen = new Set<number>();
@@ -425,9 +467,10 @@ function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, 
   const allow = Math.max(10 * tol, 1.6 * moved, size * 0.0015);
   const gp = (p: V3) => new oc.gp_Pnt(p[0], p[1], p[2]);
   try {
-    const mf = new oc.BRepOffsetAPI_MakeFilling(3, 10, 1, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 6, 6);
+    // (curved sides — one edge per side — need more points along each to hold the surface to them)
+    const mf = cv ? new oc.BRepOffsetAPI_MakeFilling(3, 30, 2, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 8, 9) : new oc.BRepOffsetAPI_MakeFilling(3, 10, 1, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 6, 6);
     for (const e of edges) mf.Add(e, oc.GeomAbs_Shape.GeomAbs_C0, true);
-    const step = Math.max(1, Math.ceil(inner.length / 60));
+    const step = Math.max(1, Math.ceil(inner.length / (cv ? 160 : 60)));
     for (let k = 0; k < inner.length; k += step) mf.Add(gp(P(inner[k])));
     mf.Build(new oc.Message_ProgressRange());
     if (!mf.IsDone()) return why("fit", "filling failed");
@@ -444,6 +487,35 @@ function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, 
     }
     return { face };
   } catch (e) { return why("fit", "threw " + e); }
+}
+
+/** a boundary loop as edges, one per curve where the curve was built (as analytic faces take them); null if not */
+function chainEdges(oc: OC, loop0: number[], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>, corners: Set<number>,
+  segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean): any[] | null {
+  const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
+  const starts = loop0.findIndex((j) => corners.has(heA[j]));
+  if (starts < 0) return null;
+  const loop = loop0.slice(starts).concat(loop0.slice(0, starts));
+  const edges: any[] = [];
+  let k = 0;
+  while (k < loop.length) {
+    const a = heA[loop[k]], b = heB[loop[k]];
+    const ec = edgeChain.get(ukey(a, b)); if (!ec) return null;
+    const [ci, idx] = ec; const ch = chains[ci];
+    const fwd = ch.verts[idx] === a;
+    const n = ch.verts.length - 1;
+    if (ch.collapsed) { k += n; continue; }
+    if (!ch.edge) {
+      for (let s = 0; s < n && k < loop.length; s++) {
+        const a2 = heA[loop[k]], b2 = heB[loop[k]];
+        const e = segmentEdge(a2, b2);
+        if (!e) return null;
+        if (e !== "SKIP") edges.push(edgeForward(a2, b2) ? e : oc.TopoDS.Edge(e.Reversed()));
+        k++;
+      }
+    } else { edges.push(fwd ? ch.edge : oc.TopoDS.Edge(ch.edge.Reversed())); k += n; }
+  }
+  return edges;
 }
 
 function facet(oc: OC, wire: any, p0: V3, p1: V3, p2: V3) {
@@ -485,15 +557,53 @@ function curveEdge(oc: OC, P: V3[], v1: any, v2: any, tolE: number): any | null 
         }
       }
     }
-    let pts = P;
-    if (pts.length > 200) { const idx = new Set<number>(); for (let i = 0; i < 200; i++) idx.add(Math.round((i * (pts.length - 1)) / 199)); pts = [...idx].sort((a, b) => a - b).map((i) => P[i]); }
+    // (repeated points — a fine mesh's chain projected onto its surfaces can bunch up — wreck the spline's spacing)
+    // a boundary that zig-zags over a fine mesh's triangles (along a tangent seam, say) steps back and forth along
+    // the curve; a spline made to pass through every one of those points loops. Keep points a decent step apart
+    let len = 0; for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]);
+    // and evenly: a long straight run then a tight turn, spaced as the mesh had them, makes the spline overshoot
+    const N = Math.max(8, Math.min(64, Math.ceil(len / Math.max(4 * tolE, 0.02))));
+    let pts: V3[] = [P[0]];
+    { let acc = 0, seg = 0, segL = 0; const target = (k: number) => (len * k) / N;
+      const cum: number[] = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
+      for (let k = 1; k < N; k++) {
+        const t = target(k); while (seg + 1 < P.length - 1 && cum[seg + 1] < t) seg++;
+        segL = cum[seg + 1] - cum[seg]; acc = segL > 0 ? (t - cum[seg]) / segL : 0;
+        const a = P[seg], b = P[seg + 1]; pts.push([a[0] + (b[0] - a[0]) * acc, a[1] + (b[1] - a[1]) * acc, a[2] + (b[2] - a[2]) * acc]);
+      }
+      pts.push(P[P.length - 1]); }
+    if (pts.length > 200) { const idx = new Set<number>(); for (let i = 0; i < 200; i++) idx.add(Math.round((i * (pts.length - 1)) / 199)); pts = [...idx].sort((a, b) => a - b).map((i) => pts[i]); }
     const arr = new oc.NCollection_Array1_gp_Pnt(1, pts.length);
     pts.forEach((q, i) => arr.SetValue(i + 1, new oc.gp_Pnt(q[0], q[1], q[2])));
     const api = new oc.GeomAPI_PointsToBSpline(arr, 2, 8, oc.GeomAbs_Shape.GeomAbs_C2, tolE * 0.5);
-    if (!api.IsDone()) return null;
-    const mk = new oc.BRepBuilderAPI_MakeEdge(api.Curve(), v1, v2);
+    if (!api.IsDone()) { if ((globalThis as any).DBG) console.log("   spline not done pts", P.length, "kept", pts.length); return null; }
+    // a spline can pass through every point and still swing wildly between them: check it stays by the chain
+    const crv = api.Curve();
+    const c = typeof crv.get === "function" ? crv.get() : crv;
+    const u0 = c.FirstParameter(), u1 = c.LastParameter();
+    // (measured against the chain's straight segments, so a true curve's sag between points is allowed for)
+    let maxStep = 0; for (let i = 1; i < P.length; i++) maxStep = Math.max(maxStep, Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
+    const lim = Math.max(10 * tolE, 0.02, 0.2 * maxStep);
+    for (let i = 0; i <= 64; i++) {
+      const q = c.Value(u0 + ((u1 - u0) * i) / 64);
+      const dd = distToPolyline([q.X(), q.Y(), q.Z()], P);
+      if (dd > lim) { if ((globalThis as any).DBG) { const sp = P.slice(1).map((q, i) => Math.hypot(q[0] - P[i][0], q[1] - P[i][1], q[2] - P[i][2])); console.log("   spline off its chain by", dd.toFixed(4), "pts", P.length, "len", len.toFixed(3), "steps", sp.map((x) => x.toFixed(3)).join(" ")); } return null; }
+    }
+    const mk = new oc.BRepBuilderAPI_MakeEdge(crv, v1, v2);
     return mk.IsDone() ? mk.Edge() : null;
-  } catch { return null; }
+  } catch (e) { if ((globalThis as any).DBG) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
+}
+
+/** how far a point is from a polyline */
+function distToPolyline(p: V3, P: V3[]): number {
+  let best = Infinity;
+  for (let i = 0; i + 1 < P.length; i++) {
+    const a = P[i], b = P[i + 1], ab = sub(b, a), ap = sub(p, a);
+    const L2 = dot(ab, ab); const t = L2 > 0 ? Math.max(0, Math.min(1, dot(ap, ab) / L2)) : 0;
+    const d = Math.hypot(ap[0] - ab[0] * t, ap[1] - ab[1] * t, ap[2] - ab[2] * t);
+    if (d < best) best = d;
+  }
+  return P.length === 1 ? Math.hypot(...sub(p, P[0])) : best;
 }
 
 /** x direction of a surface frame that puts the parametric seam away from the region */

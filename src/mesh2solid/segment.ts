@@ -19,6 +19,8 @@ class Ctx {
   /** length of the boundary each pair of neighbouring groups shares */
   gshare: Map<number, number>[];
   private strip = new Map<number, boolean>();
+  /** mostly flat faces, as CAD exports are: never given up on as "organic", however finely its curves are cut */
+  cadLike = false;
   constructor(public topo: Topo, public tol: number, public types: fit.Analytic[], public smooth: number, public maxAngle: number,
     public threads: boolean, public budget: number) {
     // coplanar groups
@@ -36,6 +38,8 @@ class Ctx {
     this.gid = new Int32Array(nf);
     this.groups.forEach((g, i) => { for (const t of g) this.gid[t] = i; });
     this.garea = Float64Array.from(this.groups.map((g) => topo.area(g)));
+    // a CAD export has real flat faces (big coplanar groups); a sculpture or a scan has next to none
+    { let all = 0, flat = 0; this.groups.forEach((g, i) => { all += this.garea[i]; if (g.length >= 3) flat += this.garea[i]; }); this.cadLike = all > 0 && flat / all > 0.15; }
     this.gadj = this.groups.map(() => new Map());
     this.gshare = this.groups.map(() => new Map());
     for (let i = 0; i < topo.adjA.length; i++) {
@@ -139,8 +143,10 @@ function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
     if (regionOf.has(seed)) continue;
     // CAD tessellations sit exactly on their surfaces; sculpted / scanned shapes only fit loosely, patch by patch
     const recent = sizes.slice(-20);
-    const organic = recent.length === 20 && [...recent].sort((a, b) => a - b)[10] > 0.25;
+    // (a finely cut CAD part — FreeCAD at its finest, say — fits its fillets a little loosely too: not organic)
+    const organic = !ctx.cadLike && recent.length === 20 && [...recent].sort((a, b) => a - b)[10] > 0.25;
     if (tinyRun > 80 || organic || now() - t0 > ctx.budget) {
+      if ((globalThis as any).DBG) console.log("STOP growing:", { tinyRun, organic, ms: now() - t0, recent: recent.map((x) => +x.toFixed(2)), left: gs.filter((g) => !regionOf.has(g)).length, at: qi, of: queue.length });
       out.push([gs.filter((g) => !regionOf.has(g)), null]);
       break;
     }

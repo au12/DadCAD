@@ -83,6 +83,13 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
       rec = { ...none, threads: rec.threads };
       continue;
     }
+    // putting fillets back onto a solid of thousands of flat facets takes more memory than a browser tab has: such a
+    // part comes back whole (its fillets part of the solid) instead
+    if (base.faces > 4000 && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+      warnings.push("Its fillets and holes stay part of the solid: the mesh is cut so finely that putting them back as steps would take too much memory");
+      rec = { ...none, threads: [] };
+      continue;
+    }
     const steps = toSteps(BODY, rec, opts.units, p.tol);
     progress?.("Checking the steps", Math.min(0.97, 0.85 + round * 0.03));
     // threads come back as their crest cylinder in the quick check: the solid then holds that much more
@@ -154,7 +161,7 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, pat
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
   mark("base-prep");
-  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, maxFacets: maxFacets ?? Math.max(20000, looseTris) });
+  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
   mark("brep");
   if (!res.shape || !res.solids) return null;
   let faces = 0;

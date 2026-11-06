@@ -504,10 +504,23 @@ export function exportModel(m: Model | null): Exclude<Model, ThreadModel> | null
 }
 
 /** move a point onto the common intersection of several surfaces (damped Gauss–Newton) */
+/** two surfaces whose normals are within ~8° of each other are taken as meeting tangentially */
+const TANGENT_COS = Math.cos((8 * Math.PI) / 180);
 export function projectMulti(models: Model[], p0: ArrayLike<number>, iters = 30): V3 {
   let p: V3 = [p0[0], p0[1], p0[2]];
   if (!models.length) return p;
   if (models.length === 1) return project(models[0], p);
+  // surfaces that meet tangentially (a fillet running into the next one) have no crossing to solve for — the
+  // solve would shoot off along the seam. Keep one of each tangent bunch, then split the difference with the others
+  const n0 = models.map((m) => normalAt(m, p));
+  const keep: Model[] = [], tangent: Model[] = [];
+  models.forEach((m, i) => { if (keep.some((_, j) => Math.abs(dot(n0[models.indexOf(keep[j])], n0[i])) > TANGENT_COS)) tangent.push(m); else keep.push(m); });
+  if (tangent.length) {
+    let q = projectMulti(keep, p, iters);
+    if (!q.every(Number.isFinite)) return q;
+    for (const m of tangent) { const r = project(m, q); q = [(q[0] + r[0]) / 2, (q[1] + r[1]) / 2, (q[2] + r[2]) / 2]; }
+    return q;
+  }
   const k = models.length;
   for (let it = 0; it < iters; it++) {
     const f = models.map((m) => distanceP(m, p));
