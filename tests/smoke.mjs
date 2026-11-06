@@ -35,8 +35,13 @@ async function run(label, phone) {
       // the ground plane is offered first: tap the middle of it
       await page.evaluate(() => window.dadcad.vp.setView([0.4, -0.6, 1], [0, 0, 1], false));
       await page.waitForTimeout(300);
-      if (!(await page.evaluate(() => window.dadcad.mode === "sketch"))) { const c = await scr([12, 12, 0]); await tapAt(c[0], c[1]); await page.waitForTimeout(600); }
+      // (a cold start can still be settling: give the plane pick a few tries before giving up)
+      for (let k = 0; k < 4 && !(await page.evaluate(() => window.dadcad.mode === "sketch")); k++) {
+        const c = await scr([12, 12, 0]); await tapAt(c[0], c[1]);
+        await page.waitForFunction(() => window.dadcad.mode === "sketch", null, { timeout: 1500 }).catch(() => {});
+      }
       if (!(await page.evaluate(() => window.dadcad.mode === "sketch"))) throw new Error("no sketch started");
+      await page.waitForTimeout(900);   // (the view is still turning to face the sketch)
       await page.evaluate(() => { const a = window.dadcad; a.vp.setView([0, 0, 1], [0, 1, 0], false); a.sketcher.setTool("rect"); });
       await page.waitForTimeout(300);
       for (const q of [[-20, -12, 0], [20, 12, 0]]) { const s = await scr(q); await tapAt(s[0], s[1]); }
