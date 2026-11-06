@@ -3789,7 +3789,7 @@ export class App {
     const body = h("div", null,
       h("p", { class: "note" }, `${fileName} uses parts of OpenSCAD that DadCAD can't make yet, so it wasn't imported:`),
       h("ul", { class: "scad-missing" }, ...[...by].map(([what, lines]) => h("li", null, h("code", null, what), ` — line${lines.length > 1 ? "s" : ""} ${lines.sort((a, b) => a - b).slice(0, 8).join(", ")}${lines.length > 8 ? "…" : ""}`))),
-      h("p", { class: "note" }, "DadCAD makes cubes, spheres, cylinders, polyhedrons, squares, circles, polygons and text, linear and rotate extrusions, offsets and hulls, every transform and boolean, and runs the file's variables, modules, functions and loops. If the file only uses one of these for a detail, removing or replacing it will let it in."),
+      h("p", { class: "note" }, "DadCAD makes cubes, spheres, cylinders, polyhedrons, squares, circles, polygons and text, linear and rotate extrusions, offsets, hulls, Minkowski sums and resizes, every transform and boolean, and runs the file's variables, modules, functions and loops. If the file only uses one of these for a detail, removing or replacing it will let it in."),
       h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.closeModal() }, "OK")));
     this.modal("Can't import this OpenSCAD file", body);
   }

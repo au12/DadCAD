@@ -155,10 +155,10 @@ ok("too many shapes stops", throws(() => runScad("for (i = [0:6000]) translate([
 // ------------------------------------------------ unsupported
 {
   let err = null;
-  try { runScad("include <BOSL2/std.scad>\nuse <lib.scad>\nhull() { cube(1); minkowski() { cube(1); sphere(1); } }\ntext(\"hi\");\noffset(r = 1) square(5);\n"); } catch (e) { err = e; }
+  try { runScad("include <BOSL2/std.scad>\nuse <lib.scad>\nhull() { cube(1); surface(file = \"x.png\"); }\ntext(\"hi\");\noffset(r = 1) square(5);\n"); } catch (e) { err = e; }
   ok("unsupported: every one collected", err instanceof ScadUnsupported, String(err));
   const w = err?.items?.map((i) => `${i.what}@${i.line}`) ?? [];
-  ok("…with their names and lines", ["include <BOSL2/std.scad>@1", "use <lib.scad>@2", "minkowski()@3"].every((x) => w.includes(x)), w.join(" "));
+  ok("…with their names and lines", ["include <BOSL2/std.scad>@1", "use <lib.scad>@2", "surface()@3"].every((x) => w.includes(x)), w.join(" "));
   ok("…and hull / text / offset aren't among them", !w.some((x) => /^(hull|text|offset)\(/.test(x)), w.join(" "));
 }
 // ------------------------------------------------ offset, hull, text
@@ -203,7 +203,64 @@ ok("text: empty is nothing", runScad('linear_extrude(1) text("");').csg === null
 ok("text on its own (not extruded) is an error", throws(() => runScad('text("A");'), ScadError, (e) => /linear_extrude/.test(e.message)));
 
 ok("a module of your own called hull is fine", runScad("module hull() cube(2); hull();").csg.k === "cube");
-ok("resize and projection are unsupported", throws(() => runScad("resize([1, 1, 1]) cube(2);\nlinear_extrude(1) projection() cube(2);"), ScadUnsupported, (e) => e.items.length === 2));
+ok("projection and import are unsupported", throws(() => runScad("import(\"a.stl\");\nlinear_extrude(1) projection() cube(2);"), ScadUnsupported, (e) => e.items.length === 2));
+
+// ------------------------------------------------ minkowski
+{
+  const n = runScad("translate([10, 0, 0]) minkowski() { cube(2); sphere(1); }").csg;
+  ok("minkowski: a shift outside goes on the first child only", n.k === "minkowski" && n.children[0].k === "cube" && n.children[0].m[3] === 10 && n.children[1].m[3] === 0);
+}
+{
+  const n = runScad("minkowski() { cube(2); translate([0, 0, 5]) sphere(1); }").csg;
+  ok("minkowski: a shift inside a later child stays", n.children[1].m[11] === 5 && n.children[0].m[11] === 0);
+}
+{
+  const n = runScad("translate([1, 2, 3]) rotate([0, 0, 90]) scale(2) minkowski() { cube(1); translate([4, 0, 0]) sphere(1); }").csg;
+  ok("minkowski: the turn and scale go on every child", nearArr(n.children[0].m, [0, -2, 0, 1, 2, 0, 0, 2, 0, 0, 2, 3]) && nearArr(n.children[1].m, [0, -2, 0, 0, 2, 0, 0, 8, 0, 0, 2, 0]), JSON.stringify(n.children.map((c) => c.m)));
+}
+{
+  const n = runScad("linear_extrude(1) translate([3, 0]) minkowski() { square(2); circle(1); }").csg.shape;
+  ok("minkowski (2D): square shifted, circle not", n.k === "minkowski" && nearArr(n.children[0].paths[0][0], [3, 0]) && nearArr(n.children[1].c, [0, 0]));
+}
+ok("minkowski: a for loop is one operand", (() => { const n = runScad("minkowski() { for (i = [0, 1]) translate([i * 5, 0, 0]) cube(1); sphere(1); }").csg; return n.children.length === 2 && n.children[0].k === "union"; })());
+ok("minkowski: an echo first isn't the first operand", (() => { const n = runScad('translate([7, 0, 0]) minkowski() { echo("x"); cube(1); sphere(1); }').csg; return n.children[0].m[3] === 7 && n.children[1].m[3] === 0; })());
+ok("minkowski of one shape is that shape", runScad("minkowski() cube(3);").csg.k === "cube");
+ok("empty minkowski is nothing", runScad("minkowski() { if (false) cube(1); }").csg === null);
+ok("minkowski of 2D and 3D is an error", throws(() => runScad("minkowski() { cube(1); square(1); }"), ScadError, (e) => /mix/i.test(e.message)));
+
+// ------------------------------------------------ resize
+ok("resize: one axis, the others kept", nearArr(runScad("resize([20, 0, 0]) cube([10, 5, 2]);").csg.m, [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]));
+ok("resize: auto scales the rest by the same", nearArr(runScad("resize([20, 0, 0], auto = true) cube([10, 5, 2]);").csg.m, [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0]));
+ok("resize: auto per axis", nearArr(runScad("resize([20, 0, 0], auto = [true, false, true]) cube([10, 5, 2]);").csg.m, [2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0]));
+ok("resize: auto takes the largest factor asked for", nearArr(runScad("resize([20, 10, 0], auto = true) cube([10, 10, 3]);").csg.m.filter((_, i) => i % 5 === 0), [2, 1, 2]));
+ok("resize: scaled about the origin (a shifted child moves)", nearArr(runScad("resize([20, 30, 40]) translate([5, 0, 0]) cube(10);").csg.m, [2, 0, 0, 10, 0, 3, 0, 0, 0, 0, 4, 0]));
+ok("resize: placed by what's outside it", nearArr(runScad("translate([0, 0, 7]) resize([4, 4, 4]) cube(2);").csg.m, [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 7]));
+ok("resize: a sphere to an ellipsoid", nearArr(runScad("resize([10, 20, 30]) sphere(1);").csg.m, [5, 0, 0, 0, 0, 10, 0, 0, 0, 0, 15, 0]));
+{
+  const e = runScad("linear_extrude(1) resize([10, 4]) circle(1);").csg.shape;
+  ok("resize (2D): a circle to an ellipse", e.k === "ellipse" && near(e.rx, 5) && near(e.ry, 2), JSON.stringify(e));
+}
+ok("resize (2D): newsize with 3 entries is fine", near(runScad("linear_extrude(1) resize([6, 0, 9], auto = true) square([3, 1]);").csg.shape.paths[0][2][1], 2));
+{
+  const c = runScad("resize([0, 0, 10]) rotate([90, 0, 0]) cylinder(h = 4, r = 2);").csg;
+  ok("box of a cylinder on its side: its diameter is its height", nearArr(c.m.slice(8), [0, 2.5, 0, 0]), JSON.stringify(c.m));
+}
+{
+  const c = runScad("resize([0, 0, 6]) rotate([45, 0, 0]) scale([1, 2, 3]) sphere(1);").csg;
+  const k = 6 / (2 * Math.sqrt(2 + 4.5));
+  ok("box of a turned ellipsoid", nearArr(c.m.slice(8), [0, k * 2 * Math.SQRT1_2, k * 3 * Math.SQRT1_2, 0], 1e-9), JSON.stringify(c.m));
+}
+ok("box of a hex prism uses its corners", near(runScad("resize([0, 10, 0]) cylinder(r = 5, h = 1, $fn = 6);").csg.m[5], 10 / (10 * Math.sin(Math.PI / 3))));
+ok("box of an extrusion (a circle, with taper)", near(runScad("resize([20, 0, 0]) linear_extrude(5, scale = 2) circle(5);").csg.m[0], 1));
+ok("box of a twisted extrusion is close", (() => { const f = runScad("resize([0, 0, 0]) linear_extrude(5, twist = 45) square(2);").csg; return f.k === "linear"; })());
+ok("box of a rotate_extrude (a torus)", near(runScad("resize([30, 0, 0]) rotate_extrude() translate([5, 0]) circle(1);").csg.m[0], 30 / 12, 1e-3));
+ok("box of a difference is its first child's", near(runScad("resize([20, 0, 0]) difference() { cube(10); translate([5, 0, 0]) cube(10); }").csg.children[0].m[0], 2));
+ok("box of an intersection", near(runScad("resize([10, 0, 0]) intersection() { cube(10); translate([5, 0, 0]) cube(10); }").csg.children[0].m[0], 2));
+ok("box of a minkowski is the sum", near(runScad("resize([24, 0, 0]) minkowski() { cube(10); sphere(1); }").csg.children[0].m[0], 2));
+ok("box of a 2D offset", near(runScad("linear_extrude(1) resize([24, 0], auto = true) offset(r = 1) square(10);").csg.shape.child.paths[0][1][0], 20) && runScad("linear_extrude(1) resize([24, 0], auto = true) offset(r = 1) square(10);").csg.shape.r === 2);
+ok("resize of nothing is nothing", runScad("resize([5, 5, 5]) if (false) cube(1);").csg === null);
+ok("resize of a flat shape along its thickness is an error", throws(() => runScad("resize([0, 0, 5]) polyhedron(points = [[0,0,0],[1,0,0],[0,1,0]], faces = [[0,1,2]]);"), ScadError, (e) => /along z/.test(e.message)));
+ok("resize of text is unsupported", throws(() => runScad('linear_extrude(1) resize([10, 0]) text("A");'), ScadUnsupported, (e) => e.items[0].what === "resize() of text"));
 
 // ------------------------------------------------ a realistic file: a box with a lid and screw holes
 const BOX = `

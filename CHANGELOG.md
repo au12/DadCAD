@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.11.2 — 2026-11-06
+
+OpenSCAD's `minkowski()` and `resize()`, made natively.
+
+### Added
+- **`minkowski()`** — with a sphere, the rest is grown by its radius: real round edges and ball corners (the classic rounded box), exact; with an upright cylinder on an upright shape (a box, a cylinder, a plain extrusion), its corners are rounded and the cylinder's height added, exact; in 2D with a circle it's a true round offset, and any 2D shapes sum as polygons; convex 3D shapes (cubes, polyhedra, hulls) sum exactly by their points. It lands where OpenSCAD puts it (an outside shift counted once). Other 3D combinations are turned away with the reason.
+- **`resize()`** — scaled to the size asked about the origin, as OpenSCAD does, `auto` (all or per axis) included, from the shape's exact extent (balls, cylinders, extrusions worked out, not sampled). 2D too: a resized circle is an ellipse.
+
 ## v0.11.1 — 2026-11-06
 
 OpenSCAD's `offset()`, `text()` and `hull()`, made natively.

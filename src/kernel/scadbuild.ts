@@ -189,6 +189,11 @@ function polySet(s: Csg2): CPaths {
       const h = hull2(pts.map((p) => ({ p, tag: -1 }))).map((q) => q.p);
       return h.length >= 3 ? [toC(h)] : [];
     }
+    case "minkowski": {
+      let acc = s.children[0] ? polySet(s.children[0]) : [];
+      for (const ch of s.children.slice(1)) acc = minkowskiPaths(acc, polySet(ch));
+      return acc;
+    }
     case "union": return clip(C.ClipType.ctUnion, s.children.flatMap(polySet), null);
     case "difference": {
       const [first, ...rest] = s.children;
@@ -231,6 +236,195 @@ function polyDrawing(paths: CPaths): R.Drawing | null {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- Minkowski sums
+/** the sum of two polygon sets: each outline of B swept round A's, plus A (and B) carried along so the inside fills */
+function minkowskiPaths(a: CPaths, b: CPaths): CPaths {
+  if (!a.length || !b.length) return [];
+  const parts: CPaths = [];
+  for (const pb of pieces(b)) {
+    const pat = toC(pb.outer);
+    const sw = C.Clipper.MinkowskiSum(pat, a, true);
+    parts.push(...sw);
+    // A moved by a point of B (the sweep only covers the band round A's outline)
+    const o = pat[0];
+    for (const pa of a) parts.push(pa.map((q: any) => ({ X: q.X + o.X, Y: q.Y + o.Y })));
+  }
+  return clip(C.ClipType.ctUnion, parts, null);
+}
+const isCircle = (s: Csg2): s is Extract<Csg2, { k: "ellipse" }> => s.k === "ellipse" && Math.abs(s.rx - s.ry) < 1e-9 * Math.max(1, s.rx);
+/** 2D Minkowski: with circles it's an exact round offset (true arcs); otherwise the polygon sum */
+function minkowski2(children: Csg2[]): R.Drawing | null {
+  const circles = children.filter(isCircle), rest = children.filter((c) => !isCircle(c));
+  if (!rest.length) {
+    // only circles: a circle of the summed radii at the summed centres
+    const r = circles.reduce((s, c) => s + c.rx, 0), cx = circles.reduce((s, c) => s + c.c[0], 0), cy = circles.reduce((s, c) => s + c.c[1], 0);
+    return drawing({ k: "ellipse", c: [cx, cy], rx: r, ry: r, rot: 0 });
+  }
+  const base: Csg2 = rest.length === 1 ? rest[0] : { k: "minkowski", children: rest };
+  let d = rest.length === 1 ? drawing(base) : polyDrawing(polySet(base));
+  if (!d || !circles.length) return d;
+  const r = circles.reduce((s, c) => s + c.rx, 0), dx = circles.reduce((s, c) => s + c.c[0], 0), dy = circles.reduce((s, c) => s + c.c[1], 0);
+  d = d.offset(r, { lineJoinType: "round" });
+  return Math.abs(dx) + Math.abs(dy) > 0 ? d.translate(dx, dy) : d;
+}
+
+/** a solid grown by r all round (round edges and corners): its Minkowski sum with a ball */
+function offset3(s: Shape, r: number): Shape {
+  const O = oc();
+  const v0 = R.measureVolume(s as any);
+  for (const join of [O.GeomAbs_JoinType.GeomAbs_Arc]) {
+    const off = new O.BRepOffsetAPI_MakeOffsetShape(), pr = new O.Message_ProgressRange();
+    try {
+      off.PerformByJoin(s.wrapped, r, 1e-4, O.BRepOffset_Mode.BRepOffset_Skin, false, false, join, false, pr);
+      if (!off.IsDone()) continue;
+      let out = R.cast(off.Shape()) as Shape;
+      if ((out as any).wrapped.ShapeType() !== O.TopAbs_ShapeEnum.TopAbs_SOLID) {
+        const mk = new O.BRepBuilderAPI_MakeSolid();
+        const ex = new O.TopExp_Explorer(out.wrapped, O.TopAbs_ShapeEnum.TopAbs_SHELL, O.TopAbs_ShapeEnum.TopAbs_SHAPE);
+        for (; ex.More(); ex.Next()) mk.Add(O.TopoDS.Shell(ex.Current()));
+        ex.delete();
+        out = R.cast(mk.Solid()) as Shape; mk.delete();
+      }
+      const v = R.measureVolume(out as any);
+      if (v > v0) return out;
+    } catch { /* below */ }
+    finally { off.delete(); pr.delete(); }
+  }
+  throw new BuildError("A minkowski() with a sphere couldn't round that shape");
+}
+/** a ball (a sphere under a uniform scale): its radius and centre */
+function asBall(n: Csg3): { r: number; c: V3 } | null {
+  if (n.k !== "sphere") return null;
+  const rs = rotScale(lin(n.m));
+  if (!rs || Math.abs(Math.abs(rs.s[0]) - Math.abs(rs.s[1])) > 1e-9 || Math.abs(Math.abs(rs.s[1]) - Math.abs(rs.s[2])) > 1e-9) return null;
+  return { r: n.r * Math.abs(rs.s[0]), c: tr(n.m) };
+}
+/** an upright round disc-cylinder (a straight cylinder along z): its radius, centre (x, y) and z range */
+function asUprightDisc(n: Csg3): { r: number; c: V2; z: [number, number] } | null {
+  if (n.k !== "cylinder" || n.sides || Math.abs(n.r1 - n.r2) > 1e-12) return null;
+  const a = lin(n.m), ez = col(a, 2), ex = col(a, 0), ey = col(a, 1);
+  if (Math.abs(ez[0]) + Math.abs(ez[1]) > 1e-9 || Math.abs(ex[2]) + Math.abs(ey[2]) > 1e-9) return null;
+  const kx = Math.hypot(ex[0], ex[1]), ky = Math.hypot(ey[0], ey[1]);
+  if (Math.abs(kx - ky) > 1e-9 || Math.abs(dot3(ex, ey)) > 1e-9) return null;
+  const z0 = n.center ? -n.h / 2 : 0, za = n.m[11] + ez[2] * z0, zb = n.m[11] + ez[2] * (z0 + n.h);
+  return { r: n.r1 * kx, c: [n.m[3], n.m[7]], z: [Math.min(za, zb), Math.max(za, zb)] };
+}
+/** a shape that's a straight prism along z: its section and z range (null if it isn't) */
+function zPrism(n: Csg3): { sec: Csg2; z: [number, number] } | null {
+  const up = (m: M34) => Math.abs(m[2]) + Math.abs(m[6]) < 1e-12 && Math.abs(m[8]) + Math.abs(m[9]) < 1e-12 && m[10] > 0;
+  const range = (m: M34, z0: number, z1: number): [number, number] => [m[11] + m[10] * z0, m[11] + m[10] * z1];
+  const m2 = (m: M34): [number, number, number, number] => [m[0], m[1], m[4], m[5]];
+  const shift = (s: Csg2, m: M34): Csg2 => {
+    const t = affine2(s, m2(m));
+    return translate2(t, m[3], m[7]);
+  };
+  switch (n.k) {
+    case "cube": {
+      if (!up(n.m)) return null;
+      const lo = n.center ? n.size.map((v) => -v / 2) : [0, 0, 0], hi = n.center ? n.size.map((v) => v / 2) : n.size;
+      return { sec: shift({ k: "poly", paths: [[[lo[0], lo[1]], [hi[0], lo[1]], [hi[0], hi[1]], [lo[0], hi[1]]]] }, n.m), z: range(n.m, lo[2], hi[2]) };
+    }
+    case "cylinder": {
+      if (!up(n.m) || Math.abs(n.r1 - n.r2) > 1e-12) return null;
+      const z0 = n.center ? -n.h / 2 : 0;
+      const sec: Csg2 = n.sides ? { k: "poly", paths: [Array.from({ length: n.sides }, (_, i) => [n.r1 * Math.cos((2 * Math.PI * i) / n.sides!), n.r1 * Math.sin((2 * Math.PI * i) / n.sides!)] as V2)] } : { k: "ellipse", c: [0, 0], rx: n.r1, ry: n.r1, rot: 0 };
+      return { sec: shift(sec, n.m), z: range(n.m, z0, z0 + n.h) };
+    }
+    case "linear": {
+      if (!up(n.m) || Math.abs(n.twist) > 1e-12 || Math.abs(n.scale[0] - 1) + Math.abs(n.scale[1] - 1) > 1e-12) return null;
+      const z0 = n.center ? -n.h / 2 : 0;
+      return { sec: shift(n.shape, n.m), z: range(n.m, z0, z0 + n.h) };
+    }
+    case "union": case "hull": case "intersection": case "difference": {
+      const ps = n.children.map(zPrism);
+      if (!ps.length || ps.some((p) => !p)) return null;
+      const z = ps[0]!.z;
+      const same = (p: { z: [number, number] }) => Math.abs(p.z[0] - z[0]) < 1e-9 && Math.abs(p.z[1] - z[1]) < 1e-9;
+      // a cut that goes right through is still a prism
+      if (n.k === "difference") { if (ps.slice(1).some((p) => p!.z[0] > z[0] + 1e-9 || p!.z[1] < z[1] - 1e-9)) return null; }
+      else if (!ps.every((p) => same(p!))) return null;
+      return { sec: { k: n.k === "hull" ? "hull" : n.k, children: ps.map((p) => p!.sec) } as Csg2, z };
+    }
+    default: return null;
+  }
+}
+function translate2(s: Csg2, dx: number, dy: number): Csg2 {
+  if (Math.abs(dx) + Math.abs(dy) < 1e-15) return s;
+  if (s.k === "poly") return { k: "poly", paths: s.paths.map((p) => p.map(([x, y]) => [x + dx, y + dy] as V2)) };
+  if (s.k === "ellipse") return { ...s, c: [s.c[0] + dx, s.c[1] + dy] };
+  if (s.k === "text") return { ...s, m: [s.m[0], s.m[1], s.m[2], s.m[3], s.m[4] + dx, s.m[5] + dy] };
+  if (s.k === "offset") return { ...s, child: translate2(s.child, dx, dy) };
+  // a sum moves once: by its first part
+  if (s.k === "minkowski") return { ...s, children: s.children.map((c, i) => (i ? c : translate2(c, dx, dy))) };
+  return { ...s, children: s.children.map((c) => translate2(c, dx, dy)) } as Csg2;
+}
+/** a shape that's convex (its hull is itself) */
+function convex3(n: Csg3): boolean {
+  if (n.k === "cube" || n.k === "sphere" || n.k === "hull" || n.k === "polyhedron") return true;
+  if (n.k === "cylinder") return true;
+  if (n.k === "minkowski") return n.children.every(convex3);
+  if (n.k === "linear") { const s = n.shape; return Math.abs(n.twist) < 1e-12 && (s.k === "ellipse" || s.k === "hull" || (s.k === "poly" && s.paths.length === 1 && convexPoly(s.paths[0]))); }
+  return false;
+}
+function convexPoly(p: V2[]) {
+  let sign = 0;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], c = p[(i + 2) % p.length];
+    const cr = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+    if (Math.abs(cr) < 1e-12) continue;
+    if (sign && Math.sign(cr) !== sign) return false;
+    sign = Math.sign(cr);
+  }
+  return true;
+}
+/**
+ * 3D Minkowski sums DadCAD can make:
+ * - with a ball: the rest grown by its radius — exact, with round edges and corners (the usual "round this box")
+ * - with an upright cylinder, on a shape that's a prism along z: its section offset round, made taller — exact
+ * - of convex shapes: the hull of their summed points (flat facets on round parts)
+ */
+function minkowski3(children: Csg3[]): Shape | null {
+  const balls: { r: number; c: V3 }[] = [], discs: { r: number; c: V2; z: [number, number] }[] = [], rest: Csg3[] = [];
+  for (const ch of children) { const b = asBall(ch); if (b) { balls.push(b); continue; } const d = asUprightDisc(ch); if (d) { discs.push(d); continue; } rest.push(ch); }
+  const ballR = balls.reduce((s, b) => s + b.r, 0);
+  const shift: V3 = [0, 1, 2].map((i) => balls.reduce((s, b) => s + b.c[i], 0)) as V3;
+  let solid: Shape | null = null;
+  if (rest.length === 0 && discs.length === 0) {
+    solid = R.makeSphere(ballR) as Shape;
+  } else if (discs.length && rest.length <= 1) {
+    // base: the one other shape (or the first disc) as a prism along z, its section grown by the discs' radii
+    const base = rest.length ? zPrism(rest[0]) : (() => { const d = discs.shift()!; return { sec: { k: "ellipse", c: d.c, rx: d.r, ry: d.r, rot: 0 } as Csg2, z: d.z }; })();
+    if (!base) throw new BuildError("minkowski() with a cylinder works on shapes that stand straight up along z (boxes, cylinders, plain linear_extrudes) — this one doesn't");
+    const r = discs.reduce((s, d) => s + d.r, 0), dx = discs.reduce((s, d) => s + d.c[0], 0), dy = discs.reduce((s, d) => s + d.c[1], 0);
+    const z0 = base.z[0] + discs.reduce((s, d) => s + d.z[0], 0), z1 = base.z[1] + discs.reduce((s, d) => s + d.z[1], 0);
+    let d = drawing(base.sec); if (!d) return null;
+    if (r > 1e-12) d = d.offset(r, { lineJoinType: "round" });
+    if (Math.abs(dx) + Math.abs(dy) > 0) d = d.translate(dx, dy);
+    solid = d.sketchOnPlane("XY", z0).extrude(z1 - z0) as Shape;
+  } else {
+    const parts = [...rest, ...discs.map((d) => ({ k: "cylinder", h: d.z[1] - d.z[0], r1: d.r, r2: d.r, center: false, m: [1, 0, 0, d.c[0], 0, 1, 0, d.c[1], 0, 0, 1, d.z[0]] }) as Csg3)];
+    if (parts.length === 1) solid = build(parts[0]);
+    else {
+      if (!parts.every(convex3)) throw new BuildError("minkowski() of these shapes isn't supported yet — DadCAD makes it with a sphere (rounding anything), with an upright cylinder on an upright shape, or of convex shapes");
+      // the sum of convex shapes is the hull of every pair of points summed
+      let pts: V3[] = leafPoints3(parts[0]);
+      for (const p of parts.slice(1)) {
+        const q = leafPoints3(p), next: V3[] = [];
+        for (const a of pts) for (const b of q) next.push([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+        pts = next.length > 200000 ? thin(next) : next;
+      }
+      solid = pointHull(pts);
+    }
+  }
+  if (!solid) return null;
+  if (ballR > 1e-12 && (rest.length || discs.length)) solid = offset3(solid, ballR);
+  return Math.abs(shift[0]) + Math.abs(shift[1]) + Math.abs(shift[2]) > 0 ? (solid.translate(shift) as Shape) : solid;
+}
+/** points on any shape (its hull's) */
+function leafPoints3(n: Csg3): V3[] { return hullLeaves([n]).flatMap(leafPoints); }
+/** keep every other point until it's a workable number (the hull of a convex sum barely changes) */
+function thin(p: V3[]): V3[] { const k = Math.ceil(p.length / 200000); return p.filter((_, i) => i % k === 0); }
 
 // ---------------------------------------------------------------- hulls
 /** what a hull is taken of: loose points, and whole circles (kept round, so the hull's ends are true arcs) */
@@ -342,6 +536,7 @@ function drawing(s: Csg2): R.Drawing | null {
   }
   if (s.k === "text") return textDrawing(s);
   if (s.k === "hull") return hull2Drawing(hullPrims2(s.children));
+  if (s.k === "minkowski") return minkowski2(s.children);
   const parts = s.children.map(drawing);
   if (s.k === "union") { let out: R.Drawing | null = null; for (const d of parts) if (d) out = out ? out.fuse(d) : d; return out; }
   if (s.k === "difference") { let out = parts[0]; if (!out) return null; for (const d of parts.slice(1)) if (d) out = out.cut(d); return out; }
@@ -488,10 +683,17 @@ const apply = (m: M34, p: V3): V3 => [m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + 
 function hullLeaves(list: Csg3[], out: Leaf3[] = []): Leaf3[] {
   for (const n of list) {
     if (n.k === "union" || n.k === "hull" || n.k === "intersection") hullLeaves(n.children, out);
+    else if (n.k === "minkowski") hullLeavesMink(n, out);
     else if (n.k === "difference") { if (n.children[0]) hullLeaves([n.children[0]], out); }
     else out.push(n as Leaf3);
   }
   return out;
+}
+/** a Minkowski sum inside a hull: its points are the sums of its parts' points (as a polyhedron leaf) */
+function hullLeavesMink(n: Extract<Csg3, { k: "minkowski" }>, out: Leaf3[]) {
+  let pts: V3[] = [[0, 0, 0]];
+  for (const ch of n.children) { const q = leafPoints3(ch), next: V3[] = []; for (const a of pts) for (const b of q) next.push([a[0] + b[0], a[1] + b[1], a[2] + b[2]]); pts = next.length > 200000 ? thin(next) : next; }
+  out.push({ k: "polyhedron", points: pts, faces: [], m: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] });
 }
 /** points on a 2D shape's outline (circles sampled) */
 function outline2(s: Csg2, n = 64): V2[] {
@@ -695,6 +897,7 @@ function build(n: Csg3): Shape | null {
     case "linear": return extrudeLeaf(n);
     case "rotate": return revolveLeaf(n);
     case "hull": return hull3(n.children);
+    case "minkowski": return minkowski3(n.children);
     case "union": return fuseAll(n.children.map(build).filter((s): s is Shape => !!s && !isEmpty(s)));
     case "difference": {
       const [first, ...rest] = n.children;

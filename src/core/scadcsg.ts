@@ -26,6 +26,11 @@ export type Csg2 =
   /** the convex hull of its children */
   | { k: "hull"; children: Csg2[] }
   /**
+   * the Minkowski sum of its children. Placement: the first child carries the whole transform, the others only its
+   * linear part (no shift) — so the sum lands where OpenSCAD puts it, with the shift counted once
+   */
+  | { k: "minkowski"; children: Csg2[] }
+  /**
    * text(): laid out by the kernel with DadCAD's font (OpenSCAD's `size`: the em is size / 0.72), then put in place by
    * `m` — the 2D affine [a, b, c, d, tx, ty] (x' = a·x + b·y + tx, y' = c·x + d·y + ty); `spacing` as OpenSCAD's
    * (1 = normal)
@@ -54,6 +59,8 @@ export type Csg3 =
   | { k: "rotate"; angle: number; shape: Csg2; m: M34 }
   /** the convex hull of its children */
   | { k: "hull"; children: Csg3[] }
+  /** the Minkowski sum of its children (placed as the 2D one: the shift only on the first) */
+  | { k: "minkowski"; children: Csg3[] }
   | { k: "union" | "difference" | "intersection"; children: Csg3[] };
 
 /** one customizable value in the file (OpenSCAD Customizer comments) */

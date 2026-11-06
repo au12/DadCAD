@@ -6,8 +6,9 @@
 // What it runs: variables (the last assignment in a block wins, for the whole block), modules with children(),
 // functions (recursive, and function literals), if / for / intersection_for / let / echo / assert, list
 // comprehensions, ranges, vector maths, the built-in functions, $-variables (dynamically scoped).
-// Also offset (round, sharp or chamfered; under a uniform scale), hull (2D and 3D) and text (in DadCAD's font).
-// What it refuses (ScadUnsupported): minkowski, resize, import, surface, projection, include / use of library files,
+// Also offset (round, sharp or chamfered; under a uniform scale), hull and minkowski (2D and 3D), resize (from the
+// shape's bounding box, worked out here) and text (in DadCAD's font).
+// What it refuses (ScadUnsupported): import, surface, projection, include / use of library files,
 // and the other modules OpenSCAD has that DadCAD can't make.
 
 import { IDENTITY, ScadError, ScadUnsupported, type Csg2, type Csg3, type M34, type ScadParam, type ScadResult, type V2, type V3 } from "./scadcsg";
@@ -521,14 +522,14 @@ interface Ctx { m: M34; flat: boolean }
 
 /** OpenSCAD modules DadCAD can't make (shown to you by these names) */
 const UNSUPPORTED_MODULES = new Set([
-  "minkowski", "resize", "import", "surface", "projection", "fill", "roof",
+  "import", "surface", "projection", "fill", "roof",
   "import_stl", "import_off", "import_dxf", "dxf_linear_extrude", "dxf_rotate_extrude", "parent_module",
 ]);
 const UNSUPPORTED_FUNCTIONS = new Set(["textmetrics", "fontmetrics", "import", "parent_module", "dxf_dim", "dxf_cross", "object", "has_key"]);
 const BUILTIN_MODULES = new Set([
   "cube", "sphere", "cylinder", "polyhedron", "square", "circle", "polygon",
   "translate", "rotate", "scale", "mirror", "multmatrix", "color", "render", "group",
-  "union", "difference", "intersection", "linear_extrude", "rotate_extrude", "hull", "offset", "text",
+  "union", "difference", "intersection", "linear_extrude", "rotate_extrude", "hull", "offset", "text", "minkowski", "resize",
   "for", "intersection_for", "let", "assign", "echo", "assert", "children", "child",
 ]);
 
@@ -971,6 +972,46 @@ class Interp {
         if (gs.some((g) => g.d !== gs[0].d)) throw new ScadError("Can't mix 2D and 3D objects in one hull()", line);
         return [{ d: gs[0].d, n: { k: "hull", children: gs.map((g) => g.n) } } as Geom];
       }
+      case "minkowski": {
+        // M(A ⊕ B) = (M·A) ⊕ (L·B), L = M without its shift: the first child takes the whole placement, the others
+        // only its turn / scale (else the shift would be counted once per child)
+        const lin = ctx.m.slice(); lin[3] = lin[7] = lin[11] = 0;
+        const kidsEnv = new Env(env2, env2);
+        const stmts = s.children.filter((c) => c.k === "inst" || c.k === "if" || c.k === "block") as Extract<Stmt, { k: "inst" | "if" | "block" }>[];
+        const first = stmts.findIndex((c) => !(c.k === "inst" && (c.name === "echo" || c.name === "assert") && !c.children.length));
+        const groups = [
+          ...this.block(s.children, kidsEnv, ctx, (i) => i === first),
+          ...this.block(s.children, new Env(env2, env2), { m: lin, flat: ctx.flat }, (i) => i !== first),
+        ];
+        const ops = groups.map((g) => this.union(g, line)).filter((g): g is Geom => !!g);
+        if (!ops.length) return [];
+        if (ops.some((g) => g.d !== ops[0].d)) throw new ScadError("Can't mix 2D and 3D objects in one minkowski()", line);
+        if (ops.length === 1) return [ops[0]];
+        return [{ d: ops[0].d, n: { k: "minkowski", children: ops.map((g) => g.n) } } as Geom];
+      }
+      case "resize": {
+        // OpenSCAD's resize: the factors from the shape's bounding box (in its own frame), then scaled about the origin
+        const probe = this.union(kids({ m: IDENTITY.slice(), flat: ctx.flat }).flat(), line);
+        if (!probe) return [];
+        let box: Box | null;
+        try { box = probe.d === 3 ? box3(probe.n as Csg3) : box2(probe.n as Csg2); }
+        catch (e) { if (e === TEXT_BOX) { this.unsup("resize() of text", line); return []; } throw e; }
+        if (!box) return [];
+        const dims = probe.d;
+        const nsv = arg("newsize", 0), av = arg("auto", 1);
+        const ns = [0, 1, 2].map((i) => (isNum(nsv) ? nsv : isVec(nsv) && isNum(nsv[i]) ? (nsv[i] as number) : 0));
+        const auto = [0, 1, 2].map((i) => (isVec(av) ? truthy(av[i]) : truthy(av)));
+        const f = [1, 1, 1];
+        let autoscale = -1;
+        const AX = "xyz";
+        for (let i = 0; i < dims; i++) if (ns[i] > 0) {
+          const ext = box.hi[i] - box.lo[i];
+          if (!(ext > 1e-12)) throw new ScadError(`resize(): the shape has no size along ${AX[i]} to stretch`, line);
+          f[i] = ns[i] / ext; autoscale = Math.max(autoscale, f[i]);
+        }
+        for (let i = 0; i < dims; i++) if (!(ns[i] > 0) && auto[i] && autoscale > 0) f[i] = autoscale;
+        return kids({ m: mmul(ctx.m, mScale(f)), flat: ctx.flat }).flat();
+      }
       case "offset": {
         const gs = kids().flat();
         if (gs.some((g) => g.d === 3)) throw new ScadError("offset() only works on 2D shapes (square, circle, polygon…)", line);
@@ -1094,6 +1135,119 @@ function mirrorX(s: Csg2): Csg2 {
   if (s.k === "text") { const [a, b, c, d, tx, ty] = s.m; return { ...s, m: [-a, -b, c, d, -tx, ty] }; }
   if (s.k === "hull") return { k: "hull", children: s.children.map(mirrorX) };
   return { k: s.k, children: s.children.map(mirrorX) };
+}
+
+// ================================================================ bounding boxes (for resize)
+interface Box { lo: number[]; hi: number[] }
+/** thrown when a box would need a font's letter shapes (resize() of text) */
+const TEXT_BOX = new Error("text has no box here");
+const newBox = (n: number): Box => ({ lo: new Array(n).fill(Infinity), hi: new Array(n).fill(-Infinity) });
+const grow = (b: Box, p: number[], ext?: number[]) => { for (let i = 0; i < b.lo.length; i++) { const e = ext ? ext[i] : 0; b.lo[i] = Math.min(b.lo[i], p[i] - e); b.hi[i] = Math.max(b.hi[i], p[i] + e); } };
+const emptyBox = (b: Box) => b.lo.some((x, i) => !(x <= b.hi[i]));
+const boxUnion = (bs: (Box | null)[], n: number): Box | null => { const out = newBox(n); for (const b of bs) if (b) { grow(out, b.lo); grow(out, b.hi); } return emptyBox(out) ? null : out; };
+function boxMeet(bs: (Box | null)[]): Box | null {
+  if (bs.some((b) => !b)) return null;
+  const out: Box = { lo: bs[0]!.lo.map((_, i) => Math.max(...bs.map((b) => b!.lo[i]))), hi: bs[0]!.hi.map((_, i) => Math.min(...bs.map((b) => b!.hi[i]))) };
+  return emptyBox(out) ? null : out;
+}
+function boxSum(bs: (Box | null)[]): Box | null {
+  if (bs.some((b) => !b)) return null;
+  return { lo: bs[0]!.lo.map((_, i) => bs.reduce((s, b) => s + b!.lo[i], 0)), hi: bs[0]!.hi.map((_, i) => bs.reduce((s, b) => s + b!.hi[i], 0)) };
+}
+/** a 2D shape's outline, enough for boxes under any affine map: corner points and ellipses (c + u·cos t + v·sin t) */
+interface Outline { pts: V2[]; ells: { c: V2; u: V2; v: V2 }[] }
+function outline2(s: Csg2): Outline {
+  switch (s.k) {
+    case "poly": return { pts: s.paths.flat(), ells: [] };
+    case "ellipse": {
+      const t = (s.rot * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
+      return { pts: [], ells: [{ c: s.c, u: [s.rx * c, s.rx * sn], v: [-s.ry * sn, s.ry * c] }] };
+    }
+    case "union": case "hull": { const o: Outline = { pts: [], ells: [] }; for (const c of s.children) { const x = outline2(c); o.pts.push(...x.pts); o.ells.push(...x.ells); } return o; }
+    case "difference": return s.children.length ? outline2(s.children[0]) : { pts: [], ells: [] };
+    case "text": throw TEXT_BOX;
+    default: {
+      // intersection, minkowski, offset: their box's corners
+      const b = box2(s);
+      return b ? { pts: [[b.lo[0], b.lo[1]], [b.hi[0], b.lo[1]], [b.hi[0], b.hi[1]], [b.lo[0], b.hi[1]]], ells: [] } : { pts: [], ells: [] };
+    }
+  }
+}
+function box2(s: Csg2): Box | null {
+  switch (s.k) {
+    case "intersection": return boxMeet(s.children.map(box2));
+    case "minkowski": return boxSum(s.children.map(box2));
+    case "offset": {
+      const b = box2(s.child); if (!b) return null;
+      const g = s.r ?? s.delta ?? 0;
+      const out = { lo: b.lo.map((x) => x - g), hi: b.hi.map((x) => x + g) };
+      return emptyBox(out) ? null : out;
+    }
+    default: {
+      const o = outline2(s), b = newBox(2);
+      for (const p of o.pts) grow(b, p);
+      for (const e of o.ells) grow(b, e.c, [Math.hypot(e.u[0], e.v[0]), Math.hypot(e.u[1], e.v[1])]);
+      return emptyBox(b) ? null : b;
+    }
+  }
+}
+/** a point through a placement */
+const at34 = (m: M34, p: number[]): number[] => [0, 1, 2].map((i) => m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3]);
+/** how far a placed circle (radius r, in the leaf's xy plane) reaches along each world axis */
+const circleExt = (m: M34, r: number) => [0, 1, 2].map((i) => r * Math.hypot(m[i * 4], m[i * 4 + 1]));
+function box3(n: Csg3): Box | null {
+  const b = newBox(3);
+  switch (n.k) {
+    case "cube": {
+      const [x, y, z] = n.size, o = n.center ? [-x / 2, -y / 2, -z / 2] : [0, 0, 0];
+      for (const i of [0, 1]) for (const j of [0, 1]) for (const k of [0, 1]) grow(b, at34(n.m, [o[0] + i * x, o[1] + j * y, o[2] + k * z]));
+      return b;
+    }
+    case "sphere": grow(b, at34(n.m, [0, 0, 0]), [0, 1, 2].map((i) => n.r * Math.hypot(n.m[i * 4], n.m[i * 4 + 1], n.m[i * 4 + 2]))); return b;
+    case "cylinder": {
+      const z0 = n.center ? -n.h / 2 : 0;
+      for (const [z, r] of [[z0, n.r1], [z0 + n.h, n.r2]]) {
+        if (n.sides) for (let k = 0; k < n.sides; k++) grow(b, at34(n.m, [r * cosd((360 * k) / n.sides), r * sind((360 * k) / n.sides), z]));
+        else grow(b, at34(n.m, [0, 0, z]), circleExt(n.m, r));
+      }
+      return b;
+    }
+    case "polyhedron": for (const p of n.points) grow(b, at34(n.m, p)); return emptyBox(b) ? null : b;
+    case "linear": {
+      const o = outline2(n.shape);
+      const z0 = n.center ? -n.h / 2 : 0;
+      const L = Math.abs(n.twist) > 1e-9 ? 24 : 1;
+      for (let k = 0; k <= L; k++) {
+        const f = k / L, ang = -n.twist * f, c = cosd(ang), sn = sind(ang);
+        const sx = 1 + (n.scale[0] - 1) * f, sy = 1 + (n.scale[1] - 1) * f;
+        const S = (p: V2): V2 => [c * sx * p[0] - sn * sy * p[1], sn * sx * p[0] + c * sy * p[1]];
+        const z = z0 + n.h * f;
+        for (const p of o.pts) { const q = S(p); grow(b, at34(n.m, [q[0], q[1], z])); }
+        for (const e of o.ells) {
+          const cc = S(e.c), u = S(e.u), v = S(e.v);
+          const lin = (w: V2) => [0, 1, 2].map((i) => n.m[i * 4] * w[0] + n.m[i * 4 + 1] * w[1]);
+          const u3 = lin(u), v3 = lin(v);
+          grow(b, at34(n.m, [cc[0], cc[1], z]), [0, 1, 2].map((i) => Math.hypot(u3[i], v3[i])));
+        }
+      }
+      return emptyBox(b) ? null : b;
+    }
+    case "rotate": {
+      const o = outline2(n.shape);
+      const pts: V2[] = [...o.pts];
+      for (const e of o.ells) for (let k = 0; k < 48; k++) { const t = (k / 48) * 2 * Math.PI; pts.push([e.c[0] + e.u[0] * Math.cos(t) + e.v[0] * Math.sin(t), e.c[1] + e.u[1] * Math.cos(t) + e.v[1] * Math.sin(t)]); }
+      const steps = Math.max(2, Math.ceil(Math.abs(n.angle) / 7.5));
+      for (let k = 0; k <= steps; k++) {
+        const a = (n.angle * k) / steps, c = cosd(a), sn = sind(a);
+        for (const p of pts) grow(b, at34(n.m, [p[0] * c, p[0] * sn, p[1]]));
+      }
+      return emptyBox(b) ? null : b;
+    }
+    case "union": case "hull": return boxUnion(n.children.map(box3), 3);
+    case "difference": return n.children.length ? box3(n.children[0]) : null;
+    case "intersection": return boxMeet(n.children.map(box3));
+    case "minkowski": return boxSum(n.children.map(box3));
+  }
 }
 
 // ================================================================ operators

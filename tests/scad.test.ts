@@ -53,8 +53,8 @@ for (const [name, src, want, tol] of [
 
 // what it can't make is refused with a reason
 {
-  const t = await build([scad("minkowski() { cube(10); sphere(1); }")]);
-  check("OpenSCAD: minkowski() is refused with a reason", t.problems.some((p) => /minkowski/.test(p)), t.problems.join("; "));
+  const t = await build([scad("surface(file = \"map.dat\");")]);
+  check("OpenSCAD: surface() is refused with a reason", t.problems.some((p) => /surface/.test(p)), t.problems.join("; "));
 }
 {
   const t = await build([scad("cube(10);\nsphere(3;")]);
@@ -94,4 +94,29 @@ for (const [name, src, want, tol] of [
   const { t } = await vol(`linear_extrude(2) text("Hi", size = 6, halign = "center", valign = "center");`);
   const b = t.r.bodies[0]?.bbox;
   check("OpenSCAD: text() centred", !t.problems.length && b && Math.abs((b[0][0] + b[1][0]) / 2) < 0.3 && Math.abs((b[0][1] + b[1][1]) / 2) < 0.3, `${t.problems.join("; ")} ${JSON.stringify(b)}`);
+}
+
+// minkowski() and resize(), made natively
+for (const [name, src, want, tol] of [
+  ["minkowski with a sphere rounds a box exactly", "minkowski() { cube(10); sphere(1); }", 1000 + 600 + 3 * PI * 10 + (4 / 3) * PI, 1e-4],
+  ["minkowski with an upright cylinder rounds the corners", "minkowski() { cube([20, 10, 5]); cylinder(r = 2, h = 1); }", (200 + 4 * 30 + PI * 4) * 6, 1e-5],
+  ["minkowski of two cubes", "minkowski() { cube(10); cube(2); }", 1728, 1e-6],
+  ["minkowski in 2D with a circle", "linear_extrude(1) minkowski() { square(10); circle(2); }", 100 + 80 + PI * 4, 1e-5],
+  ["minkowski in 2D of two squares", "linear_extrude(1) minkowski() { square(10); square(2); }", 144, 1e-6],
+  ["resize a cube", "resize([20, 10, 5]) cube(1);", 1000, 1e-6],
+  ["resize with auto keeps proportions", "resize([20, 0, 0], auto = true) sphere(5);", (4 / 3) * PI * 1000, 1e-3],
+  ["resize a circle into an ellipse", "linear_extrude(1) resize([20, 10]) circle(5);", PI * 10 * 5, 1e-4],
+] as [string, string, number, number][]) {
+  const { v, t } = await vol(src);
+  check(`OpenSCAD: ${name}`, !t.problems.length && near(v, want, tol), `${t.problems.join("; ")} volume ${v} want ${want}`);
+}
+{
+  const { t } = await vol("translate([5, 0, 0]) minkowski() { cube(10); translate([0, 0, 1]) sphere(1); }");
+  const b = t.r.bodies[0]?.bbox;
+  check("OpenSCAD: a minkowski sum lands where OpenSCAD puts it", !t.problems.length && b && near(b[0][0], 4, 1e-4) && near(b[1][0], 16, 1e-4) && near(b[0][2], 0, 1e-4) && near(b[1][2], 12, 1e-4), `${t.problems.join("; ")} ${JSON.stringify(b)}`);
+}
+{
+  const { t } = await vol("minkowski() { cube(10); sphere(1); }");
+  const types = new Set((t.shape("s")?.faces ?? []).map((f: any) => f.geomType));
+  check("OpenSCAD: rounding by a sphere makes real round edges and corners", types.has("CYLINDRE") && types.has("SPHERE"), [...types].join(","));
 }
