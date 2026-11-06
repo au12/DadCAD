@@ -8,13 +8,13 @@ Toddler in your arms? No problem, DadCAD works on your phone. Phones dead? Any l
 Self-hosted · Caches for full offline use · Phone, tablet and desktop · So easy, even your dad could use it</p>
 
 <p align="center">
-  <img src="docs/screenshots/hero-desktop.png" width="100%" alt="DadCAD on desktop: a Raspberry Pi case with screw posts, USB-C, HDMI and LED openings, and a vented lid with countersunk screw holes and an engraved label — its 18 steps down the left, the inspector with its overall size down the right, the tool menus along the top">
+  <img src="docs/screenshots/hero-desktop.png" width="100%" alt="DadCAD on desktop: a Raspberry Pi case with screw posts, USB-C, HDMI and LED openings, and a vented lid with countersunk screw holes and an engraved label, with its 18-step timeline along the bottom">
 </p>
 <p align="center">
   <img src="docs/screenshots/phone-model.png" width="24%" alt="On a phone: tap an edge of the Pi case and the action bar offers Fillet and Chamfer">
   <img src="docs/screenshots/phone-sketch.png" width="24%" alt="On a phone: sketching an Ethernet port on the case's front wall, its width and height ready to type at the top">
   <img src="docs/screenshots/phone-extrude.png" width="24%" alt="On a phone: the port extruded as a cut through the wall, with its depth on a tag by the drag arrow">
-  <img src="docs/screenshots/phone-history.png" width="24%" alt="On a phone: the History sheet up from the bottom, listing the Pi case's steps with the end-of-timeline marker, the model still in view above it">
+  <img src="docs/screenshots/phone-dark.png" width="24%" alt="On a phone in dark mode: the Pi case and its lid">
 </p>
 
 ---
@@ -51,15 +51,14 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 </p>
 
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts (press `?` or F1 for the list; Ctrl/⌘+E exports, Ctrl/⌘+O opens a file).
-- **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*. The likeliest action comes first, the rest under *More*, and the sizes of the step that made what you tapped are right there to change (on a desktop in the inspector, on a phone on a row of their own).
+- **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*. The likeliest action comes first, the rest under *More*, and the sizes of the step that made what you tapped are right there to change (on a phone, on a row of their own).
 - **The view follows your work — and only when it has to.** Open a tool and the view frames exactly what it's working on (the edge you're rounding, the face you're pushing, the sketch you're extruding, with room for the arrows), turning to a comfortable three-quarter angle only if it's hidden, edge-on or, for depth, dead on. Already well placed? Nothing moves. Move the view yourself and it backs off; Cancel puts it back. Sketches open square-on, centred on your work (zoomed in on a big face, it keeps your zoom where you tapped), and finishing returns to where you were. Orbit turns round the middle of the object you grab (or, zoomed in, the feature you grab — a hole, a boss, a face), with a small marker at the turning point, and zoom goes to the point under the pointer. Prefer a fixed turntable? *Settings → Orbit* switches from *Object Oriented* to *Classic*, which always turns round the middle of the view. The Fit button frames what you're working on; tap again for everything.
 - **Sizes live on the model, shaped like what they change.** Drag one, or tap its tag to key in a number. A push (an extrusion, a box's face, a depth) is an arrow; a diameter is a **ring** on the round edge itself, with a grip that sits where the ring reads best; a knurl or thread is a **band** round the shaft, drawn with its pattern — drag either end (with a mouse, the band itself to slide it), and the tooth for a knurl's depth; a fillet or chamfer is the **rounding drawn across the corner** with a ball to pull in or out (sketch corners too); a count (a pattern's copies, a gear's teeth, a hinge's knuckles, crush ribs, a prism's sides) is a **− n +** chip; a pattern's spacing is a grip on its last copy, on a line ticked at every copy; a plane (Mirror, Split, an offset plane, the Section view) has a **tab** on its edge; Shell's wall is a **caliper** across it; a turn (Revolve, Draft, Teardrop, a circular pattern) is an **arc** you drag round; text size and Scale have a **corner grip**. Position and rotation use one dot with X, Y and Z arrows; tap the dot to turn instead.
 - **Controls that never sit on each other.** Every arrow, tag and move dot has a finger-sized target, and in every tool they're laid out together: when one would land on another — two arrows on a small hole, an arrow under the move dot, a tag over an arrow, anything under the view cube, undo or Parameters — it slides out along its own line (or steps aside), with a dashed line back to where it acts. Dragging still follows your finger exactly. Tools with many sizes keep the main one or two on the model and draw the rest as a picture in Parameters.
 - **Pictures of the sizes nobody drags.** Hole, Knurl, Thread, Gear, Hinge and Snap-fit draw what they make in Parameters — a hole in section, the knurl's pattern with a close-up of its teeth, a few turns of the thread with its nut or screw, gear teeth meshing with a rack, a cut through a hinge's knuckle, a snap hook side-on — each size in a box by its dimension line. Tap the box or the line to type it.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
-- **Graphite.** A calm, dark workspace — neutral greys, one blue accent for what's picked and what to press next, glass only where something floats over the model — with grayscale, slightly 3D icons for every tool, Inter for words and JetBrains Mono for numbers. A matching light theme is in Settings, and there are four sizes for buttons and text.
-- **The whole screen is the model.** On a desktop: the tool menus in the middle of the top bar (each drops down with all its tools at once, as rows or as tiles of look-alike shapes), **History · Bodies · Variables** down the left, an **inspector** down the right (with nothing picked, the part's overall size and how it's shown; with a face or edge picked, the step that made it and its sizes to change; a body's colour, visibility and whether it prints) and a status bar along the bottom (rebuild time, units and grid, snapping, the point under the pointer). Both side panels fold away — the buttons at either end of the top bar, or `[` and `]`. On a phone the view runs edge to edge under a glass bar at the top (the part, undo, redo, search; in a tool its name, what to do next, Parameters and Confirm) and a glass tab bar at the bottom (**Sketch · Create · Modify · Inspect · History**), which steps aside while a tool or a sketch is open. Menus rise as sheets with a search box and a line under each tool saying what it does, and a **timeline scrubber** over the tab bar steps back through the part's history with a thumb.
+- **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
 - **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Mass & Size, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
 
 ### Start in seconds
@@ -142,10 +141,10 @@ References to build on, from the **Construct** button. They aren't part of the s
   <img src="docs/screenshots/desk-fillet.png" width="74%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, a ball on the rounding with the radius on its tag, and in the panel">
 </p>
 
-- **History:** every step in a list down the left (on a phone, the History tab), with its main size beside it. Tap a step to edit it; long-press (or right-click, or its ⋯) to rename, suppress, delete or **roll back to here** and insert steps earlier. Drag the blue marker between the steps up and down — or, on a phone, the scrubber over the tab bar — to step back through your history; **Jump to end** brings everything back.
-- **Variables** (the Variables tab, or Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
+- **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
+- **Variables** (Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`.
-- **Undo / redo** for everything — in the top bar, or Ctrl/⌘+Z and Ctrl/⌘+Y. Rolled back, they step the marker one place at a time.
+- **Undo / redo** for everything — the big buttons at the bottom left of the view, or Ctrl/⌘+Z and Ctrl/⌘+Y.
 
 ### Ready for the printer
 
@@ -188,8 +187,8 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Hardware and boards
 
 <p align="center">
-  <img src="docs/screenshots/desk-library.png" width="49%" alt="A Raspberry Pi 4 from the library standing on printed standoffs on a base plate, with a 608 bearing and an M4 screw — all ghosted, tagged REF in the Bodies tab">
-  <img src="docs/screenshots/phone-sketch-dof.png" width="24%" alt="On a phone: a rectangle drawn from the origin with only its width set — the bottom edge, fixed, green; what can still move lit up blue; the chip reading 1 free">
+  <img src="docs/screenshots/desk-library.png" width="49%" alt="A Raspberry Pi 4 from the library standing on printed standoffs on a base plate, with a 608 bearing and an M4 screw — all ghosted, tagged REF in Bodies &amp; Sketches">
+  <img src="docs/screenshots/phone-sketch-dof.png" width="24%" alt="On a phone: a sketch with its fixed edge green and what can still move lit up blue, the chip reading 4 free">
   <img src="docs/screenshots/phone-export-fit.png" width="24%" alt="Exporting the bolt and nut on a phone: Automatically Adjust Tolerances for My Printer turned on, a Tolerance Adjustment of 0.2 mm for holes and a Thread Tolerance Adjustment of 0.1 mm a side for both threads">
 </p>
 
@@ -316,11 +315,11 @@ Then on your phone: open the site → *Share → Add to Home Screen* (iOS) or *�
 6. Tap the **DadCAD logo** (top left) → **Export** → **3MF**, and send it to your slicer.
 
 ### Working with a tool
-While a tool is open the top bar is its bar: **✕** (on a desktop, **Cancel** beside Confirm) cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button shows or hides its Parameters — every value the tool has, open when the tool starts (on a phone, drag its handle up for more room or down to put it away, or tap the model to tuck it into that button: while the tool still waits for its first pick that tap picks too, otherwise the keypad opens on the tool's first size tag) — and **Confirm** applies it, refusing politely if something it needs isn't picked yet. The banner under the bar says what to tap next, or what's wrong. Mirror draws its plane on the model and Revolve its axis. If a change breaks a later step, a toast names it (with *Show* and *Undo*), History gets a red dot and the status bar says how many steps need attention.
+While a tool is open the top bar is its bar: the red **✕** cancels, the tool's name is in the middle (hold it to see what the tool does), the **sliders** button shows or hides its Parameters — every value the tool has, open when the tool starts (on a phone, drag its handle up for more room or down to put it away, or tap the model to tuck it into that button: while the tool still waits for its first pick that tap picks too, otherwise the keypad opens on the tool's first size tag) — and **Confirm** applies it, refusing politely if something it needs isn't picked yet. The banner under the bar says what to tap next, or what's wrong. Mirror draws its plane on the model and Revolve its axis. If a change breaks a later step, a toast names it (with *Show* and *Undo*) and the timeline button gets a red dot.
 
 - **Sizes are on the model.** Each arrow shows its value in a tag — drag the arrow, or tap the tag to key in a number.
 - **Position and rotation** use a dot with X, Y and Z arrows: drag an arrow to slide along it, drag the dot to slide on the plane, and tap the dot (it's the rotate button) to turn with one curved arrow lying in the plane it turns in, coloured for its axis, with that circle and the axis itself drawn in 3D — the dot then becomes a red ✕ back to the arrows. The arrows are drawn as they really lie in space: shorter the more they point into or out of the screen, darker pointing away, fading out when end-on. In Move the arrows are always out; in other tools only a small move dot shows until you tap it, and then **Confirm** (or Enter) keeps the move and **✕** (or Esc) puts it back.
-- **Picks** (edges, faces, bodies, shapes) are listed under the **Selections** button at the top left of the view, where you can remove or clear them.
+- **Picks** (edges, faces, bodies, shapes) are listed under the **Selections** button beside Bodies & Sketches, where you can remove or clear them.
 - **Numbers go in with DadCAD's keypad**, everywhere: sums (`40/2`), units (`3/8in`), brackets and your variables are keys. ✓ applies, ✕ puts the old value back, ⌨ swaps to the device keyboard. **Next** (the key above ✓, or `Tab`) goes on to the next size — the tool's next tag, the sketch's next dimension, the next box in the panel — and the view slides to keep the size and what it changes in sight above the keypad. With a real keyboard, just type.
 
 ### Gestures & shortcuts
@@ -333,12 +332,12 @@ While a tool is open the top bar is its bar: **✕** (on a desktop, **Cancel** b
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
 | Look square-on at a face or plane | double-tap it | double-click it |
 | Sketch on a face or plane | tap it, then *Sketch* | click it, then *Sketch* |
-| Body menu | long-press a body, or tap it under History → Bodies | right-click a body, or click it in the Bodies tab |
+| Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |
 | Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit to what you're working on (again: everything) |
 
-**Anywhere:** `Ctrl/⌘+K` or `/` command search. **Desktop:** `[` shows or hides the left panel, `]` the inspector.
+**Anywhere:** `Ctrl/⌘+K` or `/` command search.
 
 **Model mode:** `S` search · `K` sketch · `X` X-ray · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete what's selected (bodies, or the sketches of selected shapes and lines) · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
@@ -448,7 +447,7 @@ DadCAD is released under the **MIT License** (see [LICENSE](LICENSE)). It stands
 - [planegcs](https://github.com/Salusoft89/planegcs) (from FreeCAD) — LGPL-2.0-or-later
 - [three.js](https://threejs.org/) — MIT
 - [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT · [Clipper](https://github.com/junmer/clipper-lib) (Angus Johnson, JS port by Timo) — Boost Software License 1.0
-- [Inter](https://rsms.me/inter/) and [JetBrains Mono](https://www.jetbrains.com/lp/mono/) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
+- [Atkinson Hyperlegible](https://brailleinstitute.org/freefont) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
 
 The LGPL components are shipped unmodified as separate WebAssembly modules and can be swapped out.
 

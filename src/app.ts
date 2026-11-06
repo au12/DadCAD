@@ -6,7 +6,7 @@ import { readTriangles } from "./mesh2solid/mesh";
 import { evaluate, fmt, fmtBare, paramCtx, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
-  activeFeatures, BODY_COLORS, DEFAULT_BODY_COLOR, stampToday, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
+  activeFeatures, BODY_COLORS, stampToday, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
   type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type PrintLoad, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
@@ -22,7 +22,7 @@ import { projectConstruct } from "./sketcher/ops";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx, isDesk, DESK_QUERY } from "./ui/dom";
+import { $, clear, h, icon, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
@@ -68,11 +68,7 @@ export class App {
   private measurePicks: Pick[] = [];
   private measureLabels: { remove: () => void }[] = [];
   private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "dark" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: true,
-    /** desktop: the left panel (History · Bodies · Variables) and the inspector down the right — shown unless folded away */
-    leftPanel: true as boolean, inspector: true as boolean,
-    /** settings format: 2 = Graphite (dark by default, the timeline scrubber on) */
-    v: 2 as number,
+  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
     /**
      * export (Automatically Adjust Tolerances for My Printer): widen round holes by `holes` mm on the diameter, and
      * give every thread `threads` mm more clearance per side, to make up for how the printer prints them
@@ -102,17 +98,9 @@ export class App {
     this.buildShell(root);
     this.watchParamsTap();
     // the view cube and its buttons step aside only while a panel is actually open on the right
-    // the right-hand panels come and go (a tool's Parameters, an Inspect panel): the inspector steps aside for them, and
-    // the view is re-centred in what's left — as it is when the mode changes (no inspector while sketching or in a tool)
-    let sideRaf = 0;
-    const side = () => {
-      document.body.classList.toggle("side-open", [this.el.params, this.el.panel, this.el.sheet].some((x) => x?.classList.contains("open")));
-      cancelAnimationFrame(sideRaf);
-      sideRaf = requestAnimationFrame(() => { if (!this.vp) return; this.renderInspector(); this.renderScrub(); this.updateInsets(); });
-    };
+    const side = () => document.body.classList.toggle("side-open", [this.el.params, this.el.panel, this.el.sheet].some((x) => x?.classList.contains("open")));
     const mo = new MutationObserver(side);
     for (const x of [this.el.params, this.el.panel, this.el.sheet]) if (x) mo.observe(x, { attributes: true, attributeFilter: ["class"] });
-    mo.observe(document.body, { attributes: true, attributeFilter: ["data-mode"] });
     side();
     this.vp = new Viewport(this.el.viewport);
     this.tutorial = new Tutorial(this);
@@ -138,7 +126,7 @@ export class App {
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
     this.vp.regionPicker = (ray) => (this.mode === "model" ? this.pickProfile(ray) : null);
-    this.vp.onHover = (p) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); this.showCoord((p as any)?.point ?? null); };
+    this.vp.onHover = (p) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); };
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k, a) => this.toast(m, k, a), changed: () => this.renderSketchUI(),
@@ -150,17 +138,13 @@ export class App {
       asset: (id) => this.doc.assets?.[id],
       addAsset: (url) => { const id = uid("img"); (this.doc.assets ??= {})[id] = url; return id; },
     });
-    this.kernel.onBusy = (b) => { this.el.busy.classList.toggle("on", b); this.renderStatus(); };
+    this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
     this.store.onStatus = (s) => this.renderSyncStatus(s);
     this.settings = { ...this.settings, ...(await this.store.getSetting("settings", this.settings)) };
     this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
-    // the Graphite redesign: dark by default (Match device and Light are still in Settings), and the phone's timeline
-    // scrubber on — settings saved before it are moved over once
-    if ((this.settings.v ?? 1) < 2) { if (this.settings.theme === "auto") this.settings.theme = "dark"; this.settings.timeline = true; this.settings.v = 2; this.saveSettings(); }
     this.applyTheme();
     this.applyUiSize(false);
-    this.setTimelineShown(this.settings.timeline !== false, false);
-    this.layoutLeft();
+    this.setTimelineShown(!!this.settings.timeline, false); // hidden until asked for (the history-clock button)
     this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
@@ -353,12 +337,10 @@ export class App {
   // ================================================================ evaluation
   private rebuildSeq = 0;
   async rebuild(fit = false) {
-    const seq = ++this.rebuildSeq, t0 = performance.now();
+    const seq = ++this.rebuildSeq;
     const res = await this.kernel.evaluate(this.docForEval(), this.detail);
     if (!res || seq !== this.rebuildSeq) return;
-    this.lastBuildMs = performance.now() - t0;
     this.applyResult(res);
-    this.renderStatus(); this.renderInspector();
     if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
     else if (this.fitOnNextResult) { this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.fit(true), 30); }
     else if (this.showOnNextResult) {
@@ -396,7 +378,7 @@ export class App {
   private failing: Set<string> | null = null;
   /**
    * A change that breaks other steps further along the timeline shouldn't go unnoticed (the timeline is often
-   * hidden): say which, with Show and Undo. History (its tab, a phone's tab bar button) carries a red dot while any step fails.
+   * hidden): say which, with Show and Undo. The timeline button carries a red dot while any step fails.
    */
   private noteNewFailures() {
     // (a tool being edited only evaluates up to itself: keep the picture from before it opened)
@@ -404,8 +386,7 @@ export class App {
     const end = this.doc.rollback ?? this.doc.features.length;
     const steps = this.doc.features.slice(0, end).filter((f) => !f.suppressed);
     const now = new Set(steps.filter((f) => this.status.get(f.id)?.error).map((f) => f.id));
-    this.el.dock?.querySelector(".history-btn")?.classList.toggle("has-err", now.size > 0);
-    this.el.lpTabs?.querySelector('[data-tab="history"]')?.classList.toggle("has-err", now.size > 0);
+    this.el.tlBtn?.classList.toggle("has-err", now.size > 0);
     const before = this.failing; this.failing = now;
     if (!before || this.readOnly) return;
     const fresh = steps.filter((f) => now.has(f.id) && !before.has(f.id) && f.id !== this.lastConfirmed);
@@ -972,7 +953,7 @@ export class App {
   bodyVisual(id: string) {
     const m = this.doc.bodies[id];
     const comp = this.doc.components.find((c) => c.id === (m?.component ?? "root"));
-    return { color: m?.color ?? DEFAULT_BODY_COLOR, visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: !!m?.seeThrough || this.xray || !!m?.reference, reference: !!m?.reference };
+    return { color: m?.color ?? "#7aa2c9", visible: (m?.visible ?? true) && (comp?.visible ?? true), ghost: !!m?.seeThrough || this.xray || !!m?.reference, reference: !!m?.reference };
   }
   /** is this a reference body (shown for designing around, never printed)? */
   isReference(id: string) { return !!this.doc.bodies[id]?.reference; }
@@ -990,7 +971,7 @@ export class App {
     this.xray = on;
     document.body.toggleAttribute("data-xray", on);
     this.vp.refreshVisuals((x) => this.bodyVisual(x));
-    this.renderBrowser(); this.renderStatus(); this.renderInspector();
+    this.renderBrowser();
     if (!quiet) this.toast(on ? "X-ray on — every body is see-through" : "X-ray off");
   }
   toggleSeeThrough(id: string) { this.setBodyMeta(id, { seeThrough: !this.doc.bodies[id]?.seeThrough }); }
@@ -1003,7 +984,7 @@ export class App {
     return this.skMeshes.list;
   }
   bodyName(id: string) { return this.doc.bodies[id]?.name ?? id; }
-  bodyColor(id: string) { return this.doc.bodies[id]?.color ?? DEFAULT_BODY_COLOR; }
+  bodyColor(id: string) { return this.doc.bodies[id]?.color ?? "#7aa2c9"; }
 
   // ================================================================ selection helpers (used by feature defaults)
   selectedEdges(): EdgeRef[] { return this.selection.filter((p) => p.kind === "edge").map((p) => ({ body: (p as any).body, p: this.edgeMid(p) })); }
@@ -1503,7 +1484,7 @@ export class App {
         e.preventDefault(); e.stopImmediatePropagation(); return;
       }
       if (e.key === "Escape" && this.openTray) { this.closeTray(); e.preventDefault(); e.stopImmediatePropagation(); return; }
-      if (e.key === "Escape" && this.leftOpen && !isDesk()) { this.closeLeft(); e.preventDefault(); e.stopImmediatePropagation(); return; }
+      if (e.key === "Escape" && this.el.browser.classList.contains("open")) { this.toggleBrowser(); e.preventDefault(); e.stopImmediatePropagation(); return; }
       if (this.mode === "feature") {
         if (inField && t.closest(".sheet") && e.key === "Enter") return; // the field commits its value, then confirms
         e.preventDefault();
@@ -1535,7 +1516,6 @@ export class App {
     const k = e.key.toLowerCase();
     if (this.readOnly && !["m", "p", "s", "x", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
-      "[": () => this.setLeftCollapsed(!this.leftCollapsed()), "]": () => this.toggleRight(),
       s: () => this.openSearch(), x: () => this.setXray(!this.xray), k: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
       h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelection(), backspace: () => this.deleteSelection(),
@@ -1765,7 +1745,7 @@ export class App {
     const keepScroll = (bar.querySelector(".sk-tools") as HTMLElement | null)?.scrollLeft ?? 0;
     clear(bar);
     const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools", onwheel: (e: WheelEvent) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { (e.currentTarget as HTMLElement).scrollLeft += e.deltaY; e.preventDefault(); } } },
-      ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22, true), h("span", null, t.label))),
+      ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
       h("button", { class: "tool", title: "Bring in a DXF or SVG drawing at true size", onclick: () => this.importDrawing() }, icon("import", 22), h("span", null, "DXF / SVG")),
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
@@ -2288,7 +2268,7 @@ export class App {
     // on a phone the handle works: drag (or tap) it up for a taller sheet, drag it down to put it away
     for (const el of [grip, head]) {
       el.addEventListener("pointerdown", (e) => {
-        if ((e.target as HTMLElement).closest("button") || isDesk()) return;
+        if ((e.target as HTMLElement).closest("button") || window.matchMedia("(min-width: 820px)").matches) return;
         const y0 = e.clientY, id = e.pointerId;
         const up = (ev: PointerEvent) => {
           if (ev.pointerId !== id) return;
@@ -2321,7 +2301,7 @@ export class App {
    */
   private watchParamsTap() {
     let down: { x: number; y: number; t: number; id: number } | null = null;
-    const phone = () => !isDesk();
+    const phone = () => !window.matchMedia("(min-width: 820px)").matches;
     const onModel = (e: PointerEvent) => e.target instanceof HTMLCanvasElement && this.el.viewport.contains(e.target) && !e.target.classList.contains("viewcube");
     this.el.viewport.addEventListener("pointerdown", (e) => { down = this.mode === "feature" && this.paramsOpen && phone() && onModel(e) ? { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId } : null; }, true);
     this.el.viewport.addEventListener("pointerup", (e) => {
@@ -2346,7 +2326,7 @@ export class App {
    * happens when the tool has no tags yet (nothing picked) or the keypad is already open.
    */
   private focusFirstTag() {
-    if (isDesk()) return;
+    if (window.matchMedia("(min-width: 820px)").matches) return;
     const f = this.draft;
     setTimeout(() => {
       if (!f || this.draft !== f || this.mode !== "feature" || this.paramsOpen || keypadOpen()) return;
@@ -2596,7 +2576,7 @@ export class App {
       if (!o.userData.region) continue;
       const m = (o as THREE.Mesh).material as THREE.MeshBasicMaterial;
       const s = sel.has(o as THREE.Mesh), hv = o === this.hoveredRegion;
-      m.color.set(s || hv ? 0x5b7cff : dark ? 0x9fb0c8 : 0x55657d);
+      m.color.set(s || hv ? 0xf2b33d : dark ? 0x7fb8d8 : 0x3d7fa6);
       m.opacity = s ? (hv ? 0.62 : 0.5) : hv ? 0.26 : dark ? 0.1 : 0.12;
       m.needsUpdate = true;
     }
@@ -3271,7 +3251,7 @@ export class App {
     const st = this.supState;
     st.label?.remove(); st.label = null;
     const it = st.focus != null ? st.issues?.[st.focus] : null;
-    this.vp.setMarks(it ? it.faces.map((i) => ({ pick: { kind: "face", body: it.body, index: i, point: it.point } as Pick, color: "#5b7cff", strong: true })) : []);
+    this.vp.setMarks(it ? it.faces.map((i) => ({ pick: { kind: "face", body: it.body, index: i, point: it.point } as Pick, color: "#2d8ee0", strong: true })) : []);
   }
   /** what each spot is called, why it needs support, and what its fix does */
   private supportText(it: PrintIssue): { title: string; text: string; action?: string; icon: string } {
@@ -4023,7 +4003,7 @@ export class App {
     this.modal("Shortcuts", h("div", { class: "shortcuts" },
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
-      group("View", [["[  /  ]", "Show or hide the left panel / the inspector"], ["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
+      group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
       group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
@@ -4126,7 +4106,7 @@ export class App {
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0e0f11" : "#f3f4f6");
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1f2933" : "#f2f4f1");
     this.vp?.setDark(dark);
     if (this.mode === "sketch") this.sketcher.render();
     this.renderSketchDisplays?.();
@@ -4134,7 +4114,7 @@ export class App {
 
   /** tell the viewport which part of it is hidden behind the sheet / side panel */
   /**
-   * The sketch's freedom chip sits at the bottom left of the view: lift it over whatever is along the bottom there (the sketch
+   * Undo / redo sit at the bottom left of the view: lift them over whatever is along the bottom there (the sketch
    * tools, the action bar, Parameters on a phone). Run now and again once things have finished sliding in.
    */
   placeHist() {
@@ -4158,256 +4138,150 @@ export class App {
         }
       }
       hb.style.setProperty("--hist-b", zpx(Math.round(lift)));
+      // the timeline button, bottom right: above anything low along the bottom; beside a tall panel on the right
+      const tb = this.el.tlBtn as HTMLElement | undefined; if (!tb) return;
+      const w = (tb.offsetWidth || 52) * uiZoom();
+      let tLift = 0, shift = 0;
+      for (const sel of [...blockers, ".stage > .panel.open", ".stage > .sheet.open", ".stage > .browser.open"]) {
+        for (const el of document.querySelectorAll<HTMLElement>(sel)) {
+          const b = el.getBoundingClientRect();
+          if (b.width < 2 || b.height < 2 || b.top >= sr.bottom || b.bottom <= sr.top) continue;
+          const rr = sr.right - 8 - shift, ll = rr - w - 8;
+          if (b.right <= ll || b.left >= rr) continue;
+          // a panel that ends well above the button (a short one at the top, on a desktop) is no bother
+          if (b.bottom < sr.bottom - w - 24) continue;
+          // along the bottom (a phone's sheet, a bar): above it; down the side (a tall panel): beside it
+          const alongBottom = b.bottom >= sr.bottom - 4 && (b.height <= sr.height * 0.6 || b.width >= sr.width * 0.8);
+          if (alongBottom) tLift = Math.max(tLift, sr.bottom - b.top);
+          else shift = Math.max(shift, sr.right - b.left);
+        }
+      }
+      // no room left for it (a sheet filling the screen): it steps out of the way until there is
+      const off = sr.bottom - tLift - w < sr.top + 60 || sr.right - shift - w < sr.left + 60;
+      tb.classList.toggle("no-room", off);
+      tb.style.setProperty("--tl-b", zpx(Math.round(off ? 0 : tLift)));
+      tb.style.setProperty("--tl-r", zpx(Math.round(off ? 0 : shift)));
     };
     go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
   }
   private histTimer = 0;
   private histRO: ResizeObserver | null = null;
-  /** show or hide the timeline: on a phone the scrubber over the tab bar; on a desktop the History panel */
+  /** show or hide the timeline along the bottom (the 3D view takes the room) */
   setTimelineShown(on: boolean, save = true) {
     this.settings.timeline = on;
     document.body.classList.toggle("tl-hidden", !on);
+    const b = this.el.tlBtn;
+    if (b) {
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+      b.setAttribute("aria-label", on ? "Hide the timeline" : "Show the timeline");
+      b.title = on ? "Hide the timeline" : "Show the timeline";
+    }
     if (save) this.saveSettings();
-    if (isDesk() && save) { if (on) this.openLeft("history"); else this.setLeftCollapsed(true); }
-    this.renderScrub();
-    requestAnimationFrame(() => this.updateInsets());
+    requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); if (on) { this.scrollTimelineToNow(); requestAnimationFrame(() => this.scrollTimelineToNow()); } });
   }
-  /**
-   * Tell the view what covers it, so the model is centred (and framed) in what's left: a panel down the right of a
-   * desktop; on a phone the glass bars over its top and bottom, a sheet, the docked keypad; the banner; the sketch
-   * tools along the bottom.
-   */
   updateInsets(fit = false) {
     this.placeHist();
-    const desktop = isDesk();
-    const stage = this.el.stage.getBoundingClientRect();
-    const vis = (el: Element | null | undefined) => {
-      if (!el || !(el as HTMLElement).getClientRects().length) return null;
-      const r = el.getBoundingClientRect();
-      return r.width > 2 && r.height > 2 && getComputedStyle(el).visibility !== "hidden" ? r : null;
-    };
-    const rp = desktop ? vis(this.rightPanel()) : null;
-    const right = rp ? Math.max(0, stage.right - rp.left) : 0;
-    document.body.style.setProperty("--rp", `${Math.round(right)}px`);
-    let top = 0, bottom = 0;
-    for (const el of [desktop ? null : this.el.top, this.el.hint.classList.contains("on") ? this.el.hint : null]) {
-      const r = vis(el); if (r && r.top < stage.top + stage.height / 2) top = Math.max(top, r.bottom - stage.top);
-    }
-    // (the keypad: its height, not where it is — it slides up as it opens)
+    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
+    const z = uiZoom();
+    const right = desktop && el ? (el.offsetWidth + 24) * z : 0;
+    // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
     const kp = document.querySelector<HTMLElement>(".keypad.docked");
+    const stage = this.el.stage.getBoundingClientRect();
+    // (its height, not where it is: it slides up as it opens)
     const kpH = kp ? Math.max(0, stage.bottom - (window.innerHeight - kp.getBoundingClientRect().height)) : 0;
-    const lows: (Element | null)[] = this.mode === "sketch" ? [document.querySelector(".sketchbar.open .sk-tools")] : [];
-    if (!desktop) lows.push(this.el.dock, this.el.scrub, ...[this.el.params, this.el.panel, this.el.sheet, this.el.left].filter((x) => x.classList.contains("open")));
-    for (const el of lows) { const r = vis(el); if (r && r.bottom > stage.top + stage.height / 2) bottom = Math.max(bottom, stage.bottom - r.top); }
-    bottom = Math.max(bottom, kpH);
+    // sketching: the drawing tools along the bottom cover the view there too
+    const skt = this.mode === "sketch" ? document.querySelector<HTMLElement>(".sketchbar.open .sk-tools") : null;
+    const skH = skt ? Math.max(0, stage.bottom - skt.getBoundingClientRect().top) : 0;
+    const bottom = Math.max(!desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0, skH);
+    // (and the banner across the top: what's framed sits below it)
+    const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * z;
     this.vp.setInsets(right, bottom, top);
     if (fit) this.vp.fit(true);
   }
 
   // ================================================================ chrome
-  /**
-   * Graphite. A desktop has a 48 px bar along the top (the part, undo / redo, the tool menus in the middle, search,
-   * share and export), History · Bodies · Variables down the left, an inspector down the right and a status bar
-   * along the bottom — both side panels fold away. A phone is all view: a glass bar floats over its top, a glass tab
-   * bar over its bottom (gone while a tool or sketch is open), and everything else rises as a sheet when asked for.
-   */
   private buildShell(root: HTMLElement) {
     const E = this.el;
-    E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo(64)), h("div", { class: "splash-name" }, "DadCAD"), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
-    E.title = h("input", { class: "doc-title", "aria-label": "Part name", spellcheck: false, autocomplete: "off", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
-    E.title.addEventListener("keydown", (e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); });
-    // saved where: a small pill (desktop) — on a phone it's the line under the part's name
-    E.sync = h("button", { class: "save-pill", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() }, h("i"), h("span", null, "Saved"));
-    E.docSub = h("button", { class: "doc-sub", onclick: () => this.syncTap() });
+    E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo()), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
+    E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
+    E.sync = h("button", { class: "icon-btn sync", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() });
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
-    E.undo = h("button", { class: "icon-btn tb-btn undo-btn", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 20));
-    E.redo = h("button", { class: "icon-btn tb-btn redo-btn", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 20));
-    E.finish = h("button", { class: "btn primary finish", title: "Finish sketch (Enter)", onclick: () => this.finishSketch(true) }, icon("check", 18), h("span", null, "Finish"));
+    E.undo = h("button", { class: "icon-btn hist", title: "Undo (Ctrl+Z)", "aria-label": "Undo", onclick: () => this.undo() }, icon("undo", 28));
+    E.redo = h("button", { class: "icon-btn hist", title: "Redo (Ctrl+Y)", "aria-label": "Redo", onclick: () => this.redo() }, icon("redo", 28));
+    E.finish = h("button", { class: "btn primary finish", onclick: () => this.finishSketch(true) }, icon("check", 18), "Finish");
     E.viewOnly = h("span", { class: "view-only", title: "Shared with you — view only" }, icon("eye", 16), h("span", null, "View only"));
     E.copyMine = h("button", { class: "btn primary copy-mine", "aria-label": "Copy to my parts", onclick: () => this.copySharedToMine() }, icon("copy", 18), h("span", { class: "long" }, "Copy to my parts"), h("span", { class: "short" }, "Copy"));
-    // while a tool is open: ✕ where the logo was on a phone (a Cancel button beside Confirm on a desktop), the tool's
-    // name in the middle, its Parameters and Confirm at the right
+    // while a tool is open: a red ✕ where the logo was, the tool's name where the part's name was, and its
+    // Parameters and Confirm beside undo/redo
     // (with the keypad up, ✕ puts the keypad away first — the tool stays)
-    E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => { if (keypadOpen()) { closeKeypad(false); return; } if (this.mode === "sketch") this.cancelSketch(); else this.cancelFeature(); } }, icon("close", 20), h("span", null, "Cancel"));
+    E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => { if (keypadOpen()) { closeKeypad(false); return; } if (this.mode === "sketch") this.cancelSketch(); else this.cancelFeature(); } }, icon("close", 28));
     E.toolTitle = h("button", { class: "tool-title", "aria-describedby": "tool-help" });
     E.toolHelp = h("div", { class: "tool-help", id: "tool-help", role: "tooltip" });
-    E.paramsBtn = h("button", { class: "icon-btn tb-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => (this.paramsOpen ? this.closeParams() : this.toggleParams(true)) }, icon("tune", 20));
+    E.paramsBtn = h("button", { class: "icon-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => (this.paramsOpen ? this.closeParams() : this.toggleParams(true)) }, icon("tune", 28));
     E.confirm = h("button", { class: "btn primary confirm", title: "Confirm (Enter)", onclick: () => this.okFeature() }, icon("check", 18), h("span", null, "Confirm"));
     this.wireToolTitle();
-    E.lpBtn = h("button", { class: "icon-btn tb-btn lp-btn", "aria-label": "Side panel", title: "Show or hide History, Bodies and Variables ([)", "aria-pressed": "true", onclick: () => this.setLeftCollapsed(!this.leftCollapsed()) }, icon("panelLeft", 18));
-    E.rpBtn = h("button", { class: "icon-btn tb-btn rp-btn", "aria-label": "Inspector", title: "Show or hide the inspector (])", "aria-pressed": "true", onclick: () => this.toggleRight() }, icon("panelRight", 18));
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-    E.searchBtn = h("button", { class: "search-btn", "aria-label": "Search tools and commands", title: "Search tools and commands", onclick: () => this.openSearch() }, icon("search", 17), h("span", { class: "sb-text" }, "Search"), h("kbd", null, mac ? "⌘K" : "Ctrl K"));
-    E.shareBtn = h("button", { class: "btn ghost sm share-btn", onclick: () => this.shareDialog() }, h("span", null, "Share"));
-    E.exportBtn = h("button", { class: "btn primary sm export-btn", onclick: () => void this.exportDialog() }, h("span", null, "Export"));
-    E.settingsBtn = h("button", { class: "icon-btn tb-btn settings-btn", "aria-label": "Settings", title: "Settings", onclick: () => this.settingsDialog() }, icon("settings", 18));
-    // the tool menus (Sketch, Create, Modify, Construct, Inspect): in the middle of the top bar on a desktop, the tab
-    // bar along the bottom of a phone (placeDock moves it between the two)
-    E.dock = h("nav", { class: "dock", "aria-label": "Tools" });
-    E.topMid = h("div", { class: "tb-mid" }, E.toolTitle);
     E.top = h("header", { class: "topbar" },
-      // the logo is the File menu (your parts, new, import / export, share, settings)
-      h("button", { class: "brand", "aria-label": "File menu", title: "File", "aria-haspopup": "menu", onclick: () => this.fileMenu() }, logo(26)),
-      E.lpBtn, E.toolCancel,
-      h("div", { class: "doc" },
-        h("button", { class: "crumb", title: "Your parts", onclick: () => this.projectsDialog() }, "Parts"), h("span", { class: "crumb-sep", "aria-hidden": "true" }, "/"),
-        h("div", { class: "doc-text" }, E.title, E.docSub)),
-      E.sync, E.viewOnly, E.busy,
-      h("span", { class: "grow g1" }), E.topMid, h("span", { class: "grow g2" }),
-      E.copyMine, E.undo, E.redo, E.searchBtn, E.shareBtn, E.exportBtn, E.settingsBtn, E.paramsBtn, E.finish, E.confirm, E.rpBtn);
-    // the sketch's "how fixed is it" chip, floating at the bottom left of the view
-    E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Sketch status" });
+      // the logo is the File menu (your parts, new, import / export, share, tutorials)
+      h("button", { class: "icon-btn brand", "aria-label": "File menu", title: "File", "aria-haspopup": "menu", onclick: () => this.fileMenu() }, logo(26)),
+      E.toolCancel,
+      // the part name with its storage badge tucked in at the end
+      h("div", { class: "doc-name" }, E.title, E.sync), E.toolTitle, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
+      // sketching: Finish beside undo/redo (the red ✕ cancels)
+      E.finish, E.paramsBtn, E.confirm,
+      // command search, at the far right
+      h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
+    E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
+    // bottom right of the view: show or hide the timeline (remembered on this device)
+    E.tlBtn = h("button", { class: "icon-btn hist tl-toggle", onclick: () => this.setTimelineShown(!this.settings.timeline) }, icon("timeline", 28));
+    // the timeline is rolled back: one tap brings every step back (at the timeline's right end)
+    E.endBtn = h("button", { class: "end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 20));
     E.viewport = h("div", { class: "viewport", id: "viewport" });
     E.hint = h("div", { class: "hint" });
     E.context = h("div", { class: "context-bar" });
+    E.layersBtn = h("button", { class: "icon-btn big layers-btn", "aria-label": "Bodies and sketches", title: "Bodies & Sketches", onclick: () => this.toggleBrowser() }, icon("layers", 28));
     // what the open tool has picked (edges, faces, bodies, shapes…), listed and editable
-    E.selBtn = h("button", { class: "icon-btn glass-btn sel-btn", "aria-label": "Selections", title: "Selections", "aria-expanded": "false", onclick: () => this.toggleSelections() }, icon("picks", 22), h("span", { class: "badge" }));
+    E.selBtn = h("button", { class: "icon-btn big sel-btn", "aria-label": "Selections", title: "Selections", "aria-expanded": "false", onclick: () => this.toggleSelections() }, icon("picks", 28), h("span", { class: "badge" }));
     E.selPop = h("div", { class: "sel-pop", role: "dialog", "aria-label": "Selections" });
     E.params = h("aside", { class: "params-panel", "aria-label": "Parameters" });
     E.viewBtns = h("div", { class: "view-btns" },
-      h("button", { class: "icon-btn glass-btn", title: "Fit to what you're working on — tap again for everything (Shift+F)", "aria-label": "Fit to view", onclick: () => this.fitSmart() }, icon("fit", 20)),
-      h("button", { class: "icon-btn glass-btn home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 20)));
+      h("button", { class: "icon-btn big", title: "Fit to what you're working on — tap again for everything (Shift+F)", "aria-label": "Fit to view", onclick: () => this.fitSmart() }, icon("fit", 28)),
+      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 28)));
     E.sheet = h("section", { class: "sheet", "aria-label": "Feature options" });
     E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
-    // desktop: what's selected (or the part, with nothing selected), down the right
-    E.inspector = h("aside", { class: "inspector", "aria-label": "Inspector" });
+    E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
     E.sketchbar = h("div", { class: "sketchbar" });
-    // phone: the timeline as a scrubber over the tab bar — a dot per step, the white handle where the model ends
-    E.scrub = h("div", { class: "scrub", role: "slider", "aria-label": "Timeline — drag to step back through your history" });
-    E.toasts = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
-    E.empty = h("div", { class: "empty-state" },
-      h("p", { class: "empty-title" }, "What are we making?"),
-      h("p", { class: "empty-sub" }, "Start with a sketch, drop in a shape from Create, or open a part."),
-      h("div", { class: "empty-actions" },
-        h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18, true), "New sketch"),
-        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open"),
-        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18, true), "Templates"),
-        TUTORIALS_PAUSED ? comingSoon(h("button", { class: "btn ghost" }, icon("learn", 18), "Tutorial")) : h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
-    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.scrub, E.sketchbar, E.sheet, E.inspector, E.panel, E.params, E.toolHelp);
-    // ---- the left panel: History · Bodies · Variables (on a phone, the History tab's sheet)
     E.timeline = h("div", { class: "timeline", role: "list", "aria-label": "Timeline" });
     // a click between steps (anywhere on the bare timeline) snaps the end-of-timeline slider to that gap
     E.timeline.addEventListener("click", (e) => {
       if (e.target !== E.timeline || this.mode !== "model" || this.readOnly) return;
       const gaps = this.timelineGaps();
       if (!gaps.length) return;
-      let k = 0; gaps.forEach((gy, i) => { if (Math.abs(e.clientY - gy) < Math.abs(e.clientY - gaps[k])) k = i; });
+      let k = 0; gaps.forEach((gx, i) => { if (Math.abs(e.clientX - gx) < Math.abs(e.clientX - gaps[k])) k = i; });
       const n = this.doc.features.length;
       if (k !== (this.doc.rollback ?? n)) this.rollbackTo(k >= n ? null : k);
     });
-    // the timeline is rolled back: one tap brings every step back
-    E.endBtn = h("button", { class: "end-btn", title: "Jump to the end of the timeline", "aria-label": "Jump to the end of the timeline", onclick: () => this.rollbackTo(null) }, icon("toEnd", 16), h("span", null, "Jump to end"));
+    E.tray = h("div", { class: "tray" });
+    // desktop: a category's list flies out beside the menu (hover or click), like a desktop OS menu
+    E.flyout = h("div", { class: "tray flyout", role: "menu" });
+    E.dock = h("nav", { class: "dock", "aria-label": "Tools" });
+    E.toasts = h("div", { class: "toasts", role: "status", "aria-live": "polite" });
+    E.empty = h("div", { class: "empty-state" },
+      h("p", { class: "empty-title" }, "What are we making?"),
+      h("div", { class: "empty-actions" },
+        h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Make Sketch"),
+        h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
+        h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
+        TUTORIALS_PAUSED ? comingSoon(h("button", { class: "btn ghost" }, icon("learn", 18), "Tutorial")) : h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
+    E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.tlBtn, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
+    // the timeline's section: its name (and where the slider is) above, the steps, and jump-to-end at the right
     E.tlStatus = h("span", { class: "tl-status" });
-    E.tlSection = h("section", { class: "tl-section lp-pane", "data-pane": "history", "aria-label": "Timeline" },
-      h("div", { class: "tl-head" }, E.tlStatus, E.endBtn), E.timeline);
-    E.browser = h("section", { class: "browser lp-pane", "data-pane": "bodies", "aria-label": "Bodies and sketches" });
-    E.vars = h("section", { class: "vars lp-pane", "data-pane": "vars", "aria-label": "Variables" });
-    E.lpTabs = h("div", { class: "lp-tabs", role: "tablist" }, ...([["history", "History"], ["bodies", "Bodies"], ["vars", "Variables"]] as const).map(([k, l]) =>
-      h("button", { class: "lp-tab", role: "tab", "data-tab": k, onclick: () => this.setLeftTab(k) }, l)));
-    E.left = h("aside", { class: "leftpanel", "aria-label": "History, bodies and variables" },
-      h("div", { class: "lp-grip", "aria-hidden": "true" }, h("span")),
-      h("header", { class: "lp-head" }, E.lpTabs,
-        h("button", { class: "icon-btn lp-close", "aria-label": "Close", title: "Close", onclick: () => this.closeLeft() }, icon("close", 18))),
-      h("div", { class: "lp-body" }, E.tlSection, E.browser, E.vars));
-    // ---- the status bar (desktop)
-    E.stBuild = h("span", { class: "st-build" }, h("i"), h("span", null, "Ready"));
-    E.stUnits = h("button", { class: "st-item", title: "Units and grid — Settings", onclick: () => this.settingsDialog() });
-    E.stSnap = h("button", { class: "st-item st-snap", title: "What drawing snaps to — Settings", onclick: () => this.settingsDialog() });
-    E.stCoord = h("span", { class: "st-coord", "aria-live": "off" });
-    E.stXray = h("button", { class: "st-tog", title: "See through every body (X)", onclick: () => this.setXray(!this.xray) }, "X-ray");
-    E.stCam = h("button", { class: "st-tog", title: "Perspective or orthographic camera", onclick: () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); this.renderStatus(); } });
-    E.status = h("footer", { class: "statusbar" }, E.stBuild, E.stUnits, E.stSnap, h("span", { class: "grow" }), E.stCoord, E.stXray, E.stCam);
-    // ---- the tool menus: a drop-down under its button (desktop), a sheet from the bottom (phone)
-    E.tray = h("div", { class: "tray", role: "menu" });
-    E.trayScrim = h("div", { class: "tray-scrim", "aria-hidden": "true" });
-    E.leftScrim = h("div", { class: "left-scrim", "aria-hidden": "true", onclick: () => this.closeLeft() });
-    root.append(E.top, E.left, E.stage, E.status, E.leftScrim, E.trayScrim, E.tray, E.dock, E.toasts, E.splash);
-    this.placeDock();
-    const mq = window.matchMedia(DESK_QUERY);
-    mq.addEventListener("change", () => { this.closeTray(); this.placeDock(); this.layoutLeft(); requestAnimationFrame(() => this.updateInsets()); });
+    E.tlSection = h("section", { class: "tl-section", "aria-label": "Timeline" },
+      h("div", { class: "tl-head" }, h("span", { class: "tl-label" }, "Timeline"), E.tlStatus),
+      h("div", { class: "tl-row" }, E.timeline, E.endBtn));
+    root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.tlSection, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
-    this.layoutLeft();
-  }
-  /** the tool menus' buttons: in the top bar's middle on a desktop, floating along the bottom of a phone */
-  private placeDock() {
-    const E = this.el, desk = isDesk();
-    if (desk) { if (E.dock.parentElement !== E.topMid) E.topMid.prepend(E.dock); }
-    else if (E.dock.parentElement === E.topMid) E.toasts.before(E.dock);
-  }
-
-  // ---------------------------------------------------------------- the left panel
-  private leftTab: "history" | "bodies" | "vars" = "history";
-  /** phone: the History sheet is up */
-  private leftOpen = false;
-  private leftCollapsed() { return isDesk() ? this.settings.leftPanel === false : !this.leftOpen; }
-  setLeftCollapsed(c: boolean) {
-    if (!isDesk()) { c ? this.closeLeft() : this.openLeft(); return; }
-    this.settings.leftPanel = !c; this.saveSettings();
-    this.layoutLeft();
-    requestAnimationFrame(() => { this.vp.resize?.(); this.updateInsets(); });
-  }
-  /** show the left panel (or, on a phone, its sheet) at a tab */
-  openLeft(tab?: "history" | "bodies" | "vars") {
-    if (tab) this.leftTab = tab;
-    if (isDesk()) { if (this.settings.leftPanel === false) { this.settings.leftPanel = true; this.saveSettings(); requestAnimationFrame(() => this.vp.resize?.()); } }
-    else { this.closeTray(); this.leftOpen = true; }
-    this.layoutLeft();
-    requestAnimationFrame(() => this.updateInsets());
-  }
-  closeLeft() {
-    if (isDesk()) { this.setLeftCollapsed(true); return; }
-    if (!this.leftOpen) return;
-    this.leftOpen = false; this.layoutLeft();
-    requestAnimationFrame(() => this.updateInsets());
-  }
-  setLeftTab(t: "history" | "bodies" | "vars") { this.leftTab = t; this.layoutLeft(); }
-  /** which tab shows, whether the panel shows — and render what's now showing */
-  private layoutLeft() {
-    const E = this.el; if (!E.left) return;
-    const desk = isDesk();
-    const shown = desk ? this.settings.leftPanel !== false : this.leftOpen;
-    document.body.classList.toggle("lp-collapsed", desk && !shown);
-    E.left.classList.toggle("open", !desk && shown);
-    E.leftScrim.classList.toggle("on", !desk && shown);
-    E.lpBtn.setAttribute("aria-pressed", String(desk && shown));
-    E.lpBtn.classList.toggle("on", desk && shown);
-    for (const b of E.lpTabs.querySelectorAll<HTMLElement>(".lp-tab")) { const on = b.dataset.tab === this.leftTab; b.classList.toggle("on", on); b.setAttribute("aria-selected", String(on)); }
-    for (const p of E.left.querySelectorAll<HTMLElement>(".lp-pane")) p.classList.toggle("on", p.dataset.pane === this.leftTab);
-    const bodies = shown && this.leftTab === "bodies";
-    E.browser.classList.toggle("open", bodies);
-    if (bodies) this.renderBrowser();
-    if (shown && this.leftTab === "vars") this.renderVars();
-    if (shown && this.leftTab === "history") requestAnimationFrame(() => this.scrollTimelineToNow());
-    this.renderDock();
-  }
-  /** Variables, in the left panel: each one's name = its value, and a button to edit them */
-  private renderVars() {
-    const v = this.el.vars; clear(v);
-    const ps = this.doc.params;
-    if (!ps.length) v.append(h("p", { class: "lp-empty" }, VARIABLES_ABOUT));
-    else {
-      const ctx = this.evalCtx() as any;
-      v.append(h("ul", { class: "var-list" }, ...ps.map((p) => {
-        let val = "";
-        try { const n = evaluate(p.expr, { ...ctx, units: this.doc.units }); val = typeof n === "number" && isFinite(n) ? trimNum(n, 3) : ""; } catch { val = "—"; }
-        return h("li", { class: "var-row" }, h("span", { class: "var-name" }, p.name), h("span", { class: "var-expr" }, p.expr), val && val !== p.expr ? h("span", { class: "var-val" }, `= ${val}`) : null);
-      })));
-    }
-    if (!this.readOnly) v.append(h("button", { class: "btn ghost sm var-edit", onclick: () => this.variablesDialog() }, icon("params", 16), ps.length ? "Edit variables" : "Add a variable"));
-  }
-
-  // ---------------------------------------------------------------- the right panel (desktop)
-  /** what's down the right of a desktop now: a tool's Parameters, an Inspect panel, or the inspector */
-  private rightPanel(): HTMLElement | null {
-    const E = this.el;
-    return [E.params, E.panel, E.sheet].find((x) => x.classList.contains("open")) ?? (E.inspector.classList.contains("open") ? E.inspector : null);
-  }
-  /** the ] key and the top bar's button: fold the right panel away, or bring it back */
-  toggleRight() {
-    if (this.mode === "feature" && this.draft) { this.paramsOpen ? this.closeParams() : this.toggleParams(true); return; }
-    this.settings.inspector = this.settings.inspector === false; this.saveSettings();
-    this.renderInspector();
-    requestAnimationFrame(() => this.updateInsets());
   }
   private renderTop() {
     const E = this.el;
@@ -4417,7 +4291,7 @@ export class App {
     const stepping = this.stepping();
     const look = (b: HTMLElement, name: string, label: string) => {
       if (b.dataset.look === name) return;
-      b.dataset.look = name; clear(b); b.append(icon(name, 20));
+      b.dataset.look = name; clear(b); b.append(icon(name, name.startsWith("step") ? 24 : 28));
       b.title = label; b.setAttribute("aria-label", label.replace(/ \(.*\)$/, ""));
     };
     look(E.undo, stepping ? "stepBack" : "undo", stepping ? "Step back one step (Ctrl+Z)" : "Undo (Ctrl+Z)");
@@ -4426,27 +4300,14 @@ export class App {
     E.undo.toggleAttribute("disabled", stepping ? this.doc.rollback === 0 : !this.canUndo());
     E.redo.toggleAttribute("disabled", stepping ? false : !this.redoStack.length);
     E.finish.style.display = this.mode === "sketch" ? "" : "none";
-    this.renderDocSub();
-    if (this.leftTab === "vars" && this.el.vars?.classList.contains("on")) this.renderVars();
     document.title = `${this.doc.name} · DadCAD`;
   }
-  private syncState: { online: boolean; syncing: boolean } = { online: true, syncing: false };
-  /** under the part's name on a phone: where it's saved, and how many steps it has */
-  private renderDocSub() {
-    const el = this.el.docSub as HTMLElement | undefined; if (!el) return;
-    const n = this.doc?.features.length ?? 0, s = this.syncState;
-    clear(el);
-    el.className = "doc-sub" + (s.syncing ? " syncing" : s.online ? "" : " off");
-    el.append(h("i"), `${s.syncing ? "Saving…" : s.online ? "Saved" : "On this device"} · ${n} step${n === 1 ? "" : "s"}`);
-  }
   private renderSyncStatus(s: { online: boolean; syncing: boolean; error?: string }) {
-    this.syncState = { online: s.online, syncing: s.syncing };
-    const el = this.el.sync;
-    el.className = "save-pill" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
-    el.querySelector("span")!.textContent = s.syncing ? "Saving…" : s.online ? "Saved" : "On this device";
-    el.title = s.online ? (s.syncing ? "Saving to your server…" : "Saved to your server") : "Offline — saved on this device";
+    const el = this.el.sync; clear(el);
+    el.append(icon(s.online ? "cloud" : "cloudOff", 22));
+    el.className = "icon-btn sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
+    el.title = s.online ? (s.syncing ? "Syncing to server…" : "Saved to server") : "Offline — saved on this device";
     el.setAttribute("aria-label", el.title);
-    this.renderDocSub();
   }
   /** tapping the storage badge saves right away and says where the part lives */
   private async syncTap() {
@@ -4457,96 +4318,93 @@ export class App {
     if (this.mode === "feature" && this.draft) { this.renderBanner(); return; }
     this.setBanner(text, "info", onCancel ? [{ label: "Cancel", run: onCancel }] : undefined);
   }
-  /**
-   * The tool menus. Each group's tools are listed in sections (a tool with `sub` is a section of them); `tiles`
-   * shows a section as tiles (families of look-alike things); `desc` is the line under a tool on a phone.
-   */
-  private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[] }[] {
-    const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", tools: [
-      { label: "Measure", icon: "measure", key: "M", desc: "Distances, angles and sizes", run: () => this.enterMeasure() },
-      { label: "Section", icon: "section", desc: "Cut it open to see inside", run: () => this.enterSection() },
-      { label: "Mass & Size", icon: "props", desc: "Weight, volume, area and overall size", run: () => this.showProperties() },
-      ...(full ? [{ label: "Overlaps", icon: "interfere", desc: "Find bodies that run into each other", run: () => this.checkInterference() }] : []),
-      { label: "Print-in-place gaps", icon: "clearance", desc: "Check moving parts won't fuse together", run: () => this.enterClearance() },
-      ...(full ? [{ label: "Avoid supports", icon: "supports", desc: "Find overhangs, and fix them", run: () => this.enterSupports() }] : []),
-      { label: "Thin walls & details", icon: "thin", desc: "What's too thin or too fine to print", run: () => this.enterThin() },
-      { label: "Print Check", icon: "printer", key: "P", desc: "Overhangs, which way up, and a last look", run: () => this.enterPrint() },
-    ] as DockTool[] });
+  /** `big`: a short menu shown in the large, touch-friendly style (tall rows on desktop, one row of tiles on phones) */
+  private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[]; big?: boolean }[] {
+    const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", big: true, tools: [
+      { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
+      { label: "Section", icon: "section", run: () => this.enterSection() },
+      { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
+      ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
+      { label: "Print-in-place gaps", icon: "clearance", run: () => this.enterClearance() },
+      ...(full ? [{ label: "Avoid supports", icon: "supports", run: () => this.enterSupports() }] : []),
+      { label: "Thin walls & details", icon: "thin", run: () => this.enterThin() },
+      { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
+    ] });
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
     if (this.readOnly) return [
-      { id: "file", label: "File", icon: "file", tools: [
+      { id: "file", label: "File", icon: "file", big: true, tools: [
         { label: "Download", icon: "download", run: () => this.exportDialog() },
         { label: "Copy to my parts", icon: "copy", run: () => this.copySharedToMine() },
-        { label: "Settings", icon: "settings", run: () => this.settingsDialog() },
       ] },
       inspect(false),
       settings,
     ];
     return [
-      { id: "file", label: "File", icon: "file", tools: [
+      { id: "file", label: "File", icon: "file", big: true, tools: [
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
         { label: "New part", icon: "plus", run: () => this.newProject() },
         { label: "Export", icon: "export", run: () => this.exportDialog() },
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
         { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser(), soon: TUTORIALS_PAUSED },
-        { label: "Settings", icon: "settings", run: () => this.settingsDialog() },
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
-      { id: "create", label: "Create", icon: "create", tools: [
-        { label: "From a sketch", icon: "extrude", sub: [
-          { label: "Extrude", icon: "extrude", key: "E", desc: "Pull a shape into a solid — it joins or cuts by itself", run: () => this.startFeature("extrude") },
-          { label: "Revolve", icon: "revolve", key: "R", desc: "Spin a shape round an axis", run: () => this.startFeature("revolve") },
-          { label: "Sweep", icon: "sweep", desc: "Run a shape along a path", run: () => this.startFeature("sweep") },
-          { label: "Loft", icon: "loft", desc: "Blend from one shape to another", run: () => this.startFeature("loft") },
-        ] },
-        { label: "Shapes", icon: "box", tiles: true, sub: PRIMITIVES.map((p) => ({ label: p.label, icon: p.icon, words: "primitive add shape solid", run: () => this.startFeature("primitive", p.shape) })) },
-        { label: "Features", icon: "hole", sub: [
-          { label: "Hole", icon: "hole", key: "H", desc: "Clearance, counterbore, insert or nut trap", run: () => this.startFeature("hole") },
-          { label: "Thread", icon: "thread", key: "T", desc: "Screw threads on a shaft or in a hole", run: () => this.startFeature("thread") },
-          { label: "Text", icon: "text", desc: "Raised or engraved, on any face", run: () => this.startFeature("text") },
-          { label: "Version stamp", icon: "stamp", desc: "The date or a revision, on the part", run: () => this.startFeature("text", { stamp: true }) },
-        ] },
-        { label: "Generators", icon: "gear", tiles: true, sub: [
-          { label: "Gear", icon: "gear", desc: "Spur, helical or herringbone", run: () => this.startFeature("gear") },
-          { label: "Hinge", icon: "hinge", desc: "A hinge that prints in place", run: () => this.startFeature("hinge") },
-          { label: "Snap-fit", icon: "snapfit", desc: "A clip that clicks shut", run: () => this.startFeature("snapfit") },
-        ] },
-        { label: "Library", icon: "libBoard", tiles: true, sub: LIBRARY_KINDS.map((k) => ({ label: k.kind === "board" ? "Boards (Pi, Arduino…)" : k.label, short: ({ screw: "Screw", nut: "Nut", washer: "Washer", insert: "Insert", magnet: "Magnet", bearing: "Bearing", board: "Board" } as Record<string, string>)[k.kind] ?? k.label, icon: k.icon, desc: "Reference hardware to design round", words: "library hardware reference", run: () => this.startFeature("library", { item: k.kind }) })) },
+      // five big categories, each opening its own short list — easy to hit with a thumb
+      { id: "create", label: "Create", icon: "create", big: true, tools: [
         { label: "Import", icon: "import", sub: [
-          { label: "From a file", icon: "import", desc: "STL, 3MF, STEP, or a DXF / SVG drawing", run: () => this.importFile() },
-          { label: "Templates", icon: "create", desc: "Start from a ready-made part", run: () => this.makeDialog() },
+          { label: "From a file", icon: "import", run: () => this.importFile() },
+          { label: "Templates", icon: "create", run: () => this.makeDialog() },
+        ] },
+        { label: "From Sketch", icon: "extrude", sub: [
+          { label: "Extrude", icon: "extrude", key: "E", run: () => this.startFeature("extrude") },
+          { label: "Revolve", icon: "revolve", key: "R", run: () => this.startFeature("revolve") },
+          { label: "Sweep", icon: "sweep", run: () => this.startFeature("sweep") },
+          { label: "Loft", icon: "loft", run: () => this.startFeature("loft") },
+        ] },
+        { label: "Shapes", icon: "box", sub: PRIMITIVES.map((p) => ({ label: p.label, icon: p.icon, run: () => this.startFeature("primitive", p.shape) })) },
+        { label: "Features", icon: "hole", sub: [
+          { label: "Hole", icon: "hole", key: "H", run: () => this.startFeature("hole") },
+          { label: "Thread", icon: "thread", key: "T", run: () => this.startFeature("thread") },
+          { label: "Text", icon: "text", run: () => this.startFeature("text") },
+          { label: "Version stamp", icon: "stamp", run: () => this.startFeature("text", { stamp: true }) },
+        ] },
+        { label: "Library", icon: "libBoard", sub: LIBRARY_KINDS.map((k) => ({ label: k.kind === "board" ? "Boards (Pi, Arduino…)" : k.label, icon: k.icon, run: () => this.startFeature("library", { item: k.kind }) })) },
+        { label: "Generators", icon: "gear", sub: [
+          { label: "Gear", icon: "gear", run: () => this.startFeature("gear") },
+          { label: "Hinge", icon: "hinge", run: () => this.startFeature("hinge") },
+          { label: "Snap-fit", icon: "snapfit", run: () => this.startFeature("snapfit") },
         ] },
       ] },
-      { id: "modify", label: "Modify", icon: "modify", tools: [
+      // three categories, each opening its own list (like Create)
+      { id: "modify", label: "Modify", icon: "modify", big: true, tools: [
         { label: "Edges", icon: "fillet", sub: [
-          { label: "Fillet", icon: "fillet", key: "F", desc: "Round edges off", run: () => this.startFeature("fillet") },
-          { label: "Chamfer", icon: "chamfer", key: "C", desc: "Bevel edges at an angle", run: () => this.startFeature("chamfer") },
-          { label: "Round for printing", icon: "printRound", desc: "Print-friendly rounding, all over", run: () => this.startFeature("printRound") },
+          { label: "Fillet", icon: "fillet", key: "F", run: () => this.startFeature("fillet") },
+          { label: "Chamfer", icon: "chamfer", key: "C", run: () => this.startFeature("chamfer") },
+          { label: "Round for printing", icon: "printRound", run: () => this.startFeature("printRound") },
         ] },
         { label: "Faces", icon: "pressPull", sub: [
-          { label: "Push/Pull", icon: "pressPull", key: "Q", desc: "Move a face in or out", run: () => this.startFeature("pressPull") },
-          { label: "Shell", icon: "shell", desc: "Hollow it out, leaving walls", run: () => this.startFeature("shell") },
-          { label: "Draft", icon: "draft", desc: "Taper faces, as for a mould", run: () => this.startFeature("draft") },
-          { label: "Knurl", icon: "knurl", desc: "A grip pattern on a round face", run: () => this.startFeature("knurl") },
-          { label: "Teardrop", icon: "teardrop", desc: "Sideways holes that print without supports", run: () => this.startFeature("teardrop") },
-          { label: "Split Face", icon: "splitFace", desc: "Divide a face, to paint or push part of it", run: () => this.startFeature("splitFace") },
-          { label: "Paint", icon: "paint", desc: "Colour faces for multi-colour prints", run: () => this.startFeature("paint") },
+          { label: "Push/Pull", icon: "pressPull", key: "Q", run: () => this.startFeature("pressPull") },
+          { label: "Shell", icon: "shell", run: () => this.startFeature("shell") },
+          { label: "Draft", icon: "draft", run: () => this.startFeature("draft") },
+          { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") },
+          { label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") },
+          { label: "Split Face", icon: "splitFace", run: () => this.startFeature("splitFace") },
+          { label: "Paint", icon: "paint", run: () => this.startFeature("paint") },
         ] },
         { label: "Bodies", icon: "box", sub: [
-          { label: "Move / Copy", icon: "move", desc: "Move, turn or copy a body", run: () => this.startFeature("move") },
-          { label: "Pattern", icon: "pattern", desc: "Copies in a row, a grid or a circle", run: () => this.startFeature("pattern") },
-          { label: "Mirror", icon: "mirror", desc: "Flip a copy across a plane", run: () => this.startFeature("mirror") },
-          { label: "Scale", icon: "size", desc: "Make it bigger or smaller", run: () => this.startFeature("scale") },
-          { label: "Combine", icon: "combine", desc: "Join, subtract or keep the overlap", run: () => this.startFeature("combine") },
-          { label: "Split Body", icon: "split", desc: "Cut a body in two", run: () => this.startFeature("split") },
-          { label: "Delete Body", icon: "deleteBody", desc: "Take a body away from here on", run: () => this.startFeature("delete") },
+          { label: "Move / Copy", icon: "move", run: () => this.startFeature("move") },
+          { label: "Pattern", icon: "pattern", run: () => this.startFeature("pattern") },
+          { label: "Mirror", icon: "mirror", run: () => this.startFeature("mirror") },
+          { label: "Scale", icon: "size", run: () => this.startFeature("scale") },
+          { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
+          { label: "Split Body", icon: "split", run: () => this.startFeature("split") },
+          { label: "Delete Body", icon: "trash", run: () => this.startFeature("delete") },
         ] },
       ] },
       // construction planes, axes and points: references to build on (not part of the solid)
-      { id: "construct", label: "Construct", icon: "construct", tools: (["Planes", "Axes", "Points"] as const).map((g) => ({
+      { id: "construct", label: "Construct", icon: "construct", big: true, tools: (["Planes", "Axes", "Points"] as const).map((g) => ({
         label: g, icon: g === "Planes" ? "cPlaneOffset" : g === "Axes" ? "cAxis" : "cPoint",
-        sub: CONSTRUCT_TOOLS.filter((t) => t.group === g).map((t) => ({ label: t.label, icon: t.icon, desc: shortHelp(t.help), run: () => this.startFeature("construct", t.kind) })),
+        sub: CONSTRUCT_TOOLS.filter((t) => t.group === g).map((t) => ({ label: t.label, icon: t.icon, run: () => this.startFeature("construct", t.kind) })),
       })) },
       inspect(true),
       settings,
@@ -4597,7 +4455,7 @@ export class App {
     for (const g of this.dockGroups()) {
       if (!g.tools.length) continue;
       const before = out.length;
-      walk(g.tools.filter((t) => !(g.id === "file" && t.label === "Settings")), g.label);
+      walk(g.tools, g.label);
       if (this.mode === "sketch") for (let i = before; i < out.length; i++) out[i].disabled = out[i].disabled ?? (g.id === "file" ? undefined : "Finish the sketch first");
     }
     const view = (label: string, keys: string | undefined, icn: string, words: string, run: () => void) => out.push({ label, path: "View", icon: icn, keys, words, run });
@@ -4607,12 +4465,8 @@ export class App {
     view("Front view", "1", "box", "front", () => this.vp.setView([0, -1, 0]));
     view("Right view", "3", "box", "side right", () => this.vp.setView([1, 0, 0]));
     view("Top view", "7", "box", "top plan", () => this.vp.setView([0, 0, 1], [0, 1, 0]));
-    view("Bodies & sketches", undefined, "layers", "list hide show bodies sketches colour", () => this.toggleBrowser());
-    view("History", undefined, "timeline", "timeline steps undo history list", () => this.openLeft("history"));
-    if (!this.readOnly) view("Variables", undefined, "params", "parameters named sizes variables list", () => this.openLeft("vars"));
-    view(isDesk() ? (this.settings.leftPanel !== false ? "Hide side panel" : "Show side panel") : this.settings.timeline !== false ? "Hide timeline scrubber" : "Show timeline scrubber", "[", "timeline", "history steps timeline panel bodies variables side panel scrubber",
-      () => (isDesk() ? this.setLeftCollapsed(this.settings.leftPanel !== false) : this.setTimelineShown(this.settings.timeline === false)));
-    if (isDesk()) view(this.settings.inspector !== false ? "Hide inspector" : "Show inspector", "]", "panelRight", "inspector right panel properties", () => this.toggleRight());
+    view("Bodies & Sketches", undefined, "layers", "list hide show bodies sketches", () => this.toggleBrowser());
+    view(this.settings.timeline ? "Hide timeline" : "Show timeline", undefined, "timeline", "history steps bottom bar", () => this.setTimelineShown(!this.settings.timeline));
     view(this.xray ? "X-ray off" : "X-ray", "X", "xray", "see through transparent ghost inside hidden translucent", () => this.setXray(!this.xray));
     const one = this.selectedBodies();
     if (one.length) {
@@ -4640,10 +4494,10 @@ export class App {
     set(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", "sun", "dark mode light mode appearance", () => { this.settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; this.applyTheme(); this.saveSettings(); });
     return out;
   }
-  openSearch(query = "") {
+  openSearch() {
     if (this.pop) this.closePopMenu(false);
     this.closeTray();
-    openPalette(this.commands(), this.mode === "sketch" ? "Search sketch tools and commands…" : "Search tools and commands…", query);
+    openPalette(this.commands(), this.mode === "sketch" ? "Search sketch tools and commands…" : "Search tools and commands…");
   }
   /** the File menu, dropping down from the logo */
   private popDismissedAt = 0;
@@ -4655,119 +4509,161 @@ export class App {
     const at = this.el.top.querySelector(".brand")!.getBoundingClientRect();
     this.popMenu("File", at, g.tools.map((t) => t.soon ? comingSoon(menuItem(t.icon, t.label, () => {})) : menuItem(t.icon, t.label, () => { this.closePopMenu(false); t.run!(); })));
   }
-  /** the tool menus' buttons — a desktop's cluster in the top bar (Sketch, Create, Modify, Construct, Inspect), a
-   *  phone's tab bar (Sketch, Create, Modify, Inspect and History: Construct is at the end of Create there) */
   private renderDock() {
-    const dock = this.el.dock; if (!dock) return;
-    clear(dock);
-    const desk = isDesk();
-    const btn = (id: string, label: string, ic: string, on: boolean, menu: boolean, run: () => void) => {
-      const b = h("button", { class: `dock-btn ${id}-btn` + (on ? " on" : ""), "aria-expanded": menu ? String(on) : null, "aria-haspopup": menu ? "menu" : null, title: label, onclick: run },
-        h("span", { class: "dock-ic" }, icon(ic, desk ? 18 : 22, true)), h("span", { class: "dock-label" }, label));
-      // a menu already open: the pointer moving onto another of the buttons switches to its menu, as a menu bar does
-      if (menu && desk) b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse" && this.openTray && this.openTray !== id) this.showTray(id); });
-      return b;
-    };
+    const dock = this.el.dock; clear(dock);
+    const sketching = this.mode === "sketch";
     for (const g of this.dockGroups()) {
-      if (g.id === "file" || g.id === "settings" || (!desk && g.id === "construct")) continue;
-      dock.append(btn(g.id, g.label, g.icon, this.openTray === g.id, g.tools.length > 0, () => {
-        // Sketch starts a new sketch straight away (choosing a plane, it stops choosing); the others open their menu
-        if (g.id === "sketch") { this.closeTray(); if (!desk) this.closeLeft(); this.startSketch(); return; }
-        if (this.mode === "pickPlane") this.exitMode();
-        this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
-      }));
-    }
-    if (!desk) {
-      const hb = btn("history", "History", "timeline", this.leftOpen, false, () => { this.closeTray(); this.leftOpen ? this.closeLeft() : this.openLeft(); });
-      if (this.failing?.size) hb.classList.add("has-err");
-      dock.append(hb);
+      if (g.id === "file") continue; // under the logo, not on the rail
+      // while sketching, the Sketch button finishes the sketch; Settings stays usable (snapping lives there);
+      // the others wait until you're done. Cancel sits beside Finish in the top bar.
+      const finish = g.id === "sketch" && sketching;
+      dock.append(h("button", {
+        class: `dock-btn ${g.id}-btn` + (this.openTray === g.id || finish ? " on" : ""),
+        "aria-expanded": g.tools.length ? String(this.openTray === g.id) : null,
+        "aria-haspopup": g.tools.length ? "menu" : null,
+        title: finish ? "Finish sketch" : g.label,
+        onclick: () => {
+          if (finish) { this.closeTray(); this.finishSketch(true); return; }
+          // Settings opens over whatever you're doing (sketch included) — it has no menu
+          if (g.id === "settings") { this.closeTray(); this.settingsDialog(); return; }
+          // Sketch starts a new sketch straight away; the others open their menu
+          const go = () => {
+            if (g.id === "sketch") { this.closeTray(); this.startSketch(); return; }
+            this.openTray === g.id ? this.closeTray() : this.showTray(g.id);
+          };
+          // anything else on the rail while sketching cancels the sketch first (asking if anything was drawn);
+          // while still choosing a plane it just stops choosing
+          if (sketching) { this.closeTray(); this.cancelSketch(false, go); return; }
+          if (this.mode === "pickPlane" && g.id !== "sketch") { this.exitMode(); }
+          go();
+        },
+      }, icon(finish ? "check" : g.icon, 26), h("span", null, finish ? "Finish" : g.label)));
     }
   }
-  /**
-   * A tool menu: every tool of the group at once, in sections (no categories to open first) — the families of look-
-   * alike things (shapes, library parts, generators) as tiles. A desktop drops it down under its button; a phone
-   * raises it as a sheet with a search box, each row saying what the tool does.
-   */
-  private showTray(id: string) {
-    const groups = this.dockGroups();
-    const g = groups.find((x) => x.id === id); if (!g) return;
-    const desk = isDesk();
-    if (!desk) this.closeLeft();
+  /** a group's tools: a pop-out beside the rail on desktop, a sheet above the bar on phones */
+  private showTray(id: string, subIdx?: number) {
+    const g = this.dockGroups().find((x) => x.id === id)!;
     this.openTray = id;
     const tray = this.el.tray; clear(tray);
-    tray.className = `tray open ${id}-tray`;
-    tray.setAttribute("aria-label", g.label);
-    type Sec = { title?: string; items: DockTool[]; tiles?: boolean };
-    const secs: Sec[] = [];
-    const add = (tools: DockTool[], prefix = "") => {
-      let loose: DockTool[] = [];
-      for (const t of tools) {
-        if (t.sub) { if (loose.length) { secs.push({ items: loose }); loose = []; } secs.push({ title: prefix + t.label, items: t.sub, tiles: t.tiles }); }
-        else loose.push(t);
-      }
-      if (loose.length) secs.push({ items: loose });
-    };
-    add(g.tools);
-    // (a phone has no Construct tab: its planes, axes and points come at the end of Create)
-    if (!desk && id === "create") { const c = groups.find((x) => x.id === "construct"); if (c && !this.readOnly) add(c.tools, "Construct · "); }
-    const body = h("div", { class: "tray-body" + (desk && secs.reduce((n, s) => n + s.items.length, 0) > 12 ? " two" : "") });
-    const rows: { el: HTMLElement; text: string }[] = [];
-    for (const s of secs) {
-      const list = h("div", { class: s.tiles ? "tray-tiles" : "tray-list" });
-      for (const t of s.items) {
-        const el = s.tiles ? this.trayTile(t) : this.trayItem(t, desk);
-        rows.push({ el, text: `${t.label} ${t.desc ?? ""} ${s.title ?? ""} ${t.words ?? ""}`.toLowerCase() });
-        list.append(el);
-      }
-      body.append(h("section", { class: "tray-sec" + (s.tiles ? " tiles" : "") }, s.title ? h("div", { class: "tray-heading" }, s.title) : null, list));
-    }
-    if (!desk) {
-      const search = h("input", { class: "tray-search-input", type: "search", placeholder: `Search ${g.label}…`, "aria-label": `Search ${g.label}`, autocomplete: "off", spellcheck: false, enterkeyhint: "go" }) as HTMLInputElement;
-      const none = h("button", { class: "tray-row tray-none", onclick: () => { const q = search.value; this.closeTray(); this.openSearch(q); } },
-        h("span", { class: "tray-ic" }, icon("search", 20)), h("span", { class: "tray-text" }, h("span", { class: "tray-label" }, "Search everything"), h("span", { class: "tray-desc" }, "Every tool and command, not just this menu")));
-      none.style.display = "none";
-      search.addEventListener("input", () => {
-        const words = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-        let any = false;
-        for (const r of rows) { const on = words.every((w) => r.text.includes(w)); r.el.style.display = on ? "" : "none"; any ||= on; }
-        for (const sec of body.querySelectorAll<HTMLElement>(".tray-sec")) sec.style.display = [...sec.querySelectorAll<HTMLElement>(".tray-row, .tray-tile")].some((x) => x.style.display !== "none") ? "" : "none";
-        none.style.display = any ? "none" : "";
-      });
-      search.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); (rows.find((r) => r.el.style.display !== "none")?.el ?? none).click(); } });
-      tray.append(
-        h("div", { class: "tray-grip", onclick: () => this.closeTray() }, h("span")),
-        h("div", { class: "tray-top" }, h("label", { class: "tray-search" }, icon("search", 16), search), h("button", { class: "icon-btn tray-x", "aria-label": "Close", onclick: () => this.closeTray() }, icon("close", 18))),
-        body);
-      body.append(none);
-    } else tray.append(body);
-    this.el.trayScrim.classList.toggle("on", !desk);
+    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    tray.setAttribute("role", "menu");
+    const cat = subIdx != null ? g.tools[subIdx] : null;
+    const tools = cat?.sub ?? g.tools;
+    const cats = !cat && (!!g.big || tools.some((t) => t.sub));
+    tray.classList.toggle("two", desktop && tools.length > 9);
+    tray.classList.toggle("cats", cats);
+    tray.style.setProperty("--cols", String(Math.min(5, tools.length)));
+    tray.classList.toggle("sub", !!cat);
+    if (cat) {
+      // a category's list: a back button to the categories, and where you are
+      tray.append(h("div", { class: "tray-sub-head" },
+        h("button", { class: "icon-btn tray-back", "aria-label": `Back to ${g.label}`, title: `Back to ${g.label}`, onclick: () => this.showTray(id) }, icon("back", 22)),
+        h("span", null, h("span", { class: "tray-crumb" }, titleCase(g.label) + " › "), titleCase(cat.label))));
+    } else if (desktop) tray.append(h("div", { class: "tray-title" }, titleCase(g.label)));
+    this.closeFlyout();
+    tools.forEach((t, i) => {
+      if (t.heading) tray.append(h("div", { class: "tray-heading" }, t.heading));
+      // phones drill into a category in place; desktop opens it beside the menu (and on hover with a mouse)
+      const open = t.sub ? (desktop ? () => this.openFlyout(id, i) : () => this.showTray(id, i)) : () => { this.closeTray(); t.run!(); };
+      const b = this.trayItem(t, cats ? (desktop ? 24 : 30) : desktop ? 20 : 26, desktop, open);
+      if (t.sub && desktop) {
+        b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") { this.hoveredCat = i; this.aimCheck(id, i, e); } });
+        b.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") { this.hoveredCat = i; this.aimCheck(id, i, e); } });
+        b.addEventListener("pointerleave", () => { if (this.hoveredCat === i) this.hoveredCat = null; });
+      } else if (desktop) b.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse") this.closeFlyout(); });
+      tray.append(b);
+    });
+    tray.classList.add("open");
     this.renderDock();
-    if (desk) {
-      // under its button (kept on the screen), no lower than the view goes
+    if (desktop) {
+      // top level with the button that opened it; if it's too tall for that, as low as it can sit without
+      // covering the history bar (and never above the top of the 3D view — it scrolls inside instead)
+      // (renderDock just rebuilt the buttons, so look the button up again rather than using the clicked one)
       const a = this.el.dock.querySelector(`.${id}-btn`)?.getBoundingClientRect();
-      const stage = this.el.stage.getBoundingClientRect();
-      tray.style.maxHeight = zpx(stage.bottom - (a?.bottom ?? stage.top) - 16);
-      tray.style.top = zpx((a?.bottom ?? stage.top) + 8);
-      const w = tray.offsetWidth * uiZoom();
-      tray.style.left = zpx(Math.max(8, Math.min(window.innerWidth - w - 8, (a ? a.left + a.width / 2 : 8) - w / 2)));
+      const d = this.el.dock.getBoundingClientRect();
+      const stage = this.el.stage.getBoundingClientRect(), tl = this.el.tlSection.getBoundingClientRect();
+      const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
+      tray.style.left = zpx(d.right + 8);
+      tray.style.top = zpx(ceil);
+      tray.style.maxHeight = zpx(floor - ceil);
+      const hgt = tray.offsetHeight * uiZoom();
+      tray.style.top = zpx(Math.max(ceil, Math.min(a ? a.top : ceil, floor - hgt)));
     } else { tray.style.left = ""; tray.style.top = ""; tray.style.maxHeight = ""; }
   }
-  private trayItem(t: DockTool, desk: boolean) {
-    const b = h("button", { class: "tray-row", role: "menuitem", title: desk ? (t.desc ? `${t.label} — ${t.desc}` : t.label) + (t.key ? ` (${t.key})` : "") : null, onclick: () => { this.closeTray(); t.run?.(); } },
-      h("span", { class: "tray-ic" }, icon(t.icon, desk ? 20 : 28)),
-      h("span", { class: "tray-text" }, h("span", { class: "tray-label" }, titleCase(t.label)), t.desc && !desk ? h("span", { class: "tray-desc" }, t.desc) : null),
-      t.key ? h("kbd", null, t.key) : null);
-    return t.soon ? comingSoon(b) : b;
+  private trayItem(t: DockTool, size: number, desktop: boolean, open: () => void) {
+    return h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, "aria-expanded": t.sub ? "false" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
+      icon(t.icon, size), h("span", null, titleCase(t.label)), t.key && desktop ? h("kbd", null, t.key) : null,
+      t.sub && desktop ? icon("chevron", 18) : null);
   }
-  private trayTile(t: DockTool) {
-    return h("button", { class: "tray-tile", role: "menuitem", title: t.desc ? `${t.label} — ${t.desc}` : t.label, onclick: () => { this.closeTray(); t.run?.(); } }, icon(t.icon, 30), h("span", null, t.short ?? t.label));
+  private flyoutCat: number | null = null;
+  private flyoutTimer = 0;
+  private hoveredCat: number | null = null;
+  private aimTimer = 0;
+  private lastPtr: [number, number] | null = null;
+  /**
+   * The pointer over a category: open its list straight away — unless it's moving towards the list that's already
+   * open (rightwards, inside the triangle from where it just was to that list's near edge), cutting across this row
+   * on its way there. Then hold off, re-checking on every movement, and switch as soon as it pauses here.
+   */
+  private aimCheck(id: string, i: number, e: PointerEvent) {
+    clearTimeout(this.aimTimer);
+    if (this.flyoutCat === i) return;
+    const fl = this.el.flyout, from = this.lastPtr, p: [number, number] = [e.clientX, e.clientY];
+    let aiming = false;
+    if (this.flyoutCat != null && fl.classList.contains("open") && from) {
+      const r = fl.getBoundingClientRect();
+      aiming = p[0] - from[0] > 0.5 && inTriangle(p, from, [r.left, r.top], [r.left, r.bottom]);
+    }
+    if (!aiming) { this.openFlyout(id, i); return; }
+    this.aimTimer = window.setTimeout(() => { if (this.hoveredCat === i) this.openFlyout(id, i); }, 110);
+  }
+  /** desktop: show a category's list to the right of the menu (placed by placeFlyout) */
+  private openFlyout(id: string, i: number) {
+    clearTimeout(this.flyoutTimer);
+    if (this.flyoutCat === i && this.el.flyout.classList.contains("open")) return;
+    const g = this.dockGroups().find((x) => x.id === id); const cat = g?.tools[i]; if (!cat?.sub) return;
+    this.flyoutCat = i;
+    const fl = this.el.flyout; clear(fl);
+    fl.append(h("div", { class: "tray-title" }, titleCase(cat.label)));
+    for (const t of cat.sub) fl.append(this.trayItem(t, 20, true, () => { this.closeTray(); t.run!(); }));
+    this.el.tray.querySelectorAll<HTMLElement>(".tray-cat").forEach((b, k) => { b.classList.toggle("open", k === i); b.setAttribute("aria-expanded", String(k === i)); });
+    fl.classList.add("open");
+    this.placeFlyout(i);
+  }
+  /**
+   * Where a category's list goes, beside the menu (for any rail menu with categories), trying in turn:
+   *  1. its top level with the top of the menu,
+   *  2. its bottom level with the bottom of the menu,
+   *  3. its top level with the top of the category's own row —
+   * taking the first that sits right beside that row (so the list is next to what opened it) and fits between
+   * the top of the 3D view and the history bar. If none fits, the last is nudged just enough to fit.
+   */
+  private placeFlyout(i: number) {
+    const fl = this.el.flyout;
+    const tr = this.el.tray.getBoundingClientRect();
+    const row = this.el.tray.querySelectorAll<HTMLElement>(".tray-cat")[i]?.getBoundingClientRect();
+    const stage = this.el.stage.getBoundingClientRect(), tl = this.el.tlSection.getBoundingClientRect();
+    const floor = (tl.height ? tl.top : stage.bottom) - 8, ceil = stage.top + 8;
+    fl.style.left = zpx(tr.right + 6);
+    fl.style.top = zpx(ceil);
+    fl.style.maxHeight = zpx(floor - ceil);
+    const hgt = fl.offsetHeight * uiZoom();
+    const fits = (top: number) => top >= ceil - 0.5 && top + hgt <= floor + 0.5;
+    const beside = (top: number) => !row || (top <= row.top + 0.5 && top + hgt >= row.bottom - 0.5);
+    const tries = [tr.top, tr.bottom - hgt, row ? row.top : tr.top];
+    const top = tries.find((t) => fits(t) && beside(t)) ?? Math.max(ceil, Math.min(tries[2], floor - hgt));
+    fl.style.top = zpx(top);
+  }
+  private closeFlyout() {
+    clearTimeout(this.flyoutTimer); clearTimeout(this.aimTimer);
+    this.flyoutCat = null;
+    this.el.flyout.classList.remove("open");
+    this.el.tray.querySelectorAll<HTMLElement>(".tray-cat.open").forEach((b) => { b.classList.remove("open"); b.setAttribute("aria-expanded", "false"); });
   }
   private closeTray() {
+    this.closeFlyout();
     if (!this.openTray && !this.el.tray.classList.contains("open")) return;
-    this.openTray = null;
-    this.el.tray.classList.remove("open"); this.el.trayScrim.classList.remove("on");
-    if (this.el.tray.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-    this.renderDock();
+    this.openTray = null; this.el.tray.classList.remove("open"); this.renderDock();
   }
   /**
    * Touch screens: while the on-screen keyboard is up (a text box has focus), the app shrinks to the part of the
@@ -4809,21 +4705,36 @@ export class App {
     vv?.addEventListener("scroll", update);
     update(); // measure the screen without a keyboard
   }
-  /** tapping anywhere outside an open tool menu puts it away (the tap still does its job — on a phone's dimmed view, only that) */
+  /** tapping anywhere outside an open tool menu puts it away (the tap still does its job) */
   private watchTrayOutside() {
     document.addEventListener("pointerdown", (e) => {
       if (!this.openTray) return;
       const t = e.target as Element | null;
-      if (!t || this.el.tray.contains(t) || this.el.dock.contains(t)) return;
+      if (!t || this.el.tray.contains(t) || this.el.flyout.contains(t) || this.el.dock.contains(t)) return;
       this.closeTray();
     }, true);
-    // (a phone's window changes size as its keyboard comes up for the search box: only a desktop's closes the menu)
-    window.addEventListener("resize", () => { if (isDesk()) this.closeTray(); });
+    // the pointer leaving the menu and its fly-out altogether puts the fly-out away (the menu stays); a short
+    // grace period lets it cross the gap between them, or cut the corner diagonally, without flicker
+    const leave = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse") return;
+      const to = e.relatedTarget as Node | null;
+      if (to && (this.el.tray.contains(to) || this.el.flyout.contains(to))) return;
+      clearTimeout(this.flyoutTimer);
+      this.flyoutTimer = window.setTimeout(() => this.closeFlyout(), 280);
+    };
+    const back = () => clearTimeout(this.flyoutTimer);
+    // where the pointer was a moment ago, for the safe triangle (sampled a few pixels apart so it has a direction)
+    this.el.tray.addEventListener("pointermove", (e) => {
+      if (e.pointerType !== "mouse") return;
+      const p: [number, number] = [e.clientX, e.clientY];
+      if (!this.lastPtr || Math.hypot(p[0] - this.lastPtr[0], p[1] - this.lastPtr[1]) > 3) this.lastPtr = p;
+    });
+    for (const el of [this.el.tray, this.el.flyout]) { el.addEventListener("pointerleave", leave); el.addEventListener("pointerenter", back); }
+    window.addEventListener("resize", () => this.closeTray());
   }
 
   private renderContext(actions?: { label: string; icon: string; run: () => void; primary?: boolean }[], title?: string) {
     queueMicrotask(() => this.placeHist()); // the action bar may now cover the bottom left
-    this.renderInspector();
     const el = this.el.context; clear(el);
     if (this.mode !== "model") { el.classList.remove("on"); return; }
     let acts = actions;
@@ -4874,8 +4785,7 @@ export class App {
       title = sel.length ? describeSelection(sel) : undefined;
     }
     // the sizes of the step that made what's selected: change them right here
-    // (on a desktop with the inspector showing, they're there: the bar keeps to what you can do)
-    const sizes = !actions && !this.readOnly && !(isDesk() && this.settings.inspector !== false) ? this.selectionSizes() : [];
+    const sizes = !actions && !this.readOnly ? this.selectionSizes() : [];
     el.classList.toggle("on", !!acts.length || !!sizes.length);
     if (!acts.length && !sizes.length) return;
     // the actions first (what you'd do next), then the sizes — on a phone each is its own row, so neither pushes the
@@ -4885,7 +4795,7 @@ export class App {
     // the first few as chips; the rest under More (a row of a dozen chips runs off the screen, and finding one there
     // is slower than one tap more); Clear last, as a small ✕
     const clearAct = acts.find((a) => a.label === "Clear"), main = acts.filter((a) => a !== clearAct);
-    const room = isDesk() ? 6 : 3;
+    const room = window.matchMedia("(min-width: 820px)").matches ? 6 : 3;
     const shown = main.length > room ? main.slice(0, room - 1) : main, rest = main.length > room ? main.slice(room - 1) : [];
     row.append(...shown.map((a) => h("button", { class: "chip" + (a.primary ? " primary" : ""), onclick: () => a.run() }, icon(a.icon, 18), a.label)));
     if (rest.length) {
@@ -4902,14 +4812,17 @@ export class App {
    * body where the pick is — and its sizes as boxes to type into (a box's width, depth and height; an extrusion's
    * distance; a hole's diameter and depth; a fillet's radius). Changing one changes that step.
    */
-  /** the step that made what's selected (a face, an edge or a body): the latest one that worked on that body there */
-  private selectionStep(): Feature | undefined {
+  private selectionSizes(): HTMLElement[] {
     const sel = this.selection;
-    if (sel.length !== 1) return undefined;
+    if (sel.length !== 1) return [];
     const p = sel[0] as any;
-    if (!["face", "edge", "body"].includes(p.kind)) return undefined;
+    if (!["face", "edge", "body"].includes(p.kind)) return [];
     const body: string = p.body, at: Vec3 | null = p.kind === "body" ? null : p.point;
-    const KEYS = SIZE_KEYS;
+    const KEYS: Record<string, string[]> = {
+      primitive: ["params.width", "params.depth", "params.height", "params.diameter", "params.top", "params.inner", "params.tube", "params.radius"],
+      extrude: ["distance", "distance2"], pressPull: ["distance"], revolve: ["angle"], hole: ["diameter", "depth"],
+      fillet: ["radius"], chamfer: ["distance"], shell: ["thickness"], text: ["size", "depth"],
+    };
     const feats = this.activeFeatures();
     let f: Feature | undefined;
     for (let i = feats.length - 1; i >= 0 && !f; i--) {
@@ -4923,11 +4836,6 @@ export class App {
       } else if (g.id !== body) continue;
       f = g;
     }
-    return f;
-  }
-  private selectionSizes(): HTMLElement[] {
-    const f = this.selectionStep();
-    const KEYS = SIZE_KEYS;
     if (!f) return [];
     const ff = f;
     const fields = FEATURES[ff.type].fields(ff, this).filter((x: any) => x.kind === "expr" && KEYS[ff.type].includes(x.key) && (!x.show || x.show(ff)) && getPath(ff, x.key) != null) as any[];
@@ -4947,61 +4855,58 @@ export class App {
     setTimeout(() => readyInput(inp), 50);
   }
 
-  /** while the end-of-timeline marker (or the phone's scrubber) is being dragged, the timeline isn't rebuilt under the finger */
+  /** while the end-of-timeline marker is being dragged, the timeline isn't rebuilt under the finger */
   private markerDrag = false;
   private markerTimer = 0;
-  /** the model as it stood after k steps (a live preview while dragging: only the last place gets built) */
-  private previewRollback(k: number) {
-    const n = this.doc.features.length;
-    this.doc.rollback = k >= n ? null : k;
-    clearTimeout(this.markerTimer);
-    // …and frame it, so whatever is left (or comes back) is in view
-    this.markerTimer = window.setTimeout(() => { this.showOnNextResult = true; this.rebuild(); }, 60);
-  }
   /**
-   * The end-of-timeline marker: a bar across the list where the model ends. Drag it up to step back through the
-   * history (later steps grey out and drop out of the model) and down to bring them back. Tap it to jump to the end.
+   * The end-of-timeline marker: drag it left to step back through the history (later steps grey out and
+   * drop out of the model) and right to bring them back. Tap it to jump to the end.
    */
   private rollbackMarker(): HTMLElement {
     const tl = this.el.timeline;
     const atEnd = this.doc.rollback == null;
-    const m = h("button", { class: "tl-marker", role: "slider", "aria-orientation": "vertical", "aria-label": "End of timeline — drag to step back or forward", "aria-valuemin": "0", "aria-valuemax": String(this.doc.features.length), "aria-valuenow": String(this.doc.rollback ?? this.doc.features.length),
-      title: atEnd ? "Drag up to step back through your history" : "Drag to step back or forward · tap to jump to the end" }, h("i"));
-    let start: number | null = null, sy = 0, moved = false, cur = 0, scrollRaf = 0, lastY = 0;
+    const m = h("button", { class: "tl-marker", role: "slider", "aria-label": "End of timeline — drag to step back or forward", "aria-valuemin": "0", "aria-valuemax": String(this.doc.features.length), "aria-valuenow": String(this.doc.rollback ?? this.doc.features.length),
+      title: atEnd ? "Drag left to step back through your history" : "Drag to step back or forward · tap to jump to the end" });
+    let start: number | null = null, sx = 0, moved = false, cur = 0, scrollRaf = 0, lastX = 0;
     const items = () => [...tl.querySelectorAll<HTMLElement>(".tl-item")];
     // the marker element never moves in the DOM while dragging (that would drop the pointer capture):
     // it slides with a transform to the gap it's over, and the steps after that gap grey out
     let shift = 0;
     const gaps = () => { const g = this.timelineGaps(); return g.length ? g : [0]; };
-    const gapAt = (y: number) => { const g = gaps(); let best = 0; g.forEach((gy, i) => { if (Math.abs(y - gy) < Math.abs(y - g[best])) best = i; }); return best; };
+    const gapAt = (x: number) => { const g = gaps(); let best = 0; g.forEach((gx, i) => { if (Math.abs(x - gx) < Math.abs(x - g[best])) best = i; }); return best; };
     const place = (k: number) => {
-      const r = m.getBoundingClientRect(), natural = r.top + r.height / 2 - shift;
+      const r = m.getBoundingClientRect(), natural = r.left + r.width / 2 - shift;
       shift = gaps()[k] - natural;
-      m.style.transform = `translateY(${shift.toFixed(1)}px)`;
+      m.style.transform = `translateX(${shift.toFixed(1)}px)`;
       if (k === cur) return;
       cur = k;
-      items().forEach((el, i) => el.classList.toggle("rolled", i >= k));
+      const its = items();
+      its.forEach((el, i) => el.classList.toggle("rolled", i >= k));
       m.setAttribute("aria-valuenow", String(k));
-      this.previewRollback(k);
+      // live preview of the model at that point (only the last position gets built)
+      this.doc.rollback = k >= its.length ? null : k;
+      clearTimeout(this.markerTimer);
+      // …and frame it, so whatever is left (or comes back) is in view
+      this.markerTimer = window.setTimeout(() => { this.showOnNextResult = true; this.rebuild(); }, 60);
     };
     const edgeScroll = () => {
       scrollRaf = 0; if (start == null) return;
       const r = tl.getBoundingClientRect();
-      const v = lastY < r.top + 28 ? -8 : lastY > r.bottom - 28 ? 8 : 0;
-      if (v) { tl.scrollTop += v; place(gapAt(lastY)); scrollRaf = requestAnimationFrame(edgeScroll); }
+      const v = lastX < r.left + 36 ? -10 : lastX > r.right - 36 ? 10 : 0;
+      if (v) { tl.scrollLeft += v; place(gapAt(lastX)); scrollRaf = requestAnimationFrame(edgeScroll); }
     };
     m.addEventListener("pointerdown", (e) => {
       if (this.mode !== "model" || this.readOnly || !e.isPrimary) return;
       e.preventDefault();
       m.setPointerCapture(e.pointerId);
-      start = this.doc.rollback ?? this.doc.features.length; cur = start; sy = e.clientY; moved = false; shift = 0;
+      start = this.doc.rollback ?? this.doc.features.length; cur = start; sx = e.clientX; moved = false; shift = 0;
       this.markerDrag = true; m.classList.add("dragging");
     });
     m.addEventListener("pointermove", (e) => {
       if (start == null) return;
-      if (!moved && Math.abs(e.clientY - sy) < 4) return;
-      moved = true; lastY = e.clientY;
-      place(gapAt(e.clientY));
+      if (!moved && Math.abs(e.clientX - sx) < 4) return;
+      moved = true; lastX = e.clientX;
+      place(gapAt(e.clientX));
       if (!scrollRaf) scrollRaf = requestAnimationFrame(edgeScroll);
     });
     const end = (e: PointerEvent) => {
@@ -5017,65 +4922,50 @@ export class App {
     m.addEventListener("pointerup", end);
     m.addEventListener("pointercancel", end);
     m.addEventListener("keydown", (e) => {
-      // keyboard: the arrows step one feature at a time
-      const back = e.key === "ArrowUp" || e.key === "ArrowLeft", fwd = e.key === "ArrowDown" || e.key === "ArrowRight";
-      if (!back && !fwd) return;
+      // keyboard: arrows step one feature at a time
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault(); e.stopPropagation();
       const n = this.doc.features.length, k = this.doc.rollback ?? n;
-      const next = Math.max(0, Math.min(n, k + (back ? -1 : 1)));
+      const next = Math.max(0, Math.min(n, k + (e.key === "ArrowLeft" ? -1 : 1)));
       if (next !== k) { this.rollbackTo(next); requestAnimationFrame(() => (this.el.timeline.querySelector(".tl-marker") as HTMLElement | null)?.focus()); }
     });
     return m;
   }
-  /** screen y of each place the end-of-timeline marker can sit: above the first step, between steps, below the last */
+  /** screen x of each place the end-of-timeline slider can sit: before the first step, between steps, after the last */
   private timelineGaps(): number[] {
     const its = [...this.el.timeline.querySelectorAll<HTMLElement>(".tl-item")].map((el) => el.getBoundingClientRect());
     if (!its.length) return [];
-    return [its[0].top - 5, ...its.slice(1).map((r, i) => (its[i].bottom + r.top) / 2), its[its.length - 1].bottom + 5];
-  }
-  /** a step's main size, for the right-hand end of its row in the timeline ("R 3", "⌀ 3.4", "90°", "× 4") */
-  private stepValue(f: Feature): string {
-    const V: Record<string, [string, string, string?]> = {
-      extrude: ["distance", ""], pressPull: ["distance", ""], revolve: ["angle", "", "°"], hole: ["diameter", "⌀ "], fillet: ["radius", "R "],
-      chamfer: ["distance", ""], shell: ["thickness", ""], draft: ["angle", "", "°"], pattern: ["count", "× "], text: ["size", ""], gear: ["teeth", "", " T"],
-    };
-    const v = V[f.type]; if (!v) return "";
-    const raw = getPath(f, v[0]); if (raw == null || raw === "") return "";
-    const s = String(raw).trim();
-    return s.length > 9 ? "" : `${v[1]}${s}${/^-?[\d.]+$/.test(s) ? v[2] ?? "" : ""}`;
+    return [its[0].left - 9, ...its.slice(1).map((r, i) => (its[i].right + r.left) / 2), its[its.length - 1].right + 9];
   }
   private renderTimeline() {
     this.placeEndBtn();
-    this.renderScrub();
     if (this.markerDrag) return;
     const tl = this.el.timeline; clear(tl);
     const fs = this.doc.features;
     this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
     const rb = this.doc.rollback ?? fs.length;
-    if (!fs.length) { tl.append(h("p", { class: "tl-empty" }, "Nothing here yet. Every step you take — a sketch, an extrusion, a fillet — lands in this list, and you can step back through it any time.")); return; }
+    if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Empty for now — start with a sketch, or drop in a shape from Create.")); return; }
     const canRoll = this.mode === "model" && !this.readOnly;
-    // between steps: a slim gap to click (the marker jumps there), or the marker itself where it sits
+    // between steps: a dot to tap (the slider jumps there), or the slider itself where it sits
     const gap = (k: number) => {
       if (k === rb) return this.rollbackMarker();
       const label = k >= fs.length ? "Show every step" : k === 0 ? "Roll back to before the first step" : `Roll back to after ${fs[k - 1].name}`;
       return canRoll
         ? h("button", { class: "tl-gap" + (k > rb ? " rolled" : ""), title: label, "aria-label": label, onclick: () => this.rollbackTo(k >= fs.length ? null : k) }, h("i"))
-        : h("span", { class: "tl-gap" + (k > rb ? " rolled" : ""), "aria-hidden": "true" });
+        : h("span", { class: "tl-gap" + (k > rb ? " rolled" : ""), "aria-hidden": "true" }, h("i"));
     };
     fs.forEach((f, i) => {
-      tl.append(gap(i));
+      // (nothing before the first step, unless the slider is there)
+      if (i > 0 || rb === 0) tl.append(gap(i));
       const st = this.status.get(f.id);
       const def = FEATURES[f.type];
       const ic = f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape === "box" ? "box" : (f as any).shape : f.type === "import" ? "import" : f.type === "construct" ? constructTool(f.kind).icon : def?.icon ?? "dot";
-      const val = this.stepValue(f);
       const chip = h("button", {
         class: "tl-item" + (i >= rb ? " rolled" : "") + (f.suppressed ? " supp" : "") + ((f as SketchFeature | ConstructFeature).removed ? " kept" : "") + (st?.error ? " err" : st?.warning ? " warn" : "") + ((this.draft?.id === f.id || this.editingSketch?.id === f.id) ? " editing" : ""),
         role: "listitem", title: `${f.name}${(f as SketchFeature | ConstructFeature).removed ? " — deleted, but kept for what's built from it (long-press to restore)" : ""}${st?.error ? " — " + st.error : st?.warning ? " — " + st.warning : ""}`,
-        onclick: () => { if (!isDesk()) this.closeLeft(); this.editFeature(f); },
+        onclick: () => this.editFeature(f),
         oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.featureMenu(f, i, new DOMRect(e.clientX, e.clientY, 0, 0)); },
-      }, h("span", { class: "tl-icon" }, icon(ic, 18)), h("span", { class: "tl-name" }, f.name),
-        st?.error || st?.warning ? h("span", { class: "tl-flag" }, icon("warning", 14)) : val ? h("span", { class: "tl-val" }, val) : null,
-        canRoll || !this.readOnly ? h("span", { class: "tl-more", "aria-hidden": "true", onclick: (e: MouseEvent) => { e.stopPropagation(); this.featureMenu(f, i, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, icon("more", 16)) : null);
+      }, h("span", { class: "tl-icon" }, icon(ic, 18)), h("span", { class: "tl-name" }, f.name));
       let lt = 0;
       chip.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") lt = window.setTimeout(() => { this.featureMenu(f, i); lt = -1; }, 500); });
       chip.addEventListener("pointerup", (e) => { if (lt > 0) clearTimeout(lt); if (lt === -1) { e.preventDefault(); e.stopPropagation(); } });
@@ -5084,90 +4974,29 @@ export class App {
       tl.append(chip);
     });
     tl.append(gap(fs.length));
-    // keep the end visible (or, rolled back, the marker)
+    // keep the end visible (or, rolled back, the slider)
     requestAnimationFrame(() => this.scrollTimelineToNow());
   }
-  /** show the latest steps (or, rolled back, the marker) — a hidden timeline can't scroll, so this runs again as it opens */
+  /** show the latest steps (or, rolled back, the slider) — a hidden timeline can't scroll, so this runs again as it opens */
   private scrollTimelineToNow() {
     const tl = this.el.timeline as HTMLElement;
-    if (!tl.clientHeight || !this.doc) return;
+    if (!tl.clientWidth) return;
     const n = this.doc.features.length, rb = this.doc.rollback ?? n;
-    if (rb >= n) { tl.scrollTop = tl.scrollHeight; return; }
+    if (rb >= n) { tl.scrollLeft = tl.scrollWidth; return; }
     const m = tl.querySelector<HTMLElement>(".tl-marker"); if (!m) return;
     const r = m.getBoundingClientRect(), t = tl.getBoundingClientRect();
-    if (r.top < t.top + 40 || r.bottom > t.bottom - 40) tl.scrollTop += r.top - (t.top + t.height / 2);
+    if (r.left < t.left + 80 || r.right > t.right - 40) tl.scrollLeft += r.left - (t.left + t.width / 2);
   }
-  /** the jump-to-end button shows while the timeline is rolled back; the status says how far */
+  /** the jump-to-end button shows while the timeline is rolled back (and nothing else is open) */
   private placeEndBtn() {
     const b = this.el.endBtn as HTMLElement | undefined; if (!b) return;
     const n = this.doc.features.length, rb = this.doc.rollback;
     b.classList.toggle("on", rb != null && this.mode === "model" && !this.readOnly);
     const st = this.el.tlStatus as HTMLElement | undefined;
     if (st) {
-      st.textContent = !n ? "" : rb != null ? `Rolled back · ${rb} of ${n} steps` : `${n} step${n === 1 ? "" : "s"}`;
+      st.textContent = !n ? "" : rb != null ? `Rolled back · ${rb} of ${n} step${n === 1 ? "" : "s"}` : `${n} step${n === 1 ? "" : "s"}`;
       st.classList.toggle("rolled", rb != null);
     }
-    this.renderDocSub();
-  }
-  /** phone: the timeline as a scrubber over the tab bar — drag the handle (or tap a place) to step back through it */
-  private scrubDrag = false;
-  private renderScrub() {
-    const s = this.el.scrub as HTMLElement | undefined; if (!s) return;
-    const n = this.doc?.features.length ?? 0, rb = this.doc?.rollback ?? n;
-    const show = n > 0 && this.settings.timeline !== false && !this.readOnly && this.mode === "model";
-    s.classList.toggle("on", show);
-    if (!show || this.scrubDrag) return;
-    if (!s.dataset.wired) this.wireScrub(s);
-    clear(s);
-    const track = h("div", { class: "scrub-track" });
-    track.append(h("b", { class: "scrub-fill", style: { width: `${(rb / n) * 100}%` } }));
-    for (let i = 0; i < n; i++) track.append(h("i", { class: (i < rb ? "on" : "") + (this.status.get(this.doc.features[i].id)?.error ? " err" : ""), style: { left: `${((i + 0.5) / n) * 100}%` } }));
-    track.append(h("span", { class: "scrub-handle", style: { left: `${(rb / n) * 100}%` } }));
-    s.append(track, h("span", { class: "scrub-tag" }));
-    s.setAttribute("aria-valuemin", "0"); s.setAttribute("aria-valuemax", String(n)); s.setAttribute("aria-valuenow", String(rb));
-    s.setAttribute("aria-valuetext", rb >= n ? `All ${n} steps` : `${rb} of ${n} steps`);
-  }
-  private wireScrub(s: HTMLElement) {
-    s.dataset.wired = "1";
-    let start: number | null = null, x0 = 0, moved = false, cur = 0;
-    const kAt = (x: number) => {
-      const tr = s.querySelector(".scrub-track")!.getBoundingClientRect(), n = this.doc.features.length;
-      return Math.max(0, Math.min(n, Math.round(((x - tr.left) / Math.max(1, tr.width)) * n)));
-    };
-    const show = (k: number) => {
-      const n = this.doc.features.length;
-      s.querySelector<HTMLElement>(".scrub-handle")!.style.left = `${(k / n) * 100}%`;
-      s.querySelector<HTMLElement>(".scrub-fill")!.style.width = `${(k / n) * 100}%`;
-      s.querySelectorAll<HTMLElement>(".scrub-track > i").forEach((d, i) => d.classList.toggle("on", i < k));
-      const tag = s.querySelector<HTMLElement>(".scrub-tag")!;
-      tag.textContent = k >= n ? `All ${n} steps` : k === 0 ? "Before the first step" : `After ${this.doc.features[k - 1].name} · ${k} of ${n}`;
-      tag.style.left = `${(k / n) * 100}%`;
-    };
-    s.addEventListener("pointerdown", (e) => {
-      if (this.mode !== "model" || this.readOnly || !e.isPrimary) return;
-      e.preventDefault(); s.setPointerCapture(e.pointerId);
-      start = this.doc.rollback ?? this.doc.features.length; cur = start; x0 = e.clientX; moved = false;
-      this.scrubDrag = true; s.classList.add("dragging"); show(start);
-    });
-    s.addEventListener("pointermove", (e) => {
-      if (start == null) return;
-      if (!moved && Math.abs(e.clientX - x0) < 6) return;
-      moved = true;
-      const k = kAt(e.clientX); if (k === cur) return;
-      cur = k; show(k); this.previewRollback(k);
-    });
-    const end = (e: PointerEvent) => {
-      if (start == null) return;
-      try { s.releasePointerCapture(e.pointerId); } catch { /* */ }
-      const from = start; start = null; this.scrubDrag = false; s.classList.remove("dragging");
-      clearTimeout(this.markerTimer);
-      // a tap: straight to that place
-      const k = moved ? cur : kAt(e.clientX);
-      if (!moved) { if (k !== from) this.rollbackTo(k >= this.doc.features.length ? null : k); else this.renderScrub(); return; }
-      if ((this.doc.rollback ?? this.doc.features.length) !== from) this.settleRollback(); else this.renderTimeline();
-    };
-    s.addEventListener("pointerup", end);
-    s.addEventListener("pointercancel", end);
   }
   /** a step's menu: at the pointer for a right-click, else as a sheet */
   private featureMenu(f: Feature, i: number, at?: DOMRect) {
@@ -5190,174 +5019,71 @@ export class App {
     if (at) this.popMenu(f.name, at, items);
     else this.modal(f.name, h("div", { class: "menu-list" }, ...items));
   }
-  /** Bodies & Sketches: the left panel's Bodies tab (a phone: the History sheet at that tab) */
-  toggleBrowser() {
-    const desk = isDesk();
-    const showing = this.leftTab === "bodies" && (desk ? this.settings.leftPanel !== false : this.leftOpen);
-    if (showing && !desk) this.closeLeft(); else this.openLeft("bodies");
+  toggleBrowser() { this.el.browser.classList.toggle("open"); this.renderBrowser(); }
+  closeBrowser() { if (this.el.browser.classList.contains("open")) { this.el.browser.classList.remove("open"); this.renderBrowser(); } }
+  /** tapping anywhere outside the open Bodies & Sketches panel puts it away (the tap still does its job) */
+  private watchBrowserOutside() {
+    document.addEventListener("pointerdown", (e) => {
+      const b = this.el.browser;
+      if (!b.classList.contains("open")) return;
+      const t = e.target as Element | null;
+      // inside the panel, its toggle button, or something it opened (body menu, rename dialog) doesn't count
+      if (!t || b.contains(t) || t.closest(".layers-btn, .pop-scrim, .modal, .toasts")) return;
+      this.closeBrowser();
+    }, true);
   }
-  /** (a phone's sheet goes away before a dialog opens over it; a desktop's panel stays put) */
-  closeBrowser() { if (!isDesk() && this.leftOpen) this.closeLeft(); }
-  private watchBrowserOutside() { /* the phone's sheet closes from its scrim (a tap outside it), its ✕ or the History tab */ }
   private renderBrowser() {
     const b = this.el.browser;
     if (!b.classList.contains("open")) return;
-    const keep = b.scrollTop;
     clear(b);
     const ids = this.bodyIds();
     const sketches = (this.activeFeatures().filter((f) => f.type === "sketch") as SketchFeature[]).filter((s) => !s.removed);
     const consumed = new Set(this.activeFeatures().flatMap((f) => sketchesUsedBy(f)));
-    const selBodies = new Set(this.selectedBodies());
+    b.append(h("header", { class: "panel-head" }, icon("layers", 20), h("h2", null, "Bodies & Sketches"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.toggleBrowser() }, icon("close", 20))));
     if (ids.length) b.append(h("button", { class: "toggle-row" + (this.xray ? " on" : ""), role: "switch", "aria-checked": String(this.xray), onclick: () => this.setXray(!this.xray) },
       h("span", { class: "toggle-text" }, "X-ray", h("small", null, "See through every body (X)")), h("span", { class: "switch" }, h("span", { class: "knob" }))));
     for (const comp of this.doc.components) {
       const inComp = ids.filter((id) => (this.doc.bodies[id]?.component ?? "root") === comp.id);
       const head = h("div", { class: "comp-head" },
-        h("button", { class: "icon-btn sm", "aria-label": comp.visible === false ? "Show component" : "Hide component", onclick: () => { comp.visible = comp.visible === false; this.commit("Component", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); } }, icon(comp.visible === false ? "eyeOff" : "eye", 16)),
+        h("button", { class: "icon-btn sm", "aria-label": comp.visible === false ? "Show component" : "Hide component", onclick: () => { comp.visible = comp.visible === false; this.commit("Component", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); } }, icon(comp.visible === false ? "eyeOff" : "eye", 18)),
         h("input", { class: "comp-name", value: comp.name, "aria-label": "Component name", onchange: (e: Event) => { comp.name = (e.target as HTMLInputElement).value || comp.name; this.commit("Component", false); } }),
         comp.id !== "root" ? h("button", { class: "icon-btn sm", "aria-label": "Remove component", onclick: () => { for (const id of inComp) this.doc.bodies[id].component = "root"; this.doc.components = this.doc.components.filter((c) => c !== comp); this.commit("Component", false); this.renderBrowser(); } }, icon("trash", 16)) : null);
       const list = h("ul", { class: "tree" }, ...inComp.map((id) => {
         const m = this.doc.bodies[id];
-        const color = h("input", { type: "color", class: "swatch-input", value: m?.color ?? DEFAULT_BODY_COLOR, "aria-label": "Body colour", title: "Colour", onchange: (e: Event) => this.setBodyMeta(id, { color: (e.target as HTMLInputElement).value }) });
+        const color = h("input", { type: "color", class: "swatch-input", value: m?.color ?? "#7aa2c9", "aria-label": "Body colour", onchange: (e: Event) => this.setBodyMeta(id, { color: (e.target as HTMLInputElement).value }) });
         const compSel = this.doc.components.length > 1 ? h("select", { class: "mini-select", "aria-label": "Component", onchange: (e: Event) => this.setBodyMeta(id, { component: (e.target as HTMLSelectElement).value }) }, ...this.doc.components.map((c) => h("option", { value: c.id, selected: c.id === (m?.component ?? "root") }, c.name))) : null;
-        return h("li", { class: "tree-row" + (selBodies.has(id) ? " on" : "") + (m?.visible === false ? " hidden" : "") + (m?.reference ? " ref" : "") },
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": m?.visible === false ? "Show" : "Hide", onclick: () => this.setBodyMeta(id, { visible: m?.visible === false }) }, icon(m?.visible === false ? "eyeOff" : "eye", 18)),
+          h("button", { class: "icon-btn sm see-btn" + (m?.seeThrough ? " on" : ""), "aria-label": m?.seeThrough ? "Make solid" : "Make see-through", "aria-pressed": String(!!m?.seeThrough), title: m?.seeThrough ? "See-through (tap for solid)" : "Solid (tap for see-through)", onclick: () => this.toggleSeeThrough(id) }, icon("xray", 18)),
           color,
           h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()),
-            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, h("span", { class: "tree-label" }, m?.name ?? id),
+            oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()); } }, m?.reference ? h("span", { class: "tree-label" }, m?.name ?? id) : (m?.name ?? id),
             m?.reference ? h("span", { class: "ref-tag", title: "Reference: shown for designing around, never printed" }, "ref") : null),
           compSel,
-          h("button", { class: "icon-btn sm see-btn" + (m?.seeThrough ? " on" : ""), "aria-label": m?.seeThrough ? "Make solid" : "Make see-through", "aria-pressed": String(!!m?.seeThrough), title: m?.seeThrough ? "See-through (tap for solid)" : "Solid (tap for see-through)", onclick: () => this.toggleSeeThrough(id) }, icon("xray", 16)),
-          h("button", { class: "icon-btn sm eye-btn", "aria-label": m?.visible === false ? "Show" : "Hide", title: m?.visible === false ? "Show" : "Hide", onclick: () => this.setBodyMeta(id, { visible: m?.visible === false }) }, icon(m?.visible === false ? "eyeOff" : "eye", 16)));
+          h("button", { class: "icon-btn sm", "aria-label": "Rename", onclick: () => { this.closeBrowser(); this.renameBody(id); } }, icon("edit", 16)));
       }));
       b.append(h("section", { class: "comp" }, head, inComp.length ? list : h("p", { class: "note sm" }, "No bodies here")));
     }
-    if (!this.readOnly) b.append(h("button", { class: "btn ghost sm new-comp", onclick: () => { this.doc.components.push({ id: uid("c"), name: `Component ${this.doc.components.length + 1}`, visible: true }); this.commit("Component", false); this.renderBrowser(); } }, icon("component", 16), "New component"));
+    b.append(h("button", { class: "chip", onclick: () => { this.doc.components.push({ id: uid("c"), name: `Component ${this.doc.components.length + 1}`, visible: true }); this.commit("Component", false); this.renderBrowser(); } }, icon("component", 18), "New component"));
     if (sketches.length) {
       b.append(h("h3", { class: "browser-sub" }, "Sketches"), h("ul", { class: "tree" }, ...sketches.map((s) => {
         const vis = s.visible ?? !consumed.has(s.id);
-        return h("li", { class: "tree-row" + (vis ? "" : " hidden") },
-          h("span", { class: "tree-icon", "aria-hidden": "true" }, icon("sketch", 16)),
-          h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, h("span", { class: "tree-label" }, s.name)),
-          h("button", { class: "icon-btn sm eye-btn", "aria-label": vis ? "Hide" : "Show", onclick: () => { s.visible = !vis; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.renderBrowser(); } }, icon(vis ? "eye" : "eyeOff", 16)));
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": vis ? "Hide" : "Show", onclick: () => { s.visible = !vis; this.commit("Sketch visibility", false); this.renderSketchDisplays(); this.renderBrowser(); } }, icon(vis ? "eye" : "eyeOff", 18)),
+          h("button", { class: "tree-name", onclick: () => { this.closeBrowser(); this.editFeature(s); } }, s.name));
       })));
     }
     const cons = (this.activeFeatures().filter((f) => f.type === "construct") as ConstructFeature[]).filter((c) => !c.removed);
     if (cons.length) {
       b.append(h("h3", { class: "browser-sub" }, "Construction"), h("ul", { class: "tree" }, ...cons.map((c) => {
         const vis = c.visible !== false;
-        return h("li", { class: "tree-row" + (vis ? "" : " hidden") },
-          h("span", { class: "tree-icon", "aria-hidden": "true" }, icon(constructTool(c.kind).icon, 16)),
-          h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.constructMenu(c.id, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, h("span", { class: "tree-label" }, c.name)),
-          h("button", { class: "icon-btn sm eye-btn", "aria-label": vis ? "Hide" : "Show", onclick: () => this.setConstructVisible([c.id], !vis) }, icon(vis ? "eye" : "eyeOff", 16)));
+        return h("li", { class: "tree-row" },
+          h("button", { class: "icon-btn sm", "aria-label": vis ? "Hide" : "Show", onclick: () => this.setConstructVisible([c.id], !vis) }, icon(vis ? "eye" : "eyeOff", 18)),
+          h("span", { class: "tree-icon", "aria-hidden": "true" }, icon(constructTool(c.kind).icon, 18)),
+          h("button", { class: "tree-name", "aria-haspopup": "menu", onclick: (e: MouseEvent) => this.constructMenu(c.id, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, c.name));
       })));
     }
-    if (!ids.length && !sketches.length && !cons.length) b.append(h("p", { class: "lp-empty" }, "No bodies yet. Each solid you make shows up here — to colour, hide, see through, or keep as a reference you don't print."));
-    b.scrollTop = keep;
-  }
-
-  // ---------------------------------------------------------------- the inspector (desktop)
-  /**
-   * Down the right of a desktop, with no tool open: what's selected — a body's colour and how it's shown, a face or
-   * an edge's step and its sizes — or, with nothing selected, the part: its overall size and how it's viewed.
-   */
-  renderInspector() {
-    const el = this.el.inspector as HTMLElement | undefined; if (!el) return;
-    const desk = isDesk();
-    const busy = [this.el.params, this.el.panel, this.el.sheet].some((x) => x.classList.contains("open"));
-    const show = desk && this.mode === "model" && this.settings.inspector !== false && !busy;
-    const was = el.classList.contains("open");
-    el.classList.toggle("open", show);
-    const rpOn = desk && (show || busy);
-    this.el.rpBtn?.classList.toggle("on", rpOn); this.el.rpBtn?.setAttribute("aria-pressed", String(rpOn));
-    if (was !== show) requestAnimationFrame(() => this.updateInsets());
-    if (!show) return;
-    const keep = el.querySelector(".ins-body")?.scrollTop ?? 0;
-    clear(el);
-    const u = this.doc.units;
-    const fmt = (mm: number) => trimNum(u === "in" ? mm / 25.4 : mm, u === "in" ? 3 : 1);
-    const head = (ic: string, title: string, sub: string, flat = false) => h("header", { class: "ins-head" }, h("span", { class: "ins-tile" }, icon(ic, 20, flat)), h("div", { class: "ins-titles" }, h("div", { class: "ins-title" }, title), h("div", { class: "ins-sub" }, sub)));
-    const sec = (title: string, ...kids: (Node | null)[]) => h("section", { class: "ins-sec" }, h("div", { class: "ins-sec-title" }, title), ...kids);
-    const field = (label: string, value: string, unit?: string) => h("div", { class: "fld" }, h("i", null, label), h("span", null, value), unit ? h("i", { class: "fld-u" }, unit) : null);
-    const toggle = (label: string, on: boolean, run: () => void, sub?: string) => h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), onclick: run },
-      h("span", { class: "toggle-text" }, label, sub ? h("small", null, sub) : null), h("span", { class: "switch" }, h("span", { class: "knob" })));
-    const body = h("div", { class: "ins-body" });
-    const sel = this.selection;
-    const bodies = this.selectedBodies();
-    const ids = this.bodyIds();
-    if (!sel.length) {
-      const printed = ids.filter((id) => !this.isReference(id) && this.doc.bodies[id]?.visible !== false);
-      const n = this.doc.features.length;
-      el.append(head("box", this.doc.name, `${ids.length} bod${ids.length === 1 ? "y" : "ies"} · ${n} step${n === 1 ? "" : "s"}`));
-      const box = this.vp.bodiesBox((id) => printed.includes(id));
-      if (!box.isEmpty()) {
-        const s = box.getSize(new THREE.Vector3());
-        body.append(sec("Size", h("div", { class: "fld-grid three" }, field("X", fmt(s.x)), field("Y", fmt(s.y)), field("Z", fmt(s.z))),
-          h("p", { class: "ins-note" }, `Everything that prints, in ${u === "in" ? "inches" : "millimetres"}.`)));
-      }
-      body.append(sec("View",
-        toggle("X-ray", this.xray, () => { this.setXray(!this.xray); this.renderInspector(); }, "See through every body"),
-        toggle("Orthographic", !!this.settings.ortho, () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); this.renderInspector(); this.renderStatus(); }, "No perspective — sizes read true")));
-      body.append(h("div", { class: "ins-info" }, ids.length ? "Tap a face, an edge or a body to see what made it and change its sizes here." : "Nothing here yet — start with a sketch, or add a shape from Create."));
-      if (ids.length) body.append(h("div", { class: "ins-acts" },
-        h("button", { class: "btn ghost sm", onclick: () => this.showProperties() }, icon("props", 16), "Mass & size"),
-        h("button", { class: "btn ghost sm", onclick: () => this.enterPrint() }, icon("printer", 16), "Print check")));
-    } else if (bodies.length === 1 && sel.every((p) => p.kind === "body")) {
-      const id = bodies[0], m = this.doc.bodies[id];
-      el.append(head("box", this.bodyName(id), m?.reference ? "Reference — not printed" : "Body"));
-      const color = h("input", { type: "color", class: "swatch-input big", value: m?.color ?? DEFAULT_BODY_COLOR, "aria-label": "Body colour", onchange: (e: Event) => this.setBodyMeta(id, { color: (e.target as HTMLInputElement).value }) });
-      body.append(sec("Look", h("label", { class: "ins-color" }, color, h("span", null, "Colour")),
-        toggle("Shown", m?.visible !== false, () => { this.setBodyMeta(id, { visible: m?.visible === false }); this.renderInspector(); }),
-        toggle("See-through", !!m?.seeThrough, () => { this.toggleSeeThrough(id); this.renderInspector(); })));
-      if (!this.readOnly) body.append(sec("Printing", toggle("Reference only", !!m?.reference, () => { this.setReference([id], !m?.reference); this.renderInspector(); }, "Shown to design round — never printed")));
-      const bb = this.vp.bodiesBox((x) => x === id);
-      if (!bb.isEmpty()) { const s = bb.getSize(new THREE.Vector3()); body.append(sec("Size", h("div", { class: "fld-grid three" }, field("X", fmt(s.x)), field("Y", fmt(s.y)), field("Z", fmt(s.z))))); }
-      const sizes = this.readOnly ? [] : this.selectionSizes();
-      if (sizes.length) body.append(sec(`Made by ${this.selectionStep()?.name ?? "its step"}`, h("div", { class: "ins-sizes" }, ...sizes)));
-      body.append(h("div", { class: "ins-acts" },
-        !this.readOnly ? h("button", { class: "btn ghost sm", onclick: () => this.renameBody(id) }, icon("edit", 16), "Rename") : null,
-        h("button", { class: "btn ghost sm", onclick: (e: MouseEvent) => this.bodyMenu(id, (e.currentTarget as HTMLElement).getBoundingClientRect()) }, icon("more", 16), "More")));
-    } else {
-      const first = sel[0] as any;
-      const owner = first?.body ? this.bodyName(first.body) : first?.kind === "sketch" || first?.kind === "profile" ? (this.feature(first.sketch)?.name ?? "Sketch") : "";
-      const ic = first?.kind === "edge" ? "fillet" : first?.kind === "face" ? "pressPull" : first?.kind === "profile" || first?.kind === "sketch" ? "sketch" : first?.kind === "construct" ? "construct" : "box";
-      el.append(head(ic, describeSelection(sel) || "Selection", owner));
-      const step = this.readOnly ? undefined : this.selectionStep();
-      const sizes = this.readOnly ? [] : this.selectionSizes();
-      if (step) body.append(sec("Made by", h("button", { class: "ins-step", onclick: () => { this.selection = []; this.editFeature(step); } },
-        h("span", { class: "tl-icon" }, icon(this.featureIcon(step), 16)), h("span", { class: "ins-step-name" }, step.name), h("span", { class: "ins-step-go" }, "Edit")),
-        sizes.length ? h("div", { class: "ins-sizes" }, ...sizes) : null));
-      body.append(h("div", { class: "ins-info" }, "What you can do with it is in the bar along the bottom of the view."));
-    }
-    el.append(body);
-    body.scrollTop = keep;
-  }
-  /** a step's icon, as the timeline shows it */
-  private featureIcon(f: Feature): string {
-    const def = FEATURES[f.type];
-    return f.type === "sketch" ? "sketch" : f.type === "primitive" ? (f as any).shape : f.type === "import" ? "import" : f.type === "construct" ? constructTool((f as ConstructFeature).kind).icon : def?.icon ?? "dot";
-  }
-
-  // ---------------------------------------------------------------- the status bar (desktop)
-  private lastBuildMs = 0;
-  renderStatus() {
-    const E = this.el; if (!E.status || !this.doc) return;
-    const fails = this.failing?.size ?? 0;
-    const busy = E.busy?.classList.contains("on");
-    E.stBuild.className = "st-build" + (fails ? " bad" : busy ? " busy" : "");
-    E.stBuild.querySelector("span")!.textContent = fails ? `${fails} step${fails === 1 ? "" : "s"} need${fails === 1 ? "s" : ""} attention` : busy ? "Rebuilding…" : this.lastBuildMs ? `Rebuilt in ${Math.round(this.lastBuildMs)} ms` : "Ready";
-    const sn = this.settings.snap;
-    E.stUnits.textContent = `${this.doc.units === "in" ? "Inches" : "mm"} · grid ${sn.gridStep ? `${sn.gridStep} mm` : "auto"}`;
-    const on = !sn.enabled ? [] : ([["endpoints", "ends"], ["centers", "centres"], ["midpoints", "midpoints"], ["grid", "grid"]] as const).filter(([k]) => sn[k]).map(([, l]) => l);
-    E.stSnap.textContent = sn.enabled ? `Snap: ${on.join(", ") || "on"}` : "Snap off";
-    E.stXray.classList.toggle("on", this.xray);
-    E.stCam.textContent = this.settings.ortho ? "Orthographic" : "Perspective";
-  }
-  /** the point under the pointer, in the status bar */
-  private showCoord(p: Vec3 | null) {
-    const el = this.el.stCoord as HTMLElement | undefined; if (!el) return;
-    if (!p) { el.textContent = ""; return; }
-    const u = this.doc.units, f = (v: number) => { const x = u === "in" ? v / 25.4 : v; return Math.abs(x) < 0.005 ? "0" : String(trimNum(x, u === "in" ? 3 : 2)).replace("-", "−"); };
-    el.textContent = `X ${f(p[0])}  Y ${f(p[1])}  Z ${f(p[2])}`;
+    b.append(h("h3", { class: "browser-sub" }, "Variables"), h("button", { class: "chip", onclick: () => { this.closeBrowser(); this.variablesDialog(); } }, icon("params", 18), `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"}`));
   }
 
   // ---------------------------------------------------------------- modal & toast
@@ -5396,12 +5122,6 @@ function soupToSTL(soup: Float64Array, k: number): Uint8Array {
 interface PreflightItem { key: string; ok: boolean; title: string; text?: string; fix?: { label: string; run: () => void } }
 function fmtArea(a: number, u: Units) { return u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`; }
 function fmtVolume(v: number, u: Units) { return u === "in" ? `${trimNum(v / 16387.064, 3)} in³` : `${trimNum(v, v < 10 ? 2 : 0)} mm³`; }
-/** the sizes of a step that can be changed from what it made, once it's selected (the action bar, the inspector) */
-const SIZE_KEYS: Record<string, string[]> = {
-  primitive: ["params.width", "params.depth", "params.height", "params.diameter", "params.top", "params.inner", "params.tube", "params.radius"],
-  extrude: ["distance", "distance2"], pressPull: ["distance"], revolve: ["angle"], hole: ["diameter", "depth"],
-  fillet: ["radius"], chamfer: ["distance"], shell: ["thickness"], text: ["size", "depth"],
-};
 /** a short fingerprint of some text (FNV-1a) */
 function hashText(s: string): string {
   let h = 0x811c9dc5;
@@ -5411,11 +5131,13 @@ function hashText(s: string): string {
 /** the first sentence of a help text (for the banner) */
 const def1 = (t: string) => (t.match(/^.*?[.!?](\s|$)/)?.[0] ?? t).trim();
 const VARIABLES_ABOUT = "A variable is a size with a name. Type its name into any size box — in a feature or on a sketch dimension — instead of a number, and that size follows the variable. You can do sums with them too.";
+function inTriangle(p: [number, number], a: [number, number], b: [number, number], c: [number, number]) {
+  const s = (p1: [number, number], p2: [number, number], p3: [number, number]) => (p1[0] - p3[0]) * (p2[1] - p3[1]) - (p2[0] - p3[0]) * (p1[1] - p3[1]);
+  const d1 = s(p, a, b), d2 = s(p, b, c), d3 = s(p, c, a);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
 /** a rail menu entry: an action, or a category that opens its own list */
-type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[]; /** shown greyed, with "Coming soon" */ soon?: boolean;
-  /** what it does, in a few words (under its name on a phone) */ desc?: string; /** a section shown as tiles */ tiles?: boolean; /** its name on a tile */ short?: string; /** more words the menu's search box finds it by */ words?: string };
-/** the first part of a help text, short enough for the line under a menu item */
-const shortHelp = (t: string) => { const a = t.split(/ — |\. /)[0].replace(/\.$/, ""); return a.length > 64 ? a.slice(0, 62).replace(/\s+\S*$/, "") + "…" : a; };
+type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[]; /** shown greyed, with "Coming soon" */ soon?: boolean };
 /** the guided tutorials are paused for now: their buttons are greyed with a "Coming soon" note (the tutorial code stays) */
 const TUTORIALS_PAUSED = true;
 /**
@@ -5496,11 +5218,9 @@ function projectCard(p: ProjectInfo, open: () => void, del: () => void) {
       h("span", { class: "project-meta" }, d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), " ", p.location === "local" ? "· this device" : p.location === "server" ? "· server" : "")),
     h("button", { class: "icon-btn sm project-del", "aria-label": `Delete ${p.name}`, onclick: del }, icon("trash", 16)));
 }
-let logoN = 0;
-/** the Graphite mark: an iris tile with a cube drawn in white on it (each copy its own gradient — a shared id breaks once one is hidden) */
 export function logo(size = 64): SVGSVGElement {
-  const wrap = document.createElement("div"), id = `dclogo${++logoN}`;
-  wrap.innerHTML = `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7d97ff"/><stop offset="1" stop-color="#4b63e6"/></linearGradient></defs><rect x="1" y="1" width="62" height="62" rx="17" fill="url(#${id})"/><path d="M32 13l17 9.8v19.6L32 52 15 42.4V22.8z" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/><path d="M15 22.8l17 9.8 17-9.8M32 32.6V52" fill="none" stroke="#fff" stroke-opacity=".55" stroke-width="3" stroke-linejoin="round"/></svg>`;
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#1f2933"/><path d="M13 19h11a13 13 0 0 1 0 26H13z" fill="none" stroke="#f2b33d" stroke-width="5.2"/><circle cx="24" cy="32" r="3.4" fill="#f2b33d"/><path d="M54.36 41.29A12.5 12.5 0 1 1 54.36 22.71" fill="none" stroke="#f2f4f1" stroke-width="5.2" stroke-linecap="round"/></svg>`;
   return wrap.firstChild as SVGSVGElement;
 }
 declare const __APP_VERSION__: string;

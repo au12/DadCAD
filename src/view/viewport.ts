@@ -57,9 +57,10 @@ const ZEBRA_PERIOD = { value: 4 };
 const LAYERS = { h: { value: 0 }, base: { value: 0 }, step: { value: 1 } };
 
 const C = {
-  edge: new THREE.Color("#2a2f36"), edgeDark: new THREE.Color("#0b0c0e"),
-  // Graphite's iris: a lighter tint under the pointer, the full colour once picked
-  hover: new THREE.Color("#8ea5ff"), select: new THREE.Color("#5b7cff"),
+  bgTop: new THREE.Color("#eef2f3"), bgBottom: new THREE.Color("#cfd8de"),
+  bgTopDark: new THREE.Color("#2a333b"), bgBottomDark: new THREE.Color("#161c21"),
+  edge: new THREE.Color("#26323b"), edgeDark: new THREE.Color("#0c1014"),
+  hover: new THREE.Color("#f2b33d"), select: new THREE.Color("#f2b33d"),
   cap: new THREE.Color("#c8473f"),
   construct: new THREE.Color("#8a63d2"),
   guide: new THREE.Color("#e0663a"),
@@ -159,20 +160,18 @@ export class Viewport {
 
   // ------------------------------------------------------------------ setup
   private makeBg() {
-    const c = document.createElement("canvas"); c.width = 256; c.height = 256;
+    const c = document.createElement("canvas"); c.width = 2; c.height = 256;
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     this.paintBg(c);
     return tex;
   }
-  /** Graphite's backdrop: a soft pool of light a little above the middle, falling off to the edges (stretched to the
-   *  view, so it's an ellipse the shape of the screen) */
   private paintBg(c: HTMLCanvasElement) {
     const g = c.getContext("2d")!;
-    const grd = g.createRadialGradient(128, 108, 0, 128, 108, 190);
-    const stops: [number, string][] = this.dark ? [[0, "#1c1f25"], [0.6, "#121316"], [1, "#0c0d0f"]] : [[0, "#ffffff"], [0.6, "#f0f1f4"], [1, "#e2e5ea"]];
-    for (const [o, col] of stops) grd.addColorStop(o, col);
-    g.fillStyle = grd; g.fillRect(0, 0, 256, 256);
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, "#" + (this.dark ? C.bgTopDark : C.bgTop).getHexString());
+    grd.addColorStop(1, "#" + (this.dark ? C.bgBottomDark : C.bgBottom).getHexString());
+    g.fillStyle = grd; g.fillRect(0, 0, 2, 256);
   }
   setDark(dark: boolean) {
     this.dark = dark;
@@ -204,30 +203,20 @@ export class Viewport {
       const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
       return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: op, depthWrite: false }));
     };
-    const minor = this.dark ? "#3a3f47" : "#aeb4bd";
-    const major = this.dark ? "#4d535d" : "#8e96a1";
-    this.grid.add(mk(step, minor, this.dark ? 0.32 : 0.3), mk(step * 5, major, this.dark ? 0.5 : 0.45));
+    const minor = this.dark ? "#3b4650" : "#9fb0bb";
+    const major = this.dark ? "#56636e" : "#7f939f";
+    this.grid.add(mk(step, minor, 0.22), mk(step * 5, major, 0.45));
     const axis = (a: Vec3, col: string) => {
       const [lo, hi] = a[0] ? [x0, x1] : [y0, y1];
       const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a).multiplyScalar(lo), new THREE.Vector3(...a).multiplyScalar(hi)]);
       const l = new THREE.Line(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.7 }));
       l.renderOrder = -1; return l;
     };
-    this.grid.add(axis([1, 0, 0], "#ff6363"), axis([0, 1, 0], "#3dd68c"));
+    this.grid.add(axis([1, 0, 0], "#c8473f"), axis([0, 1, 0], "#3f9a4c"));
     this.grid.renderOrder = -2;
     this.requestRender();
   }
   setGridVisible(v: boolean) { this.grid.visible = v; this.requestRender(); }
-  /** the box round the shown bodies `keep` says yes to (every shown body, by default) */
-  bodiesBox(keep: (id: string) => boolean = () => true): THREE.Box3 {
-    const box = new THREE.Box3();
-    for (const b of this.bodies.values()) {
-      if (!keep(b.id) || !b.group.visible) continue;
-      const g = b.solid.geometry; if (!g.boundingBox) g.computeBoundingBox();
-      if (g.boundingBox) box.union(g.boundingBox.clone().applyMatrix4(b.solid.matrixWorld));
-    }
-    return box;
-  }
 
   /**
    * Origin planes as three equal quarter planes in the positive octant, meeting at the origin (fixed — they never
@@ -508,7 +497,7 @@ export class Viewport {
     g.setIndex(new THREE.BufferAttribute(m.triangles, 1));
     g.computeBoundingSphere(); g.computeBoundingBox();
     const mat = new THREE.MeshStandardMaterial({
-      color: "#aeb5bf", roughness: 0.55, metalness: 0.05, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+      color: "#7aa2c9", roughness: 0.55, metalness: 0.05, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
       clippingPlanes: this.section ? [this.clip] : [], side: THREE.DoubleSide,
     });
     mat.onBeforeCompile = (sh) => {
@@ -649,7 +638,7 @@ export class Viewport {
     for (const b of this.bodies.values()) {
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       const g = b.solid.geometry;
-      const base = String(b.solid.userData.baseColor ?? "#aeb5bf");
+      const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
       if (b.zebra) b.zebra.visible = this.overhang == null && !this.tint; // stripes would hide the shading
       if ((this.overhang == null && !this.tint) || !b.group.visible) {
         if (b.mesh.faceColors) {
@@ -702,7 +691,7 @@ export class Viewport {
       const cap = sliceMesh(b.mesh, sec.normal, sec.offset);
       if (!cap) continue;
       this.sectionArea += cap.area;
-      const m = new THREE.Mesh(cap.geometry, this.capMaterial(String(b.solid.userData.baseColor ?? "#aeb5bf"), i++));
+      const m = new THREE.Mesh(cap.geometry, this.capMaterial(String(b.solid.userData.baseColor ?? "#7aa2c9"), i++));
       m.raycast = () => {};
       this.capGroup.add(m);
     }
@@ -1824,12 +1813,9 @@ class ViewCube {
     for (const t of this.faceTex) {
       const c = t.image as HTMLCanvasElement, g = c.getContext("2d")!;
       g.clearRect(0, 0, 128, 128);
-      // Graphite: a shade per face, as the menus' shape tiles are lit (top lightest)
-      const shade = dark ? ({ Top: "#4a505a", Bottom: "#23272d", Front: "#363b44", Back: "#2e333b", Right: "#2b2f36", Left: "#3a3f47" } as Record<string, string>)
-        : ({ Top: "#ffffff", Bottom: "#dfe2e7", Front: "#f1f2f5", Back: "#e9ebef", Right: "#e6e8ec", Left: "#f4f5f7" } as Record<string, string>);
-      g.fillStyle = shade[c.dataset.label ?? ""] ?? (dark ? "#363b44" : "#f1f2f5"); g.fillRect(0, 0, 128, 128);
-      g.strokeStyle = dark ? "rgba(255,255,255,.28)" : "rgba(0,0,0,.16)"; g.lineWidth = 4; g.strokeRect(2, 2, 124, 124);
-      g.fillStyle = dark ? "#edeef0" : "#16181b"; g.font = "600 27px Inter, system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillStyle = dark ? "#33404a" : "#f6f7f5"; g.fillRect(0, 0, 128, 128);
+      g.strokeStyle = dark ? "#5d6e7a" : "#8a99a4"; g.lineWidth = 6; g.strokeRect(3, 3, 122, 122);
+      g.fillStyle = dark ? "#e6ecef" : "#1f2933"; g.font = "bold 30px 'Atkinson Hyperlegible', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
       g.fillText(c.dataset.label ?? "", 64, 66);
       t.needsUpdate = true;
     }
@@ -1864,7 +1850,7 @@ class ViewCube {
     this.scene.add(this.cube);
     const axes = new THREE.AxesHelper(1.5); axes.position.set(-1.01, -1.01, -1.01); this.scene.add(axes);
     // the part of the cube a click would use — a face's middle, an edge, a corner — lit up while the pointer is over it
-    this.hl = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x5b7cff, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    this.hl = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xf2b33d, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     this.hl.visible = false;
     this.scene.add(this.hl);
     this.canvas.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") this.hover(this.regionAt(e)); });

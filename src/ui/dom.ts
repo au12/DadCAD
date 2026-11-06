@@ -1,5 +1,4 @@
 // Minimal DOM helpers — no framework, just fast.
-import { ICONS3D } from "./icons3d";
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Attrs = Record<string, any>;
 
@@ -34,12 +33,6 @@ export function clear(el: Element) { while (el.firstChild) el.removeChild(el.fir
 let UI = 1;
 export const uiZoom = () => UI;
 export function setUiZoom(z: number) { UI = z; document.documentElement.style.setProperty("--ui", String(z)); }
-/**
- * The desktop layout (side panels, a status bar, menus that drop down) wants room both ways: a phone on its side is
- * wide enough but far too short for it, so it keeps the phone's floating bars and sheets.
- */
-export const DESK_QUERY = "(min-width: 820px) and (min-height: 560px)";
-export const isDesk = () => window.matchMedia(DESK_QUERY).matches;
 /** a screen-pixel position or size as a length for a zoomed element */
 export const zpx = (v: number) => `${v / UI}px`;
 
@@ -73,24 +66,14 @@ export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode
 
 /** Every Word Capitalised, for menu items ("Reference (don't print)" → "Reference (Don't Print)") */
 export const titleCase = (s: string) => s.replace(/(^|[\s(\/"“])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
-/**
- * An icon. Tools, steps and shapes are small grayscale solids (icons3d.ts); everything else — and any tool asked for
- * `flat` (the sketch tool row, the tab bar) — is a line drawing in the text colour.
- */
-export function icon(name: string, size = 22, flat = false): SVGSVGElement {
+export function icon(name: string, size = 22): SVGSVGElement {
   const wrap = document.createElement("div");
-  const solid = !flat ? ICONS3D[name] : undefined;
-  wrap.innerHTML = solid
-    ? `<svg class="i3" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${solid}</svg>`
-    : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
+  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
   return wrap.firstChild as SVGSVGElement;
 }
 
 export const ICONS: Record<string, string> = {
   dot: `<circle cx="12" cy="12" r="2"/>`,
-  // the desktop's side panels: show / hide the one on the left, the one on the right
-  panelLeft: `<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M9.5 4.5v15"/><path d="M5.6 8.5h1.6M5.6 11.5h1.6" opacity=".7"/>`,
-  panelRight: `<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M14.5 4.5v15"/><path d="M16.8 8.5h1.6M16.8 11.5h1.6" opacity=".7"/>`,
   sketch: `<path d="M4 20l4-1 11-11-3-3L5 16z"/><path d="M14 6l3 3"/>`,
   create: `<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/>`,
   modify: `<path d="M4 20h7a9 9 0 0 0 9-9V4"/><path d="M4 16h5a7 7 0 0 0 7-7V4"/>`,
