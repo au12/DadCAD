@@ -82,7 +82,7 @@ function flatten(cmds: any[], tol: number): P[][] {
 }
 
 /** planar face from a polygon and its holes (outline CCW, holes CW so the face points +Z) */
-function faceOf(outer: P[], holes: P[][]): R.Face {
+export function faceOf(outer: P[], holes: P[][]): R.Face {
   const wire = (pts: P[], ccw: boolean) => {
     const q = (area(pts) > 0) === ccw ? pts : [...pts].reverse();
     return R.assembleWire(q.map((p, i) => { const n = q[(i + 1) % q.length]; return R.makeLine([p[0], p[1], 0], [n[0], n[1], 0]); }));

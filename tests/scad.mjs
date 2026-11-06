@@ -158,8 +158,50 @@ ok("too many shapes stops", throws(() => runScad("for (i = [0:6000]) translate([
   try { runScad("include <BOSL2/std.scad>\nuse <lib.scad>\nhull() { cube(1); minkowski() { cube(1); sphere(1); } }\ntext(\"hi\");\noffset(r = 1) square(5);\n"); } catch (e) { err = e; }
   ok("unsupported: every one collected", err instanceof ScadUnsupported, String(err));
   const w = err?.items?.map((i) => `${i.what}@${i.line}`) ?? [];
-  ok("…with their names and lines", ["include <BOSL2/std.scad>@1", "use <lib.scad>@2", "hull()@3", "minkowski()@3", "text()@4", "offset()@5"].every((x) => w.includes(x)), w.join(" "));
+  ok("…with their names and lines", ["include <BOSL2/std.scad>@1", "use <lib.scad>@2", "minkowski()@3"].every((x) => w.includes(x)), w.join(" "));
+  ok("…and hull / text / offset aren't among them", !w.some((x) => /^(hull|text|offset)\(/.test(x)), w.join(" "));
 }
+// ------------------------------------------------ offset, hull, text
+{
+  const n = runScad("linear_extrude(1) offset(r = 2) square(5);").csg.shape;
+  ok("offset(r): node, round, child placed", n.k === "offset" && n.r === 2 && n.delta === undefined && n.child.k === "poly");
+}
+{
+  const n = runScad("linear_extrude(1) scale(2) offset(delta = 1, chamfer = true) square(5);").csg.shape;
+  ok("offset(delta) under scale(2): distance doubled, chamfer kept", n.k === "offset" && n.delta === 2 && n.chamfer === true && n.r === undefined && nearArr(n.child.paths[0][2], [10, 10]));
+}
+ok("offset under rotate + mirror + uniform scale is fine", near(runScad("linear_extrude(1) scale([-3, 3]) rotate(30) offset(r = 1) circle(3);").csg.shape.r, 3));
+ok("offset: r wins over delta", (() => { const n = runScad("linear_extrude(1) offset(r = 1, delta = 3) square(5);").csg.shape; return n.r === 1 && n.delta === undefined; })());
+ok("offset: positional is r, none is delta 1", runScad("linear_extrude(1) offset(4) square(5);").csg.shape.r === 4 && runScad("linear_extrude(1) offset() square(5);").csg.shape.delta === 1);
+ok("offset under a non-uniform scale is unsupported", throws(() => runScad("linear_extrude(1) scale([2, 1]) offset(r = 1) square(5);"), ScadUnsupported, (e) => e.items.some((i) => i.what === "offset() under a non-uniform scale" && i.line === 1)));
+ok("offset of nothing is nothing", runScad("linear_extrude(1) offset(1) if (false) square(1);").csg === null);
+ok("offset of a solid is an error", throws(() => runScad("offset(1) cube(1);"), ScadError, (e) => /2D/.test(e.message)));
+{
+  const n = runScad("hull() { cube(1); translate([5, 0, 0]) sphere(1); }").csg;
+  ok("hull (3D)", n.k === "hull" && n.children.length === 2 && n.children[1].k === "sphere");
+}
+ok("hull flattens its children (for loops, modules)", runScad("module m() { sphere(1); cube(2); } hull() { for (i = [0:2]) translate([i * 5, 0, 0]) cube(1); m(); }").csg.children.length === 5);
+ok("hull of one shape is still a hull", (() => { const n = runScad("hull() cylinder(h = 2, r = 1);").csg; return n.k === "hull" && n.children.length === 1; })());
+{
+  const n = runScad("linear_extrude(1) hull() { circle(1); translate([5, 0]) circle(1); }").csg.shape;
+  ok("hull (2D)", n.k === "hull" && n.children.length === 2 && n.children.every((c) => c.k === "ellipse") && n.children[1].c[0] === 5);
+}
+ok("empty hull is nothing", runScad("hull() { if (false) cube(1); }").csg === null);
+ok("hull of 2D and 3D together is an error", throws(() => runScad("hull() { cube(1); square(1); }"), ScadError, (e) => /mix/i.test(e.message)));
+{
+  const n = runScad('linear_extrude(1) translate([3, 4]) rotate(90) text("Hi", size = 5, halign = "center");').csg.shape;
+  ok("text: node with its options", n.k === "text" && n.text === "Hi" && n.size === 5 && n.halign === "center" && n.valign === "baseline" && n.spacing === 1);
+  ok("text: m is the 2D affine it's under", nearArr(n.m, [0, -1, 1, 0, 3, 4]), JSON.stringify(n.m));
+}
+{
+  const n = runScad('linear_extrude(1) scale([2, 1]) text(42, valign = "top", spacing = 1.2);').csg.shape;
+  ok("text: numbers are made strings, default size 10, any affine", n.text === "42" && n.size === 10 && n.valign === "top" && n.spacing === 1.2 && nearArr(n.m, [2, 0, 0, 1, 0, 0]));
+}
+ok("text: a font is noted, not refused", runScad('linear_extrude(1) text("A", font = "Liberation Sans:style=Bold");').log.some((l) => /fonts aren't supported/.test(l)));
+ok("text: right-to-left is unsupported", throws(() => runScad('linear_extrude(1) text("A", direction = "rtl");'), ScadUnsupported, (e) => e.items[0].what === "text(direction=rtl)"));
+ok("text: empty is nothing", runScad('linear_extrude(1) text("");').csg === null);
+ok("text on its own (not extruded) is an error", throws(() => runScad('text("A");'), ScadError, (e) => /linear_extrude/.test(e.message)));
+
 ok("a module of your own called hull is fine", runScad("module hull() cube(2); hull();").csg.k === "cube");
 ok("resize and projection are unsupported", throws(() => runScad("resize([1, 1, 1]) cube(2);\nlinear_extrude(1) projection() cube(2);"), ScadUnsupported, (e) => e.items.length === 2));
 

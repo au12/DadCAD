@@ -18,6 +18,19 @@ export type Csg2 =
   | { k: "poly"; paths: V2[][] }
   /** a circle (rx = ry, rot 0) or the ellipse an affine transform made of one; `rot` in degrees */
   | { k: "ellipse"; c: V2; rx: number; ry: number; rot: number }
+  /**
+   * offset(): grown (or shrunk, negative) by `r` with round corners, or by `delta` with sharp (or, `chamfer`, cut)
+   * ones; the distance is already in final units (an offset is only allowed under a uniform scale)
+   */
+  | { k: "offset"; r?: number; delta?: number; chamfer?: boolean; child: Csg2 }
+  /** the convex hull of its children */
+  | { k: "hull"; children: Csg2[] }
+  /**
+   * text(): laid out by the kernel with DadCAD's font (OpenSCAD's `size`: the em is size / 0.72), then put in place by
+   * `m` — the 2D affine [a, b, c, d, tx, ty] (x' = a·x + b·y + tx, y' = c·x + d·y + ty); `spacing` as OpenSCAD's
+   * (1 = normal)
+   */
+  | { k: "text"; text: string; size: number; halign: "left" | "center" | "right"; valign: "top" | "center" | "baseline" | "bottom"; spacing: number; m: number[] }
   | { k: "union" | "difference" | "intersection"; children: Csg2[] };
 
 /** 3D shapes; `m` places the leaf (its own frame → the world) */
@@ -39,6 +52,8 @@ export type Csg3 =
   | { k: "linear"; h: number; center: boolean; twist: number; scale: V2; shape: Csg2; m: M34 }
   /** the 2D shape (x ≥ 0) stood up in the XZ plane (its y → z) and spun round z by `angle` degrees from +x */
   | { k: "rotate"; angle: number; shape: Csg2; m: M34 }
+  /** the convex hull of its children */
+  | { k: "hull"; children: Csg3[] }
   | { k: "union" | "difference" | "intersection"; children: Csg3[] };
 
 /** one customizable value in the file (OpenSCAD Customizer comments) */

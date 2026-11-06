@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.11.1 — 2026-11-06
+
+OpenSCAD's `offset()`, `text()` and `hull()`, made natively.
+
+### Added
+- **`offset()`** — `r` (round), `delta` (sharp) and `delta` with `chamfer`, growing or shrinking; scaled along with its shape.
+- **`text()`** — DadCAD's font at OpenSCAD's size (the em is size ÷ 0.72), with `halign`, `valign` and `spacing`. Text, and anything 2D with text in it, is worked out as polygons (fast even through offsets and differences) and made into flat faces.
+- **`hull()`** — in 2D, exact: a hull of circles has true arcs (a slot, a rounded rectangle). In 3D, a hull of upright cylinders, boxes and plain extrusions along one axis is exact too — the rounded plate made as a hull of four cylinders has real round corners; any other 3D hull (balls, a cylinder and a ball…) is built from finely spaced points with flat facets.
+
 ## v0.11.0 — 2026-11-06
 
 Open OpenSCAD files.

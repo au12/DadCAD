@@ -6,8 +6,9 @@
 // What it runs: variables (the last assignment in a block wins, for the whole block), modules with children(),
 // functions (recursive, and function literals), if / for / intersection_for / let / echo / assert, list
 // comprehensions, ranges, vector maths, the built-in functions, $-variables (dynamically scoped).
-// What it refuses (ScadUnsupported): hull, minkowski, offset, resize, text, import, surface, projection, include /
-// use of library files, and the other modules OpenSCAD has that DadCAD can't make.
+// Also offset (round, sharp or chamfered; under a uniform scale), hull (2D and 3D) and text (in DadCAD's font).
+// What it refuses (ScadUnsupported): minkowski, resize, import, surface, projection, include / use of library files,
+// and the other modules OpenSCAD has that DadCAD can't make.
 
 import { IDENTITY, ScadError, ScadUnsupported, type Csg2, type Csg3, type M34, type ScadParam, type ScadResult, type V2, type V3 } from "./scadcsg";
 
@@ -520,14 +521,14 @@ interface Ctx { m: M34; flat: boolean }
 
 /** OpenSCAD modules DadCAD can't make (shown to you by these names) */
 const UNSUPPORTED_MODULES = new Set([
-  "hull", "minkowski", "offset", "resize", "text", "import", "surface", "projection", "fill", "roof",
+  "minkowski", "resize", "import", "surface", "projection", "fill", "roof",
   "import_stl", "import_off", "import_dxf", "dxf_linear_extrude", "dxf_rotate_extrude", "parent_module",
 ]);
 const UNSUPPORTED_FUNCTIONS = new Set(["textmetrics", "fontmetrics", "import", "parent_module", "dxf_dim", "dxf_cross", "object", "has_key"]);
 const BUILTIN_MODULES = new Set([
   "cube", "sphere", "cylinder", "polyhedron", "square", "circle", "polygon",
   "translate", "rotate", "scale", "mirror", "multmatrix", "color", "render", "group",
-  "union", "difference", "intersection", "linear_extrude", "rotate_extrude",
+  "union", "difference", "intersection", "linear_extrude", "rotate_extrude", "hull", "offset", "text",
   "for", "intersection_for", "let", "assign", "echo", "assert", "children", "child",
 ]);
 
@@ -963,6 +964,42 @@ class Interp {
         return [{ d: 2, n: { k: "poly", paths: out } }];
       }
 
+      // ------------------------------------------------ hull, offset, text
+      case "hull": {
+        const gs = kids().flat();
+        if (!gs.length) return [];
+        if (gs.some((g) => g.d !== gs[0].d)) throw new ScadError("Can't mix 2D and 3D objects in one hull()", line);
+        return [{ d: gs[0].d, n: { k: "hull", children: gs.map((g) => g.n) } } as Geom];
+      }
+      case "offset": {
+        const gs = kids().flat();
+        if (gs.some((g) => g.d === 3)) throw new ScadError("offset() only works on 2D shapes (square, circle, polygon…)", line);
+        const child = this.union(gs, line);
+        if (!child) return [];
+        // the distance has to come out the same every way: only under a rotation, a mirror and a uniform scale
+        const m = ctx.m, a = m[0], b = m[1], c = m[4], d = m[5];
+        const c1 = a * a + c * c, c2 = b * b + d * d, tol = 1e-9 * Math.max(1, c1, c2);
+        if (Math.abs(c1 - c2) > tol || Math.abs(a * b + c * d) > tol) { this.unsup("offset() under a non-uniform scale", line); return []; }
+        const k = Math.sqrt(Math.abs(a * d - b * c));
+        const r = arg("r", 0), delta = named.get("delta");
+        if (isNum(r)) return [{ d: 2, n: { k: "offset", r: r * k, child: child.n as Csg2 } }];
+        return [{ d: 2, n: { k: "offset", delta: (isNum(delta) ? delta : 1) * k, chamfer: bool(named.get("chamfer")), child: child.n as Csg2 } }];
+      }
+      case "text": {
+        const t0 = arg("text", 0);
+        const t = t0 === undefined ? "" : typeof t0 === "string" ? t0 : str(t0);
+        const dir = arg("direction", 6);
+        if (dir !== undefined && dir !== "ltr") { this.unsup(`text(direction=${str(dir)})`, line); return []; }
+        if (arg("font", 2) !== undefined || arg("language", 7) !== undefined || arg("script", 8) !== undefined) this.warn("fonts aren't supported: text uses DadCAD's font");
+        if (!t) return [];
+        const size = arg("size", 1), sp = arg("spacing", 5), ha = arg("halign", 3), va = arg("valign", 4);
+        const halign = ha === "center" || ha === "right" ? ha : "left";
+        const valign = va === "top" || va === "center" || va === "bottom" ? va : "baseline";
+        this.leaf(line);
+        const m = ctx.m;
+        return [{ d: 2, n: { k: "text", text: t, size: isNum(size) ? size : 10, halign, valign, spacing: isNum(sp) ? sp : 1, m: [m[0], m[1], m[4], m[5], m[3], m[7]] } }];
+      }
+
       // ------------------------------------------------ extrusions
       case "linear_extrude": {
         const h = arg("height", 0) ?? 100;
@@ -1039,12 +1076,23 @@ class Interp {
 function xRange(s: Csg2): [number, number] {
   if (s.k === "poly") { let lo = Infinity, hi = -Infinity; for (const p of s.paths) for (const q of p) { lo = Math.min(lo, q[0]); hi = Math.max(hi, q[0]); } return [lo, hi]; }
   if (s.k === "ellipse") { const t = (s.rot * Math.PI) / 180, w = Math.hypot(s.rx * Math.cos(t), s.ry * Math.sin(t)); return [s.c[0] - w, s.c[0] + w]; }
+  if (s.k === "offset") { const [lo, hi] = xRange(s.child), g = Math.max(0, s.r ?? s.delta ?? 0) * (s.r == null && !s.chamfer ? Math.SQRT2 : 1); return [lo - g, hi + g]; }
+  if (s.k === "text") {
+    // where the letters can be: a generous box round the start of the line, put in place
+    const w = s.size * Math.max(1, s.spacing) * [...s.text].length, h = s.size * 1.5, [a, b, c, d, tx] = s.m;
+    void c; void d;
+    const xs = [[-w, -h], [w, -h], [-w, h], [w, h]].map(([x, y]) => a * x + b * y + tx);
+    return [Math.min(...xs), Math.max(...xs)];
+  }
   const rs = (s.k === "difference" ? s.children.slice(0, 1) : s.children).map(xRange);
   return [Math.min(...rs.map((r) => r[0])), Math.max(...rs.map((r) => r[1]))];
 }
 function mirrorX(s: Csg2): Csg2 {
   if (s.k === "poly") return { k: "poly", paths: s.paths.map((p) => p.map(([x, y]) => [-x, y] as V2)) };
   if (s.k === "ellipse") return { ...s, c: [-s.c[0], s.c[1]], rot: -s.rot };
+  if (s.k === "offset") return { ...s, child: mirrorX(s.child) };
+  if (s.k === "text") { const [a, b, c, d, tx, ty] = s.m; return { ...s, m: [-a, -b, c, d, -tx, ty] }; }
+  if (s.k === "hull") return { k: "hull", children: s.children.map(mirrorX) };
   return { k: s.k, children: s.children.map(mirrorX) };
 }
 

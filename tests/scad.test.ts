@@ -1,5 +1,11 @@
 // OpenSCAD import: files run by DadCAD's interpreter and built as real solids by the kernel.
 import { build, check, near } from "./lib";
+import { readFileSync } from "node:fs";
+import opentype from "opentype.js";
+import { setTextFont } from "../src/kernel/text";
+
+// the font the kernel worker loads (the tests run without the worker)
+{ const buf = readFileSync(new URL("../src/assets/fonts/Roboto-Bold.ttf", import.meta.url)); setTextFont(opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))); }
 
 const scad = (source: string, vars: Record<string, string> = {}, opts: Record<string, any> = {}) =>
   ({ id: "s", name: "S", type: "scad", fileName: "t.scad", source, vars, opts });
@@ -47,10 +53,45 @@ for (const [name, src, want, tol] of [
 
 // what it can't make is refused with a reason
 {
-  const t = await build([scad("hull() { circle(5); translate([10, 0]) circle(5); }")]);
-  check("OpenSCAD: hull() is refused with a reason", t.problems.some((p) => /hull/.test(p)), t.problems.join("; "));
+  const t = await build([scad("minkowski() { cube(10); sphere(1); }")]);
+  check("OpenSCAD: minkowski() is refused with a reason", t.problems.some((p) => /minkowski/.test(p)), t.problems.join("; "));
 }
 {
   const t = await build([scad("cube(10);\nsphere(3;")]);
   check("OpenSCAD: a syntax error says where", t.problems.some((p) => /line|Line/.test(p)), t.problems.join("; "));
+}
+
+// offset(), hull() and text(), made natively
+for (const [name, src, want, tol] of [
+  ["offset(r) rounds outward", "linear_extrude(1) offset(r = 2) square(10);", 100 + 80 + PI * 4, 1e-4],
+  ["offset(delta) keeps corners sharp", "linear_extrude(1) offset(delta = 2) square(10);", 196, 1e-6],
+  ["offset(delta, chamfer) cuts corners", "linear_extrude(1) offset(delta = 2, chamfer = true) square(10);", 196 - 4 * 2, 1e-4],
+  ["offset(r) negative shrinks", "linear_extrude(1) offset(r = -1) square(10);", 64, 1e-4],
+  ["offset scaled with its shape", "linear_extrude(1) scale(2) offset(delta = 1) square(5);", 14 * 14, 1e-6],
+  ["2D hull of two circles is a slot", "linear_extrude(1) hull() { circle(5); translate([20, 0]) circle(5); }", 200 + PI * 25, 1e-5],
+  ["2D hull of squares", "linear_extrude(1) hull() { square(2); translate([8, 8]) square(2); }", 100 - 2 * (8 * 8) / 2, 1e-6],
+  ["3D hull of cylinders: an exact rounded plate", "hull() for (x = [0, 20], y = [0, 10]) translate([x, y, 0]) cylinder(r = 3, h = 5);", (26 * 16 - (4 - PI) * 9) * 5, 1e-5],
+  ["3D hull of cubes", "hull() { cube(10); translate([20, 0, 0]) cube(10); }", 3000, 1e-6],
+  ["3D hull of spheres: a capsule", "hull() { sphere(5); translate([20, 0, 0]) sphere(5); }", PI * 25 * 20 + (4 / 3) * PI * 125, 3e-2],
+  ["3D hull of a cylinder and a sphere", "hull() { cylinder(r = 5, h = 2); translate([0, 0, 10]) sphere(2); }", 0, 0],
+] as [string, string, number, number][]) {
+  const { v, t } = await vol(src);
+  const ok = want > 0 ? near(v, want, tol) : v > 0;
+  check(`OpenSCAD: ${name}`, !t.problems.length && ok, `${t.problems.join("; ")} volume ${v} want ${want}`);
+}
+{
+  const { t } = await vol("hull() for (x = [0, 20], y = [0, 10]) translate([x, y, 0]) cylinder(r = 3, h = 5);");
+  const types = new Set((t.shape("s")?.faces ?? []).map((f: any) => f.geomType));
+  check("OpenSCAD: a hull of cylinders keeps real round corners", types.has("CYLINDRE"), [...types].join(","));
+}
+{
+  const { v, t } = await vol(`linear_extrude(2) text("HELLO", size = 10);`);
+  const b = t.r.bodies[0]?.bbox;
+  const hgt = b ? b[1][1] - b[0][1] : 0, wid = b ? b[1][0] - b[0][0] : 0;
+  check("OpenSCAD: text() makes letters about as tall as OpenSCAD's", !t.problems.length && v > 0 && hgt > 8 && hgt < 11 && wid > 30 && b[0][1] > -0.5, `${t.problems.join("; ")} h ${hgt} w ${wid} y0 ${b?.[0][1]}`);
+}
+{
+  const { t } = await vol(`linear_extrude(2) text("Hi", size = 6, halign = "center", valign = "center");`);
+  const b = t.r.bodies[0]?.bbox;
+  check("OpenSCAD: text() centred", !t.problems.length && b && Math.abs((b[0][0] + b[1][0]) / 2) < 0.3 && Math.abs((b[0][1] + b[1][1]) / 2) < 0.3, `${t.problems.join("; ")} ${JSON.stringify(b)}`);
 }
