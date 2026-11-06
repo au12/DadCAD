@@ -14,7 +14,7 @@ function fine(b: Ic, w = 0.6) {
 
 /** a helical gear: the tooth outline twisted a little from bottom to top, a raised hub with a bore */
 I.gear = () => {
-  const b = new Ic(), n = 16, ro = 9.2, ri = 7.7, H = 5.2, twist = 13 * D2R, T = (Math.PI * 2) / n;
+  const b = new Ic(), n = 16, ro = 9.2, ri = 7.7, H = 5, twist = 11 * D2R, T = (Math.PI * 2) / n;
   const ring = (rot: number): V2[] => {
     const pts: V2[] = [];
     for (let k = 0; k < n; k++) {
@@ -93,11 +93,11 @@ I.printer = () => {
   b.cyl(FX(), H(0.5), ny + 1.25, 0.62, 0, nx, { seg: 18, shift: 1 });
   // the nozzle: its cone, its hex, the heater block above, and the throat
   const cx = nx, cy = ny + 1.25;
-  b.frustum(FZ(), cx, cy, 0.35, 1.5, H(1.15), H(3.3), { seg: 28 });
-  b.prism(FZ(), Array.from({ length: 6 }, (_, i) => [cx + 1.9 * Math.cos(i * Math.PI / 3 + Math.PI / 6), cy + 1.9 * Math.sin(i * Math.PI / 3 + Math.PI / 6)] as V2), null, H(3.3), H(4.4));
-  b.box(cx - 2.6, cy - 2.2, H(4.4), cx + 2.6, cy + 2.2, H(7.6));
-  b.dot("c", [cx + 2.6, cy - 0.6, H(6)] as V3, 0.55);
-  b.cyl(FZ(), cx, cy, 0.95, H(7.6), H(10));
+  b.frustum(FZ(), cx, cy, 0.35, 1.45, H(1.15), H(3.6), { seg: 28 });
+  b.prism(FZ(), Array.from({ length: 6 }, (_, i) => [cx + 1.85 * Math.cos(i * Math.PI / 3 + Math.PI / 6), cy + 1.85 * Math.sin(i * Math.PI / 3 + Math.PI / 6)] as V2), null, H(3.6), H(4.8));
+  b.box(cx - 2.4, cy - 1.7, H(4.8), cx + 2.4, cy + 1.7, H(8));
+  b.dot("c", [cx + 2.4, cy - 0.5, H(6.4)] as V3, 0.5);
+  b.cyl(FZ(), cx, cy, 0.9, H(8), H(10.4));
   return fine(b);
 };
 

@@ -201,6 +201,8 @@ class Ic {
     const num = (v: number) => String(Math.round(v * 100) / 100);
     const d = (r: V2[], closed: boolean) => "M" + r.map((p) => { const q = T(p); return `${num(q[0])} ${num(q[1])}`; }).join(" ") + (closed ? "Z" : "");
     const out: string[] = [];
+    // a stroke width given on one mark must beat the class's own (CSS outranks the attribute; an inline style doesn't)
+    for (const it of this.items) it.attrs = it.attrs.replace(/ stroke-width="([\d.]+)"/g, ' style="stroke-width:$1"');
     for (const it of this.items) {
       if (it.k === "p") out.push(`<path class="${it.cls}" d="${it.rings.map((r) => d(r, it.closed)).join("")}"${it.attrs}/>`);
       else if (it.k === "dot") { const q = T(it.c); out.push(`<circle class="${it.cls}" cx="${num(q[0])}" cy="${num(q[1])}" r="${num(it.r)}"${it.attrs}/>`); }
