@@ -1,0 +1,46 @@
+/* Graphite tool icons (icons3d.ts): small grayscale solids, shaded in flat tones. The tones are theme tokens. */
+:root {
+  --i-top: #737a85;
+  --i-left: #555b64;
+  --i-mid: #434850;
+  --i-right: #33373e;
+  --i-cut: #121417;
+  --i-glint: #ffffff;
+  --i-hi: #eef1f5;
+  --i-edge: rgba(255, 255, 255, .22);
+}
+:root[data-theme="light"] {
+  --i-top: #c4c9d0;
+  --i-left: #9da4ad;
+  --i-mid: #858c96;
+  --i-right: #6c737d;
+  --i-cut: #3a3f46;
+  --i-glint: #ffffff;
+  --i-hi: #2a2f37;
+  --i-edge: rgba(0, 0, 0, .2);
+}
+.i3 { overflow: visible; }
+.i3 .t { fill: var(--i-top); }
+.i3 .l { fill: var(--i-left); }
+.i3 .m { fill: var(--i-mid); }
+.i3 .r { fill: var(--i-right); }
+.i3 .c { fill: var(--i-cut); }
+.i3 .g { fill: var(--i-glint); }
+.i3 .h { fill: var(--i-hi); }
+/* joined faces: a hair of their own colour round them, so no seam shows between them */
+.i3 .j { stroke-width: .4; stroke-linejoin: round; }
+.i3 .t.j { stroke: var(--i-top); }
+.i3 .l.j { stroke: var(--i-left); }
+.i3 .m.j { stroke: var(--i-mid); }
+.i3 .r.j { stroke: var(--i-right); }
+.i3 .c.j { stroke: var(--i-cut); }
+.i3 .s { fill: none; stroke: var(--i-hi); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.i3 .e { fill: none; stroke: var(--i-edge); stroke-width: .6; stroke-linejoin: round; stroke-linecap: round; }
+.i3 circle.e { fill: var(--i-edge); stroke: none; }
+.i3 .w { stroke-width: 1.05; }
+.i3 .d { stroke-dasharray: 1.7 1.5; }
+.i3 .ls, .i3 .ms, .i3 .rs, .i3 .cs { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.i3 .ls { stroke: var(--i-left); }
+.i3 .ms { stroke: var(--i-mid); }
+.i3 .rs { stroke: var(--i-right); }
+.i3 .cs { stroke: var(--i-cut); }

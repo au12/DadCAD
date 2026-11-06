@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.10.1 — 2026-11-05
+
+A new logo, grayscale 3D icons right through the app, a tidier Settings, and any printer's bed.
+
+### Changed
+- **New logo — "Sketch to Solid":** half a constrained sketch, half the finished part. A simpler version (heavier lines, only the outer points) is used at small sizes — the top bar, the 192 px app icon — and a full-bleed one for Android's adaptive icon and the iPhone home screen. The sources are in `assets/brand/`.
+- **Grayscale, slightly 3D icons everywhere:** every tool, step, menu item, sketch tool and constraint is now a small isometric solid shaded in three greys, lit from the top left, with the part that matters picked out — in light and dark. The tiny control glyphs (close, tick, arrows, chevrons, the eye, the bin) stay as plain lines so they read at a glance.
+- **Settings, reorganised into tabs:** **Printer** (printer & bed, nozzle, layer height, the check before exporting), **Display** (theme, button & text size, camera, orbit, thread detail), **Snapping**, **This part** (units, variables) and **About**. Each tab's settings sit in cards, one thing to a row with a line under it saying what it does; the dialog keeps one height as you switch tabs, and remembers the last one open.
+- **Pick your printer for the bed size:** a list of common printers by maker — Bambu Lab (A1 mini, A1, P1S / P1P, X1 Carbon, H2D), Prusa (MINI+, MK4 / MK4S, Core One, XL), Creality (Ender-3 V3, K1 / K1C, K1 Max, K2 Plus), Elegoo (Neptune 4 Pro, Centauri Carbon) — plus plain sizes, or **Custom**: type the bed's width, depth and height. The export check offers the same picker when a part doesn't fit.
+
+### Removed
+- The Graphite redesign (v0.11.0) — this release carries on from v0.10.0.
+
 ## v0.10.0 — 2026-11-05
 
 Every size on the model now has a shape that looks like what it changes, the tools with many sizes draw them as pictures in Parameters, and a touch test checks every control.

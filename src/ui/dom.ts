@@ -1,3 +1,4 @@
+import { ICONS3D } from "./icons3d";
 // Minimal DOM helpers — no framework, just fast.
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Attrs = Record<string, any>;
@@ -66,9 +67,12 @@ export const $ = <T extends Element = HTMLElement>(sel: string, root: ParentNode
 
 /** Every Word Capitalised, for menu items ("Reference (don't print)" → "Reference (Don't Print)") */
 export const titleCase = (s: string) => s.replace(/(^|[\s(\/"“])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase());
-export function icon(name: string, size = 22): SVGSVGElement {
+export function icon(name: string, size = 22, flat = false): SVGSVGElement {
   const wrap = document.createElement("div");
-  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
+  const solid = !flat ? ICONS3D[name] : undefined;
+  wrap.innerHTML = solid
+    ? `<svg class="i3" width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${solid}</svg>`
+    : `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] ?? ICONS.dot}</svg>`;
   return wrap.firstChild as SVGSVGElement;
 }
 

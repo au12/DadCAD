@@ -80,6 +80,10 @@ export class App {
     layer: "0.2",
     /** the printer's build volume, X × Y × Z (mm) — for the export check and Fit to bed */
     bed: "256x256x256",
+    /** which printer that bed is ("" works it out from the size; "custom" for a size typed in) */
+    printer: "" as string,
+    /** the Settings tab last open */
+    settingsTab: "printer" as string,
     /** run the quick checklist before exporting STL / 3MF */
     preflight: true,
     /** the last colour painted with */
@@ -3654,15 +3658,12 @@ export class App {
   }
   private preflightDialog(items: PreflightItem[], exportAnyway: () => void, back: () => void) {
     const bad = items.filter((i) => !i.ok), good = items.filter((i) => i.ok);
-    const [bx, by, bz] = this.bedSize();
-    const beds: [string, string][] = [["180x180x180", "180"], ["220x220x250", "220"], ["256x256x256", "256"], ["350x350x350", "350"]];
     const body = h("div", { class: "preflight" },
       h("ul", { class: "pf-list" },
         ...bad.map((i) => h("li", { class: "pf-item bad" }, icon("warning", 18), h("div", null, h("strong", null, i.title), h("span", null, i.text ?? "")),
           i.fix ? h("button", { class: "chip primary", onclick: i.fix.run }, i.fix.label) : null)),
         ...good.map((i) => h("li", { class: "pf-item ok" }, icon("check", 18), h("div", null, h("strong", null, i.title))))),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Your printer's bed", h("span", { class: "unit" }, `${bx} × ${by} × ${bz} mm`)),
-        h("div", { class: "segmented" }, ...beds.map(([v, l]) => h("button", { class: "seg" + (this.settings.bed === v ? " on" : ""), onclick: async () => { this.settings.bed = v; this.saveSettings(); this.preflightDialog(await this.preflight(this.lastExportIds), exportAnyway, back); } }, l + " mm")))),
+      h("div", { class: "group pf-bed" }, this.bedPicker(async () => this.preflightDialog(await this.preflight(this.lastExportIds), exportAnyway, back))),
       h("button", { class: "toggle-row" + (this.settings.preflight !== false ? " on" : ""), role: "switch", "aria-checked": String(this.settings.preflight !== false),
         onclick: (e: Event) => { this.settings.preflight = this.settings.preflight === false; this.saveSettings(); const b = e.currentTarget as HTMLElement; b.classList.toggle("on", this.settings.preflight); b.setAttribute("aria-checked", String(this.settings.preflight)); } },
         h("span", { class: "toggle-text" }, h("span", null, "Check before every export"), h("small", null, "Turn off to export straight away")), h("span", { class: "switch" }, h("span", { class: "knob" }))),
@@ -4007,79 +4008,147 @@ export class App {
       group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
+  /**
+   * Settings, in tabs: your printer (the bed, nozzle, layer and the export check — what most often matters), how
+   * DadCAD looks and moves, snapping, and this part's own units and variables; About last. Each tab's settings sit in
+   * cards, one thing to a row, the note under it saying what it does.
+   */
   settingsDialog() {
     const s = this.settings, c = s.snap;
+    const TABS: [string, string, string][] = [["printer", "Printer", "printer"], ["display", "Display", "sun"], ["snap", "Snapping", "snap"], ["part", "This part", "box"], ["about", "About", "info"]];
+    if (!TABS.some(([k]) => k === s.settingsTab)) s.settingsTab = "printer";
     const body = h("div", { class: "settings" });
     // re-render in place so toggling something halfway down doesn't jump the dialog back to the top
     const render = () => {
       const u = this.doc.units;
+      const card0 = body.closest(".modal-card") as HTMLElement | null, keep = card0?.scrollTop ?? 0;
       const seg = (opts: [string, string][], cur: string, on: (v: string) => void, disabled = false) => h("div", { class: "segmented" }, ...opts.map(([v, l]) => h("button", { class: "seg" + (cur === v ? " on" : ""), disabled, onclick: () => { on(v); render(); } }, l)));
-      const row = (key: keyof SnapConfig, label: string, desc: string) => {
-        const on = !!c[key];
-        return h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), disabled: key !== "enabled" && !c.enabled,
-          onclick: () => { (c as any)[key] = !on; this.snapChanged(); render(); } },
+      const toggle = (on: boolean, label: string, desc: string, flip: () => void, disabled = false) =>
+        h("button", { class: "toggle-row" + (on ? " on" : ""), role: "switch", "aria-checked": String(on), disabled, onclick: () => { flip(); render(); } },
           h("span", { class: "toggle-text" }, h("span", null, label), desc ? h("small", null, desc) : null), h("span", { class: "switch" }, h("span", { class: "knob" })));
-      };
+      const snapRow = (key: keyof SnapConfig, label: string, desc: string) => toggle(!!c[key], label, desc, () => { (c as any)[key] = !c[key]; this.snapChanged(); }, key !== "enabled" && !c.enabled);
+      const field = (label: string, unit: string | null, ...kids: (Node | null)[]) => h("div", { class: "field" }, h("div", { class: "field-label" }, label, unit ? h("span", { class: "unit" }, unit) : null), ...kids);
+      const note = (t: string) => h("p", { class: "note" }, t);
+      const card = (title: string | null, ...kids: (Node | null)[]) => h("section", { class: "set-card" }, title ? h("h3", { class: "set-card-title" }, title) : null, ...kids);
       const steps: [string, number][] = u === "in" ? [["Auto", 0], ["1/64\"", 25.4 / 64], ["1/32\"", 25.4 / 32], ["1/16\"", 25.4 / 16], ["1/8\"", 3.175], ["1/4\"", 6.35]] : [["Auto", 0], ["0.1", 0.1], ["0.5", 0.5], ["1", 1], ["5", 5], ["10", 10]];
       const stepKey = (v: number) => String(+v.toFixed(6));
+      const page = h("div", { class: "settings-page" });
+      switch (s.settingsTab) {
+        case "printer":
+          page.append(
+            card("Printer & bed", this.bedPicker(() => render()),
+              note("The export check and Fit to bed use the bed's size. Not listed? Pick Custom and type it in.")),
+            card("Nozzle & layers",
+              field("Nozzle", "mm", seg([["0.25", "0.25"], ["0.4", "0.4"], ["0.6", "0.6"], ["0.8", "0.8"]], String(s.nozzle), (v) => { s.nozzle = v; this.saveSettings(); })),
+              note("What the thin-walls check measures against."),
+              field("Layer height", "mm", seg([["0.12", "0.12"], ["0.16", "0.16"], ["0.2", "0.2"], ["0.28", "0.28"]], String(s.layer), (v) => { s.layer = v; this.saveSettings(); })),
+              note("Used for layer lines on the model, and where pauses for embedded parts go.")),
+            card("Exporting",
+              toggle(s.preflight !== false, "Check before exporting", "Closed solid, overlaps, size, bed, thin walls, supports and small text — straight through when all's well", () => { s.preflight = s.preflight === false; this.saveSettings(); })));
+          break;
+        case "display":
+          page.append(
+            card("Look",
+              field("Theme", null, seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
+              field("Size of buttons & text", null, seg(UI_SIZES.map(([v, l]) => [v, l] as [string, string]), s.uiSize, (v) => { s.uiSize = v as UiSize; this.applyUiSize(); this.saveSettings(); })),
+              note("Makes menus, panels, buttons and text bigger or smaller. The model view itself stays as it is.")),
+            card("Moving round the model",
+              field("Camera", null, seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
+              field("Orbit", null, seg([["object", "Object oriented"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); })),
+              note(s.orbit === "classic"
+                ? "Dragging turns the view round the middle of the screen, like a turntable — the middle stays put. Pan to move what it turns round."
+                : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point.")),
+            card("Detail",
+              field("Threads & knurling in the view", null, seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); })),
+              note("Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface — the lightest view on an older phone. Exports always get the real thing.")));
+          break;
+        case "snap":
+          page.append(
+            card(null, snapRow("enabled", "Snapping", "Off puts everything exactly where you tap or drag"),
+              note("Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes.")),
+            h("div", { class: c.enabled ? "" : "set-off" },
+              card("Steps",
+                snapRow("grid", "Snap to the grid", "Round positions and dragged sizes to the grid step"),
+                c.grid ? field("Grid step", u === "in" ? "inches" : "mm", seg(steps.map(([l, v]) => [stepKey(v), l] as [string, string]), stepKey(c.gridStep), (v) => { c.gridStep = +v; this.snapChanged(); }, !c.enabled)) : null,
+                field("Angle step", "°", seg([["1", "1°"], ["5", "5°"], ["15", "15°"], ["45", "45°"]], String(c.angleStep), (v) => { c.angleStep = +v; this.snapChanged(); }, !c.enabled)),
+                note("Auto follows your zoom: zoom in for finer steps. Hold Shift while dragging an arrow for steps ten times finer.")),
+              card("In sketches, also snap to",
+                snapRow("endpoints", "Endpoints & points", "Ends of lines and arcs, loose points"),
+                snapRow("centers", "Centres", "Circle and arc centres"),
+                snapRow("midpoints", "Midpoints", "The middle of lines (adds a midpoint constraint)"),
+                snapRow("curves", "On lines & curves", "Anywhere along existing geometry"),
+                snapRow("origin", "Origin", "The sketch's 0, 0 point"),
+                snapRow("axes", "Axes", "The sketch's X and Y axes"),
+                snapRow("hv", "Horizontal / vertical", "Lines lock level or plumb when close"))));
+          break;
+        case "part":
+          page.append(
+            card("Units",
+              this.doc.features.length
+                ? note(`This part is in ${u === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
+                : field("This part", null, seg([["mm", "Millimetres"], ["in", "Inches"]], u, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
+              field("New parts start in", null, seg([["mm", "Millimetres"], ["in", "Inches"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); }))),
+            card("Variables", note(VARIABLES_ABOUT),
+              h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
+                this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")));
+          break;
+        case "about":
+          page.append(
+            card(null, h("div", { class: "set-about" }, logo(56), h("div", null, h("strong", null, "DadCAD"), h("span", null, "v" + __APP_VERSION__))),
+              note("Parametric CAD for 3D printing, on any screen — OpenCascade geometry kernel, FreeCAD planegcs sketch solver.")),
+            card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
+              note("Settings are remembered on this device.")));
+          break;
+      }
       clear(body);
       body.append(
-        h("h3", { class: "settings-head" }, "Part & display"),
-        this.doc.features.length
-          ? h("p", { class: "note" }, `This part is in ${u === "in" ? "inches" : "millimetres"}. Units lock once you start modeling so nothing changes size — start a new part to switch. (You can always type 3/8in or 12mm into any field.)`)
-          : h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's units"), seg([["mm", "Millimetres"], ["in", "Inches"]], u, (v) => { this.doc.units = v as Units; this.commit("Units"); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "This part's variables"),
-          h("p", { class: "note" }, VARIABLES_ABOUT),
-          h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
-            this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Default units for new parts"), seg([["mm", "mm"], ["in", "in"]], s.units, (v) => { s.units = v as Units; this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Size of buttons & text"),
-          seg(UI_SIZES.map(([v, l]) => [v, l] as [string, string]), s.uiSize, (v) => { s.uiSize = v as UiSize; this.applyUiSize(); this.saveSettings(); }),
-          h("p", { class: "note" }, "Makes menus, panels, buttons and text bigger or smaller. The model view itself stays as it is.")),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Theme"), seg([["auto", "Match device"], ["light", "Light"], ["dark", "Dark"]], s.theme, (v) => { s.theme = v as any; this.applyTheme(); this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Threads & knurling in the view"),
-          seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); }),
-          h("p", { class: "note" }, "Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface instead, for the very lightest view on an older phone; exports always get the real thing.")),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Camera"), seg([["persp", "Perspective"], ["ortho", "Orthographic"]], s.ortho ? "ortho" : "persp", (v) => { s.ortho = v === "ortho"; this.vp.setOrtho(s.ortho); this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Orbit"),
-          seg([["object", "Object Oriented"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); }),
-          h("p", { class: "note" }, s.orbit === "classic"
-            ? "Dragging turns the view round the middle of the screen, like a turntable — the middle stays put. Pan to move what it turns round."
-            : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point.")),
-        h("h3", { class: "settings-head" }, "Your printer"),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Bed size", h("span", { class: "unit" }, "mm")),
-          seg([["180x180x180", "180³"], ["220x220x250", "220 × 220 × 250"], ["256x256x256", "256³"], ["350x350x350", "350³"]], s.bed, (v) => { s.bed = v; this.saveSettings(); }),
-          h("p", { class: "note" }, "The export check and Fit to bed use it. 220 suits most Prusa and Ender-size printers, 256 the Bambu Lab ones.")),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Nozzle", h("span", { class: "unit" }, "mm")),
-          seg([["0.25", "0.25"], ["0.4", "0.4"], ["0.6", "0.6"], ["0.8", "0.8"]], String(s.nozzle), (v) => { s.nozzle = v; this.saveSettings(); })),
-        h("div", { class: "field" }, h("div", { class: "field-label" }, "Layer height", h("span", { class: "unit" }, "mm")),
-          seg([["0.12", "0.12"], ["0.16", "0.16"], ["0.2", "0.2"], ["0.28", "0.28"]], String(s.layer), (v) => { s.layer = v; this.saveSettings(); }),
-          h("p", { class: "note" }, "Used for layer lines on the model, and where pauses for embedded parts go.")),
-        h("button", { class: "toggle-row" + (s.preflight !== false ? " on" : ""), role: "switch", "aria-checked": String(s.preflight !== false), onclick: () => { s.preflight = s.preflight === false; this.saveSettings(); render(); } },
-          h("span", { class: "toggle-text" }, h("span", null, "Check before exporting"), h("small", null, "Closed solid, overlaps, size, bed, thin walls, supports and small text — straight through when all's well")), h("span", { class: "switch" }, h("span", { class: "knob" }))),
-        h("h3", { class: "settings-head" }, "Snapping"),
-        h("p", { class: "note" }, "Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes."),
-        row("enabled", "Snapping", "Master switch — off puts everything exactly where you tap or drag"),
-        h("div", { class: "group" + (c.enabled ? "" : " disabled") },
-          row("grid", "Grid", "Round positions and dragged sizes to the grid step"),
-          c.grid ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Grid step", h("span", { class: "unit" }, u === "in" ? "inches" : "mm")),
-            seg(steps.map(([l, v]) => [stepKey(v), l] as [string, string]), stepKey(c.gridStep), (v) => { c.gridStep = +v; this.snapChanged(); }, !c.enabled)) : null,
-          h("div", { class: "field" }, h("div", { class: "field-label" }, "Angle step", h("span", { class: "unit" }, "°")),
-            seg([["1", "1°"], ["5", "5°"], ["15", "15°"], ["45", "45°"]], String(c.angleStep), (v) => { c.angleStep = +v; this.snapChanged(); }, !c.enabled)),
-          h("div", { class: "settings-sub" }, "In sketches, also snap to"),
-          row("endpoints", "Endpoints & points", "Ends of lines and arcs, loose points"),
-          row("centers", "Centres", "Circle and arc centres"),
-          row("midpoints", "Midpoints", "Middle of lines (adds a midpoint constraint)"),
-          row("curves", "On lines & curves", "Anywhere along existing geometry"),
-          row("origin", "Origin", "The sketch's 0,0 point"),
-          row("axes", "Axes", "The sketch's X and Y axes"),
-          row("hv", "Horizontal / vertical", "Lines lock level or plumb when close")),
-        h("p", { class: "note" }, "Auto grid follows your zoom level: zoom in for finer steps. Hold Shift while dragging an arrow for ten times finer steps."),
-        h("p", { class: "note" }, `Storage: ${this.store.serverOk ? "this device + your DadCAD server" : "this device only (server not reachable — changes sync when it is)"}. Settings are remembered on this device.`),
-        h("p", { class: "note" }, "DadCAD v" + __APP_VERSION__ + " · OpenCascade geometry kernel · FreeCAD planegcs solver."));
+        h("div", { class: "settings-tabs", role: "tablist" }, ...TABS.map(([k, l, ic]) => h("button", { class: "set-tab" + (s.settingsTab === k ? " on" : ""), role: "tab", "aria-selected": String(s.settingsTab === k),
+          onclick: () => { if (s.settingsTab === k) return; s.settingsTab = k; this.saveSettings(); render(); const mc = body.closest(".modal-card"); if (mc) mc.scrollTop = 0; } }, icon(ic, 22), h("span", null, l)))),
+        page);
+      if (card0) card0.scrollTop = keep;
     };
     render();
     this.modal("Settings", body, true);
+  }
+  /**
+   * The printer & bed picker: a list of common printers (by maker), a few plain sizes, or Custom — the bed's width,
+   * depth and height typed in. Choosing a printer fills the sizes; typing a size makes it Custom.
+   */
+  private bedPicker(changed: () => void): HTMLElement {
+    const s = this.settings;
+    const cur = this.bedSize();
+    const key = (b: number[]) => b.join("x");
+    // (the printer chosen, if it's still that size; otherwise a plain size that matches — never a guess at a printer)
+    const match = PRINTERS.find((p) => p.id === s.printer && key(p.bed) === key(cur)) ?? (s.printer === "custom" ? undefined : PRINTERS.find((p) => p.brand === "Just a size" && key(p.bed) === key(cur)));
+    const chosen = match?.id ?? "custom";
+    const groups = [...new Set(PRINTERS.map((p) => p.brand))];
+    const sel = h("select", { class: "input bed-select", "aria-label": "Printer",
+      onchange: (e: Event) => {
+        const v = (e.target as HTMLSelectElement).value;
+        if (v === s.printer) return;
+        if (v === "custom") { s.printer = "custom"; this.saveSettings(); setTimeout(changed); return; }
+        const p = PRINTERS.find((x) => x.id === v)!;
+        s.printer = p.id; s.bed = key(p.bed); this.saveSettings(); setTimeout(changed);
+      } },
+      ...groups.map((g) => h("optgroup", { label: g }, ...PRINTERS.filter((p) => p.brand === g).map((p) => h("option", { value: p.id, selected: p.id === chosen }, `${p.name} — ${p.bed[0]} × ${p.bed[1]} × ${p.bed[2]}`)))),
+      h("option", { value: "custom", selected: chosen === "custom" }, "Custom size…")) as HTMLSelectElement;
+    const dim = (i: number, label: string) => {
+      const inp = h("input", { class: "input num", type: "number", inputmode: "decimal", min: "20", max: "2000", step: "1", value: String(cur[i]), "aria-label": `Bed ${label} (mm)`,
+        onchange: (e: Event) => {
+          const el = e.target as HTMLInputElement, v = Math.round(+el.value * 10) / 10;
+          if (!(v >= 20 && v <= 2000)) { el.classList.add("bad"); return; }
+          el.classList.remove("bad");
+          const b = this.bedSize(); if (b[i] === v && s.printer === "custom") return;
+          b[i] = v; s.bed = key(b); s.printer = "custom"; this.saveSettings();
+          // (after this event: redrawing removes the box, and a focused box removed fires its change again)
+          setTimeout(changed);
+        } }) as HTMLInputElement;
+      return h("label", { class: "bed-dim" }, h("span", null, label), inp);
+    };
+    return h("div", { class: "bed-picker" },
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Printer"), sel),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Bed size", h("span", { class: "unit" }, "mm")),
+        h("div", { class: "bed-dims" + (chosen === "custom" ? " custom" : "") }, dim(0, "Width"), h("i", null, "×"), dim(1, "Depth"), h("i", null, "×"), dim(2, "Height"))));
   }
   private snapChanged() { this.saveSettings(); if (this.mode === "sketch") { this.sketcher.render(); this.renderSketchUI(); } }
   setOrbitMode(m: "object" | "classic") {
@@ -4204,7 +4273,7 @@ export class App {
   // ================================================================ chrome
   private buildShell(root: HTMLElement) {
     const E = this.el;
-    E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo()), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
+    E.splash = h("div", { class: "splash" }, h("div", { class: "splash-mark" }, logo(112)), h("div", { class: "splash-text" }, "Warming up the geometry engine…"));
     E.title = h("input", { class: "doc-title", "aria-label": "Part name", onchange: (e: Event) => { this.doc.name = (e.target as HTMLInputElement).value.trim() || "Untitled part"; this.commit("Rename", false); } });
     E.sync = h("button", { class: "icon-btn sync", title: "Storage status", "aria-label": "Storage status", onclick: () => this.syncTap() });
     E.busy = h("span", { class: "busy", "aria-hidden": "true" });
@@ -4398,7 +4467,7 @@ export class App {
           { label: "Scale", icon: "size", run: () => this.startFeature("scale") },
           { label: "Combine", icon: "combine", run: () => this.startFeature("combine") },
           { label: "Split Body", icon: "split", run: () => this.startFeature("split") },
-          { label: "Delete Body", icon: "trash", run: () => this.startFeature("delete") },
+          { label: "Delete Body", icon: "deleteBody", run: () => this.startFeature("delete") },
         ] },
       ] },
       // construction planes, axes and points: references to build on (not part of the solid)
@@ -5218,9 +5287,35 @@ function projectCard(p: ProjectInfo, open: () => void, del: () => void) {
       h("span", { class: "project-meta" }, d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), " ", p.location === "local" ? "· this device" : p.location === "server" ? "· server" : "")),
     h("button", { class: "icon-btn sm project-del", "aria-label": `Delete ${p.name}`, onclick: del }, icon("trash", 16)));
 }
+/** printers for the bed picker: build volume X × Y × Z in mm, from the makers' specs */
+const PRINTERS: { id: string; brand: string; name: string; bed: [number, number, number] }[] = [
+  { id: "bambu-a1mini", brand: "Bambu Lab", name: "A1 mini", bed: [180, 180, 180] },
+  { id: "bambu-a1", brand: "Bambu Lab", name: "A1", bed: [256, 256, 256] },
+  { id: "bambu-p1", brand: "Bambu Lab", name: "P1S / P1P", bed: [256, 256, 256] },
+  { id: "bambu-x1", brand: "Bambu Lab", name: "X1 Carbon / X1E", bed: [256, 256, 256] },
+  { id: "bambu-h2d", brand: "Bambu Lab", name: "H2D (one nozzle)", bed: [325, 320, 325] },
+  { id: "prusa-mini", brand: "Prusa", name: "MINI+", bed: [180, 180, 180] },
+  { id: "prusa-mk4", brand: "Prusa", name: "MK4 / MK4S", bed: [250, 210, 220] },
+  { id: "prusa-core1", brand: "Prusa", name: "Core One", bed: [250, 220, 270] },
+  { id: "prusa-xl", brand: "Prusa", name: "XL", bed: [360, 360, 360] },
+  { id: "cr-ender3v3", brand: "Creality", name: "Ender-3 V3 / V3 SE", bed: [220, 220, 250] },
+  { id: "cr-k1", brand: "Creality", name: "K1 / K1C", bed: [220, 220, 250] },
+  { id: "cr-k1max", brand: "Creality", name: "K1 Max", bed: [300, 300, 300] },
+  { id: "cr-k2plus", brand: "Creality", name: "K2 Plus", bed: [350, 350, 350] },
+  { id: "el-neptune4pro", brand: "Elegoo", name: "Neptune 4 Pro", bed: [225, 225, 265] },
+  { id: "el-centauri", brand: "Elegoo", name: "Centauri Carbon", bed: [256, 256, 256] },
+  { id: "gen-180", brand: "Just a size", name: "Small", bed: [180, 180, 180] },
+  { id: "gen-220", brand: "Just a size", name: "Ender-size", bed: [220, 220, 250] },
+  { id: "gen-256", brand: "Just a size", name: "Bambu-size", bed: [256, 256, 256] },
+  { id: "gen-300", brand: "Just a size", name: "Large", bed: [300, 300, 300] },
+  { id: "gen-350", brand: "Just a size", name: "Extra large", bed: [350, 350, 350] },
+];
+/** the DadCAD mark, "Sketch to Solid": half a constrained sketch, half the finished part (below 96 px, the simpler
+ *  version — heavier lines, only the outer points) */
 export function logo(size = 64): SVGSVGElement {
   const wrap = document.createElement("div");
-  wrap.innerHTML = `<svg width="${size}" height="${size}" viewBox="0 0 64 64" aria-hidden="true"><rect x="2" y="2" width="60" height="60" rx="14" fill="#1f2933"/><path d="M13 19h11a13 13 0 0 1 0 26H13z" fill="none" stroke="#f2b33d" stroke-width="5.2"/><circle cx="24" cy="32" r="3.4" fill="#f2b33d"/><path d="M54.36 41.29A12.5 12.5 0 1 1 54.36 22.71" fill="none" stroke="#f2f4f1" stroke-width="5.2" stroke-linecap="round"/></svg>`;
+  const art = size < 96 ? `<rect width="512" height="512" rx="112" fill="#1F2A36"/><path d="M256 130 H130 V382 H256 M256 186 H186 V326 H256" fill="none" stroke="#F1F2EE" stroke-width="20" stroke-linejoin="round"/><path d="M256 130 A126 126 0 0 1 256 382 V326 A70 70 0 0 0 256 186 Z" fill="#F2B33D"/><circle cx="130" cy="130" r="18" fill="#1F2A36" stroke="#F1F2EE" stroke-width="10"/><circle cx="130" cy="382" r="18" fill="#1F2A36" stroke="#F1F2EE" stroke-width="10"/>` : `<rect width="512" height="512" rx="112" fill="#1F2A36"/><line x1="256" y1="92" x2="256" y2="420" stroke="#F1F2EE" stroke-opacity="0.35" stroke-width="6" stroke-dasharray="14 12"/><path d="M256 130 H130 V382 H256 M256 186 H186 V326 H256" fill="none" stroke="#F1F2EE" stroke-width="14" stroke-linejoin="round"/><path d="M256 130 A126 126 0 0 1 256 382 V326 A70 70 0 0 0 256 186 Z" fill="#F2B33D"/><circle cx="130" cy="130" r="15" fill="#1F2A36" stroke="#F1F2EE" stroke-width="8"/><circle cx="130" cy="382" r="15" fill="#1F2A36" stroke="#F1F2EE" stroke-width="8"/><circle cx="186" cy="186" r="11" fill="#1F2A36" stroke="#F1F2EE" stroke-width="7"/><circle cx="186" cy="326" r="11" fill="#1F2A36" stroke="#F1F2EE" stroke-width="7"/>`;
+  wrap.innerHTML = `<svg class="logo" width="${size}" height="${size}" viewBox="0 0 512 512" aria-hidden="true">${art}</svg>`;
   return wrap.firstChild as SVGSVGElement;
 }
 declare const __APP_VERSION__: string;

@@ -59,6 +59,8 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
 - **Easy to read.** Atkinson Hyperlegible type, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
+- **Icons you can read at a glance:** every tool is a small grayscale solid — a block with its edge rounded for Fillet, a slab pulled up for Extrude, a bored block for Hole — so you see what it does before you read its name.
+- **Settings in tabs:** Printer, Display, Snapping, This part and About. Pick your printer from the list (Bambu Lab, Prusa, Creality, Elegoo…) and the bed size is set for the export check and Fit to bed — or choose **Custom** and type in any bed's width, depth and height.
 - **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Mass & Size, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
 
 ### Start in seconds
@@ -142,7 +144,7 @@ References to build on, from the **Construct** button. They aren't part of the s
 </p>
 
 - **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
-- **Variables** (Settings → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
+- **Variables** (Settings → This part → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`.
 - **Undo / redo** for everything — the big buttons at the bottom left of the view, or Ctrl/⌘+Z and Ctrl/⌘+Y.
 
@@ -344,7 +346,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 **Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 
 ### Units
-Each part is millimetres or inches (Settings → default units for new parts). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.
+Each part is millimetres or inches (Settings → This part → *New parts start in*). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.
 
 ---
 

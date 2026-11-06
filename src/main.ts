@@ -1,5 +1,6 @@
 import "@fontsource/atkinson-hyperlegible/400.css";
 import "@fontsource/atkinson-hyperlegible/700.css";
+import "./ui/icons3d.css";
 import "./styles.css";
 import { App } from "./app";
 import { blockPageZoom } from "./ui/nozoom";

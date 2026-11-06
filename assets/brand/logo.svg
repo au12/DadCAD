@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- DadCAD "Sketch to Solid": half constrained sketch, half finished part -->
+  <rect width="512" height="512" rx="112" fill="#1F2A36"/>
+  <line x1="256" y1="92" x2="256" y2="420" stroke="#F1F2EE" stroke-opacity="0.35" stroke-width="6" stroke-dasharray="14 12"/>
+  <path d="M256 130 H130 V382 H256 M256 186 H186 V326 H256" fill="none" stroke="#F1F2EE" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M256 130 A126 126 0 0 1 256 382 V326 A70 70 0 0 0 256 186 Z" fill="#F2B33D"/>
+  <circle cx="130" cy="130" r="15" fill="#1F2A36" stroke="#F1F2EE" stroke-width="8"/>
+  <circle cx="130" cy="382" r="15" fill="#1F2A36" stroke="#F1F2EE" stroke-width="8"/>
+  <circle cx="186" cy="186" r="11" fill="#1F2A36" stroke="#F1F2EE" stroke-width="7"/>
+  <circle cx="186" cy="326" r="11" fill="#1F2A36" stroke="#F1F2EE" stroke-width="7"/>
+</svg>
