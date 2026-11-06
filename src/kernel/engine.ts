@@ -3,7 +3,7 @@
 // in the app and in Node for tests.
 import * as R from "replicad";
 import { arcThrough, type VPrim } from "../io/vector";
-import { evaluate, paramCtx, type EvalCtx } from "../core/expr";
+import { evaluate, evaluateRaw, paramCtx, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
 import { solveSketch, solverReady } from "../core/solver";
 import { findThread, minorDiameter, fundamentalH } from "../core/threads";
@@ -22,6 +22,8 @@ import { BLOCK_MAGNETS, INSERTS, NUTS, fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
 import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveConstruct } from "./construct";
 import { librarySolid } from "./library";
+import { scadSolid } from "./scadbuild";
+import { runScad, scadParams } from "../core/scad";
 
 type Shape = R.Shape3D;
 /**
@@ -1437,6 +1439,19 @@ export class Engine {
       }
       case "import":
         return state;
+      case "scad": {
+        // the Customizer values: numbers worked out (unitless, as OpenSCAD has them — a length in another unit
+        // comes in as mm), the rest as they are
+        const ov: Record<string, number | boolean | string | number[]> = { ...(f.opts ?? {}) };
+        for (const [k, expr] of Object.entries(f.vars ?? {})) {
+          try { ov[k] = evaluateRaw(expr, ctx).v; } catch (e: any) { throw new Error(`${k}: ${e?.message ?? e}`); }
+        }
+        const known = new Set(scadParams(f.source).map((p) => p.name));
+        for (const k of Object.keys(ov)) if (!known.has(k)) delete ov[k];
+        const res = runScad(f.source, ov);
+        if (!res.csg) throw new Error("The file runs, but makes nothing solid");
+        return this.applyOp(state, f.id, scadSolid(res.csg), "new", []);
+      }
       case "delete": {
         for (const b of f.bodies) state.delete(b);
         return state;

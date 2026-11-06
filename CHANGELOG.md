@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.11.0 — 2026-11-06
+
+Open OpenSCAD files.
+
+### Added
+- **OpenSCAD import:** a `.scad` file (Import → From a file, or *Open…* on Your parts) is run by DadCAD's own interpreter and built as real solids — round things truly round, holes real cylinders. Variables, modules, functions, `for` loops, list comprehensions, `let` and recursion all run; it makes `cube`, `sphere`, `cylinder` (few-sided `$fn` prisms included), `polyhedron`, `square`, `circle`, `polygon`, `linear_extrude` (twist and taper), `rotate_extrude`, every transform and boolean. A scaled sphere is an ellipsoid and a scaled cylinder an elliptic one.
+- **The file's Customizer is the step's panel:** ranges are sliders, lists are menus, `true` / `false` are switches, `/* [Groups] */` are headings, and the comment above each value is its label. Any number can be one of the part's variables.
+- Files that use what DadCAD can't make yet — `hull()`, `minkowski()`, `offset()`, `text()`, `resize()`, `import()`, `include` / `use` libraries — are turned away before anything changes, with what and on which lines.
+
 ## v0.10.3 — 2026-11-06
 
 Icons with real shading, and a round of them redrawn to look like the thing.

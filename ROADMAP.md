@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.10.3 (November 2026) — with a research pass on what trips people up when designing for FDM (see
+Last updated: v0.11.0 (November 2026) — with a research pass on what trips people up when designing for FDM (see
 [Research notes](#research-notes) at the end).
 
 ---
@@ -112,6 +112,7 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 | Idea | Deferred because | Revisit when |
 |---|---|---|
+| OpenSCAD files that use `hull()`, `minkowski()`, `offset()`, `text()` or libraries (BOSL2) — by running real OpenSCAD (its WebAssembly build) for just those files and rebuilding its mesh | OpenSCAD is GPL and DadCAD is MIT; it adds 10–15 MB to an app that works offline. Native `hull()` of round things and `offset()` of 2D shapes are the likelier next step | People bring files that need them; or as a separate, downloaded-on-demand add-on |
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
 | Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
@@ -121,6 +122,7 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 | Idea | Version |
 |---|---|
+| OpenSCAD import: DadCAD's own interpreter runs the file and the kernel builds real solids; its Customizer becomes the step's sliders, menus and switches | v0.11.0 |
 | On-model controls shaped like what they change: rings for every diameter, a band for knurls and threads, a ball on the rounding for fillets and chamfers (sketch corners too), − n + chips for counts, a grip on the last copy of a pattern, tabs on planes (Mirror, Split, offset plane, Section), a caliper for Shell, arcs for Revolve, Draft, Teardrop and circular patterns, corner grips for Text and Scale; pictures in Parameters for Knurl, Thread, Gear, Hinge and Snap-fit; a touch test for every control | v0.10.0 |
 | One layout for every on-model control (arrows slide clear with a leader, finger-sized targets, tags clear of controls and buttons); the Hole tool shows Ø and depth on the model and the rest as a picture in Parameters | v0.9.8 |
 | A beta-test pass over every tool: long-press menus, Confirm with nothing picked, undo after reload, unit maths, shell / thread / fillet robustness, hangs and crashes on odd values and files, the phone action bar and Parameters sheet, landscape keypad, Mirror plane and Revolve axis on the model, shortcuts list, new-failure notices | v0.9.7 |

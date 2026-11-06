@@ -39,7 +39,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 
 ## Features
 
-[On your phone](#on-your-phone-and-everything-else) · [Start in seconds](#start-in-seconds) · [Sketch](#sketch) · [Model](#model) · [Parametric](#change-anything-later) · [Print](#ready-for-the-printer) · [Threads & mechanisms](#threads-gears-hinges-and-more) · [Inspect](#inspect) · [Import meshes](#meshes-become-editable-parts) · [Bodies](#bodies-and-simple-assemblies) · [Files & sharing](#files-saving-and-sharing)
+[On your phone](#on-your-phone-and-everything-else) · [Start in seconds](#start-in-seconds) · [Sketch](#sketch) · [Model](#model) · [Parametric](#change-anything-later) · [Print](#ready-for-the-printer) · [Threads & mechanisms](#threads-gears-hinges-and-more) · [Inspect](#inspect) · [Import meshes](#meshes-become-editable-parts) · [OpenSCAD](#openscad-files-become-real-solids) · [Bodies](#bodies-and-simple-assemblies) · [Files & sharing](#files-saving-and-sharing)
 
 ### On your phone (and everything else)
 
@@ -228,6 +228,15 @@ Import an STL, 3MF or OBJ — a part someone shared, an old print, a download �
 - **Sculpted or scanned shapes stay meshes** — there's nothing flat or round to find — and you can still move, cut, combine and print them. **Keep as mesh instead** does the same for any import.
 - Exports from CAD work best. The recognition engine is a TypeScript port of [Unfacet](https://github.com/au12/unfacet), extended with feature recognition, and it runs on your device, offline.
 
+### OpenSCAD files become real solids
+
+Import a `.scad` file and DadCAD **runs it itself** — variables, modules, functions, `for` loops, list comprehensions, `let`, recursion — and builds what it makes as true solids: round holes stay round, so they're real cylinders you can fillet, thread or measure, not a mesh.
+
+- **Its Customizer settings become the step's settings.** `width = 60; // [20:200]` is a number with a slider, `// [M3, M4]` a menu, `true` / `false` a switch, `/* [Groups] */` headings — tap the step in the timeline to change them, on your phone or anywhere. Type one of the part's variables into any of them to drive it from *Variables*.
+- **What it makes:** `cube`, `sphere`, `cylinder` (a few-sided `$fn` makes the prism, as for hex nut traps), `polyhedron`, `square`, `circle`, `polygon`, `linear_extrude` (with twist and taper), `rotate_extrude`, every transform (`translate`, `rotate`, `scale` — a scaled sphere is an ellipsoid, a scaled cylinder an elliptic one — `mirror`, `multmatrix`) and `union` / `difference` / `intersection`.
+- **What it can't, yet:** `hull()`, `minkowski()`, `offset()`, `text()`, `resize()`, `import()`, `surface()`, `projection()` and libraries pulled in with `include` / `use` (BOSL2 and friends). A file that uses any of them is turned away before anything changes, with a list of what and on which lines.
+- DadCAD's own interpreter, written for it — no OpenSCAD inside, nothing to install, and it works offline.
+
 ### Bodies and simple assemblies
 
 - Every solid is a **body** with its own name and colour; group bodies into **components** and show or hide them together.
@@ -237,7 +246,7 @@ Import an STL, 3MF or OBJ — a part someone shared, an old print, a download �
 ### Files, saving and sharing
 
 - **Autosaves** to the device and syncs to your server in the background; the cloud icon shows the status (tap it to save now).
-- **Import** STEP (exact), STL / 3MF / OBJ (rebuilt, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part.
+- **Import** STEP (exact), STL / 3MF / OBJ (rebuilt, above), OpenSCAD `.scad` (run and built, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part.
 - **Thumbnails:** every part gets a clean ¾-view picture in the parts grid, and exported 3MF files carry it, so slicers and file browsers show what's inside.
 - **Share link** (tap the logo → Share link): anyone can open the part on a phone, without an account — orbit, measure, section, print check, download STL / 3MF / STEP, or **Copy to my parts**. They can't change yours; it shows your latest saved version, and **Stop sharing** turns it off.
 
@@ -431,6 +440,7 @@ unraid/         Unraid container template
 - **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
 - **Imported meshes:** analytic faces (planes, cylinders, cones, balls, tori), ISO-style threads, pockets and slots are recognised; freeform areas become smooth patches when they're modest, but heavily sculpted or scanned meshes stay meshes. Fillets come back as steps only when they're constant-size (a variable fillet made in another CAD isn't recognised yet), holes only when they open onto flat faces.
+- **OpenSCAD files:** `hull()`, `minkowski()`, `offset()`, `text()`, `resize()` and `include` / `use` libraries aren't supported yet; `$fa` / `$fs` are ignored (circles are made truly round), and a shape skewed by its transforms (a non-uniform scale after a rotation) is refused.
 - **Lens correction needs the paper.** The photo underlay measures the lens's bulge from the sheet's straight edges, so a photo with only a ruler in it is straightened for scale but not for lens bulge. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, more on a phone).
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 

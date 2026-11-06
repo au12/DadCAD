@@ -1384,3 +1384,7 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .numbox, .input.num, .num-row input, .dim-input, .dim-label, .vp-pill, .vp-handle-val, .vp-count .cc-val, .kp-input, .kp-tab-v,
 .readout dd, .coord-tag, .bed-dim .input, .sup-count b, kbd { font-family: var(--mono); letter-spacing: -.01em; }
 .numbox, .input.num, .num-row input, .readout dd, .vp-pill, .vp-handle-val, .coord-tag, .dim-input { font-weight: 600; }
+
+/* OpenSCAD import: what a file uses that DadCAD can't make */
+.scad-missing { margin: 4px 0 12px; padding-left: 20px; display: grid; gap: 4px; }
+.scad-missing code { font-family: var(--mono); font-weight: 600; }

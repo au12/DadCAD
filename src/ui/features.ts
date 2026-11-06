@@ -16,11 +16,13 @@ import { numBox } from "./keypad";
 import { holeDiagram, type DiagramField } from "./holediagram";
 import { gearPicture, hingePicture, knurlPicture, snapPicture, threadPicture, type PicField } from "./pictures";
 import { ALLOWED_STRAIN, snapStrain } from "../kernel/generators";
+import { scadParams } from "../core/scad";
 
 // ------------------------------------------------------------------ field model
 export type Field =
   /** `diagram`: which line of the tool's picture this size is (shown there, by its line, rather than as a row) */
-  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string; diagram?: string }
+  | { kind: "expr"; key: string; label: string; unit?: "len" | "angle" | "count"; signed?: boolean; show?: (f: any) => boolean; step?: number; hint?: string; diagram?: string;
+      /** a slider under the box between these (an OpenSCAD Customizer range) */ min?: number; max?: number }
   /** the Hole tool's sizes as a picture (the expr fields with a `diagram` role are shown in it, not as rows) */
   | { kind: "holeDiagram" }
   /** another tool's sizes as a picture, the same way (pictures.ts) */
@@ -229,7 +231,37 @@ function threadSpecDefault(app: App): ThreadSpec {
   return { standard: app.doc.units === "in" ? "UNC" : "ISO", label: app.doc.units === "in" ? "1/4-20 UNC" : "M6x1", major: "6", pitch: "1", clearance: "0.15", leftHand: false };
 }
 
+/** an OpenSCAD file's step: its Customizer values, laid out as the file asks (ranges as sliders, lists as menus) */
+function scadFields(f: any): Field[] {
+  let params: ReturnType<typeof scadParams> = [];
+  try { params = scadParams(f.source); } catch { /* shown as the step's error */ }
+  const out: Field[] = [];
+  let group: string | undefined;
+  for (const p of params) {
+    if (p.group && p.group !== group) { group = p.group; const g = p.group; out.push({ kind: "note", text: () => g }); }
+    const label = p.description ? `${p.description} (${p.name})` : p.name;
+    if (typeof p.value === "number") {
+      if (p.options?.length) out.push({ kind: "select", key: `vars.${p.name}`, label, options: () => p.options!.map((o) => ({ value: String(o.value), label: o.label })) });
+      else out.push({ kind: "expr", key: `vars.${p.name}`, label, unit: "count", signed: true, step: p.step, min: p.min, max: p.max });
+    } else if (typeof p.value === "boolean") out.push({ kind: "toggle", key: `opts.${p.name}`, label });
+    else if (typeof p.value === "string") {
+      if (p.options?.length) out.push({ kind: "select", key: `opts.${p.name}`, label, options: () => p.options!.map((o) => ({ value: String(o.value), label: o.label })) });
+      else out.push({ kind: "text", key: `opts.${p.name}`, label });
+    }
+  }
+  if (!params.length) out.push({ kind: "note", text: () => "This file has no Customizer settings — edit the file and import it again to change it." });
+  else out.push({ kind: "note", text: () => "Type one of the part's variables into any number to drive it from Variables." });
+  return out;
+}
+
 export const FEATURES: Record<string, FeatureDef> = {
+  scad: {
+    type: "scad", label: "OpenSCAD", icon: "file",
+    help: "An imported OpenSCAD file, made into a real solid. Change its Customizer settings here.",
+    create: () => null,
+    fields: (f) => scadFields(f),
+    openParams: true,
+  },
   construct: {
     type: "construct", label: "Construction", icon: "cPlaneOffset",
     help: "A construction plane, axis or point: a reference to sketch on, mirror across, split along, or pattern and turn things round. It isn't part of the solid.",
@@ -1177,15 +1209,26 @@ function exprField(app: App, f: any, fld: Extract<Field, { kind: "expr" }>, u: U
     const s = (fld.step ?? (fld.unit === "angle" ? 15 : fld.unit === "count" ? 1 : u === "in" ? 0.0625 : stepFor(display))) * mult;
     let nv = Math.round((display + dir * s) / s) * s;
     if (!fld.signed && fld.unit !== "angle") nv = Math.max(fld.unit === "count" ? 1 : s, nv);
+    if (fld.min != null) nv = Math.max(fld.min, nv);
+    if (fld.max != null) nv = Math.min(fld.max, nv);
     if (isTurn(f, fld.key)) nv = wrapDeg(nv);
     const str = trimNum(nv, 4);
     inp.set(str); setPath(f, fld.key, str); app.valueChanged();
   };
   const minus = h("button", { class: "step", "aria-label": "Decrease", onclick: () => step(-1) }, "−");
   const plus = h("button", { class: "step", "aria-label": "Increase", onclick: () => step(1) }, "+");
+  let slider: HTMLElement | null = null;
+  if (fld.min != null && fld.max != null && fld.max > fld.min) {
+    let cur = fld.min; try { cur = evaluate(String(getPath(f, fld.key) ?? "0"), ctx); } catch { /* */ }
+    const st = fld.step ?? Math.max((fld.max - fld.min) / 200, 1e-6);
+    slider = h("input", { type: "range", class: "slider", min: String(fld.min), max: String(fld.max), step: String(st), value: String(cur), "aria-label": fld.label,
+      oninput: (e: Event) => { const v = trimNum(+(e.target as HTMLInputElement).value, 4); inp.set(v); setPath(f, fld.key, v); app.draftChanged(false, 150); },
+      onchange: () => app.valueChanged() });
+  }
   return h("div", { class: "field" },
     h("div", { class: "field-label" }, fld.label, unit ? h("span", { class: "unit" }, unit) : null),
     h("div", { class: "num-row" }, minus, inp, plus),
+    slider,
     err);
 }
 const stepFor = (v: number) => { const a = Math.abs(v); return a >= 100 ? 10 : a >= 20 ? 5 : a >= 5 ? 1 : a >= 1 ? 0.5 : 0.1; };

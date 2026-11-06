@@ -30,6 +30,8 @@ import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
 import { importMeshes, type MeshPart } from "./ui/meshimport";
+import { runScad, scadParams } from "./core/scad";
+import { ScadUnsupported } from "./core/scadcsg";
 import { warmMeshImport } from "./mesh2solid/client";
 import type { HandleGeom } from "./kernel/handles";
 
@@ -3754,9 +3756,46 @@ export class App {
       h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, "Thread Tolerance Adjustment", h("small", null, n ? `per side, added to the clearance of ${n === 1 ? "the part's thread" : `all ${n} threads`}` : "per side, added to each thread's clearance (none in this part)")), threads, h("span", { class: "unit" }, "mm")),
       h("p", { class: "note sm" }, "Print a test hole and a test bolt and nut, measure, and put the difference here: 0.1–0.3 mm on holes and 0.05–0.1 mm a side on threads is typical. Threads already carry their own clearance from the Thread tool; this adds to it for this printer."));
   }
+  /**
+   * An OpenSCAD file: run here first (so a file that uses what DadCAD can't make is turned away with the reasons,
+   * before anything changes), then put in as a step that keeps the source and its Customizer values.
+   */
+  private async importScad(src: string, fileName: string, openNew: (() => Promise<void>) | null) {
+    let params: ReturnType<typeof scadParams>;
+    try {
+      params = scadParams(src);
+      const res = runScad(src, {});
+      if (!res.csg) { this.toast(`${fileName} runs, but makes nothing solid`, "warn"); return; }
+    } catch (e: any) {
+      if (e instanceof ScadUnsupported) { this.scadUnsupported(fileName, e.items); return; }
+      this.toast(`Couldn't run ${fileName}: ${e?.message ?? e}`, "error");
+      return;
+    }
+    const vars: Record<string, string> = {}, opts: Record<string, boolean | string | number[]> = {};
+    for (const p of params) {
+      if (typeof p.value === "number") vars[p.name] = trimNum(p.value, 6);
+      else opts[p.name] = p.value;
+    }
+    const name = fileName.replace(/\.scad$/i, "");
+    if (openNew) await openNew();
+    this.insertFeatures([{ id: uid("f"), name, type: "scad", fileName, source: src, vars, opts } as Feature], "Import");
+    const n = params.length;
+    this.toast(n ? `Imported ${name} — tap its step to change its ${n} setting${n === 1 ? "" : "s"}` : `Imported ${name}`);
+  }
+  /** what in an OpenSCAD file DadCAD can't make, and where */
+  private scadUnsupported(fileName: string, items: { what: string; line: number }[]) {
+    const by = new Map<string, number[]>();
+    for (const it of items) { const l = by.get(it.what) ?? []; if (!l.includes(it.line)) l.push(it.line); by.set(it.what, l); }
+    const body = h("div", null,
+      h("p", { class: "note" }, `${fileName} uses parts of OpenSCAD that DadCAD can't make yet, so it wasn't imported:`),
+      h("ul", { class: "scad-missing" }, ...[...by].map(([what, lines]) => h("li", null, h("code", null, what), ` — line${lines.length > 1 ? "s" : ""} ${lines.sort((a, b) => a - b).slice(0, 8).join(", ")}${lines.length > 8 ? "…" : ""}`))),
+      h("p", { class: "note" }, "DadCAD makes cubes, spheres, cylinders, polyhedrons, squares, circles and polygons, linear and rotate extrusions, every transform and boolean, and runs the file's variables, modules, functions and loops. If the file only uses one of these for a detail, removing or replacing it (a hull of two circles is a slot, for example) will let it in."),
+      h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.closeModal() }, "OK")));
+    this.modal("Can't import this OpenSCAD file", body);
+  }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {
-    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.obj,.dadcad,.json" }) as HTMLInputElement;
+    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.obj,.scad,.dadcad,.json" }) as HTMLInputElement;
     inp.onchange = async () => {
       const file = inp.files?.[0]; if (!file) return;
       const ext = file.name.split(".").pop()!.toLowerCase();
@@ -3769,7 +3808,7 @@ export class App {
         } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
         return;
       }
-      if (!["stl", "step", "stp", "3mf", "obj"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF, OBJ and .dadcad files", "warn"); return; }
+      if (!["stl", "step", "stp", "3mf", "obj", "scad"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF, OBJ, OpenSCAD and .dadcad files", "warn"); return; }
       const buf = new Uint8Array(await file.arrayBuffer());
       if (buf.length > 25e6) { this.toast("That file is over 25 MB — too big to import here", "error"); return; }
       const partName = file.name.replace(/\.[^.]+$/, "");
@@ -3777,6 +3816,7 @@ export class App {
         await this.saveNow();
         this.loadDoc(newDoc(partName, this.settings.units));
       };
+      if (ext === "scad") { await this.importScad(new TextDecoder().decode(buf), file.name, asNewPart ? openNew : null); return; }
       if (ext === "step" || ext === "stp") {
         // STEP is already a real solid: straight in
         const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
@@ -3860,7 +3900,7 @@ export class App {
       ...list.map((p) => projectCard(p, () => this.openProject(p.id), () => this.confirmDelete(p))));
     this.modal("Your parts", h("div", null,
       h("div", { class: "row-actions" },
-        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / OBJ / STEP…"),
+        h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / OBJ / STEP / SCAD…"),
         h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
       grid), true);
   }

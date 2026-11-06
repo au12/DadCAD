@@ -357,6 +357,21 @@ export interface ImportFeature extends FeatureBase {
   rebuilt?: { triangles: number; faces: number; recognised: number; steps: number; kept?: number };
 }
 
+/**
+ * An OpenSCAD file, kept as its source and run again whenever it changes: DadCAD's own interpreter (core/scad.ts)
+ * works out its shapes and the kernel builds them as real solids. Its Customizer values are the step's settings.
+ */
+export interface ScadFeature extends FeatureBase {
+  type: "scad";
+  fileName: string;
+  source: string;
+  /** numeric Customizer values, as expressions (a number, or one of the part's variables) */
+  vars: Record<string, Expr>;
+  /** the other Customizer values (on / off, a word from a list, a list of numbers), as the file has them */
+  opts: Record<string, boolean | string | number[]>;
+  component?: string;
+}
+
 export interface DeleteFeature extends FeatureBase { type: "delete"; bodies: string[] }
 
 /** move flat faces along their normal: positive adds material, negative removes it */
@@ -518,7 +533,7 @@ export interface LoftFeature extends FeatureBase {
 export type Feature =
   | SketchFeature | ExtrudeFeature | RevolveFeature | PrimitiveFeature | FilletFeature | ChamferFeature
   | ShellFeature | HoleFeature | ThreadFeature | MoveFeature | PatternFeature | MirrorFeature
-  | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | DeleteFeature
+  | CombineFeature | SplitFeature | SplitFaceFeature | TextFeature | ImportFeature | ScadFeature | DeleteFeature
   | PressPullFeature | DraftFeature | SweepFeature | LoftFeature | OrientFeature | ScaleFeature | PaintFeature | PrintAidFeature
   | KnurlFeature | GearFeature | HingeFeature | SnapFitFeature | TeardropFeature | ConstructFeature | PrintRoundFeature | LibraryFeature;
 
@@ -594,7 +609,7 @@ export function activeFeatures(doc: CadDoc): Feature[] {
 export const FEATURE_LABEL: Record<FeatureType, string> = {
   sketch: "Sketch", extrude: "Extrude", revolve: "Revolve", primitive: "Shape", fillet: "Fillet",
   chamfer: "Chamfer", shell: "Shell", hole: "Hole", thread: "Thread", move: "Move", pattern: "Pattern",
-  mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", delete: "Delete",
+  mirror: "Mirror", combine: "Combine", split: "Split Body", splitFace: "Split Face", text: "Text", import: "Import", scad: "OpenSCAD", delete: "Delete",
   pressPull: "Push/Pull", draft: "Draft", sweep: "Sweep", loft: "Loft", orient: "Print orientation",
   knurl: "Knurl", gear: "Gear", hinge: "Hinge", snapfit: "Snap-fit", teardrop: "Teardrop", construct: "Construction", printRound: "Round for printing", library: "Library part", scale: "Scale", paint: "Paint", printAid: "Print aid",
 };
