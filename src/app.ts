@@ -1559,6 +1559,7 @@ export class App {
     this.mode = "model";
     this.vp.filter = "any";
     document.body.dataset.mode = "model";
+    this.updateSnapHold();
     this.placeEndBtn();
     this.el.panel.classList.remove("open");
     this.el.sheet.classList.remove("open");
@@ -1576,6 +1577,7 @@ export class App {
     if (this.mode !== "model" && this.mode !== m) this.exitMode(false);
     this.mode = m;
     document.body.dataset.mode = m;
+    this.updateSnapHold();
     this.placeEndBtn();
     this.el.empty.classList.remove("on");
     this.closeTray();
@@ -1645,7 +1647,7 @@ export class App {
     this.vp.filter = "any";
     if (JSON.stringify(sk) !== this.sketchBefore) { this.doc.modified = Date.now(); this.scheduleSave(); }
     if (exit) {
-      this.mode = "model"; document.body.dataset.mode = "model";
+      this.mode = "model"; document.body.dataset.mode = "model"; this.updateSnapHold();
       this.renderDock(); this.renderTop();
       if (this.dropIfEmpty(sk)) { if (this.preSketchView) this.vp.restoreView(this.preSketchView); this.renderContext(); return; }
       this.rebuild();
@@ -1689,7 +1691,7 @@ export class App {
     doc.modified = Date.now(); // newer than the sketch's own saves, so they don't win over it
     this.doc = doc; this.lastSnapshot = this.snap();
     this.selection = [];
-    this.mode = "model"; document.body.dataset.mode = "model";
+    this.mode = "model"; document.body.dataset.mode = "model"; this.updateSnapHold();
     this.renderDock(); this.renderTop();
     this.scheduleSave();
     this.rebuild();
@@ -1923,6 +1925,7 @@ export class App {
     this.vp.filter = filter;
     this.vp.showPlanes(filter === "plane" || filter === "surface");
     this.renderSketchDisplays();
+    this.updateSnapHold();
     if (render) this.renderSheet();
   }
   /** called whenever a field changes */
@@ -2009,7 +2012,7 @@ export class App {
     this.toolView = null;
     this.updateInsets();
     this.selection = [];
-    this.mode = "model"; document.body.dataset.mode = "model";
+    this.mode = "model"; document.body.dataset.mode = "model"; this.updateSnapHold();
     this.vp.filter = "any"; this.vp.showPlanes(false);
     this.renderDock(); this.renderContext();
     this.lastConfirmed = f.id;
@@ -4212,7 +4215,44 @@ export class App {
       h("div", { class: "field" }, h("div", { class: "field-label" }, "Bed size", h("span", { class: "unit" }, "mm")),
         h("div", { class: "bed-dims" + (chosen === "custom" ? " custom" : "") }, dim(0, "Width"), h("i", null, "×"), dim(1, "Depth"), h("i", null, "×"), dim(2, "Height"))));
   }
-  private snapChanged() { this.saveSettings(); if (this.mode === "sketch") { this.sketcher.render(); this.renderSketchUI(); } }
+  private snapChanged() { this.saveSettings(); this.updateSnapHold(); if (this.mode === "sketch") { this.sketcher.render(); this.renderSketchUI(); } }
+  /** the Snap button is held down: snapping off (sketch points and placing on a face) until it's let go */
+  private snapHeld = false;
+  /**
+   * A phone's Alt key: a small "Snap" button with a no-sign over it, beside undo / redo, by the other thumb. Hold it
+   * while the drawing finger places or drags a point and nothing snaps; it lights up while held and goes back to idle
+   * when let go. A touch on it never reaches the view, so it's not taken for a pinch.
+   */
+  private snapHoldButton(): HTMLElement {
+    const b = h("button", { type: "button", class: "icon-btn hist snap-hold", hidden: true, "aria-pressed": "false",
+      "aria-label": "Hold to turn snapping off", title: "Hold to place without snapping" });
+    b.innerHTML = `<svg width="44" height="32" viewBox="0 0 44 32" aria-hidden="true"><text x="22" y="20" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">Snap</text><g class="no" fill="none" stroke-width="2.25" stroke-linecap="round"><circle cx="22" cy="16" r="14"/><path d="M12.1 6.1L31.9 25.9"/></g></svg>`;
+    b.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try { b.setPointerCapture(e.pointerId); } catch { /* (already gone) */ }
+      this.setSnapHeld(true);
+    });
+    for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(t, () => this.setSnapHeld(false));
+    b.addEventListener("contextmenu", (e) => e.preventDefault());
+    window.addEventListener("blur", () => this.setSnapHeld(false));
+    return b;
+  }
+  private setSnapHeld(on: boolean) {
+    if (this.snapHeld === on) return;
+    this.snapHeld = on;
+    const b = this.el.snapHold;
+    if (b) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
+    if (on) navigator.vibrate?.(8);
+    this.sketcher?.holdSnap(on);
+  }
+  /** the Snap button shows on a phone or tablet while sketching or placing on a face, with snapping on */
+  private updateSnapHold() {
+    const b = this.el.snapHold; if (!b) return;
+    const show = touchUI() && !!this.settings.snap?.enabled && (this.mode === "sketch" || this.placingOnFace());
+    if (b.hidden === !show) return;
+    b.hidden = !show;
+    if (!show) this.setSnapHeld(false);
+  }
   setOrbitMode(m: "object" | "classic") {
     this.settings.orbit = m; this.vp.orbitMode = m; this.saveSettings();
   }
@@ -4224,7 +4264,7 @@ export class App {
   private faceSnap(pl: PlaneDef, world: Vec3, e?: PointerEvent | null): { at: V2; name?: string } {
     const loc = toLocal(pl, this.snapPoint(world));
     const c = this.settings.snap;
-    if (c.enabled && c.model && !(e && (e.altKey || e.ctrlKey || e.metaKey))) {
+    if (c.enabled && c.model && !this.snapHeld && !(e && (e.altKey || e.ctrlKey || e.metaKey))) {
       const touch = e ? e.pointerType !== "mouse" : touchUI();
       const s0 = this.vp.worldToScreen(world);
       let best: { p: V2; name: string } | null = null, bd = touch ? 24 : 14;
@@ -4320,6 +4360,7 @@ export class App {
    * tools, the action bar, Parameters on a phone). Run now and again once things have finished sliding in.
    */
   placeHist() {
+    this.updateSnapHold();
     // (and again whenever one of the panels changes size — Measure's grows as you pick)
     if (!this.histRO && typeof ResizeObserver !== "undefined") {
       this.histRO = new ResizeObserver(() => this.placeHist());
@@ -4434,7 +4475,8 @@ export class App {
       E.finish, E.paramsBtn, E.confirm,
       // command search, at the far right
       h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
-    E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo);
+    E.snapHold = this.snapHoldButton();
+    E.histBtns = h("div", { class: "hist-btns", role: "group", "aria-label": "Undo and redo" }, E.undo, E.redo, E.snapHold);
     // bottom right of the view: show or hide the timeline (remembered on this device)
     E.tlBtn = h("button", { class: "icon-btn hist tl-toggle", onclick: () => this.setTimelineShown(!this.settings.timeline) }, icon("timeline", 28));
     // the timeline is rolled back: one tap brings every step back (at the timeline's right end)

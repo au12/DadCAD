@@ -104,6 +104,13 @@ svg { flex: none; }
    marigold while the timeline is showing (like any tool that's on), plain while it's hidden */
 .tl-toggle { position: absolute; right: calc(8px + var(--tl-r, 0px)); bottom: calc(8px + var(--tl-b, 0px)); z-index: 13; transition: bottom .2s, right .2s; }
 .icon-btn.hist.tl-toggle.on { background: var(--marigold); color: var(--marigold-ink); }
+/* the Snap button (phones and tablets): hold it and nothing snaps — lit while held, idle again when let go */
+.icon-btn.hist.snap-hold { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: background .08s, transform .08s, box-shadow .08s; }
+.icon-btn.hist.snap-hold[hidden] { display: none; }
+.icon-btn.hist.snap-hold .no { stroke: #d64a3a; }
+.icon-btn.hist.snap-hold.on { background: var(--marigold); color: var(--marigold-ink); transform: scale(0.94); box-shadow: 0 0 0 2px color-mix(in srgb, var(--marigold) 55%, transparent), 0 2px 8px rgba(0,0,0,.2); }
+.icon-btn.hist.snap-hold.on .no { stroke: #b3261e; }
+:root[data-theme="dark"] .icon-btn.hist.snap-hold:not(.on) .no { stroke: #ff6b5e; }
 body.tl-hidden .tl-section { display: none !important; }
 body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 @media (max-width: 819.98px) { body[data-mode="sketch"] .tl-toggle { display: none; } }

@@ -137,6 +137,7 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 
 | Idea | Version |
 |---|---|
+| A Snap button to hold on a phone (Alt for touch): nothing snaps while it's held, sketching and placing on a face | v0.13.1 |
 | Snapping rebuilt: intersections, quadrants, tangents, parallel / perpendicular to any line, 15° steps, lining up with points and along extensions (dashed guides), equal lengths and sizes, squares, sizes rounded from the shape's start, the part's edges and projected points, snaps that hold steady, Alt to place freely, a Snap button in the sketch toolbar, and snapping when placing holes, shapes and text on a face | v0.13.0 |
 | Mesh import: a second pass takes fillets left in the rebuilt solid off it and puts them back as steps; rounds meeting along a seam come out; smooth patches reused across builds | v0.12.2 |
 | Mesh import: mixed-direction parts as a main body plus pieces, fillets extended along their face, ball caps, about twice as fast on big exports | v0.12.1 |

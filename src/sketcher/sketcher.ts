@@ -414,6 +414,8 @@ export class Sketcher {
   }
   /** hold Alt (or Ctrl / ⌘) to put a point exactly where it is, snapping nothing */
   private noSnap = false;
+  /** the on-screen Snap button held down (a phone's Alt): snapping off until it's let go */
+  private snapHeld = false;
   /** the last snap (it holds a little past its reach) and what it was for */
   private lastSnap: Snap | null = null;
   private lastSnapFor = "";
@@ -428,7 +430,7 @@ export class Sketcher {
   private snap(raw: V2, touch: boolean, exclude: Set<string> = new Set()): Snap {
     this.lastRaw = { raw, touch };
     const cfg = this.snapCfg;
-    if (!cfg.enabled || this.noSnap) { this.lastSnap = null; return { p: raw, kind: "free" }; }
+    if (!cfg.enabled || this.noSnap || this.snapHeld) { this.lastSnap = null; return { p: raw, kind: "free" }; }
     const ctx = this.snapContext(exclude);
     const forKey = `${this.tool}|${ctx.anchor?.join(",") ?? ""}|${[...exclude].join(",")}`;
     const sticky = forKey === this.lastSnapFor ? this.lastSnap : null;
@@ -528,6 +530,18 @@ export class Sketcher {
     if (this.firstDrag || this.needsFirstPoint()) { if (this.coordTag) this.showCoord(this.cursor, this.lastRaw.touch); }
     this.renderPreview(this.lastRaw.touch);
   };
+  /**
+   * The Snap button held or let go: snapping off while it's down. A point being drawn (even mid-drag, the other
+   * finger still on the glass) jumps to where the finger really is, or back to its snap, straight away.
+   */
+  holdSnap(on: boolean) {
+    if (this.snapHeld === on) return;
+    this.snapHeld = on;
+    if (!this.active || !this.lastRaw || this.pending || this.tool === "select" || this.tool === "photo" || PICK_TOOLS.includes(this.tool)) return;
+    this.cursor = this.snap(this.lastRaw.raw, this.lastRaw.touch);
+    if (this.firstDrag || this.needsFirstPoint()) { if (this.coordTag) this.showCoord(this.cursor, this.lastRaw.touch); }
+    this.renderPreview(this.lastRaw.touch);
+  }
   /** grid snap increment: fixed from settings, or follows the zoom level */
   snapStep(): number {
     if (this.snapCfg.gridStep > 0) return this.snapCfg.gridStep;

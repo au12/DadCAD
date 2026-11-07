@@ -40,6 +40,9 @@ jobs:
           mkdir -p smoke-shots
           SMOKE_SHOTS=smoke-shots npm run test:smoke
 
+      - name: Snap button test (phone)
+        run: npm run test:snaphold
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4
