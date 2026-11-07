@@ -53,11 +53,20 @@ export class Kernel {
       this.pump();
     });
   }
+  /** each body's mesh as last received: the worker sends a stub for a body that hasn't changed since */
+  private meshes = new Map<string, BodyMesh>();
   private async pump() {
     if (this.evalRunning || !this.evalNext) return;
     const job = this.evalNext; this.evalNext = null;
     this.evalRunning = true;
-    try { job.resolve(await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail })); }
+    try {
+      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail });
+      // (a stub for a mesh this side doesn't have shouldn't happen: if it does, ask for everything again)
+      if (r.bodies.some((b) => (b as any).same && !this.meshes.has(b.id))) r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fresh: true });
+      const bodies = r.bodies.map((b) => ((b as any).same ? this.meshes.get(b.id)! : b));
+      this.meshes = new Map(bodies.map((b) => [b.id, b]));
+      job.resolve({ ...r, bodies });
+    }
     catch (e) { console.error(e); job.resolve(null); }
     finally { this.evalRunning = false; this.pump(); }
   }

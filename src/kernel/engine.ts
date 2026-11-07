@@ -335,6 +335,8 @@ function hash2(s: string, h = 0x9e3779b9): string {
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
   private recent = new Map<string, CacheEntry>();
+  /** each body's mesh as last handed out, and what it was made from (see the end of evaluate) */
+  private shown = new Map<string, { m: BodyMesh; cosmetic: BodyState["cosmetic"]; paint: BodyState["paint"]; out: BodyMesh }>();
   /** results built this time that are worth keeping between sessions (saved after the reply, by flushSaves) */
   private toSave: { key: string; snap: () => Snapshot }[] = [];
   private remember(e: CacheEntry) {
@@ -559,9 +561,15 @@ export class Engine {
       try {
         let m = meshCache.get(b.shape);
         if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
-        bodies.push({ ...m, id, cosmetic: cosmeticLines(b.cosmetic), faceColors: b.paint?.length ? paintFaces(m, b.paint) : undefined });
+        // a body nothing touched comes back as the very same object, so the worker and the view can skip it
+        const was = this.shown.get(id);
+        if (was && was.m === m && was.cosmetic === b.cosmetic && was.paint === b.paint) { bodies.push(was.out); continue; }
+        const out: BodyMesh = { ...m, id, cosmetic: cosmeticLines(b.cosmetic), faceColors: b.paint?.length ? paintFaces(m, b.paint) : undefined };
+        this.shown.set(id, { m, cosmetic: b.cosmetic, paint: b.paint, out });
+        bodies.push(out);
       } catch (e) { /* skip broken mesh */ }
     }
+    for (const id of this.shown.keys()) if (!state.has(id)) this.shown.delete(id);
     return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses };
   }
 

@@ -16,6 +16,8 @@ const quick = new Engine("preview"), full = new Engine("full", idbShapeStore());
 /** the engine whose result is on screen (picks, measures and projections must use the same shapes) */
 let engine = quick;
 let lastDoc: any = null;
+/** the mesh of each body as last sent to the page (by object: the engine hands back the same one while unchanged) */
+const sent = new Map<string, BodyMesh>();
 /** threads loosened for the printer (Automatically Adjust Tolerances): its own engine, so the view's stays as it is */
 let adjusted: Engine | null = null, adjustedKey = "";
 /**
@@ -76,8 +78,14 @@ self.onmessage = async (ev: MessageEvent) => {
         engine = (args.detail as Detail) === "full" ? full : quick;
         lastDoc = args.doc;
         const r = await engine.evaluate(args.doc);
-        const bodies = cloneBodies(r.bodies);
-        reply({ ...r, bodies }, transferables(bodies));
+        // bodies the page already has (the same mesh as last sent) go as a stub: no copy, no transfer, no re-upload
+        if (args.fresh) sent.clear();
+        const fresh = r.bodies.filter((b) => sent.get(b.id) !== b);
+        for (const b of fresh) sent.set(b.id, b);
+        for (const id of [...sent.keys()]) if (!r.bodies.some((b) => b.id === id)) sent.delete(id);
+        const copies = new Map(cloneBodies(fresh).map((b) => [b.id, b]));
+        const bodies = r.bodies.map((b) => copies.get(b.id) ?? ({ id: b.id, same: true } as unknown as BodyMesh));
+        reply({ ...r, bodies }, transferables([...copies.values()]));
         // now that the view has it: keep the slow results for next time
         setTimeout(() => { engine.flushSaves().catch(() => {}); }, 30);
         return;

@@ -154,8 +154,7 @@ export class Viewport {
     new ResizeObserver(() => this.resize()).observe(el);
     this.bindInput();
     this.viewCube = new ViewCube(this);
-    const loop = () => { this.frame(); requestAnimationFrame(loop); };
-    requestAnimationFrame(loop);
+    this.wake();
   }
 
   // ------------------------------------------------------------------ setup
@@ -850,7 +849,7 @@ export class Viewport {
     const to = { right: Math.max(0, Math.round(right)), bottom: Math.max(0, Math.round(bottom)), top: Math.max(0, Math.round(top)) };
     if (to.right === this.insetsTo.right && to.bottom === this.insetsTo.bottom && to.top === this.insetsTo.top) return;
     this.insetsTo = to;
-    this.insetAnim = { t0: performance.now(), from: { ...this.insets } };
+    this.insetAnim = { t0: performance.now(), from: { ...this.insets } }; this.wake();
     this.requestRender();
   }
   private updateProjection() {
@@ -896,7 +895,7 @@ export class Viewport {
     const dur = THREE.MathUtils.clamp(220 + 210 * turn + 140 * zoom + 120 * Math.min(2, pan), 220, 650);
     const roll = Math.acos(THREE.MathUtils.clamp(from.up.clone().normalize().dot(u), -1, 1));
     if (turn < 1e-4 && zoom < 1e-4 && pan < 1e-4 && roll < 1e-4) { this.anim = null; return; }
-    this.anim = { t0: performance.now(), dur, from, to };
+    this.anim = { t0: performance.now(), dur, from, to }; this.wake();
     this.requestRender();
   }
   viewDir(): Vec3 { const d = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize(); return [d.x, d.y, d.z]; }
@@ -1623,7 +1622,22 @@ export class Viewport {
   }
 
   // ------------------------------------------------------------------ loop
-  requestRender() { this.needsRender = true; }
+  requestRender() { this.needsRender = true; this.wake(); }
+  /**
+   * Frames only while there's something to draw: a render asked for, or the camera or the insets gliding. Idle, no
+   * frame callback runs at all (a loop polling 60 times a second kept phones awake for nothing).
+   */
+  private looping = false;
+  private wake() {
+    if (this.looping) return;
+    this.looping = true;
+    requestAnimationFrame(this.tick);
+  }
+  private tick = () => {
+    this.frame();
+    if (this.needsRender || this.anim || this.insetAnim) requestAnimationFrame(this.tick);
+    else this.looping = false;
+  };
   private lastH = 0;
   resize() {
     const w = this.el.clientWidth, h = this.el.clientHeight;
