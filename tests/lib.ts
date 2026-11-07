@@ -14,6 +14,8 @@ if (!g.__dadcadOC) {
   g.__dadcadKernel = occtKernel(g.__dadcadOC);
   await initSolver(fileURLToPath(new URL("../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm", import.meta.url)));
 }
+// DADCAD_KERNEL=smlib runs the engine tests on the SMLib backend instead (see docs/kernel.md)
+if (process.env.DADCAD_KERNEL === "smlib") g.__dadcadKernel = (await import("../src/kernel/geom/smlib")).smlib;
 useKernel(g.__dadcadKernel);
 /** the OpenCascade module (mesh import still builds its B-reps on it directly) */
 export const oc = g.__dadcadOC;

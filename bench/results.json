@@ -1,0 +1,535 @@
+{
+  "env": {
+    "node": "v22.23.4",
+    "runs": 3,
+    "date": "2026-11-07T18:00:54.087Z",
+    "occtWasmMB": 23,
+    "smlibWasmMB": 9.4,
+    "occtLoadMs": 259,
+    "smlibLoadMs": 171
+  },
+  "parts": {
+    "box-fillet-all": {
+      "what": "a box with every edge rounded (12 edges, 8 three-way corners)",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 54,
+        "evalMs": 86.63411799999994,
+        "meshMs": 14.109238999999889,
+        "triangles": 1716,
+        "volume": 47109.079391524654,
+        "faces": 26,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          267,
+          87,
+          86
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 137,
+        "evalMs": 239.50197100000014,
+        "meshMs": 43.45974299999989,
+        "triangles": 1500,
+        "volume": 47109.07939152464,
+        "faces": 26,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          469,
+          240,
+          199
+        ]
+      }
+    },
+    "bracket": {
+      "what": "L-bracket: base and wall joined, 3 holes, inside corner rounded r6, then every edge r1",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 129,
+        "evalMs": 233.97245199999998,
+        "meshMs": 73.73430499999995,
+        "triangles": 11510,
+        "volume": 28585.11366311336,
+        "faces": 47,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          234,
+          260,
+          222
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 414,
+        "evalMs": 643.6025639999998,
+        "meshMs": 151.667641,
+        "triangles": 5536,
+        "volume": 28585.113663113363,
+        "faces": 47,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          655,
+          644,
+          608
+        ]
+      }
+    },
+    "hole-grid": {
+      "what": "a 160×100 plate with 48 through holes (one hole step)",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 167,
+        "evalMs": 310.88999800000056,
+        "meshMs": 221.11816100000033,
+        "triangles": 9996,
+        "volume": 92380.88526306435,
+        "faces": 54,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          311,
+          340,
+          290
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 614,
+        "evalMs": 1408.1176290000003,
+        "meshMs": 381.79814500000066,
+        "triangles": 6348,
+        "volume": 92380.8852630649,
+        "faces": 54,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          1481,
+          1340,
+          1408
+        ]
+      }
+    },
+    "shell-boss": {
+      "what": "a box with a boss on top, hollowed 2 mm with the top open",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 140,
+        "evalMs": 179.4403749999983,
+        "meshMs": 2.4114639999988867,
+        "triangles": 56,
+        "volume": 11244.799999999997,
+        "faces": 22,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          179,
+          194,
+          124
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 289,
+        "evalMs": 316.35481400000026,
+        "meshMs": 7.041339999999764,
+        "triangles": 128,
+        "volume": 11186.794073110708,
+        "faces": 25,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          512,
+          316,
+          274
+        ]
+      }
+    },
+    "m8-bolt": {
+      "what": "an 8 mm rod with a real M8×1.25 thread its whole length",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 131,
+        "evalMs": 273.05829699999595,
+        "meshMs": 7012.343471,
+        "triangles": 172410,
+        "volume": 1175.41776890202,
+        "faces": 3,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          387,
+          273,
+          266
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 4121,
+        "evalMs": 5923.910152000011,
+        "meshMs": 1911.246191000013,
+        "triangles": 33028,
+        "volume": 1173.4828718464933,
+        "faces": 3,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          6085,
+          5683,
+          5924
+        ]
+      }
+    },
+    "m8-nut": {
+      "what": "a hex nut: a 6-sided prism with a tapped M8 hole through it",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 1835,
+        "evalMs": 1906.0055240000074,
+        "meshMs": 1267.7170820000174,
+        "triangles": 64554,
+        "volume": 819.4360621188866,
+        "faces": 9,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          2158,
+          1906,
+          1899
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 9130,
+        "evalMs": 9582.791468999989,
+        "meshMs": 574.7918990000035,
+        "triangles": 11164,
+        "volume": 819.8196389981592,
+        "faces": 9,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          9693,
+          9583,
+          9495
+        ]
+      }
+    },
+    "knurled-knob": {
+      "what": "a 30 mm knob with a diamond knurl all round",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 1802,
+        "evalMs": 2839.0460960000055,
+        "meshMs": 283.3734279999917,
+        "triangles": 3272,
+        "volume": 10038.881618647416,
+        "faces": 3026,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          2961,
+          2839,
+          2790
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 7494,
+        "evalMs": 9276.465370999998,
+        "meshMs": 378.0110370000184,
+        "triangles": 3776,
+        "volume": 10038.88161864728,
+        "faces": 3026,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          9175,
+          9276,
+          9310
+        ]
+      }
+    },
+    "engraved-text": {
+      "what": "“DadCAD 2026” engraved 1 mm into a plate",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 656,
+        "evalMs": 1142.7955559999973,
+        "meshMs": 118.07804900000338,
+        "triangles": 3104,
+        "volume": 13241.634903464996,
+        "faces": 796,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          1143,
+          1095,
+          1209
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 1911,
+        "evalMs": 4033.373351999995,
+        "meshMs": 191.6509050000168,
+        "triangles": 3104,
+        "volume": 13241.634903465037,
+        "faces": 796,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          3834,
+          4033,
+          4119
+        ]
+      }
+    },
+    "helical-gear": {
+      "what": "a 30-tooth helical gear (20° helix, twisted extrusion) with a bore",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 823,
+        "evalMs": 1251.3307270000223,
+        "meshMs": 202.4611239999649,
+        "triangles": 7658,
+        "volume": 15081.178068775356,
+        "faces": 724,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          1349,
+          1251,
+          1203
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 2482,
+        "evalMs": 11752.090982000052,
+        "meshMs": 452.42049899999984,
+        "triangles": 7096,
+        "volume": 15081.204985615204,
+        "faces": 726,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          11646,
+          11752,
+          11882
+        ]
+      }
+    },
+    "coplanar-booleans": {
+      "what": "boxes joined face to face and cut flush with their top (coincident faces)",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 32,
+        "evalMs": 40.824434000009205,
+        "meshMs": 1.693137000023853,
+        "triangles": 44,
+        "volume": 34999.99999999999,
+        "faces": 15,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          45,
+          39,
+          41
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 12,
+        "evalMs": 19.92252500000177,
+        "meshMs": 1.6228179999743588,
+        "triangles": 44,
+        "volume": 35000.00000000001,
+        "faces": 15,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          20,
+          19,
+          20
+        ]
+      }
+    },
+    "radial-pattern": {
+      "what": "12 pins patterned round a disc and joined to it",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 27,
+        "evalMs": 50.24012199998833,
+        "meshMs": 30.758566999982577,
+        "triangles": 2852,
+        "volume": 17530.087007031038,
+        "faces": 27,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          51,
+          50,
+          50
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 86,
+        "evalMs": 241.22164300002623,
+        "meshMs": 85.54252600000473,
+        "triangles": 2044,
+        "volume": 17530.087007031096,
+        "faces": 27,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          241,
+          238,
+          242
+        ]
+      }
+    },
+    "draft": {
+      "what": "the four side walls of a box drafted 3°",
+      "occt": {
+        "kernel": "occt",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 9,
+        "evalMs": 13.964855999976862,
+        "meshMs": 0.7309360000072047,
+        "triangles": 12,
+        "volume": 44325.51657931177,
+        "faces": 6,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          18,
+          14,
+          12
+        ]
+      },
+      "smlib": {
+        "kernel": "smlib",
+        "ok": true,
+        "errors": [],
+        "warnings": [],
+        "buildMs": 14,
+        "evalMs": 16.44383200001903,
+        "meshMs": 0.6213369999895804,
+        "triangles": 12,
+        "volume": 44325.51660347873,
+        "faces": 6,
+        "valid": true,
+        "closed": true,
+        "runs": [
+          19,
+          16,
+          16
+        ]
+      }
+    }
+  },
+  "ops": {
+    "fillet 12 box edges r2": {
+      "occt": 31.35781399998814,
+      "smlib": 85.43708000000333
+    },
+    "48 holes, one boolean": {
+      "occt": 83.40975500002969,
+      "smlib": 546.2325859999983
+    },
+    "48 holes, one at a time": {
+      "occt": 881.2880780000123,
+      "smlib": 672.570429000014
+    },
+    "twisted extrusion (thread section, 20 turns)": {
+      "occt": 28.62593099998776,
+      "smlib": 15985.201098000049
+    },
+    "shell a filleted box": {
+      "occt": 53.81271699996432,
+      "smlib": 531.2540969999973
+    },
+    "STEP export (filleted box)": {
+      "occt": 50.340976000006776,
+      "smlib": 117.20468700001948
+    },
+    "mesh (filleted box, fine)": {
+      "occt": 56.700053000007756,
+      "smlib": 170.30924999999115
+    }
+  }
+}

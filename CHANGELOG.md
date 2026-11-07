@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Under the hood: the modelling engine now talks to the geometry kernel through one interface, so the kernel can be
+swapped. Nothing changes for you.
+
+### Changed
+- **One kernel interface** (`src/kernel/geom`): every OpenCascade call the engine made goes through it; OpenCascade is
+  the backend in use. A second backend on NVIDIA's SMLib (via smlibwasm) runs the same engine for tests and benchmarks.
+- **Kernel benchmark**: `node bench/run.mjs` builds a dozen everyday parts on both kernels; results and what they mean
+  are in [docs/kernel.md](docs/kernel.md).
+
 ## v0.13.0 — 2026-11-07
 
 Snapping, rebuilt. Sketch points find intersections, quadrants and tangents; lines line up with points you've passed over, run parallel or square to any line, or follow 15° steps; sizes snap equal to others or round from where the shape starts; and what's snapped is kept as constraints. Holes, shapes and text placed on a face snap to the part too.
