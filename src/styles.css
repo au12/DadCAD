@@ -405,6 +405,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .toggle-row:disabled { opacity: 0.4; }
 .group.disabled { opacity: 0.55; }
 .snap-tag { background: #1f8a52; color: #fff; padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 12px; white-space: nowrap; pointer-events: none !important; box-shadow: 0 2px 8px rgba(0,0,0,.22); }
+.face-snap-mark { width: 14px; height: 14px; border: 2.5px solid #1f8a52; border-radius: 50%; background: rgba(255,255,255,.35); box-shadow: 0 0 0 1.5px rgba(255,255,255,.8); pointer-events: none !important; }
 .coord-tag { background: var(--ink); color: #fff; padding: 4px 10px; border-radius: 999px; font-weight: 700; font-size: 13px; white-space: nowrap; pointer-events: none !important; font-variant-numeric: tabular-nums; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
 .toggle-row { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 2px; font-weight: 700; text-align: left; }
 .switch { width: 46px; height: 28px; border-radius: 999px; background: var(--line); position: relative; transition: background 0.15s; flex: none; }

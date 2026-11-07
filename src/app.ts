@@ -19,6 +19,7 @@ import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, printColors, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { projectConstruct } from "./sketcher/ops";
+import { modelSnapData, type ModelSnaps } from "./sketcher/snapping";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
@@ -132,7 +133,7 @@ export class App {
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
     this.vp.regionPicker = (ray) => (this.mode === "model" ? this.pickProfile(ray) : null);
-    this.vp.onHover = (p) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); };
+    this.vp.onHover = (p, e) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); this.hoverFaceSnap(p, e); };
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
       commit: (label) => this.commit(label, false), toast: (m, k, a) => this.toast(m, k, a), changed: () => this.renderSketchUI(),
@@ -1571,6 +1572,7 @@ export class App {
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
+    this.hideFaceTag();
     if (this.mode !== "model" && this.mode !== m) this.exitMode(false);
     this.mode = m;
     document.body.dataset.mode = m;
@@ -1756,6 +1758,8 @@ export class App {
       h("span", { class: "sep" }),
       h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
       h("button", { class: "tool" + (sk.showCons ? " on" : ""), "aria-pressed": String(sk.showCons), title: sk.showCons ? "Constraints shown on the sketch — tap to show only those on what's selected" : "Show every constraint on the sketch", onclick: () => sk.setShowCons(!sk.showCons) }, icon("cons", 22), h("span", null, "Constraints")),
+      h("button", { class: "tool" + (this.settings.snap.enabled ? " on" : ""), "aria-pressed": String(this.settings.snap.enabled), title: this.settings.snap.enabled ? "Snapping on — tap to turn it off (or hold Alt / Ctrl while drawing). What it snaps to is in Settings" : "Snapping off — tap to turn it on",
+        onclick: () => { this.settings.snap.enabled = !this.settings.snap.enabled; this.snapChanged(); this.toast(this.settings.snap.enabled ? "Snapping on" : "Snapping off — points go exactly where you put them"); } }, icon("snap", 22), h("span", null, "Snap")),
       h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
     // a row wider than the screen scrolls: its edges fade where there's more to see
     const edges = () => { const el = toolsRow; el.classList.toggle("fade-l", el.scrollLeft > 4); el.classList.toggle("fade-r", el.scrollWidth - el.scrollLeft - el.clientWidth > 4); };
@@ -2094,6 +2098,8 @@ export class App {
   private async onFeaturePick(p: Pick | null, _e: PointerEvent) {
     const f = this.draft as any;
     const key = this.activePick;
+    // pointing into a hole (no face there): on the face it's in, snapped to the hole's centre
+    if (key && this.placingOnFace() && _e && (!p || (p.kind === "face" && p.faceType !== "PLANE" && f.type !== "text"))) p = this.voidPick(_e) ?? p;
     if (!key || !p) return;
     const def = FEATURES[f.type];
     const fld = def.fields(f, this).find((x: any) => x.key === key) as Field | undefined;
@@ -2106,8 +2112,9 @@ export class App {
       if (!f.plane || Math.abs(dot3(pl.normal, f.plane.normal) - 1) > 1e-6 || Math.abs(dot3(sub3(pl.origin, f.plane.origin), pl.normal)) > 1e-4) {
         f.plane = pl; f.points = [];
       }
-      const l = toLocal(f.plane, this.snapPoint(p.point));
-      f.points.push([cv(this.snapOnFace(l[0])), cv(this.snapOnFace(l[1]))]);
+      const at = this.faceSnap(f.plane, p.point, _e);
+      f.points.push([cv(at.at[0]), cv(at.at[1])]);
+      if (at.name) this.flashFaceSnap(f.plane, at.at, at.name);
       this.draftChanged(true);
       return;
     }
@@ -2177,10 +2184,14 @@ export class App {
       if (!pl) { this.toast("Pick a flat face or an origin plane", "warn"); return; }
       setPath(f, fld.key, pl);
       if (f.type === "primitive" || f.type === "text" || f.type === "gear" || f.type === "hinge" || f.type === "snapfit") {
-        // place where tapped (on the grid when grid snapping is on)
-        const loc = toLocal(pl, this.snapPoint(p.point));
+        // place where tapped: on a hole's or arc's centre, a corner, an edge's middle or the face's centre near it — else the grid
         const u = this.doc.units; const cv = (x: number) => trimNum(u === "in" ? x / 25.4 : x, 2);
-        if (p.kind === "face") { f.offset[0] = cv(this.snapOnFace(loc[0])); f.offset[1] = cv(this.snapOnFace(loc[1])); if (f.op === "new" && this.bodyIds().length) f.op = f.type === "text" ? "cut" : "join"; }
+        if (p.kind === "face") {
+          const at = this.faceSnap(pl, p.point, _e);
+          f.offset[0] = cv(at.at[0]); f.offset[1] = cv(at.at[1]);
+          if (at.name) this.flashFaceSnap(pl, at.at, at.name);
+          if (f.op === "new" && this.bodyIds().length) f.op = f.type === "text" ? "cut" : "join";
+        }
       }
     } else return;
     this.draftChanged(true);
@@ -4045,7 +4056,7 @@ export class App {
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
       group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
-      group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"]]),
+      group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
   /**
@@ -4108,18 +4119,29 @@ export class App {
               note("Applies everywhere: drawing in sketches, dragging the arrows on the model, and tapping a face to place holes, text and shapes.")),
             h("div", { class: c.enabled ? "" : "set-off" },
               card("Steps",
-                snapRow("grid", "Snap to the grid", "Round positions and dragged sizes to the grid step"),
+                snapRow("grid", "Snap to the grid", "Round positions, lengths and sizes to the grid step — a line's length, a circle's diameter, a rectangle's sides"),
                 c.grid ? field("Grid step", u === "in" ? "inches" : "mm", seg(steps.map(([l, v]) => [stepKey(v), l] as [string, string]), stepKey(c.gridStep), (v) => { c.gridStep = +v; this.snapChanged(); }, !c.enabled)) : null,
                 field("Angle step", "°", seg([["1", "1°"], ["5", "5°"], ["15", "15°"], ["45", "45°"]], String(c.angleStep), (v) => { c.angleStep = +v; this.snapChanged(); }, !c.enabled)),
-                note("Auto follows your zoom: zoom in for finer steps. Hold Shift while dragging an arrow for steps ten times finer.")),
-              card("In sketches, also snap to",
-                snapRow("endpoints", "Endpoints & points", "Ends of lines and arcs, loose points"),
-                snapRow("centers", "Centres", "Circle and arc centres"),
-                snapRow("midpoints", "Midpoints", "The middle of lines (adds a midpoint constraint)"),
-                snapRow("curves", "On lines & curves", "Anywhere along existing geometry"),
-                snapRow("origin", "Origin", "The sketch's 0, 0 point"),
+                note("Auto follows your zoom: zoom in for finer steps. Sizes count from where a shape starts, so they come out round wherever it is. The angle step is for turning things on the model; hold Shift while dragging an arrow for steps ten times finer.")),
+              card("Points",
+                snapRow("endpoints", "Endpoints & corners", "Ends of lines and arcs, loose points, the part's corners"),
+                snapRow("centers", "Centres", "Circles, arcs, holes and faces"),
+                snapRow("midpoints", "Midpoints", "The middle of lines and edges (a line's keeps a midpoint constraint)"),
+                snapRow("intersections", "Intersections", "Where lines, curves, axes and edges cross"),
+                snapRow("quadrants", "Quadrants", "A circle's top, bottom, left and right"),
+                snapRow("origin", "Origin", "The sketch's 0, 0 point")),
+              card("Along",
+                snapRow("curves", "On lines & curves", "Anywhere along lines, circles, arcs and the part's edges"),
                 snapRow("axes", "Axes", "The sketch's X and Y axes"),
-                snapRow("hv", "Horizontal / vertical", "Lines lock level or plumb when close"))));
+                snapRow("model", "The part under the sketch", "Its holes, corners and edges — in sketches, and when you tap a face to place a hole, shape or text")),
+              card("Lining up while you draw",
+                snapRow("hv", "Horizontal / vertical", "Lines go level or upright, or square to the line before"),
+                snapRow("angles", "Angle steps", "Lines at 45°, then every 15°"),
+                snapRow("parallel", "Parallel & perpendicular", "Lines run parallel or square to other lines — and meet them square-on"),
+                snapRow("tangent", "Tangent", "Lines touch circles just so, and leave an arc's end smoothly"),
+                snapRow("align", "Line up with points", "Pass over a point, then draw: dashed guides line you up level or upright with it, or along a line's extension"),
+                snapRow("equal", "Equal sizes", "As long as another line, the same size as another circle, squares — kept with an Equal constraint"),
+                note("Parallel, tangent and equal are kept as constraints when they fit; if one would clash with what's there, the shape is still drawn, just without it. Hold Alt (or Ctrl / ⌘) while drawing to put a point exactly where it is."))));
           break;
         case "part":
           page.append(
@@ -4195,6 +4217,77 @@ export class App {
     this.settings.orbit = m; this.vp.orbitMode = m; this.saveSettings();
   }
   private saveSettings() { this.store.setSetting("settings", this.settings); }
+  /**
+   * A point tapped on a flat face (a hole, a shape, text), snapped like a sketch point: to a hole's or arc's centre,
+   * a corner, an edge's middle or the face's centre near it on screen — else to the grid. In the plane's own mm.
+   */
+  private faceSnap(pl: PlaneDef, world: Vec3, e?: PointerEvent | null): { at: V2; name?: string } {
+    const loc = toLocal(pl, this.snapPoint(world));
+    const c = this.settings.snap;
+    if (c.enabled && c.model && !(e && (e.altKey || e.ctrlKey || e.metaKey))) {
+      const touch = e ? e.pointerType !== "mouse" : touchUI();
+      const s0 = this.vp.worldToScreen(world);
+      let best: { p: V2; name: string } | null = null, bd = touch ? 24 : 14;
+      for (const m of this.faceSnapData(pl).pts) {
+        if (m.name.endsWith("(projected)")) continue; // (only what's on this face)
+        if (!(m.kind === "center" ? c.centers : m.kind === "mid" ? c.midpoints : c.endpoints)) continue;
+        const s = this.vp.worldToScreen(toWorld(pl, m.p[0], m.p[1]));
+        const d = Math.hypot(s[0] - s0[0], s[1] - s0[1]) - (m.kind === "center" ? 3 : 0); // (centres first, a little)
+        if (d < bd) { bd = d; best = m; }
+      }
+      if (best) return { at: best.p, name: best.name };
+    }
+    return { at: [this.snapOnFace(loc[0]), this.snapOnFace(loc[1])] };
+  }
+  private fSnaps: { key: string; list: unknown; data: ModelSnaps } | null = null;
+  private faceSnapData(pl: PlaneDef): ModelSnaps {
+    const list = this.sketchMeshes(), key = JSON.stringify([pl.origin, pl.xDir, pl.normal]);
+    if (this.fSnaps?.key !== key || this.fSnaps.list !== list) this.fSnaps = { key, list, data: modelSnapData(list, pl) };
+    return this.fSnaps.data;
+  }
+  /** pointing at a face to place something on it: show what it'll snap to before the tap */
+  private faceTag: { mark: { remove: () => void; set: (p: Vec3) => void }; tag: { remove: () => void; set: (p: Vec3) => void }; el: HTMLElement } | null = null;
+  private placingOnFace(): boolean {
+    const f = this.draft as any;
+    return this.mode === "feature" && !!f && (this.activePick === "points" || (this.activePick === "plane" && ["primitive", "text", "gear", "hinge", "snapfit"].includes(f.type)));
+  }
+  /** the flat face last pointed at (to snap to the centre of a hole in it, where there's no face to point at) */
+  private lastFace: { p: Pick & { kind: "face" }; at: number } | null = null;
+  /** a pick on the face last pointed at, where the pointer is over a hole in it — only if it snaps to something there */
+  private voidPick(e: { clientX: number; clientY: number; pointerType?: string; altKey?: boolean; ctrlKey?: boolean; metaKey?: boolean }): Pick | null {
+    const lf = this.lastFace; if (!lf || performance.now() - lf.at > 6000) return null;
+    const pl = this.planeFromPick(lf.p); if (!pl) return null;
+    const w = this.vp.planePoint(e as any, pl); if (!w) return null;
+    const at = this.faceSnap(pl, w, e as PointerEvent);
+    if (!at.name) return null;
+    return { ...lf.p, point: toWorld(pl, at.at[0], at.at[1]) };
+  }
+  private hoverFaceSnap(p: Pick | null, e?: PointerEvent) {
+    const f = this.draft as any;
+    const placing = this.placingOnFace();
+    if (placing && p?.kind === "face" && p.faceType === "PLANE") this.lastFace = { p, at: performance.now() };
+    else if (placing && e) p = this.voidPick(e) ?? p;
+    const pl = placing && p?.kind === "face" && p.faceType === "PLANE" ? this.planeFromPick(p) : null;
+    if (!pl || !p || p.kind !== "face") { this.hideFaceTag(); return; }
+    // (a hole's points are in the plane its first one set, while it's this face)
+    const same = this.activePick === "points" && f.plane && Math.abs(dot3(pl.normal, f.plane.normal) - 1) < 1e-6 && Math.abs(dot3(sub3(pl.origin, f.plane.origin), pl.normal)) < 1e-4;
+    const at = this.faceSnap(same ? f.plane : pl, p.point, e ?? null);
+    if (!at.name) { this.hideFaceTag(); return; }
+    const w = toWorld(same ? f.plane : pl, at.at[0], at.at[1]);
+    if (!this.faceTag) {
+      const mk = h("div", { class: "face-snap-mark" }), el = h("div", { class: "snap-tag" });
+      this.faceTag = { mark: this.vp.addLabel(mk, w), tag: this.vp.addLabel(el, w, [0, -26]), el };
+    } else { this.faceTag.mark.set(w); this.faceTag.tag.set(w); }
+    this.faceTag.el.textContent = at.name;
+  }
+  private hideFaceTag() { if (!this.faceTag) return; this.faceTag.mark.remove(); this.faceTag.tag.remove(); this.faceTag = null; }
+  /** a tap that snapped: say to what, for a moment */
+  private flashFaceSnap(pl: PlaneDef, at: V2, name: string) {
+    this.hideFaceTag();
+    const w = toWorld(pl, at[0], at[1]);
+    const mk = this.vp.addLabel(h("div", { class: "face-snap-mark" }), w), tag = this.vp.addLabel(h("div", { class: "snap-tag" }, name), w, [0, -26]);
+    setTimeout(() => { mk.remove(); tag.remove(); }, 1300);
+  }
   /** grid snapping for points tapped on a face (holes, text, shapes): mm in, mm out */
   private snapOnFace(v: number): number {
     const c = this.settings.snap;

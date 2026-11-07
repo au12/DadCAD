@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.13.0 — 2026-11-07
+
+Snapping, rebuilt. Sketch points find intersections, quadrants and tangents; lines line up with points you've passed over, run parallel or square to any line, or follow 15° steps; sizes snap equal to others or round from where the shape starts; and what's snapped is kept as constraints. Holes, shapes and text placed on a face snap to the part too.
+
+### Added
+- **More to snap to:** intersections (lines, arcs, circles, the axes and the part's edges), circle quadrants (kept on the circle and level or upright with its centre), the tangent point on a circle from where a line starts, and the part's edges to slide along. Corners and centres of the part's edges above or below the sketch, seen straight through it ("Corner (projected)").
+- **Lining up as you draw:** pass over a point, then draw — dashed guides line you up level or upright with it; pass over a line and you can carry on along its extension. Two at once land on the crossing (a horizontal line ending exactly above a hole's centre).
+- **Directions:** a line snaps parallel or perpendicular to any line (that line lights up), to 45° then every 15°, and tangent — touching a circle or leaving an arc's end smoothly. Horizontal, vertical and square-to-the-last stay first.
+- **Equal and round sizes:** a line as long as another (the one before first), a circle the same size as another, a rectangle square — each kept with an Equal constraint. Otherwise lengths, diameters and rectangle sides round to the grid step counted from where the shape starts.
+- **A mark for each kind of snap** (a square on an end, a triangle on a middle, a ring on a centre, a cross where things cross, a diamond on a quadrant, a tangent and a square-on mark) and the tag's words say all of it: *Horizontal · Lined up*, *Parallel · Equal length*.
+- **Snaps hold steady:** what's snapped to stays a little past its reach, so it doesn't flicker on and off at the edge.
+- **Hold Alt (or Ctrl / ⌘)** while drawing to put a point exactly where it is; a **Snap** button in the sketch toolbar turns snapping off and on.
+- **Placing on a face snaps to the part:** holes, shapes, text, gears, hinges and snap-fits tapped onto a flat face land on a hole's or arc's centre, a corner, an edge's middle or the face's centre nearby. A mark and tag show it before the tap; point into a hole to land on its centre.
+- **Dragging a point** in a sketch shows the same marks and guides, lines up with its neighbours, and can be dropped onto an intersection, a quadrant or a line's extension to join it there.
+- **Settings → Snapping** has a switch for each: points (endpoints, centres, midpoints, intersections, quadrants, origin), along (lines and curves, axes, the part) and lining up (horizontal / vertical, angle steps, parallel & perpendicular, tangent, line up with points, equal sizes).
+
+### Changed
+- Suggested constraints (parallel, tangent, equal, square, quadrant) are added when they fit; if one would clash with what's already there, the shape is still drawn, just without it.
+- Typing only a line's length keeps the direction it snapped to (parallel, tangent…).
+
 ## v0.12.2 — 2026-11-07
 
 Mesh import: fillets left in the rebuilt solid are taken off it and put back as steps.

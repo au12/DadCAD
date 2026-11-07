@@ -105,7 +105,7 @@ export class Viewport {
   rotateEnabled = true;
   onTap: (p: Pick | null, e: PointerEvent) => void = () => {};
   onLongPress: (p: Pick | null, e: PointerEvent) => void = () => {};
-  onHover: (p: Pick | null) => void = () => {};
+  onHover: (p: Pick | null, e?: PointerEvent) => void = () => {};
   onCameraChange: () => void = () => {};
   /** extra pick candidates (profiles) supplied by the app */
   profilePicker: ((ray: THREE.Ray) => Pick | null) | null = null;
@@ -1618,7 +1618,7 @@ export class Viewport {
       this.hoverRaf = 0;
       const pk = this.pick(e.clientX, e.clientY);
       this.setHover(pk);
-      this.onHover(pk);
+      this.onHover(pk, e);
     });
   }
 

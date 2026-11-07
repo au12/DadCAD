@@ -16,6 +16,7 @@ import type { Viewport } from "../view/viewport";
 import { h, icon, ICONS, readyInput, touchUI } from "../ui/dom";
 import { closeKeypad, openKeypad } from "../ui/keypad";
 import { UnderlayEditor } from "./underlay";
+import { DEFAULT_SNAP, findSnap, modelSnapData, snapWords, type Lineup as SnapLineup, type ModelSnaps, type Snap as SnapResult, type SnapConfig, type SnapGeom, type SnapTool } from "./snapping";
 import { applyFillet, applyMirror, applyOffset, applyPattern, addProjected, chainFrom, cornerLines, planFillet, primSig, pruneLinks, syncSplineEnds, type ProjPrim } from "./ops";
 
 export type SketchTool = "photo" | "select" | "line" | "spline" | "rect" | "rectCenter" | "circle" | "arc" | "polygon" | "slot" | "point" | "dimension" | "trim"
@@ -47,29 +48,11 @@ export interface SketchHost {
   addAsset: (dataUrl: string) => string;
 }
 
-/**
- * Where a tap lands: on a sketch point (`ref`), a line's middle, on a line or curve (`entity`), a point of the model
- * below the sketch (`name` says which: a hole's centre, an edge's middle…), the foot of a square-on line from where
- * the line being drawn starts (`entity`: the line it meets), the grid, or nowhere in particular.
- */
-interface Snap { p: V2; kind: "point" | "mid" | "on" | "grid" | "free" | "axis" | "model" | "perp"; ref?: string; entity?: string; name?: string }
-/** what the line being drawn lines up with as it goes: level, upright, or square to the line before it */
-type Lineup = "h" | "v" | "p" | null;
-
-export interface SnapConfig {
-  enabled: boolean;   // master switch
-  endpoints: boolean; // line ends and loose points
-  centers: boolean;   // circle / arc centres
-  midpoints: boolean;
-  curves: boolean;    // anywhere on lines, circles and arcs
-  origin: boolean;
-  axes: boolean;      // the sketch's X and Y axes
-  grid: boolean;
-  gridStep: number;   // mm; 0 = follow the zoom level
-  hv: boolean;        // horizontal / vertical inference while drawing lines
-  angleStep: number;  // degrees, for turning handles in the 3D view
-}
-export const DEFAULT_SNAP: SnapConfig = { enabled: true, endpoints: true, centers: true, midpoints: true, curves: true, origin: true, axes: true, grid: true, gridStep: 0, hv: true, angleStep: 5 };
+/** Where a tap lands, and what it lines up with — worked out by the snap engine (./snapping) */
+type Snap = SnapResult;
+/** what the line being drawn lines up with as it goes (level, upright, parallel, tangent…) */
+type Lineup = SnapLineup | null;
+export { DEFAULT_SNAP, type SnapConfig };
 
 /** constraints' names on chips and badges */
 const CON_LABEL: Partial<Record<SkConstraintType, string>> = {
@@ -198,6 +181,8 @@ export class Sketcher {
     const nb = (sk.links ?? []).filter((l) => l.broken).length;
     if (nb) this.host.toast(`${nb === 1 ? "A projection has" : `${nb} projections have`} lost ${nb === 1 ? "its" : "their"} source in the model — shown dashed red. Select to unlink, or delete and project again.`, "warn");
     window.addEventListener("keydown", this.onKey);
+    window.addEventListener("keydown", this.onModKey); window.addEventListener("keyup", this.onModKey);
+    this.forgetSnaps(); this.noSnap = false;
   }
   end() {
     this.active = false;
@@ -214,6 +199,7 @@ export class Sketcher {
     vp.setGridVisible(true);
     vp.onCameraChange = () => {};
     window.removeEventListener("keydown", this.onKey);
+    window.removeEventListener("keydown", this.onModKey); window.removeEventListener("keyup", this.onModKey);
   }
   setTool(t: SketchTool) {
     queueMicrotask(() => this.placeFilletBall());
@@ -222,6 +208,7 @@ export class Sketcher {
     this.finishChain();
     if (this.tool === "photo" && t !== "photo") this.photo.close();
     this.tool = t;
+    this.forgetSnaps();
     if (t === "photo") this.photo.open();
     this.resetTool();
     if (t === "mirror" || t === "pattern") {
@@ -255,9 +242,30 @@ export class Sketcher {
     if (snap?.kind === "point" && snap.ref) return snap.ref;
     const id = uid("p");
     this.sk.points.push({ id, x: p[0], y: p[1] });
-    if (snap?.kind === "mid" && snap.entity) this.addCon("midpoint", [id, snap.entity]);
-    else if (snap?.kind === "on" && snap.entity) this.addCon("onEntity", [id, snap.entity]);
+    // only where it is exactly what was snapped to (a typed size may have moved it off)
+    if (snap && d2(snap.p, p) < 1e-6) this.snapCons(id, snap);
     return id;
+  }
+  /** what a point snapped somewhere keeps to: on the line or curve, its middle, a crossing, a circle's quadrant */
+  private snapCons(id: string, s: Snap) {
+    const onOK = (e?: string) => { const en = e ? this.ent(e) : undefined; return !!en && (en.kind === "line" || en.kind === "circle" || en.kind === "arc"); };
+    if (s.kind === "mid" && onOK(s.entity)) this.addCon("midpoint", [id, s.entity!]);
+    else if ((s.kind === "on" || s.kind === "ext" || s.kind === "perp" || s.kind === "tan" || s.kind === "quad" || s.kind === "int") && onOK(s.entity)) {
+      this.addCon("onEntity", [id, s.entity!]);
+      if (s.kind === "int" && onOK(s.entity2) && this.soft) this.addCon("onEntity", [id, s.entity2!]);
+      if (s.kind === "quad" && s.center && this.soft && this.sk.points.some((q) => q.id === s.center)) this.addCon(s.quad === "v" ? "vertical" : "horizontal", [id, s.center]);
+    } else if (s.kind === "int" && onOK(s.entity2)) this.addCon("onEntity", [id, s.entity2!]);
+  }
+  /**
+   * A change with suggested constraints (parallel, tangent, equal…, as snapped): kept with them if they fit; if they
+   * don't (they'd clash with what's there), made again without them — the shape is what was asked for, they're extra.
+   */
+  private mutateSoft(label: string, fn: () => void): boolean {
+    this.soft = true;
+    const r = this.tryChange(fn);
+    if (r.ok) { this.regions = findRegions(this.sk); this.host.commit(label); this.render(); this.host.changed(); return true; }
+    this.soft = false;
+    try { return this.mutate(label, fn); } finally { this.soft = true; }
   }
   private addEnt(e: Omit<SkEntity, "id">): string {
     const id = uid("e");
@@ -404,104 +412,122 @@ export class Sketcher {
     for (const s of steps) if (base * s >= ps) return base * s;
     return base * steps[steps.length - 1];
   }
+  /** hold Alt (or Ctrl / ⌘) to put a point exactly where it is, snapping nothing */
+  private noSnap = false;
+  /** the last snap (it holds a little past its reach) and what it was for */
+  private lastSnap: Snap | null = null;
+  private lastSnapFor = "";
+  /** points and lines passed over a moment ago — to line up with, and to run parallel to or on from */
+  private acq: { ref?: string; p?: V2 }[] = [];
+  private hotLines: string[] = [];
+  private lastRaw: { raw: V2; touch: boolean } | null = null;
+  /** add the constraints a snap only suggests (parallel, tangent, equal…) — off for a second try when they don't fit */
+  private soft = true;
+
+  /** where a point put here lands: the snap engine, given the sketch as it is and what's being drawn */
   private snap(raw: V2, touch: boolean, exclude: Set<string> = new Set()): Snap {
+    this.lastRaw = { raw, touch };
     const cfg = this.snapCfg;
-    if (!cfg.enabled) return { p: raw, kind: "free" };
-    const tol = this.tol(12, touch);
-    let best: Snap | null = null, bd = tol;
-    const centers = new Set<string>();
-    for (const e of this.sk.entities) if (e.kind === "circle" || e.kind === "arc") centers.add(e.c);
+    if (!cfg.enabled || this.noSnap) { this.lastSnap = null; return { p: raw, kind: "free" }; }
+    const ctx = this.snapContext(exclude);
+    const forKey = `${this.tool}|${ctx.anchor?.join(",") ?? ""}|${[...exclude].join(",")}`;
+    const sticky = forKey === this.lastSnapFor ? this.lastSnap : null;
+    const s = findSnap(this.snapGeom(exclude), {
+      raw, px: this.host.vp.pixelSize(), touch, cfg, step: this.snapStep(), tool: ctx.tool, anchor: ctx.anchor, prevLine: ctx.prevLine,
+      tangentFrom: ctx.tangentFrom, track: ctx.track, hotLines: this.hotLines.filter((id) => !exclude.has(id) && this.ent(id)), sticky,
+    });
+    this.lastSnap = s; this.lastSnapFor = forKey;
+    this.acquire(s);
+    return s;
+  }
+  /** the sketch, as the snap engine sees it: points, lines (and the axes), circles and arcs, and the part below */
+  private snapGeom(exclude: Set<string>): SnapGeom {
+    const role = new Map<string, "center" | "point">();
+    for (const e of this.sk.entities) {
+      if (e.kind === "circle" || e.kind === "arc") role.set(e.c, "center");
+      else if (e.kind === "point" && !role.has(e.p)) role.set(e.p, "point");
+    }
+    const g: SnapGeom = { points: [], lines: [], circles: [], model: this.snapCfg.model ? this.modelSnaps() : null };
+    const P = new Map<string, V2>(this.sk.points.map((p) => [p.id, [p.x, p.y]]));
+    const pv = (id: string): V2 => P.get(id) ?? [NaN, NaN];
     for (const p of this.sk.points) {
       if (exclude.has(p.id) || p.id === "oX" || p.id === "oY") continue;
-      const ok = p.id === ORIGIN ? cfg.origin : centers.has(p.id) ? cfg.centers : cfg.endpoints;
-      if (!ok) continue;
-      const d = d2(raw, [p.x, p.y]);
-      if (d < bd) { bd = d; best = { p: [p.x, p.y], kind: "point", ref: p.id }; }
+      g.points.push({ id: p.id, p: [p.x, p.y], role: p.id === ORIGIN ? "origin" : role.get(p.id) ?? "end" });
     }
-    if (best) return best;
-    // the model under the sketch: hole and arc centres, corners, edge middles, face centres
-    for (const m of this.modelSnaps()) {
-      if (!(m.kind === "center" ? cfg.centers : m.kind === "mid" ? cfg.midpoints : cfg.endpoints)) continue;
-      const d = d2(raw, m.p);
-      if (d < bd) { bd = d; best = { p: m.p, kind: "model", name: m.name }; }
-    }
-    if (best) return best;
-    if (cfg.midpoints) {
-      for (const e of this.sk.entities) {
-        if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
-        const a = this.pv(e.p1), b = this.pv(e.p2);
-        const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        const d = d2(raw, m);
-        if (d < bd * 0.8) { bd = d; best = { p: m, kind: "mid", entity: e.id }; }
-      }
-      if (best) return best;
-    }
-    // drawing a line: where a line from its start would meet another square-on
-    const from = this.tool === "line" ? (this.lastPointId ? this.pv(this.lastPointId) : this.pts.length === 1 ? this.pts[0] : null) : null;
-    if (from && cfg.curves) {
-      for (const e of this.sk.entities) {
-        if (e.kind !== "line" || isSystem(e.id) || exclude.has(e.id)) continue;
-        if (this.lastPointId && (e.p1 === this.lastPointId || e.p2 === this.lastPointId)) continue;
-        const a = this.pv(e.p1), b = this.pv(e.p2);
-        const r = distToSeg(from, a, b);
-        if (r.t <= 0.02 || r.t >= 0.98 || r.d < 1e-6) continue;
-        const foot: V2 = [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t];
-        const d = d2(raw, foot);
-        if (d < bd * 0.8) { bd = d; best = { p: foot, kind: "perp", entity: e.id }; }
-      }
-      if (best) return best;
-    }
-    bd = tol * 0.7;
-    const gridAlong = (v: number) => (cfg.grid ? Math.round(v / this.snapStep()) * this.snapStep() : v);
     for (const e of this.sk.entities) {
       if (exclude.has(e.id)) continue;
       if (e.kind === "line") {
-        if (isSystem(e.id)) {
-          if (!cfg.axes) continue;
-          const isX = e.id === AX_X;
-          const d = Math.abs(isX ? raw[1] : raw[0]);
-          // sliding along an axis still lands on grid steps
-          if (d < bd) { bd = d; best = { p: isX ? [gridAlong(raw[0]), 0] : [0, gridAlong(raw[1])], kind: "on", entity: e.id }; }
-          continue;
-        }
-        if (!cfg.curves) continue;
-        const a = this.pv(e.p1), b = this.pv(e.p2);
-        const r = distToSeg(raw, a, b);
-        if (r.d < bd && r.t > 0.02 && r.t < 0.98) {
-          bd = r.d;
-          let q: V2 = [a[0] + (b[0] - a[0]) * r.t, a[1] + (b[1] - a[1]) * r.t];
-          if (cfg.grid) {
-            if (Math.abs(a[1] - b[1]) < 1e-9) q = [gridAlong(q[0]), q[1]];        // horizontal line: X on grid
-            else if (Math.abs(a[0] - b[0]) < 1e-9) q = [q[0], gridAlong(q[1])];   // vertical line: Y on grid
-            else {                                                                // sloped: grid steps along the line from its start
-              const L = d2(a, b), g = this.snapStep(), t = Math.round((r.t * L) / g) * g / L;
-              if (t > 0 && t < 1) q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-            }
-          }
-          best = { p: q, kind: "on", entity: e.id };
-        }
-      } else if ((e.kind === "circle" || e.kind === "arc") && cfg.curves) {
-        const c = this.pv(e.c);
-        const ang = Math.atan2(raw[1] - c[1], raw[0] - c[0]);
-        const d = Math.abs(d2(raw, c) - e.r);
-        if (e.kind === "arc") {
-          const a0 = Math.atan2(this.pt(e.s).y - c[1], this.pt(e.s).x - c[0]), a1 = Math.atan2(this.pt(e.e).y - c[1], this.pt(e.e).x - c[0]);
-          if (!angleInArc(ang, a0, a1)) continue;
-        }
-        if (d < bd) { bd = d; best = { p: [c[0] + e.r * Math.cos(ang), c[1] + e.r * Math.sin(ang)], kind: "on", entity: e.id }; }
+        if (e.id === AX_X) g.lines.push({ id: e.id, a: [0, 0], b: [1, 0], axis: "x" });
+        else if (e.id === AX_Y) g.lines.push({ id: e.id, a: [0, 0], b: [0, 1], axis: "y" });
+        else if (!isSystem(e.id)) g.lines.push({ id: e.id, a: pv(e.p1), b: pv(e.p2) });
+      } else if (e.kind === "circle") g.circles.push({ id: e.id, c: pv(e.c), r: e.r, cid: e.c });
+      else if (e.kind === "arc") {
+        const c = pv(e.c), a = pv(e.s), b = pv(e.e);
+        g.circles.push({ id: e.id, c, r: e.r, cid: e.c, arc: [Math.atan2(a[1] - c[1], a[0] - c[0]), Math.atan2(b[1] - c[1], b[0] - c[0])] });
       }
     }
-    if (best) return best;
-    if (cfg.grid) {
-      const g = this.snapStep();
-      const q: V2 = [Math.round(raw[0] / g) * g, Math.round(raw[1] / g) * g];
-      // the grid lines through 0 are the sketch axes — with axis snapping off, don't pull points onto them
-      if (!cfg.axes) { if (q[0] === 0) q[0] = raw[0]; if (q[1] === 0) q[1] = raw[1]; }
-      if (!cfg.origin && q[0] === 0 && q[1] === 0) return { p: raw, kind: "free" };
-      if (cfg.gridStep > 0 || d2(q, raw) < tol) return { p: q, kind: "grid" };
-    }
-    return { p: raw, kind: "free" };
+    return g;
   }
+  /** what's being drawn: where it starts (lines line up from there, sizes count from there), the line before, what to line up with */
+  private snapContext(exclude: Set<string>): { tool: SnapTool; anchor: V2 | null; prevLine: string | null; tangentFrom: { id: string; c: V2 } | null; track: V2[] } {
+    const t = this.tool, n = this.pts.length;
+    let tool: SnapTool = t === "select" ? "drag" : PICK_TOOLS.includes(t) ? "pick" : (t as SnapTool);
+    let anchor: V2 | null = null, anchorId: string | null = null, anchorSnap: Snap | null = null;
+    if (t === "line") {
+      if (this.chainStart && this.lastPointId) { anchorId = this.lastPointId; anchor = this.pv(anchorId); }
+      else if (n === 1) { anchor = this.pts[0]; anchorSnap = this.ptSnaps[0] ?? null; anchorId = anchorSnap?.kind === "point" ? anchorSnap.ref ?? null : null; }
+    } else if ((t === "rect" || t === "rectCenter" || t === "circle" || t === "polygon" || t === "arc" || t === "slot") && n === 1) anchor = this.pts[0];
+    else if (t === "spline" && n) anchor = this.pts[n - 1];
+    else if ((t === "arc" || t === "slot") && n === 2) tool = "point";
+    // the line before, ending where this one starts
+    const prev = t === "line" && this.lastLineId && this.lastPointId ? this.ent(this.lastLineId) : undefined;
+    const prevLine = prev?.kind === "line" && (prev.p1 === this.lastPointId || prev.p2 === this.lastPointId) ? prev.id : null;
+    // a curve it starts on, or at the end of: the line can leave it smoothly
+    let tangentFrom: { id: string; c: V2 } | null = null;
+    if (t === "line" && anchor) {
+      const arc = anchorId ? this.sk.entities.find((e) => e.kind === "arc" && (e.s === anchorId || e.e === anchorId)) : undefined;
+      const onC = anchorSnap && (anchorSnap.kind === "on" || anchorSnap.kind === "quad") && anchorSnap.entity ? this.ent(anchorSnap.entity) : undefined;
+      const c = arc ?? (onC?.kind === "circle" || onC?.kind === "arc" ? onC : undefined);
+      if (c && (c.kind === "arc" || c.kind === "circle")) tangentFrom = { id: c.id, c: this.pv(c.c) };
+    }
+    // to line up with: points passed over, where the chain started, the shape's own points, and (dragging) a point's neighbours
+    const track: V2[] = [];
+    for (const a of this.acq) {
+      if (a.ref) { if (!exclude.has(a.ref) && this.sk.points.some((p) => p.id === a.ref)) track.push(this.pv(a.ref)); }
+      else if (a.p) track.push(a.p);
+    }
+    if (this.chainStart && this.sk.points.some((p) => p.id === this.chainStart)) track.push(this.pv(this.chainStart));
+    for (const p of this.pts) track.push(p);
+    const dp = this.drag?.point;
+    if (dp) for (const e of this.sk.entities) {
+      const ps = this.entityPoints(e);
+      if (ps.includes(dp)) for (const id of ps) if (id !== dp && !isSystem(id)) track.push(this.pv(id));
+    }
+    return { tool, anchor, prevLine, tangentFrom, track };
+  }
+  /** remember what the pointer passed over: points to line up with, lines to run parallel to or on from */
+  private acquire(s: Snap) {
+    if (s.kind === "point" && s.ref && s.ref !== ORIGIN) this.remember({ ref: s.ref });
+    else if (s.kind === "model" || s.kind === "int" || s.kind === "mid" || s.kind === "quad" || s.kind === "tan") this.remember({ p: s.p });
+    const line = (s.kind === "on" || s.kind === "mid") && s.entity && this.ent(s.entity)?.kind === "line" && !isSystem(s.entity) ? s.entity : null;
+    if (line) { this.hotLines = [line, ...this.hotLines.filter((x) => x !== line)].slice(0, 4); }
+  }
+  private remember(a: { ref?: string; p?: V2 }) {
+    const same = (b: { ref?: string; p?: V2 }) => (a.ref ? b.ref === a.ref : !!b.p && !!a.p && d2(b.p, a.p) < 1e-9);
+    this.acq = [a, ...this.acq.filter((b) => !same(b))].slice(0, 6);
+  }
+  private forgetSnaps() { this.acq = []; this.hotLines = []; this.lastSnap = null; this.lastSnapFor = ""; }
+  /** Alt / Ctrl / ⌘ held or let go: snapping off while held — show it straight away */
+  private onModKey = (e: KeyboardEvent) => {
+    if (!this.active || !["Alt", "Control", "Meta"].includes(e.key)) return;
+    const was = this.noSnap;
+    this.noSnap = e.type === "keydown" ? true : e.altKey || e.ctrlKey || e.metaKey;
+    if (e.key === "Alt") e.preventDefault(); // (not the browser's menu bar)
+    if (was === this.noSnap || !this.lastRaw || this.pending || this.drag || this.tool === "select" || this.tool === "photo" || PICK_TOOLS.includes(this.tool)) return;
+    this.cursor = this.snap(this.lastRaw.raw, this.lastRaw.touch);
+    if (this.firstDrag || this.needsFirstPoint()) { if (this.coordTag) this.showCoord(this.cursor, this.lastRaw.touch); }
+    this.renderPreview(this.lastRaw.touch);
+  };
   /** grid snap increment: fixed from settings, or follows the zoom level */
   snapStep(): number {
     if (this.snapCfg.gridStep > 0) return this.snapCfg.gridStep;
@@ -511,112 +537,20 @@ export class Sketcher {
     const w = this.host.vp.planePoint(e, this.sk.plane);
     return w ? toLocal(this.sk.plane, w) : null;
   }
-  /** horizontal / vertical inference relative to an anchor */
-  private infer(anchor: V2, s: Snap, touch: boolean): { p: V2; hv: Lineup } {
-    if (!this.snapCfg.enabled || !this.snapCfg.hv) return { p: s.p, hv: null };
-    if (s.kind === "point" || s.kind === "mid" || s.kind === "on" || s.kind === "model" || s.kind === "perp") return { p: s.p, hv: null };
-    const dx = s.p[0] - anchor[0], dy = s.p[1] - anchor[1];
-    const ang = Math.abs(Math.atan2(dy, dx) * 180 / Math.PI);
-    const tolA = touch ? 6 : 4;
-    if (Math.hypot(dx, dy) < 1e-9) return { p: s.p, hv: null };
-    if (ang < tolA || ang > 180 - tolA) return { p: [s.p[0], anchor[1]], hv: "h" };
-    if (Math.abs(ang - 90) < tolA) return { p: [anchor[0], s.p[1]], hv: "v" };
-    // square to the line before it in the chain (a right angle that isn't level or upright)
-    const prev = this.lastLineId && this.lastPointId ? this.ent(this.lastLineId) : undefined;
-    if (prev?.kind === "line" && (prev.p1 === this.lastPointId || prev.p2 === this.lastPointId)) {
-      const q = this.pv(prev.p1 === this.lastPointId ? prev.p2 : prev.p1);
-      let ux = anchor[0] - q[0], uy = anchor[1] - q[1]; const ul = Math.hypot(ux, uy);
-      if (ul > 1e-9) {
-        ux /= ul; uy /= ul;
-        const along = dx * ux + dy * uy, len = Math.hypot(dx, dy);
-        if (Math.abs(along) / len < Math.sin(tolA * Math.PI / 180)) {
-          const nx = -uy, ny = ux, t = dx * nx + dy * ny;
-          return { p: [anchor[0] + nx * t, anchor[1] + ny * t], hv: "p" };
-        }
-      }
-    }
-    return { p: s.p, hv: null };
-  }
-  /** a snap in words, for the tag by the finger ("Endpoint", "Hole center", "Perpendicular"…) */
-  snapName(s: Snap | null, hv: Lineup = null): string {
-    if (!s) return "";
-    if (s.kind === "model") return s.name ?? "";
-    if (s.kind === "perp") return "Perpendicular";
-    if (s.kind === "point") {
-      if (s.ref === ORIGIN) return "Origin";
-      if (this.sk.entities.some((e) => (e.kind === "circle" || e.kind === "arc") && e.c === s.ref)) return "Center";
-      return this.sk.entities.some((e) => e.kind === "point" && e.p === s.ref) ? "Point" : "Endpoint";
-    }
-    if (s.kind === "mid") return "Midpoint";
-    if (s.kind === "on") {
-      if (s.entity === AX_X) return "On X axis";
-      if (s.entity === AX_Y) return "On Y axis";
-      const e = s.entity ? this.ent(s.entity) : undefined;
-      return e?.kind === "circle" ? "On circle" : e?.kind === "arc" ? "On arc" : e?.kind === "spline" ? "On curve" : "On line";
-    }
-    return hv === "h" ? "Horizontal" : hv === "v" ? "Vertical" : hv === "p" ? "Perpendicular" : "";
+  /** a snap in words, for the tag by the finger ("Endpoint", "Horizontal · On circle", "Parallel · Equal length"…) */
+  snapName(s: Snap | null): string {
+    return snapWords(s, { kindOf: (id) => (id === AX_X ? "axisX" : id === AX_Y ? "axisY" : (this.ent(id)?.kind as any)) });
   }
   // ---------------------------------------------- snapping to the model under the sketch
-  private mSnaps: { key: unknown[]; plane: string; pts: { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] } | null = null;
-  /**
-   * Points of the model that lie in the sketch's plane — the face it's drawn on, and any edges in that plane: the
-   * centres of holes (and of round bosses and arcs), corners, the middles of edges, and the centres of faces.
-   */
-  private modelSnaps(): { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] {
-    const ms = this.host.meshes?.(); if (!ms?.length) return [];
+  private mSnaps: { key: unknown[]; plane: string; data: ModelSnaps } | null = null;
+  /** points and edges of the part that matter to this sketch (worked out once per model and plane) */
+  private modelSnaps(): ModelSnaps | null {
+    const ms = this.host.meshes?.(); if (!ms?.length) return null;
     const pl = this.sk.plane, pk = JSON.stringify(pl);
-    if (this.mSnaps && this.mSnaps.plane === pk && this.mSnaps.key.length === ms.length && this.mSnaps.key.every((k, i) => k === ms[i])) return this.mSnaps.pts;
-    const out: { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }[] = [];
-    const add = (p: V2, kind: "corner" | "mid" | "center" | "face", name: string) => { if (!out.some((q) => d2(q.p, p) < 1e-4)) out.push({ p, kind, name }); };
-    const nrm = new THREE.Vector3(...pl.normal).normalize(), org = new THREE.Vector3(...pl.origin);
-    const L = (a: Float32Array, i: number): [number, number, number] => { const v: Vec3 = [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]]; const l = toLocal(pl, v); return [l[0], l[1], new THREE.Vector3(...v).sub(org).dot(nrm)]; };
-    for (const m of ms) {
-      // how flat counts as on the plane: a little, for the mesh's rounding
-      let lo = Infinity, hi = -Infinity; for (let i = 0; i < m.vertices.length; i++) { lo = Math.min(lo, m.vertices[i]); hi = Math.max(hi, m.vertices[i]); }
-      const tz = Math.max(1e-3, (hi - lo) * 1e-5);
-      // faces lying in the plane (their centres, and which way round the holes in them are)
-      const onFaces: [V2, V2, V2][] = [];
-      for (let g = 0; g < m.faceGroups.length; g += 2) {
-        const s = m.faceGroups[g], n = m.faceGroups[g + 1];
-        let flat = n > 0, A = 0, cx = 0, cy = 0; const tris: [V2, V2, V2][] = [];
-        for (let t = s; t < s + n && flat; t++) {
-          const a = L(m.vertices, m.triangles[t * 3]), b = L(m.vertices, m.triangles[t * 3 + 1]), c = L(m.vertices, m.triangles[t * 3 + 2]);
-          if (Math.abs(a[2]) > tz || Math.abs(b[2]) > tz || Math.abs(c[2]) > tz) { flat = false; break; }
-          const ar = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
-          A += ar; cx += ar * (a[0] + b[0] + c[0]) / 3; cy += ar * (a[1] + b[1] + c[1]) / 3;
-          tris.push([[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]]);
-        }
-        if (flat && A > 1e-9) { add([cx / A, cy / A], "face", "Face center"); onFaces.push(...tris); }
-      }
-      const covered = (p: V2) => onFaces.some(([a, b, c]) => { const s1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]), s2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]), s3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]); return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0); });
-      // edges lying in the plane
-      for (let g = 0; g < m.edgeGroups.length; g += 2) {
-        const s = m.edgeGroups[g], n = m.edgeGroups[g + 1]; if (n < 2) continue;
-        const pts: V2[] = []; let flat = true;
-        for (let k = s; k < s + n; k++) { const q = L(m.edges, k); if (Math.abs(q[2]) > tz) { flat = false; break; } const p: V2 = [q[0], q[1]]; if (!pts.length || d2(pts[pts.length - 1], p) > 1e-7) pts.push(p); }
-        if (!flat || pts.length < 2) continue;
-        const closed = d2(pts[0], pts[pts.length - 1]) < Math.max(1e-4, tz);
-        if (closed && pts.length >= 8) {
-          const ring = pts.slice(0, -1); // (the last point is the first again)
-          let cx = 0, cy = 0; for (const p of ring) { cx += p[0]; cy += p[1]; } cx /= ring.length; cy /= ring.length;
-          const rs = pts.map((p) => d2(p, [cx, cy])), mr = rs.reduce((a, b) => a + b, 0) / rs.length;
-          if (mr > 1e-6 && Math.max(...rs) - Math.min(...rs) < mr * 0.03) add([cx, cy], "center", covered([cx, cy]) ? "Circle center" : "Hole center");
-          continue;
-        }
-        if (closed) continue;
-        const a = pts[0], b = pts[pts.length - 1];
-        add(a, "corner", "Corner"); add(b, "corner", "Corner");
-        // the middle by length along it
-        let total = 0; for (let i = 1; i < pts.length; i++) total += d2(pts[i - 1], pts[i]);
-        let acc = 0, mid: V2 = a;
-        for (let i = 1; i < pts.length; i++) { const l = d2(pts[i - 1], pts[i]); if (acc + l >= total / 2) { const t = (total / 2 - acc) / (l || 1); mid = [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t]; break; } acc += l; }
-        add(mid, "mid", "Edge midpoint");
-        // an arc: its centre too
-        if (pts.length > 3 && distToSeg(mid, a, b).d > total * 0.02) { const c = circumcenter(a, mid, b); if (c) add(c, "center", "Arc center"); }
-      }
-    }
-    this.mSnaps = { key: [...ms], plane: pk, pts: out };
-    return out;
+    if (this.mSnaps && this.mSnaps.plane === pk && this.mSnaps.key.length === ms.length && this.mSnaps.key.every((k, i) => k === ms[i])) return this.mSnaps.data;
+    const data = modelSnapData(ms, pl);
+    this.mSnaps = { key: [...ms], plane: pk, data };
+    return data;
   }
 
   // -------------------------------------------------------------- input
@@ -660,6 +594,7 @@ export class Sketcher {
 
   private onHover(e: PointerEvent) {
     const raw = this.local(e); if (!raw) return;
+    this.noSnap = e.altKey || e.ctrlKey || e.metaKey;
     if (this.tool === "photo") return;
     if (this.tool === "project") { this.host.hoverModel(e.clientX, e.clientY); return; }
     if (this.tool === "select" || PICK_TOOLS.includes(this.tool)) {
@@ -676,6 +611,7 @@ export class Sketcher {
 
   private onDown(e: PointerEvent): boolean {
     const raw = this.local(e); if (!raw) return false;
+    this.noSnap = e.altKey || e.ctrlKey || e.metaKey;
     const touch = e.pointerType !== "mouse";
     if (e.pointerType === "mouse" && e.button !== 0) return false;
     if (this.tool === "photo") { const ok = this.photo.down(e, raw); if (ok) this.photoDrag = true; return ok; }
@@ -718,6 +654,7 @@ export class Sketcher {
     if (this.photoDrag) { const r = this.local(e); if (r) this.photo.move(e, r); return; }
     const raw = this.local(e); if (!raw || !this.drag) return;
     const touch = e.pointerType !== "mouse";
+    this.noSnap = e.altKey || e.ctrlKey || e.metaKey;
     if (d2(raw, this.drag.start) > this.tol(touch ? 8 : 3, false)) this.drag.moved = true;
     if (this.tool === "select") {
       if (!this.drag.moved) return;
@@ -733,6 +670,10 @@ export class Sketcher {
         this.trackHeld(stuck, want, [pid]);
         this.showDragTag(raw);
         this.render();
+        // what it's snapping to, drawn as while drawing
+        this.previewGroup.clear();
+        if (!stuck && s.kind !== "free" && s.kind !== "grid") this.drawSnap(s, s.p, null, touch);
+        this.host.vp.requestRender();
       } else if (this.drag.points) {
         const want = this.drag.points.map((q) => ({ point: q.id, x: raw[0] + q.off[0], y: raw[1] + q.off[1] }));
         this.solve(want);
@@ -762,7 +703,7 @@ export class Sketcher {
     if (this.tool === "select") {
       const hit = (d as any).hit as string | null;
       const drop = this.dropAt; this.dropAt = null; this.dragSnap = null;
-      this.hideDragTag();
+      this.hideDragTag(); this.previewGroup.clear();
       if (this.held?.live) this.settleHeld();
       if (d.moved && (d.point || d.points)) {
         if (!(drop && d.point && this.joinAt(d.point, drop))) this.host.commit("Move sketch geometry");
@@ -789,7 +730,7 @@ export class Sketcher {
       this.hideCoord();
       if (this.tool === "point") {
         const s = this.cursor;
-        this.mutate("Point", () => { const id = this.addPoint(s.p, s); this.addEnt({ kind: "point", p: id } as any); });
+        this.mutateSoft("Point", () => { const id = this.addPoint(s.p, s); this.addEnt({ kind: "point", p: id } as any); });
         return;
       }
       this.pts = [this.cursor.p]; this.ptSnaps = [this.cursor];
@@ -821,26 +762,28 @@ export class Sketcher {
   private joinable(pid: string, s: Snap): boolean {
     if (this.inSpline(pid)) return false;
     if (s.kind === "point") return !!s.ref && s.ref !== pid && !this.inSpline(s.ref);
-    if (s.kind === "mid" || s.kind === "on") {
-      const e = s.entity ? this.ent(s.entity) : undefined;
-      if (!e || e.kind === "spline" || e.kind === "point") return false;
-      return !this.sk.constraints.some((c) => (c.type === "onEntity" || c.type === "midpoint") && c.refs[0] === pid && c.refs[1] === e.id);
+    if (s.kind === "mid" || s.kind === "on" || s.kind === "ext" || s.kind === "quad" || s.kind === "int") {
+      const ok = (id?: string) => { const e = id ? this.ent(id) : undefined; return !!e && e.kind !== "spline" && e.kind !== "point"; };
+      if (!ok(s.entity) || (s.kind === "int" && s.entity2 && !ok(s.entity2))) return false;
+      return !this.sk.constraints.some((c) => (c.type === "onEntity" || c.type === "midpoint") && c.refs[0] === pid && c.refs[1] === s.entity);
     }
     return false;
   }
   private dropText(s: Snap): string {
     if (s.kind === "point") return s.ref === ORIGIN ? "Let go to join the origin" : `${this.snapName(s)} — let go to join`;
     if (s.kind === "mid") return "Midpoint — let go to join";
+    if (s.kind === "int") return "Intersection — let go to join";
+    if (s.kind === "quad") return "Quadrant — let go to join";
+    if (s.kind === "ext") return "Let go: in line with it";
     const e = s.entity;
     return e === AX_X ? "Let go: on the X axis" : e === AX_Y ? "Let go: on the Y axis" : this.ent(e ?? "")?.kind === "line" ? "Let go: on the line" : "Let go: on the curve";
   }
   /** join a dropped point to what it was dropped on */
   private joinAt(pid: string, s: Snap): boolean {
-    const label = s.kind === "point" ? "Join points" : s.kind === "mid" ? "Midpoint" : "On line";
+    const label = s.kind === "point" ? "Join points" : s.kind === "mid" ? "Midpoint" : s.kind === "int" ? "Intersection" : s.kind === "quad" ? "Quadrant" : "On line";
     return this.mutate(label, () => {
       if (s.kind === "point" && s.ref) this.joinPoints(pid, s.ref);
-      else if (s.kind === "mid" && s.entity) this.addCon("midpoint", [pid, s.entity]);
-      else if (s.kind === "on" && s.entity) this.addCon("onEntity", [pid, s.entity]);
+      else this.snapCons(pid, s);
     }, { replace: true });
   }
   /** the tag by the finger while dragging: what letting go will do, or what's holding it */
@@ -930,12 +873,11 @@ export class Sketcher {
     }
     if (t === "line") {
       const anchor = this.chainStart && this.lastPointId ? this.pv(this.lastPointId) : this.pts[0];
-      const inf = this.infer(anchor, s, touch);
-      if (d2(anchor, inf.p) < 1e-6) return;
+      if (d2(anchor, s.p) < 1e-6) return;
       // tapping the chain's start point closes the outline straight away
-      if (s.kind === "point" && s.ref && s.ref === this.chainStart) { this.commitLine(inf.p, s, inf.hv); return; }
-      this.pendingLine = { p: inf.p, snap: s, hv: inf.hv };
-      this.cursor = { ...s, p: inf.p };
+      if (s.kind === "point" && s.ref && s.ref === this.chainStart) { this.commitLine(s.p, s, s.line ?? null); return; }
+      this.pendingLine = { p: s.p, snap: s, hv: s.line ?? null };
+      this.cursor = s;
       this.enterPending();
       return;
     }
@@ -967,7 +909,9 @@ export class Sketcher {
           const angDeg = vals.ang ? evaluate(vals.ang, { ...ctx, angle: true }) : Math.atan2(pl.p[1] - a[1], pl.p[0] - a[0]) * 180 / Math.PI;
           const p2: V2 = [a[0] + len * Math.cos(angDeg * Math.PI / 180), a[1] + len * Math.sin(angDeg * Math.PI / 180)];
           const nd = ((angDeg % 360) + 360) % 360;
-          const hv = Math.abs(nd) < 1e-6 || Math.abs(nd - 180) < 1e-6 ? "h" : Math.abs(nd - 90) < 1e-6 || Math.abs(nd - 270) < 1e-6 ? "v" : null;
+          const dir = Math.abs(nd) < 1e-6 || Math.abs(nd - 180) < 1e-6 ? "h" : Math.abs(nd - 90) < 1e-6 || Math.abs(nd - 270) < 1e-6 ? "v" : null;
+          // only the length typed: it still runs the way it snapped (parallel, tangent…)
+          const hv: Lineup = !vals.ang && pl.hv ? pl.hv : dir ? { dir, from: a, u: [Math.cos(angDeg * Math.PI / 180), Math.sin(angDeg * Math.PI / 180)] } : null;
           this.commitLine(p2, { p: p2, kind: "free" }, hv, vals.len ? { len, exprLen: vals.len } : undefined);
         } else this.commitLine(pl.p, pl.snap, pl.hv);
         return;
@@ -1046,17 +990,26 @@ export class Sketcher {
   private commitLine(p2: V2, s2: Snap, hv: Lineup, typed?: { len?: number; exprLen?: string }) {
     let closed = false;
     const prev = this.chainStart && this.lastPointId ? this.lastLineId : null;
-    this.mutate("Line", () => {
+    const chained = !!(this.chainStart && this.lastPointId);
+    this.mutateSoft("Line", () => {
       let a: string;
-      if (this.chainStart && this.lastPointId) a = this.lastPointId;
+      if (chained) a = this.lastPointId!;
       else { a = this.addPoint(this.pts[0], this.ptSnaps[0]); this.chainStart = a; }
-      const snap2 = s2.kind === "point" ? s2 : hv ? { p: p2, kind: "free" as const } : s2.kind === "perp" ? { ...s2, kind: "on" as const } : s2;
-      const b = this.addPoint(p2, snap2);
+      const b = this.addPoint(p2, s2);
       const lid = this.addEnt({ kind: "line", p1: a, p2: b } as any);
-      if (hv === "h") this.addCon("horizontal", [lid]);
-      if (hv === "v") this.addCon("vertical", [lid]);
-      if (hv === "p" && prev && this.ent(prev)) this.addCon("perpendicular", [prev, lid]);
-      if (s2.kind === "perp" && s2.entity) this.addCon("perpendicular", [lid, s2.entity]);
+      // how it lines up: level and upright always; the rest (parallel, tangent, equal…) as long as they fit
+      const ref = (id?: string) => (id && this.ent(id) ? id : null);
+      const done = new Set<string>();
+      const once = (type: SkConstraintType, refs: string[]) => { const k = type + refs.join(); if (!done.has(k)) { done.add(k); this.addCon(type, refs); } };
+      if (hv?.dir === "h") once("horizontal", [lid]);
+      else if (hv?.dir === "v") once("vertical", [lid]);
+      else if (hv?.dir === "p" && prev && this.ent(prev)) once("perpendicular", [prev, lid]);
+      else if (this.soft && hv?.dir === "par" && ref(hv.ref)) once("parallel", [hv.ref!, lid]);
+      else if (this.soft && hv?.dir === "perp" && ref(hv.ref)) once("perpendicular", [lid, hv.ref!]);
+      else if (this.soft && hv?.dir === "tan" && ref(hv.ref)) once("tangent", [lid, hv.ref!]);
+      if (s2.kind === "perp" && ref(s2.entity)) once("perpendicular", [lid, s2.entity!]);
+      if (this.soft && s2.kind === "tan" && ref(s2.entity)) once("tangent", [lid, s2.entity!]);
+      if (this.soft && s2.equal && typed?.len == null && this.ent(s2.equal)?.kind === "line") this.addCon("equal", [s2.equal, lid]);
       this.lastLineId = lid;
       if (typed?.len != null) this.addCon("distance", [lid], { expr: typed.exprLen ?? trimNum(typed.len, 4), value: typed.len });
       this.lastPointId = b;
@@ -1071,7 +1024,7 @@ export class Sketcher {
     const pts = this.pts, snaps = this.ptSnaps;
     this.pts = []; this.ptSnaps = [];
     if (pts.length < 2) { this.previewGroup.clear(); return; }
-    this.mutate(closed ? "Closed spline" : "Spline", () => {
+    this.mutateSoft(closed ? "Closed spline" : "Spline", () => {
       const ids: string[] = [];
       pts.forEach((p, i) => { const id = this.addPoint(p, snaps[i]); if (ids[ids.length - 1] !== id) ids.push(id); });
       if (closed && ids.length > 1 && ids[0] === ids[ids.length - 1]) ids.pop();
@@ -1099,7 +1052,7 @@ export class Sketcher {
     const [s0, s1, s2] = this.ptSnaps;
     const units = this.host.units();
     const val = (k: string) => (typed[k] != null && typed[k] !== "" ? evaluate(typed[k], { ...this.host.ctx(), units }) : undefined);
-    const ok = this.mutate(t === "rect" || t === "rectCenter" ? "Rectangle" : t === "circle" ? "Circle" : t === "arc" ? "Arc" : t === "polygon" ? "Polygon" : "Slot", () => {
+    const ok = this.mutateSoft(t === "rect" || t === "rectCenter" ? "Rectangle" : t === "circle" ? "Circle" : t === "arc" ? "Arc" : t === "polygon" ? "Polygon" : "Slot", () => {
       if (t === "rect" || t === "rectCenter") {
         let c0: V2, c2: V2;
         let w = val("w"), hh = val("h");
@@ -1128,12 +1081,16 @@ export class Sketcher {
         }
         if (w != null) this.addCon("hdistance", [a, b], { expr: typed.w, value: w, label: [0, -1] } as any);
         if (hh != null) this.addCon("vdistance", [b, c], { expr: typed.h, value: hh } as any);
+        // drawn square: it stays square (unless a size typed in says otherwise)
+        if (this.soft && s1?.line?.dir === "square" && w == null && hh == null) this.addCon("equal", [l1, l2]);
       } else if (t === "circle") {
         const r = val("d") != null ? val("d")! / 2 : d2(p0, p1);
         if (r < 1e-6) throw new Error("degenerate");
         const c = this.addPoint(p0, s0);
         const id = this.addEnt({ kind: "circle", c, r } as any);
         if (val("d") != null) this.addCon("diameter", [id], { expr: typed.d, value: val("d") });
+        // the same size as another circle, as snapped
+        else if (this.soft && s1?.equal && this.ent(s1.equal) && Math.abs(r - d2(p0, s1.p)) < 1e-9) this.addCon("equal", [s1.equal, id]);
       } else if (t === "arc") {
         const cc = circumcenter(p0, p1, p2);
         if (!cc) throw new Error("Points are in a line");
@@ -2527,14 +2484,13 @@ export class Sketcher {
     const push = (a: V2, b: V2) => segs.push(a[0], a[1], 0, b[0], b[1], 0);
     const circ = (c: V2, r: number, a0 = 0, sw = Math.PI * 2) => { const n = 72; let prev: V2 = [c[0] + r * Math.cos(a0), c[1] + r * Math.sin(a0)]; for (let i = 1; i <= n; i++) { const a = a0 + sw * i / n; const p: V2 = [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)]; push(prev, p); prev = p; } };
     let p = cur.p;
-    let hv: Lineup = null;
+    const hv: Lineup = cur.line ?? null;
     const t = this.tool;
     // while a shape is pending its last click is fixed: draw from the stored points
     const pts = this.pending && t !== "line" ? this.pts.slice(0, -1) : this.pts;
     if (this.pending && t !== "line" && pts.length) p = this.pts[this.pts.length - 1];
     if (t === "line" && (pts.length || this.lastPointId)) {
       const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
-      const inf = this.infer(a, cur, touch); p = inf.p; hv = inf.hv;
       push(a, p);
     } else if ((t === "rect") && pts.length === 1) {
       const a = pts[0]; push(a, [p[0], a[1]]); push([p[0], a[1]], p); push(p, [a[0], p[1]]); push([a[0], p[1]], a);
@@ -2573,28 +2529,74 @@ export class Sketcher {
       }
     }
     if (segs.length) this.previewGroup.add(this.segObj(segs, COL.pending, 2));
-    // cursor marker + snap glyph
-    const ps = this.host.vp.pixelSize();
-    const s = (touch ? 16 : 9) * ps;
-    const mark: number[] = [p[0] - s, p[1], 0, p[0] + s, p[1], 0, p[0], p[1] - s, 0, p[0], p[1] + s, 0];
-    const snapCol = cur.kind === "point" ? 0x2e8c86 : cur.kind === "mid" || cur.kind === "on" ? 0x2e8c86 : 0x6f8291;
-    this.previewGroup.add(this.segObj(mark, snapCol, cur.kind === "free" || cur.kind === "grid" ? 1.2 : 2));
-    if (cur.kind === "point" || cur.kind === "mid") {
-      const r = 7 * ps; const ring: number[] = []; let prev: V2 = [p[0] + r, p[1]];
-      for (let i = 1; i <= 24; i++) { const a = 2 * Math.PI * i / 24; const q: V2 = [p[0] + r * Math.cos(a), p[1] + r * Math.sin(a)]; ring.push(prev[0], prev[1], 0, q[0], q[1], 0); prev = q; }
-      this.previewGroup.add(this.segObj(ring, 0x2e8c86, 2));
-    }
-    if (hv) {
-      const L = this.host.vp.distance * 4;
-      const a = this.lastPointId ? this.pv(this.lastPointId) : pts[0];
-      let ux = hv === "h" ? 1 : 0, uy = hv === "v" ? 1 : 0;
-      if (hv === "p") { const l = d2(a, p) || 1; ux = (p[0] - a[0]) / l; uy = (p[1] - a[1]) / l; }
-      this.previewGroup.add(this.segObj([a[0] - ux * L, a[1] - uy * L, 0, a[0] + ux * L, a[1] + uy * L, 0], 0x2e8c86, 1, true, 0.6));
-    }
+    this.drawSnap(cur, p, hv, touch);
     // what it's snapped to, in words, by the finger (the first point's tag says it with its X and Y)
-    if (this.coordTag) this.hideSnapTag(); else this.showSnapTag(p, this.snapName(cur, hv), touch);
+    if (this.coordTag) this.hideSnapTag(); else this.showSnapTag(p, this.snapName(cur), touch);
     if (this.pill) this.updatePill();
     this.host.vp.requestRender();
+  }
+  /**
+   * The snap, drawn: a mark for what it is (a square on an end, a triangle on a middle, a cross where lines cross, a
+   * diamond on a quadrant, a ring on a centre…), what it refers to lit up (the line it runs parallel to, the circle
+   * it touches, the line as long as it), dashed guides from the points it lines up with, and the direction it runs.
+   */
+  private drawSnap(cur: Snap, p: V2, hv: Lineup, touch: boolean, into: THREE.Group = this.previewGroup) {
+    const ps = this.host.vp.pixelSize();
+    const S = (touch ? 16 : 9) * ps;
+    const live = cur.kind !== "free" && cur.kind !== "grid";
+    const col = 0x2e8c86, soft = this.dark ? 0x7fd6cf : 0x2e8c86;
+    // the crosshair
+    into.add(this.segObj([p[0] - S, p[1], 0, p[0] + S, p[1], 0, p[0], p[1] - S, 0, p[0], p[1] + S, 0], live ? col : 0x6f8291, live ? 1.6 : 1.2));
+    const g: number[] = [];
+    const seg = (a: V2, b: V2) => g.push(a[0], a[1], 0, b[0], b[1], 0);
+    const poly = (q: V2[], closed = true) => { for (let i = 0; i + 1 < q.length; i++) seg(q[i], q[i + 1]); if (closed && q.length > 2) seg(q[q.length - 1], q[0]); };
+    const ring = (c: V2, r: number, n = 24) => poly(Array.from({ length: n }, (_, i) => [c[0] + r * Math.cos((2 * Math.PI * i) / n), c[1] + r * Math.sin((2 * Math.PI * i) / n)] as V2));
+    const r = 7.5 * ps * (touch ? 1.3 : 1);
+    const k = cur.kind === "model" ? (cur.mkind === "center" ? "center" : cur.mkind === "mid" ? "mid" : cur.mkind === "face" ? "face" : "end")
+      : cur.kind === "point" ? (cur.role === "center" || cur.role === "origin" ? "center" : "end") : cur.kind;
+    switch (k) {
+      case "end": poly([[p[0] - r, p[1] - r], [p[0] + r, p[1] - r], [p[0] + r, p[1] + r], [p[0] - r, p[1] + r]]); break;
+      case "center": ring(p, r); ring(p, r * 0.25, 8); break;
+      case "face": ring(p, r); break;
+      case "mid": poly([[p[0], p[1] + r * 1.15], [p[0] - r, p[1] - r * 0.7], [p[0] + r, p[1] - r * 0.7]]); break;
+      case "int": seg([p[0] - r, p[1] - r], [p[0] + r, p[1] + r]); seg([p[0] - r, p[1] + r], [p[0] + r, p[1] - r]); break;
+      case "quad": poly([[p[0], p[1] + r * 1.2], [p[0] + r * 1.2, p[1]], [p[0], p[1] - r * 1.2], [p[0] - r * 1.2, p[1]]]); break;
+      case "tan": ring([p[0], p[1] + r * 0.6], r * 0.6, 16); seg([p[0] - r * 1.2, p[1]], [p[0] + r * 1.2, p[1]]); break;
+      case "perp": seg([p[0] - r, p[1] - r], [p[0] + r, p[1] - r]); seg([p[0], p[1] - r], [p[0], p[1] + r]); break;
+      case "on": case "ext": case "edge": seg([p[0] - r, p[1] - r], [p[0] + r, p[1] + r]); seg([p[0] - r * 0.4, p[1] + r * 0.4], [p[0] + r * 0.4, p[1] - r * 0.4]); break;
+    }
+    if (g.length) into.add(this.segObj(g, col, 2.6));
+    // what it refers to, lit up
+    const lit: string[] = [];
+    if (cur.kind !== "point" && cur.kind !== "mid" && cur.entity && !isSystem(cur.entity)) lit.push(cur.entity);
+    if (cur.entity2 && !isSystem(cur.entity2)) lit.push(cur.entity2);
+    if (hv?.ref && (hv.dir === "par" || hv.dir === "perp" || hv.dir === "tan" || hv.dir === "p")) lit.push(hv.ref);
+    if (cur.equal) lit.push(cur.equal);
+    const hl: number[] = [];
+    for (const id of new Set(lit)) { const e = this.ent(id); if (e) hl.push(...this.entitySegs(e)); }
+    if (cur.edge) for (let i = 0; i + 1 < cur.edge.length; i++) hl.push(cur.edge[i][0], cur.edge[i][1], 0, cur.edge[i + 1][0], cur.edge[i + 1][1], 0);
+    if (hl.length) into.add(this.segObj(hl, soft, 3.2, false, 0.45));
+    // a tick on each of two equal lines
+    if (cur.equal && this.ent(cur.equal)?.kind === "line" && hv) {
+      const e = this.ent(cur.equal) as Extract<SkEntity, { kind: "line" }>;
+      const tick = (a: V2, b: V2) => { const m: V2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], l = d2(a, b) || 1, n: V2 = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l], h2 = 5 * ps; return [m[0] - n[0] * h2, m[1] - n[1] * h2, 0, m[0] + n[0] * h2, m[1] + n[1] * h2, 0]; };
+      into.add(this.segObj([...tick(this.pv(e.p1), this.pv(e.p2)), ...tick(hv.from, p)], col, 2));
+    }
+    // guides from what it lines up with, dashed
+    const gd: number[] = [];
+    for (const gu of cur.guides ?? []) {
+      const u: V2 = [gu.b[0] - gu.a[0], gu.b[1] - gu.a[1]], l = Math.hypot(u[0], u[1]); if (l < 1e-9) continue;
+      const over = 12 * ps; // (a little past the point)
+      gd.push(gu.a[0], gu.a[1], 0, gu.b[0] + (u[0] / l) * over, gu.b[1] + (u[1] / l) * over, 0);
+      // the point it lines up with, marked
+      const m = 3.5 * ps; gd.push(gu.a[0] - m, gu.a[1] - m, 0, gu.a[0] + m, gu.a[1] + m, 0, gu.a[0] - m, gu.a[1] + m, 0, gu.a[0] + m, gu.a[1] - m, 0);
+    }
+    if (gd.length) into.add(this.segObj(gd, soft, 1.2, true, 0.85));
+    // the direction it runs
+    if (hv) {
+      const L = this.host.vp.distance * 4, a = hv.from, u = hv.u;
+      into.add(this.segObj([a[0] - u[0] * L, a[1] - u[1] * L, 0, a[0] + u[0] * L, a[1] + u[1] * L, 0], col, 1, true, 0.6));
+    }
   }
   private updateGrid() {
     if (!this.active) return;

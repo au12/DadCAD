@@ -58,6 +58,17 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 | A wall caliper for a tube | Some people think in wall thickness, not inner Ø | An option beside the inner ring |
 | A Cut / Join chip beside Extrude's tag | Switching one is a trip to Parameters today | Small; the Auto choice is usually right |
 
+### Snapping
+
+v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Snap while moving bodies and placed shapes | Dragging Move's arrows only steps by the grid; lining a part up with another means typing numbers | Drag a body by a corner or a hole's centre onto another body's point or face, the way sketch points snap (reuse `modelSnapData`, in 3D) |
+| A loupe under the finger on a phone | The finger hides the exact spot it's snapping to | A small magnified circle above the finger while placing a point, like the photo-corner magnifier |
+| Snap targets for splines | Points snap onto lines, circles and arcs but not along a spline | Needs a point-on-spline constraint in the solver first |
+| Choose between snaps that overlap | Two candidates on one spot (a midpoint on another line's end) pick by distance and rank | Tab (or a second tap) to cycle, as SolidWorks does |
+
 ### Fit, strength and printing tricks
 
 | Idea | Why it matters | Notes |
@@ -126,6 +137,7 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 | Idea | Version |
 |---|---|
+| Snapping rebuilt: intersections, quadrants, tangents, parallel / perpendicular to any line, 15° steps, lining up with points and along extensions (dashed guides), equal lengths and sizes, squares, sizes rounded from the shape's start, the part's edges and projected points, snaps that hold steady, Alt to place freely, a Snap button in the sketch toolbar, and snapping when placing holes, shapes and text on a face | v0.13.0 |
 | Mesh import: a second pass takes fillets left in the rebuilt solid off it and puts them back as steps; rounds meeting along a seam come out; smooth patches reused across builds | v0.12.2 |
 | Mesh import: mixed-direction parts as a main body plus pieces, fillets extended along their face, ball caps, about twice as fast on big exports | v0.12.1 |
 | Mesh import rebuilds parts as the steps that made them: sketches and extrusions (with pockets and chamfers) or a revolve; tapped holes; whole tori from sliced meshes; run-out threads | v0.12.0 |
