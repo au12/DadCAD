@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.12.2 — 2026-11-07
+
+Mesh import: fillets left in the rebuilt solid are taken off it and put back as steps.
+
+### Added
+- **A second pass for fillets left in the solid.** Once the first round of fillets, chamfers, holes and threads is off and back on, the rebuilt solid itself is searched again (on its own faces, each one known exactly) for rounds that were missed, or that wouldn't go back on with the rest there. They're taken off it, the solid is built again without them, and they go back as steps of their own, ahead of the others: a round that runs into another one went on first when the part was drawn. This repeats while it finds more, up to three levels deep, and each level is checked like the first: the steps have to give back the very same solid. Phone holder: 5 fillets → 12, with none left in the solid (its clip's three roots, which wouldn't go back on before, go on first now); storage box: 9 → 18 (269 → 256 faces).
+
+### Fixed
+- **Two rounds that meet along a seam** (a lip's 1 mm edge round running into the 3 mm round at the wall's end) left the points along the seam with nowhere to go, so both stayed in the solid. The seam now folds into the edge between its two ends, and the corner each end goes to is where the most faces meet.
+- **One fillet that wouldn't come out took every fillet with it.** When taking them out left a gap, all of them stayed in the solid; now just the ones whose points ended up at the gap stay, and the rest are tried again.
+
+### Faster
+- **Smooth patches are reused across every build of a part**, not only between the attempts of one build. The storage box's second pass builds in 2 s instead of 18 s; the keyboard stand keeps patches it used to run out of time for (1040 → 734 faces, same time).
+- The second pass only looks for fillets and chamfers, checks them on their own before putting every other step back on top, and isn't started on parts that have already taken a minute (the storage base unit: 64 s → 56 s).
+
 ## v0.12.1 — 2026-11-07
 
 Mesh import: parts that don't all run one way, fillets that wouldn't go back on, and big exports about twice as fast.

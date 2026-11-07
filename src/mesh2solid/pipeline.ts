@@ -5,10 +5,10 @@
 import { Engine } from "../kernel/engine";
 import { newDoc, type Feature, type ImportFeature } from "../core/types";
 import type { Units } from "../core/expr";
-import { build } from "./brep";
+import { build, forgetPatches } from "./brep";
 import { type Prepared, describeRegions, prepare } from "./convert";
-import { defeature, recognise, type Recognised } from "./features";
-import { Topo } from "./mesh";
+import { defeature, recognise, type Excluded, type Recognised } from "./features";
+import { Topo, volume as meshVolumeOf } from "./mesh";
 import { regionAdjacency, triLabels } from "./segment";
 import { toSteps } from "./timeline";
 import { threadVolumeDelta } from "./threads";
@@ -41,6 +41,7 @@ export type Progress = (stage: string, f: number) => void;
 
 export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean }, progress?: Progress): Promise<ConvertResult> {
   const T0 = Date.now();
+  forgetPatches();
   const L = (globalThis as any).DBG || (globalThis as any).PIPEDBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
   const p = prepare(bytes, name, progress);
   L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
@@ -73,13 +74,22 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
   const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>(), pockets: new Set<number>() };
-  const find = () => (opts.features === false ? none : recognise(p.topo, p.regions, p.tol, exclude));
+  // (for tests: blends to leave in the solid the first time round, as if they wouldn't go back on with the rest there)
+  const keepFirst = (globalThis as any).M2S_KEEP_FIRST as ((b: { kind: string; size: number }) => boolean) | undefined;
+  const find = (): Recognised => {
+    if (opts.features === false) return none;
+    const r = recognise(p.topo, p.regions, p.tol, exclude);
+    if (!keepFirst) return r;
+    for (const b of r.blends) if (keepFirst(b)) exclude.blends.add(b.rid);
+    return { ...r, blends: r.blends.filter((b) => !keepFirst(b)) };
+  };
   mark("misc");
   let rec = find();
   mark("recognise");
   const found = rec.blends.length + rec.holes.length + rec.pockets.length;
   progress?.("Building the solid", 0.72);
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
+  if ((globalThis as any).PIPEDBG) for (const b of rec.blends) L(`  blend ${b.rid} ${b.kind} ${b.size.toFixed(2)} supports ${b.supports.join(",")} (${b.supports.map((x) => p.regions.find((r) => r.id === x)?.model?.type).join(",")})`);
   let plainVolume: number | undefined;
   const solo = new Set<number>();
   const knownBad = new Set<number>();
@@ -87,7 +97,8 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
   const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
   for (let round = 0; round < 8; round++) {
-    const base = buildBase(oc, p, rec, undefined, undefined, knownBad);
+    const culprits = new Set<number>();
+    const base = buildBase(oc, p, rec, undefined, undefined, knownBad, culprits);
     // faces that failed with nothing taken out beside them fail every time: don't find that out again next round
     if (base) for (const r of base.discarded) {
       const removedNear = [...(adj().get(r)?.keys() ?? [])].some((n) => rec.blends.some((b) => b.rid === n) || rec.holes.some((h) => h.remove.includes(n)) || rec.pockets.some((pk) => pk.remove.includes(n)));
@@ -97,6 +108,8 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     L(`built base: ${base ? base.faces + " faces" : "failed"}`);
     if (!base) {
       if (!rec.blends.length && !rec.holes.length && !rec.pockets.length) break;
+      // blends that left gaps when taken out: try again without them
+      if (culprits.size && culprits.size < rec.blends.length) { L(`blends ${[...culprits].join(",")} left gaps: leaving them in`); culprits.forEach((b) => exclude.blends.add(b)); rec = find(); continue; }
       rec = { ...none, threads: rec.threads };
       continue;
     }
@@ -181,15 +194,29 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
       rec = { ...none, threads: rec.threads };
       continue;
     }
-    const feats = steps.map((s) => s.feature);
-    const kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
+    let feats = steps.map((s) => s.feature);
+    let kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
     progress?.("Working out how it was drawn", 0.97);
-    const tree = await treeFor(oc, base.brep, feats, opts.units, check.volume, p.tol);
+    let tree = await treeFor(oc, base.brep, feats, opts.units, check.volume, p.tol);
     mark("tree");
     L(`tree: ${tree ? tree.kind + ", " + tree.sketches + " sketches" : "none"}`);
-    const rep = report(base.faces, feats, kept);
+    // fillets still in the solid (ones that weren't found, or wouldn't go back on, with the rest there) block the
+    // sketches it was drawn from: take them off the rebuilt solid itself and put them back as steps of their own,
+    // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
+    let cur = base, curP = p, curVolume = check.volume;
+    for (let level = 0; !tree && opts.features !== false && level < 3 && Date.now() - T0 < STRIP_MS; level++) {
+      const s = await stripLeftovers(oc, curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad);
+      mark("strip");
+      if (!s) break;
+      L(`level ${level + 2}: ${s.rec.blends.length} more blends off, ${s.base.faces} faces, tree ${s.tree ? s.tree.kind : "none"}`);
+      kept = Math.max(0, kept - s.rec.blends.filter((b) => exclude.blends.has(b.rid)).length);
+      s.rec.blends.forEach((b) => exclude.blends.delete(b.rid));
+      feats = [...s.steps, ...feats];
+      cur = s.base; curP = s.p; curVolume = s.volume; tree = s.tree;
+    }
+    const rep = report(cur.faces, feats, kept);
     if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
-    return { kind: "solid", brep: base.brep, steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
+    return { kind: "solid", brep: cur.brep, steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
   }
   // last resort: the plain rebuilt solid
   const plain = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
@@ -254,11 +281,90 @@ async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units,
   } catch (e: any) { D("threw", e?.message ?? e); return null; }
 }
 
-function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number, knownBad?: Iterable<number>): { brep: Uint8Array; faces: number; discarded: number[] } | null {
+interface Base { brep: Uint8Array; faces: number; discarded: number[]; mesh: { V: Float64Array; F: Int32Array; L: Int32Array; solidOf: Int32Array } }
+/** how long into a conversion stripping leftover fillets off the rebuilt solid is still worth starting */
+const STRIP_MS = 60000;
+
+/** the rebuilt solid's mesh (its features taken out) as a mesh to recognise features on again, its faces as they were */
+function fromBase(p: Prepared, b: Base): Prepared {
+  const { V, F, L, solidOf } = b.mesh;
+  const topo = new Topo({ V, F });
+  const byId = new Map(p.regions.map((r) => [r.id, r]));
+  const tris = new Map<number, number[]>();
+  for (let t = 0; t < L.length; t++) (tris.get(L[t]) ?? tris.set(L[t], []).get(L[t])!).push(t);
+  const regions = [...tris].map(([id, ts]) => {
+    const r = byId.get(id);
+    return r ? { ...r, tris: ts } : { id, tris: ts, model: null, kind: "freeform", groups: 1 } as any;
+  });
+  const solidOfPiece = new Int32Array(topo.nBodies);
+  for (let t = 0; t < topo.nf; t++) solidOfPiece[topo.body[t]] = solidOf[t];
+  return { ...p, topo, regions, solidOfPiece, meshVolume: Math.abs(meshVolumeOf(V, F)) };
+}
+
+/**
+ * One more level of features off the rebuilt solid: found on the mesh it was built from (every face of it known
+ * exactly), taken out, the solid built again without them, and put back as steps ahead of `after`. Only if all of
+ * that gives back the very same part (`volume`: what the solid and `after` made); null otherwise.
+ */
+async function stripLeftovers(oc: OC, p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>) {
+  const p2 = fromBase(p, base);
+  // (faces that came back as facets then would again)
+  const bad0 = new Set([...knownBad, ...base.discarded]);
+  // fillets and chamfers only: threads are put back already, and holes and pockets that wouldn't go on wouldn't now
+  const ex: Excluded = {
+    blends: new Set(), holes: new Set(excluded.holes), pockets: new Set(excluded.pockets),
+    threads: new Set(p2.regions.filter((r) => r.model?.type === "thread").map((r) => r.id)),
+  };
+  const solo = new Set<number>();
+  let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
+  const adj = () => (adjMemo ??= regionAdjacency(p2.topo, triLabels(p2.topo, p2.regions)));
+  const v1 = brepVolume(oc, base.brep);
+  for (let round = 0; round < 4; round++) {
+    const rec: Recognised = { ...recognise(p2.topo, p2.regions, p2.tol, ex), holes: [], threads: [], pockets: [] };
+    if (!rec.blends.length) { L("strip: nothing more found"); return null; }
+    const culprits = new Set<number>();
+    const b2 = buildBase(oc, p2, rec, undefined, undefined, bad0, culprits);
+    if (!b2 && culprits.size && culprits.size < rec.blends.length) { culprits.forEach((b) => ex.blends.add(b)); continue; }
+    if (!b2) { L("strip: base failed"); return null; }
+    const fresh = b2.discarded.filter((r) => !bad0.has(r));
+    if (fresh.length) {
+      const bad = new Set(fresh);
+      const near = (rid: number) => bad.has(rid) || [...(adj().get(rid)?.keys() ?? [])].some((n) => bad.has(n));
+      let more = 0;
+      for (const b of rec.blends) if (near(b.rid) || b.supports.some((x) => bad.has(x))) { ex.blends.add(b.rid); more++; }
+      L(`strip: faces ${fresh.join(",")} came back as facets`);
+      if (more) continue;
+      return null;
+    }
+    if (b2.faces >= base.faces) { L("strip: no fewer faces"); return null; }
+    const steps = toSteps(BODY, rec, units, p2.tol, solo);
+    const feats = steps.map((s) => s.feature);
+    // first just these fillets on the new solid, which has to give back the old one (quick: a few steps), then
+    // every step after them too
+    const quick = await validate(b2.brep, feats, units, name, v1);
+    L(`strip: ${rec.blends.length} blends, ${quick.failed.size} failed, volume ${quick.volume.toFixed(2)} vs ${v1.toFixed(2)}`);
+    if (quick.failed.size) {
+      for (const s of steps) {
+        if (!quick.failed.has(s.feature.id)) continue;
+        if (s.blends.length > 1 && s.blends.some((b) => !solo.has(b))) { s.blends.forEach((b) => solo.add(b)); continue; }
+        s.blends.forEach((b) => ex.blends.add(b));
+      }
+      continue;
+    }
+    if (!(Math.abs(quick.volume - v1) <= Math.max(1e-3 * v1, 0.5))) return null;
+    const check = after.length ? await validate(b2.brep, [...feats, ...after], units, name, volume) : quick;
+    if (check.failed.size || !(Math.abs(check.volume - volume) <= Math.max(1e-3 * volume, 0.5))) { L("strip: the steps after them won't go on"); return null; }
+    const tree = await treeFor(oc, b2.brep, [...feats, ...after], units, check.volume, p2.tol);
+    return { base: b2, p: p2, steps: feats, rec, tree, volume: check.volume };
+  }
+  return null;
+}
+
+function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
-    const d = defeature(p.topo, p.regions, p.tol, rec.blends, rec.corners, rec.holes, rec.pockets);
+    const d = defeature(p.topo, p.regions, p.tol, rec.blends, rec.corners, rec.holes, rec.pockets, culprits);
     mark("defeature");
     if (!d) return null;
     V = d.mesh.V; F = d.mesh.F; L = d.labels;
@@ -306,7 +412,7 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, pat
   const brep = oc.FS.readFile(file) as Uint8Array;
   try { oc.FS.unlink(file); } catch { /* */ }
   mark("brep-write");
-  return { brep: new Uint8Array(brep), faces, discarded: [...res.discarded] };
+  return { brep: new Uint8Array(brep), faces, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
 }
 
 /** how far the farthest of a few hundred points spread over a's surface lies from b's */

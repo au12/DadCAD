@@ -171,6 +171,11 @@ function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model 
   return L;
 }
 
+/** patches that took, across the builds of one part (see `forgetPatches`) */
+const patchesMade = new Map<string, any>();
+/** a new part: the patches made for the last one are no use */
+export function forgetPatches() { patchesMade.clear(); }
+
 function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<string, any> = new Map(), canSplit = false) {
   const TT = (globalThis as any).BREPDBG ? (() => { let t = Date.now(); return (l: string) => { const n = Date.now(); console.log("   time", l, n - t); t = n; }; })() : () => {};
   const { V, F, L, tol } = inp;
@@ -410,9 +415,11 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
         let at = "";
         for (const lp of loops.get(r) ?? []) for (const j of lp) { const q = P(heA[j]); at += `${q[0].toFixed(5)},${q[1].toFixed(5)},${q[2].toFixed(5)};`; }
         const okKey = `${key}|${hashStr(at)}`;
-        patch = cache.get(okKey) ?? cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
+        // (and from an earlier build of this part: the same face, with the same boundary, takes the same patch)
+        const anyKey = `${r}:${tris.length}:${curved ? "c" : "s"}|${hashStr(at)}`;
+        patch = cache.get(okKey) ?? cache.get(key) ?? patchesMade.get(anyKey) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
         if (patch && "why" in patch) cache.set(key, patch);
-        else if (patch) cache.set(okKey, patch);
+        else if (patch) { cache.set(okKey, patch); patchesMade.set(anyKey, patch); }
       }
       if (patch && "face" in patch) { patched++; addFace(tris[0], patch.face); continue; }
       // curved sides but no patch: its sides can't be facets' edges — build it again with mesh-segment sides

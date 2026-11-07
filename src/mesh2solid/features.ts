@@ -315,16 +315,88 @@ function blendTargets(c: Ctx, blends: Blend[], corners: number[]): { pos: Map<nu
   }
   for (let t = 0; t < c.topo.nf; t++) for (let k = 0; k < 3; k++) { const s = vregs.get(c.topo.F[3 * t + k]); if (s) s.add(c.L[t]); }
   const pos = new Map<number, V3>(), bad = new Set<number>();
-  for (const [v, regs] of vregs) {
+  const missed: number[] = [];
+  const supportsAt = (regs: Set<number>) => {
     const S = new Set<number>();
     for (const r of regs) { if (removed.has(r)) sup.get(r)!.forEach((x) => S.add(x)); }
     for (const r of regs) if (!removed.has(r)) S.add(r);
+    return S;
+  };
+  const sizeAt = (regs: Set<number>) => Math.max(...[...regs].map((r) => sizeOf.get(r) ?? 0), c.tol);
+  for (const [v, regs] of vregs) {
+    const S = supportsAt(regs);
     const models = [...S].map((r) => c.byId.get(r)).filter(analytic).map((r) => r.model);
     if (models.length < [...S].length) { if ((globalThis as any).DBG) console.log("  bad: freeform around", v, [...S]); regs.forEach((r) => removed.has(r) && bad.add(r)); continue; }
-    const size = Math.max(...[...regs].map((r) => sizeOf.get(r) ?? 0), c.tol);
-    const q = onAll(models, c.topo.vertex(v), c.tol, 6 * size + 4 * c.tol);
-    if (!q) { if ((globalThis as any).DBG) console.log("  bad: no meet", v, [...regs], [...S], models.map((m) => m.type), fit.projectMulti(models, c.topo.vertex(v)), c.topo.vertex(v)); regs.forEach((r) => removed.has(r) && bad.add(r)); continue; }
+    const q = onAll(models, c.topo.vertex(v), c.tol, 6 * sizeAt(regs) + 4 * c.tol);
+    if (!q) { missed.push(v); continue; }
     pos.set(v, q);
+  }
+  // where two blends meet along a seam of their own (a fillet running into the round of a wall's end), their faces
+  // don't all meet at one place: the seam folds into the edge between its two ends, which go to the corner of the
+  // most faces there (the seam's ends where it reaches a third face)
+  const seamPairs = new Map<string, number[]>();
+  for (const v of missed) {
+    const regs = vregs.get(v)!;
+    if (regs.size === 2 && [...regs].every((r) => removed.has(r))) { const k = [...regs].sort((a, b) => a - b).join(","); (seamPairs.get(k) ?? seamPairs.set(k, []).get(k)!).push(v); }
+  }
+  const corner = (v: number): V3 | null => {
+    if (pos.has(v)) return pos.get(v)!;
+    const regs = vregs.get(v);
+    if (!regs) return null;
+    const kept = [...regs].filter((r) => !removed.has(r)), S = [...supportsAt(regs)].filter((r) => !kept.includes(r));
+    if ([...kept, ...S].some((r) => !analytic(c.byId.get(r)))) return null;
+    const p = c.topo.vertex(v), lim = 6 * sizeAt(regs) + 4 * c.tol;
+    // the most faces that meet at one place, nearest first (every face left beside the vertex among them)
+    for (let n = S.length; n >= Math.max(0, 3 - kept.length); n--) {
+      let best: V3 | null = null, bd = Infinity;
+      const pick = (i: number, chosen: number[]) => {
+        if (chosen.length === n) {
+          const ms = [...kept, ...chosen].map((r) => c.byId.get(r)!.model!);
+          const q = onAll(ms, p, c.tol, lim);
+          if (q && dist(q, p) < bd) { bd = dist(q, p); best = q; }
+          return;
+        }
+        for (let j = i; j < S.length; j++) pick(j + 1, [...chosen, S[j]]);
+      };
+      pick(0, []);
+      if (best) return best;
+    }
+    return null;
+  };
+  for (const [k, vs] of seamPairs) {
+    const [r1, r2] = k.split(",").map(Number);
+    const inSeam = new Set(vs);
+    // the seam's mesh edges, and where it ends (a vertex beside a third face)
+    const next = new Map<number, number[]>();
+    for (let i = 0; i < c.topo.adjA.length; i++) {
+      const la = c.L[c.topo.adjA[i]], lb = c.L[c.topo.adjB[i]];
+      if (!((la === r1 && lb === r2) || (la === r2 && lb === r1))) continue;
+      const a = c.topo.adjE0[i], b = c.topo.adjE1[i];
+      (next.get(a) ?? next.set(a, []).get(a)!).push(b);
+      (next.get(b) ?? next.set(b, []).get(b)!).push(a);
+    }
+    const ends = [...next.keys()].filter((v) => !inSeam.has(v));
+    if (ends.length !== 2 || [...next.values()].some((n) => n.length > 2)) continue;
+    const chain = [ends[0]];
+    for (let prev = -1, cur = ends[0]; cur !== ends[1];) {
+      const nx = next.get(cur)!.find((x) => x !== prev);
+      if (nx === undefined || chain.length > next.size) break;
+      prev = cur; cur = nx; chain.push(cur);
+    }
+    if (chain[chain.length - 1] !== ends[1] || chain.length !== vs.length + 2) continue;
+    const qa = corner(ends[0]), qb = corner(ends[1]);
+    if (!qa || !qb) continue;
+    const len = [0];
+    for (let i = 1; i < chain.length; i++) len.push(len[i - 1] + dist(c.topo.vertex(chain[i]), c.topo.vertex(chain[i - 1])));
+    const total = len[len.length - 1] || 1;
+    for (let i = 1; i < chain.length - 1; i++) { const t = len[i] / total; pos.set(chain[i], add(scale(qa, 1 - t), scale(qb, t))); }
+    for (const e of [ends[0], ends[1]]) if (!pos.has(e)) pos.set(e, e === ends[0] ? qa : qb);
+  }
+  for (const v of missed) {
+    if (pos.has(v)) continue;
+    const regs = vregs.get(v)!;
+    if ((globalThis as any).DBG) console.log("  bad: no meet", v, [...regs], [...supportsAt(regs)], c.topo.vertex(v));
+    regs.forEach((r) => removed.has(r) && bad.add(r));
   }
   return { pos, bad };
 }
@@ -626,7 +698,7 @@ function crestView(regions: Region[]): Region[] {
   });
 }
 
-export function defeature(topo: Topo, regions: Region[], tol: number, blends: Blend[], corners: number[], holes: HoleRec[], pockets: PocketRec[] = []): { mesh: RawMesh; labels: Int32Array } | null {
+export function defeature(topo: Topo, regions: Region[], tol: number, blends: Blend[], corners: number[], holes: HoleRec[], pockets: PocketRec[] = [], culprits?: Set<number>): { mesh: RawMesh; labels: Int32Array } | null {
   const c = context(topo, crestView(regions), tol);
   const { pos } = blendTargets(c, blends, corners);
   // blends first: slide into the edge, take out, zip the seams closed
@@ -673,7 +745,14 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
       }
     }
     if (boundaryLoops(mesh.F).length) {
-      if ((globalThis as any).DBG) { const bl = boundaryLoops(mesh.F); console.log("  defeature: blends left", bl.length, "open loops, sizes", bl.slice(0, 12).map((l) => l.length).join(","), "blends", blends.length, "corners", corners.length); }
+      // (the blends that left the gaps: theirs are the vertices slid to where the gaps are)
+      if (culprits) {
+        const q = topo.scale * 1e-6, key = (W: ArrayLike<number>, v: number) => `${Math.round(W[3 * v] / q)},${Math.round(W[3 * v + 1] / q)},${Math.round(W[3 * v + 2] / q)}`;
+        const at = new Set<string>();
+        for (const l of boundaryLoops(mesh.F)) for (const v of l) at.add(key(mesh.V, v));
+        for (const b of blends) for (const t of c.byId.get(b.rid)!.tris) for (let k = 0; k < 3; k++) if (at.has(key(V, topo.F[3 * t + k]))) culprits.add(b.rid);
+      }
+      if ((globalThis as any).DBG) { const bl = boundaryLoops(mesh.F); console.log("  defeature: blends left", bl.length, "open loops, sizes", bl.slice(0, 12).map((l) => l.length).join(","), "blends", blends.length, "corners", corners.length, bl.slice(0, 4).map((l) => l.map((v) => [0, 1, 2].map((k) => mesh.V[3 * v + k].toFixed(2)).join(",")).join(" ")).join(" | ")); }
       return null;
     }
   }

@@ -133,3 +133,23 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
     check("mesh import: the rebuilt ribbed plate matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
   }
 }
+
+// a fillet left in the solid the first time round (here made to stay, as one that wouldn't go back on with the rest
+// there) is found again on the rebuilt solid itself, taken off it and put back as a step of its own — and the base
+// left under it is the sketch pushed up that made it
+{
+  const feats = [box("b", 60, 40, 15),
+    { id: "v", name: "v", type: "fillet", edges: [[-30, -20, 7], [30, -20, 7], [30, 20, 7], [-30, 20, 7]].map((p) => ({ body: "b", p })), radius: "5" },
+    { id: "t", name: "t", type: "fillet", edges: [{ body: "b", p: [0, -20, 15] }], radius: "2" }];
+  (globalThis as any).M2S_KEEP_FIRST = (b: any) => b.kind === "fillet" && Math.abs(b.size - 2) < 0.1;
+  let t: any, r: any;
+  try { ({ t, r } = await roundTrip(feats, "b")); } finally { delete (globalThis as any).M2S_KEEP_FIRST; }
+  const top = (r.steps ?? []).find((s: any) => s.type === "fillet" && near(+s.radius, 2, 0.02));
+  check("original rounded block builds", !t.problems.length && t.volume("b") > 0, t.problems.join("; "));
+  check("mesh import: a fillet left in the solid comes off it on a second pass, back as a step", r.kind === "solid" && !!top && r.report.kept === 0, `${r.kind} ${JSON.stringify(r.steps?.map((s: any) => [s.type, s.radius, s.edges?.length]))} kept ${r.report?.kept}`);
+  check("mesh import: …and the base under it is one sketch pushed up", r.kind === "solid" && r.report.tree?.kind === "extrude" && r.report.tree?.sketches === 1, JSON.stringify(r.report?.tree));
+  if (r.kind === "solid") {
+    const t2 = await rebuildOf(r);
+    check("mesh import: the rebuilt block matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
+  }
+}
