@@ -22,6 +22,7 @@
     "clipper-lib": "^6.4.2",
     "fflate": "^0.8.3",
     "idb-keyval": "^6.3.0",
+    "opentype.js": "^2.0.0",
     "replicad": "^1.2.0",
     "replicad-opencascadejs": "^1.1.0",
     "three": "^0.187.0"

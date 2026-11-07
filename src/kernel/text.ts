@@ -3,16 +3,15 @@
 // rule), which the kernel can't turn into faces directly. So the outlines are flattened finely and merged with
 // Clipper using the nonzero rule into clean polygons-with-holes; each becomes one planar face and one prism.
 // Letters that don't touch stay separate solids (no 3D booleans at all); touching ones come out merged.
-import * as R from "replicad";
+import { K, type Face, type Shape } from "./geom";
 import ClipperLib from "clipper-lib";
 import { Earcut as EarcutNS } from "three/src/extras/Earcut.js";
 import { polyhedron } from "./generators";
 const earcut = (d: number[], h: number[]) => EarcutNS.triangulate(d, h, 2) as number[];
 
-type Shape = R.Shape3D;
 type P = [number, number];
 
-/** the opentype.js font replicad loaded (set by the worker once the font is in) */
+/** the opentype.js font (set by the worker once the font is in) */
 let FONT: any = null;
 export function setTextFont(f: any) { FONT = f; }
 export const textFontReady = () => !!FONT;
@@ -82,12 +81,12 @@ function flatten(cmds: any[], tol: number): P[][] {
 }
 
 /** planar face from a polygon and its holes (outline CCW, holes CW so the face points +Z) */
-export function faceOf(outer: P[], holes: P[][]): R.Face {
+export function faceOf(outer: P[], holes: P[][]): Face {
   const wire = (pts: P[], ccw: boolean) => {
     const q = (area(pts) > 0) === ccw ? pts : [...pts].reverse();
-    return R.assembleWire(q.map((p, i) => { const n = q[(i + 1) % q.length]; return R.makeLine([p[0], p[1], 0], [n[0], n[1], 0]); }));
+    return K.wire(q.map((p, i) => { const n = q[(i + 1) % q.length]; return K.line([p[0], p[1], 0], [n[0], n[1], 0]); }));
   };
-  return R.makeFace(wire(outer, true), holes.map((hh) => wire(hh, false)));
+  return K.planarFace(wire(outer, true), holes.map((hh) => wire(hh, false)));
 }
 
 /**
@@ -96,8 +95,8 @@ export function faceOf(outer: P[], holes: P[][]): R.Face {
  */
 export function textSolid(o: TextLayout, depth: number): TextResult {
   const t = textRegions(o);
-  const parts: Shape[] = t.regions.map((r) => R.basicFaceExtrusion(faceOf(r.outer, r.holes), new R.Vector([0, 0, depth])) as Shape);
-  const solid = (parts.length === 1 ? parts[0] : R.makeCompound(parts)) as Shape;
+  const parts: Shape[] = t.regions.map((r) => faceOf(r.outer, r.holes).extrude([0, 0, depth]));
+  const solid = parts.length === 1 ? parts[0] : K.compound(parts);
   return { solid, parts, missing: t.missing, width: t.width, height: t.height };
 }
 

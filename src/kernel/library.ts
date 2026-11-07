@@ -1,11 +1,10 @@
 // Solids for the hardware and board library, built in the local frame (Z up from the face they're placed on).
-import * as R from "replicad";
+import { K, XY, type Shape } from "./geom";
 import { BEARINGS, INSERTS, MAGNETS } from "../core/fasteners";
 import { BOARDS, ISO, type LibraryKind } from "../core/library";
 
-type Shape = R.Shape3D;
-const hex = (af: number, h: number) => R.drawPolysides(af / Math.sqrt(3), 6).rotate(30, [0, 0]).sketchOnPlane("XY").extrude(h) as Shape;
-const cyl = (r: number, h: number, z = 0) => R.makeCylinder(r, h, [0, 0, z]) as Shape;
+const hex = (af: number, h: number) => K.regularPolygon(af / Math.sqrt(3), 6).rotate(30, [0, 0]).extrude(XY, h) as Shape;
+const cyl = (r: number, h: number, z = 0) => K.cylinder(r, h, [0, 0, z]) as Shape;
 
 /**
  * The item itself (a reference body). Screws: the head sits on the face, the shank goes down into the part;
@@ -16,7 +15,7 @@ export function librarySolid(kind: LibraryKind, size: string, length: number, li
     case "screw": {
       const s = ISO[size] ?? ISO.M3;
       let head = cyl(s.headD / 2, s.headH);
-      head = head.cut(hex(s.key, s.headH * 0.6 + 0.01).translate(0, 0, s.headH * 0.4)) as Shape;
+      head = head.cut(hex(s.key, s.headH * 0.6 + 0.01).translate([0, 0, s.headH * 0.4])) as Shape;
       return { body: head.fuse(cyl(s.d / 2, length, -length)) as Shape };
     }
     case "nut": { const s = ISO[size] ?? ISO.M3; return { body: hex(s.nutAF, s.nutH).cut(cyl(s.d / 2, s.nutH + 0.02, -0.01)) as Shape }; }
@@ -34,19 +33,19 @@ export function librarySolid(kind: LibraryKind, size: string, length: number, li
     case "board": {
       const bd = BOARDS.find((x) => x.id === size) ?? BOARDS[0];
       const x0 = -bd.w / 2, y0 = -bd.d / 2;
-      let pcb = (bd.r > 0 ? R.drawRoundedRectangle(bd.w, bd.d, bd.r) : R.drawRectangle(bd.w, bd.d)).sketchOnPlane("XY").extrude(bd.t).translate(0, 0, lift) as Shape;
+      let pcb = (bd.r > 0 ? K.roundedRect(bd.w, bd.d, bd.r) : K.rect(bd.w, bd.d)).extrude(XY, bd.t).translate([0, 0, lift]) as Shape;
       if (bd.holes.length) {
-        const holes = bd.holes.map(([hx, hy]) => cyl(bd.holeD / 2, bd.t + 0.02, lift - 0.01).translate(x0 + hx, y0 + hy, 0) as Shape);
-        pcb = pcb.cut(holes.length === 1 ? holes[0] : (R.makeCompound(holes as any) as unknown as Shape)) as Shape;
+        const holes = bd.holes.map(([hx, hy]) => cyl(bd.holeD / 2, bd.t + 0.02, lift - 0.01).translate([x0 + hx, y0 + hy, 0]) as Shape);
+        pcb = pcb.cut(holes.length === 1 ? holes[0] : (K.compound(holes as any) as unknown as Shape)) as Shape;
       }
-      for (const p of bd.parts) pcb = pcb.fuse(R.makeBaseBox(p.w, p.d, p.h).translate(x0 + p.x + p.w / 2, y0 + p.y + p.d / 2, lift + bd.t) as Shape) as Shape;
+      for (const p of bd.parts) pcb = pcb.fuse(K.box(p.w, p.d, p.h).translate([x0 + p.x + p.w / 2, y0 + p.y + p.d / 2, lift + bd.t]) as Shape) as Shape;
       // standoffs under the holes, each with a pilot for the board's screw (0.8 × its size, to thread straight in)
       let standoffs: Shape | undefined;
       if (lift > 0 && bd.holes.length) {
         const screw = parseFloat(bd.screw.replace(/^M/, "")) || bd.holeD;
         const od = Math.max(bd.holeD * 2.2, bd.holeD + 3), pilot = +(screw * 0.8).toFixed(2);
         for (const [hx, hy] of bd.holes) {
-          const so = cyl(od / 2, lift).cut(cyl(pilot / 2, lift + 0.02, -0.01)).translate(x0 + hx, y0 + hy, 0) as Shape;
+          const so = cyl(od / 2, lift).cut(cyl(pilot / 2, lift + 0.02, -0.01)).translate([x0 + hx, y0 + hy, 0]) as Shape;
           standoffs = standoffs ? (standoffs.fuse(so) as Shape) : so;
         }
       }

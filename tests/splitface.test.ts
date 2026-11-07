@@ -5,7 +5,7 @@ import { build, check, box, polySketch } from "./lib";
 const top = { origin: [0, 0, 20], xDir: [1, 0, 0], normal: [0, 0, 1], label: "face" };
 const base = () => [box("b", 40, 40, 20), polySketch("s1", [[-10, -5], [10, -5], [10, 8], [-10, 8]], top),
   { id: "sf", name: "Split Face", type: "splitFace", faces: [{ body: "b", p: [15, 15, 20], n: [0, 0, 1] }], sketch: "s1" }];
-const topFaces = (s: any, x0: number) => s.faces.filter((f: any) => f.geomType === "PLANE" && Math.abs(f.center.z - 20) < 1e-6 && Math.abs(f.center.x - x0) < 25).length;
+const topFaces = (s: any, x0: number) => s.faces.filter((f: any) => f.geomType === "PLANE" && Math.abs(f.center[2] - 20) < 1e-6 && Math.abs(f.center[0] - x0) < 25).length;
 
 {
   const t = await build([...base(),
@@ -24,6 +24,6 @@ const topFaces = (s: any, x0: number) => s.faces.filter((f: any) => f.geomType =
     { id: "p", name: "Pattern", type: "pattern", bodies: ["b"], kind: "linear", dir: "X", count: "2", spacing: "40", count2: "1", spacing2: "0", dir2: "none", axis: "Z", center: ["0", "0", "0"], angle: "360", join: true },
     { id: "pp", name: "Push", type: "pressPull", faces: [{ body: "b", p: [40, 0, 20], n: [0, 0, 1] }], distance: "3" }]);
   const s = t.shape("b")!;
-  const raised = s.faces.filter((f: any) => f.geomType === "PLANE" && Math.abs(f.center.z - 23) < 1e-6).length;
+  const raised = s.faces.filter((f: any) => f.geomType === "PLANE" && Math.abs(f.center[2] - 23) < 1e-6).length;
   check("joined pattern: the copy's split area can be pushed up", !t.problems.length && raised === 1, t.problems.join("; ") + ` raised ${raised}`);
 }

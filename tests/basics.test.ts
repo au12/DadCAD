@@ -1,4 +1,4 @@
-import { build, check, near, polySketch, box, cylinder, R } from "./lib";
+import { build, check, near, polySketch, box, cylinder } from "./lib";
 import { toSTL, to3MF, read3MF } from "../src/io/export";
 import { evaluate } from "../src/core/expr";
 
@@ -74,7 +74,7 @@ const ext = { id: "e1", name: "Extrude", type: "extrude", profile: { sketch: "s1
 // scale step
 {
   const t = await build([box("b", 10, 20, 2), { id: "sc", name: "Scale", type: "scale", bodies: ["b"], factor: "25.4", about: "base" }]);
-  const s = t.shape("b")!, bb = s.boundingBox;
+  const s = t.shape("b")!, bx = s.exactBbox(), bb = { width: bx[1][0] - bx[0][0], bounds: bx };
   check("scale ×25.4 about the base", !t.problems.length && near(bb.width, 254) && near(bb.bounds[0][2], 0) && near((bb.bounds[0][0] + bb.bounds[1][0]) / 2, 0), t.problems.join("; ") + JSON.stringify(bb.bounds));
 }
 // variable-radius fillet and two-distance chamfer
@@ -84,8 +84,8 @@ const ext = { id: "e1", name: "Extrude", type: "extrude", profile: { sketch: "s1
     { id: "c", name: "Chamfer", type: "chamfer", edges: [{ body: "b", p: [0, 10, 10] }], distance: "1", unequal: true, distance2: "4", face: { body: "b", p: [0, 0, 10], n: [0, 0, 1] } }]);
   const s = t.shape("b")!;
   // the fillet starts small at x = -20 and grows to 4 at x = +20: the top face is narrower at the +x end
-  const top = s.faces.find((f: any) => f.geomType === "PLANE" && Math.abs(f.center.z - 10) < 1e-6)!;
-  const tb = top.boundingBox;
+  const top = s.faces.find((f: any) => f.geomType === "PLANE" && Math.abs(f.center[2] - 10) < 1e-6)!;
+  const tb = { bounds: top.exactBbox() };
   check("variable fillet and two-distance chamfer build", !t.problems.length, t.problems.join("; "));
   check("two-distance chamfer: 1 mm along the top, 4 mm down the side", near(tb.bounds[1][1], 9) , JSON.stringify(tb.bounds));
   const vol = t.volume("b"), full = 40 * 20 * 10;

@@ -1,14 +1,14 @@
 // Drag handles: where the arrows go for the feature being edited, which way they point, and how fast the
 // geometry under them moves as the value changes. Computed in the worker because it needs the model as it was
 // before the feature (edges for fillets, faces for push/pull) and the same placement maths the features use.
-import * as R from "replicad";
+import { K, type Edge, type Face, type Shape } from "./geom";
 import { evaluate, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds } from "../core/regions";
 import type { ConstructGeom, Feature, PlaneDef, SketchFeature, Vec3 } from "../core/types";
 import { isConstructId } from "../core/types";
 import { namedOrConstructAxis, namedOrConstructPlane } from "./construct";
 import { add, cross, dot, norm, scale, sub, toLocal, toWorld } from "../core/vec";
-import { anyPerp, bboxOf, classifyPrintEdges, cylinderIsInternal, faceNormal, nearestEdge, nearestFace, type BodyState } from "./engine";
+import { anyPerp, bboxOf, classifyPrintEdges, cylinderIsInternal, cylOf, faceNormal, nearestEdge, nearestFace, type BodyState } from "./engine";
 
 export interface HandleGeom {
   /** the field the drag edits — and the one the panel focuses when the drag ends */
@@ -94,7 +94,6 @@ export interface GizmoGeom {
   turnOnly?: boolean;
 }
 
-type Shape = R.Shape3D;
 type State = Map<string, BodyState>;
 export interface HandleInput {
   f: Feature;
@@ -144,12 +143,12 @@ function unionBox(state: State, ids: string[]): [Vec3, Vec3] | null {
 const mid = (b: [Vec3, Vec3]): Vec3 => scale(add(b[0], b[1]), 0.5);
 
 /** the in-face direction perpendicular to an edge at `p`, pointing into the face */
-function intoFace(face: R.Face, p: Vec3, t: Vec3, eps: number): Vec3 | null {
+function intoFace(face: Face, p: Vec3, t: Vec3, eps: number): Vec3 | null {
   let n: Vec3;
   try { n = faceNormal(face, p); } catch { return null; }
   const u = norm(cross(n, t));
   if (!(len3(u) > 0.5)) return null;
-  const d = (q: Vec3) => { try { return R.measureDistanceBetween(R.makeVertex(q), face); } catch { return Infinity; } };
+  const d = (q: Vec3) => { try { return K.distance(K.vertex(q), face); } catch { return Infinity; } };
   const a = d(add(p, scale(u, eps))), b = d(add(p, scale(u, -eps)));
   if (Math.min(a, b) > eps * 0.35) return null;
   return a <= b ? u : neg(u);
@@ -160,17 +159,17 @@ function edgeFrame(shape: Shape, p: Vec3): { m: Vec3; u1: Vec3; u2: Vec3 } | nul
   const e = nearestEdge(shape, p); if (!e) return null;
   let best = 0.5, bd = Infinity;
   for (let i = 0; i <= 40; i++) {
-    const q = e.pointAt(i / 40).toTuple() as Vec3;
+    const q = e.pointAt(i / 40);
     const d = len3(sub(q, p)); if (d < bd) { bd = d; best = i / 40; }
   }
-  const m = e.pointAt(best).toTuple() as Vec3;
-  const t = norm(e.tangentAt(Math.min(0.999, Math.max(0.001, best))).toTuple() as Vec3);
+  const m = e.pointAt(best);
+  const t = norm(e.tangentAt(Math.min(0.999, Math.max(0.001, best))));
   const bb = bboxOf(shape);
   const eps = Math.max(0.02, len3(sub(bb[1], bb[0])) * 0.002);
-  const faces: R.Face[] = [];
-  const v = R.makeVertex(m);
+  const faces: Face[] = [];
+  const v = K.vertex(m);
   for (const f of shape.faces) {
-    let d: number; try { d = R.measureDistanceBetween(v, f); } catch { continue; }
+    let d: number; try { d = K.distance(v, f); } catch { continue; }
     if (d < eps * 0.05) faces.push(f);
   }
   const us = faces.map((f) => intoFace(f, m, t, eps)).filter(Boolean) as Vec3[];
@@ -414,9 +413,9 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
         const fr0 = f.faces?.[0], bid = fr0?.body ?? f.bodies?.[0], b0 = bid ? before.get(bid) : undefined;
         const face = fr0 && b0 ? nearestFace(b0.shape, fr0.p) : null;
         const list = face ? face.edges : b0 ? b0.shape.edges.slice(0, 200) : [];
-        let best: R.Edge | null = null, bl = 0;
-        for (const e of list) { if (e.geomType !== "LINE") continue; let l = 0; try { l = R.measureLength(e); } catch { /* */ } if (l > bl) { bl = l; best = e; } }
-        if (best && bid) ref = { body: bid, p: best.pointAt(0.5).toTuple() as Vec3 };
+        let best: Edge | null = null, bl = 0;
+        for (const e of list) { if (e.geomType !== "LINE") continue; let l = 0; try { l = e.length; } catch { /* */ } if (l > bl) { bl = l; best = e; } }
+        if (best && bid) ref = { body: bid, p: best.pointAt(0.5) };
       }
       if (!ref) break;
       const b = before.get(ref.body); if (!b) break;
@@ -437,11 +436,11 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const kinds: { key: string; v: number; bevel: boolean; edges: { m: Vec3; u1: Vec3; u2: Vec3; l: number }[] }[] =
         [{ key: "vertical", v: E(f.vertical || "0"), bevel: false, edges: [] }, { key: "top", v: E(f.top || "0"), bevel: false, edges: [] }, { key: "bottom", v: E(f.bottom || "0"), bevel: true, edges: [] }];
       // (the same sorting into kinds the step itself uses; the longest few of each)
-      const cls = classifyPrintEdges(b.shape).map((c) => { let l = 0; try { l = R.measureLength(c.e); } catch { /* */ } return { ...c, l }; }).sort((p, q) => q.l - p.l);
+      const cls = classifyPrintEdges(b.shape).map((c) => { let l = 0; try { l = c.e.length; } catch { /* */ } return { ...c, l }; }).sort((p, q) => q.l - p.l);
       for (const c of cls) {
         const k = c.kind === "vertical" ? 0 : c.kind === "top" ? 1 : c.kind === "bottom" || c.kind === "bed" ? 2 : -1;
         if (k < 0 || kinds[k].edges.length >= 4) continue;
-        const fr = edgeFrame(b.shape, c.e.pointAt(0.5).toTuple() as Vec3); if (!fr) continue;
+        const fr = edgeFrame(b.shape, c.e.pointAt(0.5)); if (!fr) continue;
         kinds[k].edges.push({ ...fr, l: c.l });
         if (kinds.every((x) => x.edges.length >= 4)) break;
       }
@@ -457,10 +456,10 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     case "shell": {
       const ref = f.faces[0]; const b = before.get(f.body); if (!ref || !b) break;
       const face = nearestFace(b.shape, ref.p); if (!face) break;
-      let best: R.Edge | null = null, bl = 0;
-      for (const e of face.edges) { let l = 0; try { l = R.measureLength(e); } catch { /* */ } if (l > bl) { bl = l; best = e; } }
+      let best: Edge | null = null, bl = 0;
+      for (const e of face.edges) { let l = 0; try { l = e.length; } catch { /* */ } if (l > bl) { bl = l; best = e; } }
       if (!best) break;
-      const m = best.pointAt(0.5).toTuple() as Vec3, t = norm(best.tangentAt(0.5).toTuple() as Vec3);
+      const m = best.pointAt(0.5), t = norm(best.tangentAt(0.5));
       const bb = bboxOf(b.shape);
       const u = intoFace(face, m, t, Math.max(0.02, len3(sub(bb[1], bb[0])) * 0.002)); if (!u) break;
       const th = E(f.thickness);
@@ -512,13 +511,11 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const b = before.get(ff.face.body); if (!b) break;
       const face = nearestFace(b.shape, ff.face.p);
       if (!face || face.geomType !== "CYLINDRE") break;
-      const cyl = (face as any)._geomAdaptor().Cylinder();
-      const ax = cyl.Axis();
-      const loc: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
-      const dir: Vec3 = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()]);
-      const radius = cyl.Radius();
-      const uv = (face as any).UVBounds;
-      const zmin = uv.vMin as number, zmax = uv.vMax as number, full = zmax - zmin;
+      const cyl = cylOf(face);
+      const loc: Vec3 = cyl.origin;
+      const dir: Vec3 = norm(cyl.axis);
+      const radius = cyl.radius;
+      const zmin = cyl.axialMin, zmax = cyl.axialMax, full = zmax - zmin;
       if (!(full > 0)) break;
       const internal = f.type === "thread" && cylinderIsInternal(face);
       // a band round the shaft over the stretch it covers, drawn with the knurl or the thread: drag either end to
@@ -658,7 +655,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       for (const x of [bb[0][0], bb[1][0]]) for (const y of [bb[0][1], bb[1][1]]) for (const z of [bb[0][2], bb[1][2]]) corners.push([x, y, z]);
       const vals = corners.map((p) => dot(p, dir));
       const level = f.neutral === "top" ? Math.max(...vals) : Math.min(...vals);
-      const pc = face.center.toTuple() as Vec3;
+      const pc = face.center;
       let nf: Vec3; try { nf = faceNormal(face, pc); } catch { break; }
       nf = norm(sub(nf, scale(dir, dot(nf, dir))));
       if (!(len3(nf) > 0.5)) break;
@@ -672,7 +669,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       try {
         const fa = after.get(ref.body) ? nearestFace(after.get(ref.body)!.shape, pc) : null;
         if (fa && fa.geomType === "PLANE" && Math.abs(ang) > 0.05) {
-          const n2 = faceNormal(fa, fa.center.toTuple() as Vec3);
+          const n2 = faceNormal(fa, fa.center);
           const w = norm(sub(scale(dir, Math.sign(hgt)), scale(n2, dot(scale(dir, Math.sign(hgt)), n2))));
           const guess = rotateAbout(scale(dir, Math.sign(hgt)), a, ang);
           if (dot(guess, w) < dot(rotateAbout(scale(dir, Math.sign(hgt)), neg(a), ang), w)) a = neg(a);
@@ -689,13 +686,13 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const ref = f.faces[0]; if (!ref) break;
       const b = before.get(ref.body); if (!b) break;
       const face = nearestFace(b.shape, ref.p); if (!face || face.geomType !== "CYLINDRE") break;
-      const cyl = (face as any)._geomAdaptor().Cylinder(), axc = cyl.Axis();
-      const loc: Vec3 = [axc.Location().X(), axc.Location().Y(), axc.Location().Z()];
-      const a = norm([axc.Direction().X(), axc.Direction().Y(), axc.Direction().Z()] as Vec3), r = cyl.Radius() as number;
+      const cyl = cylOf(face);
+      const loc: Vec3 = cyl.origin;
+      const a = norm(cyl.axis), r = cyl.radius;
       const upIn = sub(f.up, scale(a, dot(f.up, a)));
       if (Math.hypot(...upIn) < 0.25) break;
       const upv = norm(upIn), side = cross(a, upv);
-      const { vMin, vMax } = (face as any).UVBounds as { vMin: number; vMax: number };
+      const vMin = cyl.axialMin, vMax = cyl.axialMax;
       const beta = A(f.angle || "45");
       for (const [v, fc] of [[vMin, neg(a)], [vMax, a]] as [number, Vec3][]) {
         const cc = add(loc, scale(a, v));
@@ -727,7 +724,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       const ref = f.faces[0]; if (!ref) break;
       const b = before.get(ref.body); if (!b) break;
       const face = nearestFace(b.shape, ref.p); if (!face || face.geomType !== "PLANE") break;
-      const c = face.center.toTuple() as Vec3, n = faceNormal(face, c);
+      const c = face.center, n = faceNormal(face, c);
       const d = E(f.distance), s = Math.sign(d) || 1;
       lin("distance", d, add(c, scale(n, d)), scale(n, s), s, { nonZero: true });
       break;

@@ -52,7 +52,7 @@ const dxf = (rows: (string | number)[]) => rows.map(String).join("\n");
   const { build, box, cylinder } = await import("./lib");
   const t = await build([box("b", 40, 20, 10), cylinder("c", 6, 30, { op: "cut", targets: ["b"], at: [5, 0, -5] })]);
   const s = t.shape("b")!;
-  const top = s.faces.findIndex((f: any) => f.geomType === "PLANE" && Math.abs(f.center.z - 10) < 1e-6);
+  const top = s.faces.findIndex((f: any) => f.geomType === "PLANE" && Math.abs(f.center[2] - 10) < 1e-6);
   const o = t.eng.faceOutline("b", top)!;
   const lines = o.filter((p) => p.k === "line").length, circ = o.filter((p) => p.k === "circle" || p.k === "arc");
   const bb = primsBox(o);

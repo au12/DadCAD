@@ -1,15 +1,14 @@
 // Parametric part generators: knurls, gears, print-in-place hinges and snap-fit hooks.
 // Everything is built in a local frame (Z up, sitting on Z = 0) and placed by the engine.
-import * as R from "replicad";
+import { K, XY, XZ, at, type Profile, type Shape, type Wire } from "./geom";
 
-type Shape = R.Shape3D;
 type P3 = [number, number, number];
 type P2 = [number, number];
 
-function polyDrawing(pts: P2[]): R.Drawing {
-  let d: any = R.draw(pts[0]);
+function polyDrawing(pts: P2[]): Profile {
+  let d: any = K.pen(pts[0]);
   for (const p of pts.slice(1)) d = d.lineTo(p);
-  return d.close() as R.Drawing;
+  return d.close() as Profile;
 }
 
 // ---------------------------------------------------------------- knurling
@@ -21,7 +20,7 @@ export interface KnurlOpts { r: number; length: number; pitch: number; depth: nu
  * where intersecting twisted sweeps is not. Straight knurls are a plain extruded saw-tooth.
  */
 /** the knurl ring's inner boundary is this polygon (same vertices), so a band cut with it glues exactly */
-export function knurlInner(o: KnurlOpts, rin: number): R.Drawing {
+export function knurlInner(o: KnurlOpts, rin: number): Profile {
   const nA = Math.max(8, Math.round((2 * Math.PI * o.r) / o.pitch));
   const pts: P2[] = [];
   for (let k = 0; k < 2 * nA; k++) { const a = (k * Math.PI) / nA; pts.push([rin * Math.cos(a), rin * Math.sin(a)]); }
@@ -35,7 +34,7 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
   if (o.pattern === "straight") {
     const pts: P2[] = [];
     for (let k = 0; k < 2 * nA; k++) { const a = (k * pA) / 2; const rr = k % 2 ? r - depth : r; pts.push([rr * Math.cos(a), rr * Math.sin(a)]); }
-    return polyDrawing(pts).cut(knurlInner(o, rin)).sketchOnPlane("XY").extrude(L) as Shape;
+    return polyDrawing(pts).cut(knurlInner(o, rin)).extrude(XY, L) as Shape;
   }
   const alpha = (Math.max(10, Math.min(60, o.angle)) * Math.PI) / 180;
   const nZ = Math.max(1, Math.round(L / ((pA * r) / Math.tan(alpha))));
@@ -61,7 +60,7 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
     const cx = p.reduce((a, q) => a + q[0], 0) / p.length, cy = p.reduce((a, q) => a + q[1], 0) / p.length;
     return p.every((q) => Math.abs(Math.hypot(q[0], q[1]) - rin) < 1e-6) ? [-cx, -cy, 0] : [cx, cy, 0];
   };
-  try { return polyhedron(polys, out); } catch { return R.makeSolid(polys.map((p) => R.makePolygon(p))) as Shape; }
+  try { return polyhedron(polys, out); } catch { return K.solidFromFaces(polys.map((p) => K.polygon(p))) as Shape; }
 }
 
 /**
@@ -69,48 +68,7 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
  * face is turned to face `outward`, so it goes straight into one shell — no sewing, which takes seconds when there
  * are thousands of facets (a diamond knurl).
  */
-export function polyhedron(polys: P3[][], outward: (p: P3[]) => P3): Shape {
-  const oc: any = R.getOC();
-  const key = (p: P3) => `${Math.round(p[0] * 1e6) + 0},${Math.round(p[1] * 1e6) + 0},${Math.round(p[2] * 1e6) + 0}`;
-  const verts = new Map<string, any>();
-  const V = (p: P3) => { const k = key(p); let v = verts.get(k); if (!v) { const g = new oc.gp_Pnt(p[0], p[1], p[2]); const mv = new oc.BRepBuilderAPI_MakeVertex(g); v = mv.Vertex(); mv.delete(); g.delete(); verts.set(k, v); } return v; };
-  const edges = new Map<string, { e: any; from: string }>();
-  const E = (a: P3, b: P3) => {
-    const ka = key(a), kb = key(b), k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
-    let e = edges.get(k);
-    if (!e) { const me = new oc.BRepBuilderAPI_MakeEdge(V(a), V(b)); e = { e: me.Edge(), from: ka }; me.delete(); edges.set(k, e); }
-    return e.from === ka ? e.e : oc.TopoDS.Edge(e.e.Reversed());
-  };
-  const builder = new oc.TopoDS_Builder();
-  const shell = new oc.TopoDS_Shell();
-  builder.MakeShell(shell);
-  for (const p0 of polys) {
-    // wind it so its normal (right hand) points outward
-    const u = [p0[1][0] - p0[0][0], p0[1][1] - p0[0][1], p0[1][2] - p0[0][2]], v = [p0[2][0] - p0[0][0], p0[2][1] - p0[0][1], p0[2][2] - p0[0][2]];
-    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
-    const o = outward(p0);
-    const p = n[0] * o[0] + n[1] * o[1] + n[2] * o[2] < 0 ? [...p0].reverse() : p0;
-    const mw = new oc.BRepBuilderAPI_MakeWire();
-    for (let i = 0; i < p.length; i++) mw.Add(E(p[i], p[(i + 1) % p.length]));
-    const mf = new oc.BRepBuilderAPI_MakeFace(mw.Wire(), true);
-    let f = mf.Face();
-    mw.delete(); mf.delete();
-    // the plane found for the wire may face either way: turn the face to match the winding
-    const ad = new oc.BRepAdaptor_Surface(f, true);
-    const ax = ad.Plane().Axis().Direction();
-    let d = ax.X() * o[0] + ax.Y() * o[1] + ax.Z() * o[2];
-    ad.delete();
-    if (f.Orientation() === oc.TopAbs_Orientation.TopAbs_REVERSED) d = -d;
-    if (d < 0) f = oc.TopoDS.Face(f.Reversed());
-    builder.Add(shell, f);
-  }
-  const solid = new oc.TopoDS_Solid();
-  builder.MakeSolid(solid);
-  builder.Add(solid, shell);
-  const out = R.cast(solid) as Shape;
-  if (!(R.measureVolume(out) > 0)) throw new Error("polyhedron came out inside out");
-  return out;
-}
+export const polyhedron = (polys: P3[][], outward: (p: P3[]) => P3): Shape => K.polyhedron(polys, outward);
 
 // ---------------------------------------------------------------- gears
 export interface GearOpts { module: number; teeth: number; pressure: number; thickness: number; bore: number; backlash: number; helix: number; herringbone: boolean }
@@ -155,18 +113,18 @@ export function gearSolid(o: GearOpts): Shape {
   if (Math.abs(o.helix) > 45) throw new Error("The helix angle has to be between −45° and 45°");
   const rp = (o.module * z) / 2, rf = rp - 1.25 * o.module;
   if (o.bore > 0 && o.bore / 2 >= rf - o.module * 0.5) throw new Error("The bore is too big for this gear");
-  let prof: R.Drawing = polyDrawing(gearOutline(o));
-  if (o.bore > 0) prof = prof.cut(R.drawCircle(o.bore / 2));
+  let prof: Profile = polyDrawing(gearOutline(o));
+  if (o.bore > 0) prof = prof.cut(K.circle2(o.bore / 2));
   const beta = (o.helix * Math.PI) / 180;
   const twist = (len: number) => ((len * Math.tan(beta)) / rp) * (180 / Math.PI);
-  if (Math.abs(o.helix) < 1e-6) return prof.sketchOnPlane("XY").extrude(o.thickness) as Shape;
-  if (!o.herringbone) return prof.sketchOnPlane("XY").extrude(o.thickness, { twistAngle: twist(o.thickness) }) as Shape;
+  if (Math.abs(o.helix) < 1e-6) return prof.extrude(XY, o.thickness) as Shape;
+  if (!o.herringbone) return prof.extrude(XY, o.thickness, { twist: twist(o.thickness) }) as Shape;
   // herringbone: one ruled loft through bottom → twisted middle → bottom-aligned top (no slow boolean between halves)
   const half = o.thickness / 2, tw = (twist(half) * Math.PI) / 180;
   const outline = gearOutline(o);
-  const wireAt = (ang: number, z: number) => (polyDrawing(outline.map(([x, y]) => [x * Math.cos(ang) - y * Math.sin(ang), x * Math.sin(ang) + y * Math.cos(ang)] as P2)).sketchOnPlane("XY", z) as any).wire as R.Wire;
-  let g = R.loft([wireAt(0, 0), wireAt(tw, half), wireAt(0, o.thickness)], { ruled: true }) as Shape;
-  if (o.bore > 0) g = g.cut(R.makeCylinder(o.bore / 2, o.thickness + 2, [0, 0, -1]) as Shape) as Shape;
+  const wireAt = (ang: number, z: number): Wire => polyDrawing(outline.map(([x, y]) => [x * Math.cos(ang) - y * Math.sin(ang), x * Math.sin(ang) + y * Math.cos(ang)] as P2)).wire(at(XY, z));
+  let g = K.loft([wireAt(0, 0), wireAt(tw, half), wireAt(0, o.thickness)], { ruled: true }) as Shape;
+  if (o.bore > 0) g = g.cut(K.cylinder(o.bore / 2, o.thickness + 2, [0, 0, -1]) as Shape) as Shape;
   return g;
 }
 
@@ -190,8 +148,8 @@ export function hingeLeaves(o: HingeOpts): [Shape, Shape] {
   if (W < D / 2 + 2) throw new Error("Leaves need to be wider than half the knuckle");
   const R0 = D / 2, rPin = Math.max(0.8, D * 0.27);
   if (rPin + c > R0 - 0.8) throw new Error("Knuckle too small for a pin — make it bigger or reduce clearance");
-  const cyl = (r: number, x0: number, len: number) => R.makeCylinder(r, len, [x0, 0, R0], [1, 0, 0]) as Shape;
-  const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => R.makeBox([x0, y0, z0], [x1, y1, z1]) as Shape;
+  const cyl = (r: number, x0: number, len: number) => K.cylinder(r, len, [x0, 0, R0], [1, 0, 0]) as Shape;
+  const box = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number) => K.boxBetween([x0, y0, z0], [x1, y1, z1]) as Shape;
   const segX = (k: number) => k * (seg + c);
   let A = box(0, L, -W, 0, 0, t), B = box(0, L, 0, W, 0, t);
   for (let k = 0; k < n; k++) {
@@ -216,7 +174,7 @@ export function hingeLeaves(o: HingeOpts): [Shape, Shape] {
       for (const x of xs) {
         // countersunk from the top (the side facing up while printing is the side the screw goes in)
         // one revolved profile: straight shank + 90° countersink opening at the top face
-        const hole = (y: number) => (polyDrawing([[0, -1], [hr, -1], [hr, t - hr], [2 * hr, t], [2 * hr, t + 1], [0, t + 1]]).sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape).translate(x, y, 0) as Shape;
+        const hole = (y: number) => (polyDrawing([[0, -1], [hr, -1], [hr, t - hr], [2 * hr, t], [2 * hr, t + 1], [0, t + 1]]).revolve(XZ, [0, 0, 1]) as Shape).translate([x, y, 0]) as Shape;
         A = A.cut(hole(-yMid)) as Shape;
         B = B.cut(hole(yMid)) as Shape;
       }
@@ -247,7 +205,7 @@ export function snapHook(o: SnapOpts): Shape {
   pts.push([t + y, zr + dRet + land], [t + y, zr + dRet], [t, zr]);             // insertion ramp, land, retention face
   if (rr > 0) arc(t + rr, rr, rr, Math.PI, (3 * Math.PI) / 2); else pts.push([t, 0]); // concave root fillet, front side
   const clean = pts.filter((p, i) => { const q = pts[(i + 1) % pts.length]; return Math.hypot(p[0] - q[0], p[1] - q[1]) > 1e-6; });
-  return polyDrawing(clean).sketchOnPlane("XZ").extrude(-w).translate(0, -w / 2, 0) as Shape;
+  return polyDrawing(clean).extrude(XZ, -w).translate([0, -w / 2, 0]) as Shape;
 }
 
 /** peak bending strain of a constant-section cantilever deflected by the hook overhang (Bayer snap-fit guide) */

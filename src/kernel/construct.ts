@@ -1,14 +1,13 @@
 // Construction geometry: planes, axes and points worked out from what they were built on (origin planes and axes,
 // model faces / edges / corners, other construction geometry) — against the model as it is at that point in the
 // timeline, so they follow the model when it changes.
-import * as R from "replicad";
+import { K, type Face, type Shape } from "./geom";
 import { evaluate, type EvalCtx } from "../core/expr";
 import type { ConstructFeature, ConstructGeom, GeoRef, PlaneDef, Vec3 } from "../core/types";
 import { STD_PLANES } from "../core/types";
 import { add, cross, dot, norm, planeFromNormal, scale, sub } from "../core/vec";
-import { anyPerp, bboxOf, faceNormal, nearestEdge, nearestFace } from "./engine";
+import { anyPerp, bboxOf, cylOf, faceNormal, nearestEdge, nearestFace } from "./engine";
 
-type Shape = R.Shape3D;
 type State = Map<string, { shape: Shape }>;
 type Cons = Map<string, ConstructGeom>;
 
@@ -33,17 +32,17 @@ const project = (p: Vec3, o: Vec3, n: Vec3) => sub(p, scale(n, dot(sub(p, o), n)
  * The flat face a reference means now: the one facing the way it did (nearest the point it was on) — so a plane
  * built on a face follows it when the part gets taller or shorter, like a sketch on a face does.
  */
-function flatFace(s: Shape, p: Vec3, n?: Vec3): R.Face {
+function flatFace(s: Shape, p: Vec3, n?: Vec3): Face {
   if (n) {
-    const v = R.makeVertex(p), nn = norm(n);
-    let best: R.Face | null = null, bd = Infinity;
+    const v = K.vertex(p), nn = norm(n);
+    let best: Face | null = null, bd = Infinity;
     for (const exact of [true, false]) {
       for (const fc of s.faces) {
         if (fc.geomType !== "PLANE") continue;
         let fn: Vec3; try { fn = faceNormal(fc); } catch { continue; }
         const d0 = dot(fn, nn);
         if (exact ? d0 < 0.9999 : Math.abs(d0) < 0.9999) continue;
-        let d: number; try { d = R.measureDistanceBetween(v, fc); } catch { continue; }
+        let d: number; try { d = K.distance(v, fc); } catch { continue; }
         if (d < bd) { bd = d; best = fc; }
       }
       if (best) return best;
@@ -98,7 +97,7 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
     }
     if (r.kind === "face") {
       const fc = flatFace(body(r), r.p, r.n);
-      const c = fc.center.toTuple() as Vec3, n = faceNormal(fc, c);
+      const c = fc.center, n = faceNormal(fc, c);
       // the same sideways direction a sketch made straight on the face gets (so X reads the same way)
       const x = planeFromNormal(c, n).xDir;
       const [lo, hi] = bboxOf(fc as any);
@@ -120,22 +119,21 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       const s = body(r), e = nearestEdge(s, r.p);
       if (!e) throw new Error("An edge it was built on was not found (the model changed?)");
       if (e.geomType === "LINE") {
-        const a = e.startPoint.toTuple() as Vec3, b = e.endPoint.toTuple() as Vec3, d = norm(sub(b, a));
+        const a = e.startPoint, b = e.endPoint, d = norm(sub(b, a));
         // the flat face the edge borders (facing most upwards): a plane at an angle starts lying on it
         let n0: Vec3 | undefined, side: Vec3 | undefined;
         try {
           const fs = s.faces.filter((fc) => fc.geomType === "PLANE" && fc.edges.some((x) => x.isSame(e)));
           const top = fs.map((fc) => ({ fc, n: faceNormal(fc) })).sort((p, q) => q.n[2] - p.n[2])[0];
-          if (top) { n0 = top.n; side = norm(perp(sub(top.fc.center.toTuple() as Vec3, a), d)); }
+          if (top) { n0 = top.n; side = norm(perp(sub(top.fc.center, a), d)); }
         } catch { /* */ }
         return { o: a, d, at: mid(a, b), size: Math.max(10, e.length * 1.4), n0, side };
       }
       if (e.geomType === "CIRCLE") {
         // a round edge (the rim of a hole or a boss): the line through its centre, square to it
-        const c = (e as any)._geomAdaptor().Circle();
-        const l = c.Location(), ax = c.Axis().Direction();
-        const o: Vec3 = [l.X(), l.Y(), l.Z()];
-        return { o, d: norm([ax.X(), ax.Y(), ax.Z()]), at: o, size: Math.max(10, c.Radius() * 4) };
+        const c = e.circle()!;
+        const o: Vec3 = c.center;
+        return { o, d: norm(c.axis), at: o, size: Math.max(10, c.radius * 4) };
       }
       throw new Error("Pick a straight edge, or the round edge of a hole");
     }
@@ -144,10 +142,9 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       if (!fc) throw new Error("A face it was built on was not found (the model changed?)");
       const t = fc.geomType;
       if (t === "CYLINDRE" || t === "CONE") {
-        const g = (fc as any)._geomAdaptor();
-        const ax = (t === "CYLINDRE" ? g.Cylinder() : g.Cone()).Axis();
-        const o: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
-        const d = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()] as Vec3);
+        const g = fc.surface() as { origin: Vec3; axis: Vec3 };
+        const o: Vec3 = g.origin;
+        const d = norm(g.axis);
         const [lo, hi] = bboxOf(fc as any), c = mid(lo, hi);
         const at = add(o, scale(d, dot(sub(c, o), d)));
         return { o: r6(at), d, at, size: Math.max(10, len(sub(hi, lo)) * 1.5) };
@@ -168,7 +165,7 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       // the corner nearest where it was: the ends of the body's edges
       const s = body(r);
       let best: Vec3 | null = null, bd = Infinity;
-      for (const e of s.edges) for (const q of [e.startPoint.toTuple() as Vec3, e.endPoint.toTuple() as Vec3]) {
+      for (const e of s.edges) for (const q of [e.startPoint, e.endPoint]) {
         const d = len(sub(q, r.p)); if (d < bd) { bd = d; best = q; }
       }
       const [lo, hi] = bboxOf(s);
@@ -179,14 +176,14 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
     if (r.kind === "edge") {
       const e = nearestEdge(body(r), r.p);
       if (!e) throw new Error("An edge it was built on was not found (the model changed?)");
-      if (e.geomType === "CIRCLE") { const l = (e as any)._geomAdaptor().Circle().Location(); return [l.X(), l.Y(), l.Z()]; }
-      return e.pointAt(0.5).toTuple() as Vec3;
+      if (e.geomType === "CIRCLE") return e.circle()!.center;
+      return e.pointAt(0.5);
     }
     if (r.kind === "face") {
       const fc = nearestFace(body(r), r.p);
       if (!fc) throw new Error("A face it was built on was not found (the model changed?)");
-      if (fc.geomType === "SPHERE") { const l = (fc as any)._geomAdaptor().Sphere().Location(); return [l.X(), l.Y(), l.Z()]; }
-      return fc.center.toTuple() as Vec3;
+      if (fc.geomType === "SPHERE") { const s = fc.surface(); if (s.type === "SPHERE") return s.center; }
+      return fc.center;
     }
     throw new Error("Pick a corner, an edge (its middle, or a round edge's centre) or a point");
   };
@@ -253,15 +250,15 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
       const fc = nearestFace(body(r), r.p);
       if (!fc) throw new Error("The face it was built on was not found (the model changed?)");
       if (fc.geomType !== "CYLINDRE") throw new Error("Pick a round face (a shaft or a hole)");
-      const cyl = (fc as any)._geomAdaptor().Cylinder(), ax = cyl.Axis();
-      const o: Vec3 = [ax.Location().X(), ax.Location().Y(), ax.Location().Z()];
-      const d = norm([ax.Direction().X(), ax.Direction().Y(), ax.Direction().Z()] as Vec3);
+      const cyl = cylOf(fc);
+      const o: Vec3 = cyl.origin;
+      const d = norm(cyl.axis);
       // touching the surface where it was tapped, then turned round the axis by the angle
       const along = dot(sub(r.p, o), d), foot = add(o, scale(d, along));
       let r0 = norm(perp(sub(r.p, foot), d));
       if (!(len(r0) > 0.5)) r0 = across(d);
       const radial = rot(r0, d, A(f.angle));
-      const at = add(foot, scale(radial, cyl.Radius()));
+      const at = add(foot, scale(radial, cyl.radius));
       const [lo, hi] = bboxOf(fc as any);
       const g = planeGeom(at, d, radial, at, Math.max(10, len(sub(hi, lo)) * 0.9)) as Extract<ConstructGeom, { kind: "plane" }>;
       return { ...g, hinge: { o: r6(foot), d: r6(d) } };
@@ -283,7 +280,7 @@ export function resolveConstruct(f: ConstructFeature, state: State, cons: Cons, 
         const fc = nearestFace(body(r), r.p);
         if (!fc) throw new Error("The face it was built on was not found (the model changed?)");
         if (fc.geomType === "PLANE") {
-          const n = faceNormal(fc, fc.center.toTuple() as Vec3), q = at ? project(at, r.p, n) : r.p;
+          const n = faceNormal(fc, fc.center), q = at ? project(at, r.p, n) : r.p;
           return axisGeom(q, n, q, S * 0.6);
         }
         // a curved face: square to the surface where it was tapped

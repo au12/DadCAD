@@ -4,11 +4,12 @@
 // a time. The app ends the worker when it's been idle a while, or to cancel a conversion.
 import opencascade from "replicad-opencascadejs";
 import ocWasm from "replicad-opencascadejs/wasm?url";
-import * as R from "replicad";
+import { useKernel } from "../kernel/geom";
+import { occtKernel } from "../kernel/geom/occt";
 import { meshToSolid } from "./pipeline";
 
 let ocReady: Promise<any> | null = null;
-const loadOC = () => (ocReady ??= (opencascade as any)({ locateFile: () => ocWasm }).then((oc: any) => { R.setOC(oc); return oc; }));
+const loadOC = () => (ocReady ??= (opencascade as any)({ locateFile: () => ocWasm }).then((oc: any) => { useKernel(occtKernel(oc)); return oc; }));
 loadOC(); // start straight away
 
 self.onmessage = async (ev: MessageEvent) => {

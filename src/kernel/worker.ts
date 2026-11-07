@@ -1,10 +1,12 @@
 /// <reference lib="webworker" />
-// Kernel worker: hosts OpenCascade (replicad) + the planegcs solver off the UI thread.
+// Kernel worker: hosts the geometry kernel (OpenCascade) + the planegcs solver off the UI thread.
 import opencascade from "replicad-opencascadejs";
 import ocWasm from "replicad-opencascadejs/wasm?url";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
-import * as R from "replicad";
+import { useKernel } from "./geom";
+import { occtKernel } from "./geom/occt";
+import { loadFont } from "./font";
 import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
 import { setTextFont } from "./text";
@@ -43,10 +45,9 @@ let ready: Promise<void> | null = null;
 function init() {
   if (!ready) {
     ready = (async () => {
-      const oc = await (opencascade as any)({ locateFile: () => ocWasm });
-      R.setOC(oc);
+      useKernel(occtKernel(await (opencascade as any)({ locateFile: () => ocWasm })));
       await initSolver(gcsWasm);
-      try { setTextFont(await R.loadFont(fontUrl, "default")); } catch (e) { console.warn("font load failed", e); }
+      try { setTextFont(await loadFont(fontUrl)); } catch (e) { console.warn("font load failed", e); }
     })();
   }
   return ready;

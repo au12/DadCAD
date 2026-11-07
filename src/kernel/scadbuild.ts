@@ -2,13 +2,11 @@
 // Leaves are built in their own frame with any per-axis scale folded into their sizes (a scaled cylinder is an
 // elliptic one, a scaled sphere an ellipsoid), then moved into place by what's left — a rotation, maybe a mirror,
 // and a shift — so circles stay true circles and holes stay real cylinders (no facets).
-import * as R from "replicad";
+import { K, XY, XZ, at, type Face, type Profile, type Shape } from "./geom";
 import type { Csg2, Csg3, M34, V2, V3 } from "../core/scadcsg";
 import { capRatio, faceOf, textRegions } from "./text";
 import ClipperLib from "clipper-lib";
 
-type Shape = R.Shape3D;
-const oc = () => R.getOC() as any;
 const EPS = 1e-9;
 /** a solid this many leaves, or bigger, is refused (it would take minutes) */
 export const SCAD_MAX_LEAVES = 3000;
@@ -61,13 +59,7 @@ function eigSym(m: number[][]): { vals: number[]; vecs: V3[] } {
 function place(s: Shape, q: M3, t: V3): Shape {
   const ident = Math.abs(q[0][0] - 1) + Math.abs(q[1][1] - 1) + Math.abs(q[2][2] - 1) + Math.abs(q[0][1]) + Math.abs(q[0][2]) + Math.abs(q[1][0]) + Math.abs(q[1][2]) + Math.abs(q[2][0]) + Math.abs(q[2][1]) < 1e-12;
   if (ident) return Math.abs(t[0]) + Math.abs(t[1]) + Math.abs(t[2]) < 1e-12 ? s : (s.translate(t) as Shape);
-  const O = oc();
-  const T = new O.gp_Trsf();
-  T.SetValues(q[0][0], q[0][1], q[0][2], t[0], q[1][0], q[1][1], q[1][2], t[1], q[2][0], q[2][1], q[2][2], t[2]);
-  const op = new O.BRepBuilderAPI_Transform(s.wrapped, T, true, false);
-  const out = R.cast(op.Shape()) as Shape;
-  T.delete(); op.delete();
-  return out;
+  return s.transform(q, t);
 }
 
 // ---------------------------------------------------------------- 2D
@@ -114,18 +106,18 @@ function inside2(pt: V2, poly: V2[]) {
   }
   return c;
 }
-function pathDrawing(p0: V2[]): R.Drawing | null {
+function pathDrawing(p0: V2[]): Profile | null {
   const p: V2[] = [];
   for (const q of p0) { const last = p[p.length - 1]; if (!last || Math.hypot(q[0] - last[0], q[1] - last[1]) > 1e-7) p.push(q); }
   while (p.length > 2 && Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 1e-7) p.pop();
   if (p.length < 3 || Math.abs(area2(p)) < 1e-9) return null;
-  let pen: any = R.draw(p[0]);
+  let pen: any = K.pen(p[0]);
   for (let i = 1; i < p.length; i++) pen = pen.lineTo(p[i]);
-  return pen.close() as R.Drawing;
+  return pen.close() as Profile;
 }
 // ---------------------------------------------------------------- text
 /** OpenSCAD's text(): DadCAD's font, sized as OpenSCAD sizes it (its em is size / 0.72), placed by its 2D affine */
-function textDrawing(s: Extract<Csg2, { k: "text" }>): R.Drawing | null {
+function textDrawing(s: Extract<Csg2, { k: "text" }>): Profile | null {
   if (!s.text.trim()) return null;
   return polyDrawing(polySet(s));
 }
@@ -223,12 +215,12 @@ function pieces(paths: CPaths): { outer: V2[]; holes: V2[][] }[] {
 function polyPrism(paths: CPaths, h: number): Shape | null {
   const ps = pieces(paths);
   if (!ps.length) return null;
-  const solids = ps.map((p) => R.basicFaceExtrusion(faceOf(p.outer, p.holes), new R.Vector([0, 0, h])) as Shape);
-  return (solids.length === 1 ? solids[0] : R.makeCompound(solids)) as Shape;
+  const solids = ps.map((p) => faceOf(p.outer, p.holes).extrude([0, 0, h]));
+  return (solids.length === 1 ? solids[0] : K.compound(solids)) as Shape;
 }
 /** a polygon set as a drawing (for a twisted or tapered extrusion, or a spin) */
-function polyDrawing(paths: CPaths): R.Drawing | null {
-  let out: R.Drawing | null = null;
+function polyDrawing(paths: CPaths): Profile | null {
+  let out: Profile | null = null;
   for (const p of pieces(paths)) {
     let d = pathDrawing(p.outer); if (!d) continue;
     for (const hh of p.holes) { const hd = pathDrawing(hh); if (hd) d = d.cut(hd); }
@@ -254,7 +246,7 @@ function minkowskiPaths(a: CPaths, b: CPaths): CPaths {
 }
 const isCircle = (s: Csg2): s is Extract<Csg2, { k: "ellipse" }> => s.k === "ellipse" && Math.abs(s.rx - s.ry) < 1e-9 * Math.max(1, s.rx);
 /** 2D Minkowski: with circles it's an exact round offset (true arcs); otherwise the polygon sum */
-function minkowski2(children: Csg2[]): R.Drawing | null {
+function minkowski2(children: Csg2[]): Profile | null {
   const circles = children.filter(isCircle), rest = children.filter((c) => !isCircle(c));
   if (!rest.length) {
     // only circles: a circle of the summed radii at the summed centres
@@ -265,32 +257,17 @@ function minkowski2(children: Csg2[]): R.Drawing | null {
   let d = rest.length === 1 ? drawing(base) : polyDrawing(polySet(base));
   if (!d || !circles.length) return d;
   const r = circles.reduce((s, c) => s + c.rx, 0), dx = circles.reduce((s, c) => s + c.c[0], 0), dy = circles.reduce((s, c) => s + c.c[1], 0);
-  d = d.offset(r, { lineJoinType: "round" });
+  d = d.offset(r, "round");
   return Math.abs(dx) + Math.abs(dy) > 0 ? d.translate(dx, dy) : d;
 }
 
 /** a solid grown by r all round (round edges and corners): its Minkowski sum with a ball */
 function offset3(s: Shape, r: number): Shape {
-  const O = oc();
-  const v0 = R.measureVolume(s as any);
-  for (const join of [O.GeomAbs_JoinType.GeomAbs_Arc]) {
-    const off = new O.BRepOffsetAPI_MakeOffsetShape(), pr = new O.Message_ProgressRange();
-    try {
-      off.PerformByJoin(s.wrapped, r, 1e-4, O.BRepOffset_Mode.BRepOffset_Skin, false, false, join, false, pr);
-      if (!off.IsDone()) continue;
-      let out = R.cast(off.Shape()) as Shape;
-      if ((out as any).wrapped.ShapeType() !== O.TopAbs_ShapeEnum.TopAbs_SOLID) {
-        const mk = new O.BRepBuilderAPI_MakeSolid();
-        const ex = new O.TopExp_Explorer(out.wrapped, O.TopAbs_ShapeEnum.TopAbs_SHELL, O.TopAbs_ShapeEnum.TopAbs_SHAPE);
-        for (; ex.More(); ex.Next()) mk.Add(O.TopoDS.Shell(ex.Current()));
-        ex.delete();
-        out = R.cast(mk.Solid()) as Shape; mk.delete();
-      }
-      const v = R.measureVolume(out as any);
-      if (v > v0) return out;
-    } catch { /* below */ }
-    finally { off.delete(); pr.delete(); }
-  }
+  const v0 = s.volume();
+  try {
+    const out = K.offsetSolid(s, r, "ball", 1e-4);
+    if (out && out.volume() > v0) return out;
+  } catch { /* below */ }
   throw new BuildError("A minkowski() with a sphere couldn't round that shape");
 }
 /** a ball (a sphere under a uniform scale): its radius and centre */
@@ -391,7 +368,7 @@ function minkowski3(children: Csg3[]): Shape | null {
   const shift: V3 = [0, 1, 2].map((i) => balls.reduce((s, b) => s + b.c[i], 0)) as V3;
   let solid: Shape | null = null;
   if (rest.length === 0 && discs.length === 0) {
-    solid = R.makeSphere(ballR) as Shape;
+    solid = K.sphere(ballR) as Shape;
   } else if (discs.length && rest.length <= 1) {
     // base: the one other shape (or the first disc) as a prism along z, its section grown by the discs' radii
     const base = rest.length ? zPrism(rest[0]) : (() => { const d = discs.shift()!; return { sec: { k: "ellipse", c: d.c, rx: d.r, ry: d.r, rot: 0 } as Csg2, z: d.z }; })();
@@ -399,9 +376,9 @@ function minkowski3(children: Csg3[]): Shape | null {
     const r = discs.reduce((s, d) => s + d.r, 0), dx = discs.reduce((s, d) => s + d.c[0], 0), dy = discs.reduce((s, d) => s + d.c[1], 0);
     const z0 = base.z[0] + discs.reduce((s, d) => s + d.z[0], 0), z1 = base.z[1] + discs.reduce((s, d) => s + d.z[1], 0);
     let d = drawing(base.sec); if (!d) return null;
-    if (r > 1e-12) d = d.offset(r, { lineJoinType: "round" });
+    if (r > 1e-12) d = d.offset(r, "round");
     if (Math.abs(dx) + Math.abs(dy) > 0) d = d.translate(dx, dy);
-    solid = d.sketchOnPlane("XY", z0).extrude(z1 - z0) as Shape;
+    solid = d.extrude(at(XY, z0), z1 - z0);
   } else {
     const parts = [...rest, ...discs.map((d) => ({ k: "cylinder", h: d.z[1] - d.z[0], r1: d.r, r2: d.r, center: false, m: [1, 0, 0, d.c[0], 0, 1, 0, d.c[1], 0, 0, 1, d.z[0]] }) as Csg3)];
     if (parts.length === 1) solid = build(parts[0]);
@@ -455,12 +432,11 @@ function hullPrims2(list: Csg2[], out: Prims2 = { pts: [], circles: [] }): Prims
   return out;
 }
 /** points round a drawing's outline (its edges sampled) */
-function outlinePts(d: R.Drawing): V2[] {
+function outlinePts(d: Profile): V2[] {
   const pts: V2[] = [];
-  const face = (d.sketchOnPlane("XY") as any).face();
-  for (const e of face.edges as any[]) {
+  for (const face of d.faces(XY)) for (const e of face.edges) {
     const n = e.geomType === "LINE" ? 1 : 48;
-    for (let i = 0; i <= n; i++) { const p = e.pointAt(i / n); pts.push([p.x, p.y]); }
+    for (let i = 0; i <= n; i++) { const p = e.pointAt(i / n); pts.push([p[0], p[1]]); }
   }
   return pts;
 }
@@ -474,7 +450,7 @@ function hull2(pts: { p: V2; tag: number }[]) {
   return [...lo.slice(0, -1), ...up.slice(0, -1)];
 }
 /** the hull as a drawing: straight between, and true arcs where it runs round a circle */
-function hull2Drawing(pr: Prims2): R.Drawing | null {
+function hull2Drawing(pr: Prims2): Profile | null {
   const N = 360;
   const tagged: { p: V2; tag: number }[] = pr.pts.map((p) => ({ p, tag: -1 }));
   pr.circles.forEach((c, k) => { if (c.r > 1e-9) for (let i = 0; i < N; i++) { const t = (2 * Math.PI * i) / N; tagged.push({ p: [c.c[0] + c.r * Math.cos(t), c.c[1] + c.r * Math.sin(t)], tag: k }); } else tagged.push({ p: c.c, tag: -1 }); });
@@ -482,12 +458,12 @@ function hull2Drawing(pr: Prims2): R.Drawing | null {
   const h = hull2(tagged);
   if (h.length < 3) return null;
   // one circle all the way round: it's the circle
-  if (h.every((q) => q.tag === h[0].tag && q.tag >= 0)) { const c = pr.circles[h[0].tag]; return R.drawCircle(c.r).translate(c.c[0], c.c[1]); }
+  if (h.every((q) => q.tag === h[0].tag && q.tag >= 0)) { const c = pr.circles[h[0].tag]; return K.circle2(c.r).translate(c.c[0], c.c[1]); }
   // start where the tag changes, so no arc is split at the seam
   let st = h.findIndex((q, i) => q.tag !== h[(i - 1 + h.length) % h.length].tag);
   if (st < 0) st = 0;
   const seq = [...h.slice(st), ...h.slice(0, st)];
-  let pen: any = R.draw(seq[0].p);
+  let pen: any = K.pen(seq[0].p);
   let i = 0;
   const m = seq.length;
   while (i < m) {
@@ -496,29 +472,29 @@ function hull2Drawing(pr: Prims2): R.Drawing | null {
     while (tag >= 0 && j + 1 < m && seq[j + 1].tag === tag) j++;
     if (j > i + 1) {
       const mid = seq[Math.floor((i + j) / 2)].p;
-      pen = i === 0 ? pen.threePointsArcTo(seq[j].p, mid) : pen.threePointsArcTo(seq[j].p, mid);
+      pen = i === 0 ? pen.arcTo(seq[j].p, mid) : pen.arcTo(seq[j].p, mid);
     } else if (j === i + 1) pen = pen.lineTo(seq[j].p);
     // on to the next run (a straight line to its first point)
     if (j + 1 < m) pen = pen.lineTo(seq[j + 1].p);
     i = j + 1;
   }
-  return pen.close() as R.Drawing;
+  return pen.close() as Profile;
 }
 
 /** a 2D shape as a replicad drawing (null: nothing there) */
-function drawing(s: Csg2): R.Drawing | null {
+function drawing(s: Csg2): Profile | null {
   if (s.k === "ellipse") {
     if (!(s.rx > 1e-9) || !(s.ry > 1e-9)) return null;
-    let d: R.Drawing;
-    if (Math.abs(s.rx - s.ry) < 1e-9 * Math.max(1, s.rx)) d = R.drawCircle(s.rx);
-    else if (s.rx >= s.ry) d = R.drawEllipse(s.rx, s.ry).rotate(s.rot);
-    else d = R.drawEllipse(s.ry, s.rx).rotate(s.rot + 90);
+    let d: Profile;
+    if (Math.abs(s.rx - s.ry) < 1e-9 * Math.max(1, s.rx)) d = K.circle2(s.rx);
+    else if (s.rx >= s.ry) d = K.ellipse2(s.rx, s.ry).rotate(s.rot);
+    else d = K.ellipse2(s.ry, s.rx).rotate(s.rot + 90);
     return d.translate(s.c[0], s.c[1]);
   }
   if (s.k === "poly") {
     // even-odd, as OpenSCAD fills polygon(paths): biggest first; inside an odd number of others → a hole
     const ps = s.paths.filter((p) => p.length >= 3).map((p) => ({ p, a: Math.abs(area2(p)) })).sort((x, y) => y.a - x.a);
-    let out: R.Drawing | null = null;
+    let out: Profile | null = null;
     for (const { p } of ps) {
       const d = pathDrawing(p); if (!d) continue;
       const depth = ps.filter((o) => o.p !== p && inside2(p[0], o.p)).length;
@@ -531,14 +507,14 @@ function drawing(s: Csg2): R.Drawing | null {
     const d = drawing(s.child); if (!d) return null;
     const dist = s.r ?? s.delta ?? 0;
     if (Math.abs(dist) < 1e-12) return d;
-    try { return d.offset(dist, { lineJoinType: s.r != null ? "round" : s.chamfer ? "bevel" : "miter" }); }
+    try { return d.offset(dist, s.r != null ? "round" : s.chamfer ? "bevel" : "miter"); }
     catch { if (dist < 0) return null; throw new BuildError("An offset() couldn't be made of that shape"); }
   }
   if (s.k === "text") return textDrawing(s);
   if (s.k === "hull") return hull2Drawing(hullPrims2(s.children));
   if (s.k === "minkowski") return minkowski2(s.children);
   const parts = s.children.map(drawing);
-  if (s.k === "union") { let out: R.Drawing | null = null; for (const d of parts) if (d) out = out ? out.fuse(d) : d; return out; }
+  if (s.k === "union") { let out: Profile | null = null; for (const d of parts) if (d) out = out ? out.fuse(d) : d; return out; }
   if (s.k === "difference") { let out = parts[0]; if (!out) return null; for (const d of parts.slice(1)) if (d) out = out.cut(d); return out; }
   let out = parts[0]; if (!out) return null;
   for (const d of parts.slice(1)) { if (!d) return null; out = out.intersect(d); }
@@ -555,14 +531,14 @@ function boxLeaf(n: Extract<Csg3, { k: "cube" }>): Shape {
   const a = lo.map((v, i) => v * rs.s[i]), b = hi.map((v, i) => v * rs.s[i]);
   const p0: V3 = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.min(a[2], b[2])], p1: V3 = [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.max(a[2], b[2])];
   if (p1.some((v, i) => v - p0[i] < 1e-7)) throw new BuildError("A cube has a size of zero");
-  return place(R.makeBox(p0, p1) as Shape, rs.q, tr(n.m));
+  return place(K.boxBetween(p0, p1) as Shape, rs.q, tr(n.m));
 }
 function sphereLeaf(n: Extract<Csg3, { k: "sphere" }>): Shape {
   if (!(n.r > 1e-7)) throw new BuildError("A sphere has a radius of zero");
   const a = lin(n.m);
   const rs = rotScale(a);
   if (rs && Math.abs(Math.abs(rs.s[0]) - Math.abs(rs.s[1])) < 1e-9 && Math.abs(Math.abs(rs.s[1]) - Math.abs(rs.s[2])) < 1e-9)
-    return place(R.makeSphere(n.r * Math.abs(rs.s[0])) as Shape, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], tr(n.m));
+    return place(K.sphere(n.r * Math.abs(rs.s[0])) as Shape, [[1, 0, 0], [0, 1, 0], [0, 0, 1]], tr(n.m));
   // any transform of a ball is an ellipsoid: its axes are A·Aᵀ's eigenvectors, its radii r·√eigenvalues
   const aat = [0, 1, 2].map((i) => [0, 1, 2].map((j) => dot3(a[i], a[j])));
   const { vals, vecs } = eigSym(aat);
@@ -570,7 +546,7 @@ function sphereLeaf(n: Extract<Csg3, { k: "sphere" }>): Shape {
   if (det3(q) < 0) { for (const r of q) r[2] = -r[2]; }
   const radii = vals.map((v) => n.r * Math.sqrt(Math.max(v, 0)));
   if (radii.some((r) => !(r > 1e-7))) throw new BuildError("A sphere was flattened to nothing by its scale");
-  return place(R.makeEllipsoid(radii[0], radii[1], radii[2]) as Shape, q, tr(n.m));
+  return place(K.ellipsoid(radii[0], radii[1], radii[2]) as Shape, q, tr(n.m));
 }
 /** a round or few-sided cylinder / cone, sizes already scaled: x/y radii at the bottom, the top's size as a fraction */
 function cylLeaf(n: Extract<Csg3, { k: "cylinder" }>): Shape {
@@ -587,13 +563,13 @@ function cylLeaf(n: Extract<Csg3, { k: "cylinder" }>): Shape {
   let s: Shape;
   if (round && circ) {
     const k = Math.abs(sx), b = rb * k, t = rt * k;
-    if (Math.abs(b - t) < 1e-9) s = R.makeCylinder(b, h, [0, 0, z0]) as Shape;
+    if (Math.abs(b - t) < 1e-9) s = K.cylinder(b, h, [0, 0, z0]) as Shape;
     else {
-      let pen: any = R.draw([0, 0]);
+      let pen: any = K.pen([0, 0]);
       if (b > 1e-9) pen = pen.hLine(b);
       pen = pen.lineTo([t, h]);
       if (t > 1e-9) pen = pen.hLineTo(0);
-      s = ((pen.close() as R.Drawing).sketchOnPlane("XZ").revolve([0, 0, 1]) as Shape).translate(0, 0, z0) as Shape;
+      s = ((pen.close() as Profile).revolve(XZ, [0, 0, 1]) as Shape).translate([0, 0, z0]) as Shape;
     }
   } else {
     // an elliptic or few-sided one: its bottom outline, pushed up and scaled to the top's size
@@ -605,11 +581,11 @@ function cylLeaf(n: Extract<Csg3, { k: "cylinder" }>): Shape {
     const d = drawing(base); if (!d) throw new BuildError("A cylinder came out with no area");
     const fac = big > 0 ? small / big : 1;
     const growing = rt >= rb;   // build from the big end towards the small one
-    const sk = d.sketchOnPlane("XY", growing ? z0 + h : z0);
+    const pl = at(XY, growing ? z0 + h : z0);
     const dir: V3 = growing ? [0, 0, -1] : [0, 0, 1];
-    s = (Math.abs(fac - 1) < 1e-9
-      ? sk.extrude(h, { extrusionDirection: dir })
-      : sk.extrude(h, { extrusionDirection: dir, extrusionProfile: { profile: "linear", endFactor: Math.max(fac, 1e-3) } })) as Shape;
+    s = Math.abs(fac - 1) < 1e-9
+      ? d.extrude(pl, h, { direction: dir })
+      : d.extrude(pl, h, { direction: dir, taper: Math.max(fac, 1e-3) });
   }
   return place(s, rs.q, tr(n.m));
 }
@@ -618,17 +594,17 @@ function polyLeaf(n: Extract<Csg3, { k: "polyhedron" }>): Shape {
   const m = n.m, a = lin(m), t = tr(m);
   const pts = n.points.map((p) => [dot3(a[0], p) + t[0], dot3(a[1], p) + t[1], dot3(a[2], p) + t[2]] as V3);
   const mirrored = det3(a) < 0;
-  const faces: R.Face[] = [];
+  const faces: Face[] = [];
   for (const f of n.faces) {
     if (f.length < 3) continue;
     // OpenSCAD lists a face's points clockwise seen from outside; OpenCascade wants them anticlockwise
     const idx = mirrored ? f : [...f].reverse();
     const ring = idx.map((i) => { const p = pts[i]; if (!p) throw new BuildError("A polyhedron face points at a point that isn't in its list"); return p; });
-    try { faces.push(R.makePolygon(ring)); } catch { throw new BuildError("A polyhedron has a face that isn't flat — split it into triangles"); }
+    try { faces.push(K.polygon(ring)); } catch { throw new BuildError("A polyhedron has a face that isn't flat — split it into triangles"); }
   }
   if (faces.length < 4) throw new BuildError("A polyhedron needs at least 4 faces");
   let s: Shape;
-  try { s = R.makeSolid(faces) as Shape; } catch { throw new BuildError("A polyhedron's faces don't close up into a solid"); }
+  try { s = K.solidFromFaces(faces) as Shape; } catch { throw new BuildError("A polyhedron's faces don't close up into a solid"); }
   return s;
 }
 function extrudeLeaf(n: Extract<Csg3, { k: "linear" }>): Shape {
@@ -641,7 +617,7 @@ function extrudeLeaf(n: Extract<Csg3, { k: "linear" }>): Shape {
     if (!(h > 1e-7)) throw new BuildError("A linear_extrude has a height of zero");
     const s = polyPrism(polySet(shape), h); if (!s) throw new BuildError("A linear_extrude has nothing (or no area) to extrude");
     const z0 = n.center ? -h / 2 : sz < 0 ? -h : 0;
-    return place(Math.abs(z0) > 0 ? (s.translate(0, 0, z0) as Shape) : s, rs.q, tr(n.m));
+    return place(Math.abs(z0) > 0 ? (s.translate([0, 0, z0]) as Shape) : s, rs.q, tr(n.m));
   }
   const d = hasText(shape) ? polyDrawing(polySet(shape)) : drawing(shape);
   if (!d) throw new BuildError("A linear_extrude has nothing (or no area) to extrude");
@@ -651,12 +627,11 @@ function extrudeLeaf(n: Extract<Csg3, { k: "linear" }>): Shape {
   // OpenSCAD twists clockwise seen from above for a positive twist; a flipped part twists the other way
   const twist = -n.twist * (sz < 0 ? -1 : 1) * Math.sign(sx * sy || 1);
   const fac = n.scale[0];
-  const opts: any = {};
-  if (Math.abs(twist) > 1e-9) opts.twistAngle = twist;
-  if (Math.abs(fac - 1) > 1e-9) opts.extrusionProfile = { profile: "linear", endFactor: Math.max(fac, 1e-3) };
-  if (sz < 0 && !n.center) { opts.extrusionDirection = [0, 0, -1]; }
-  const sk = d.sketchOnPlane("XY", sz < 0 && !n.center ? 0 : z0);
-  const s = sk.extrude(h, opts) as Shape;
+  const opts: { twist?: number; taper?: number; direction?: V3 } = {};
+  if (Math.abs(twist) > 1e-9) opts.twist = twist;
+  if (Math.abs(fac - 1) > 1e-9) opts.taper = Math.max(fac, 1e-3);
+  if (sz < 0 && !n.center) { opts.direction = [0, 0, -1]; }
+  const s = d.extrude(at(XY, sz < 0 && !n.center ? 0 : z0), h, opts);
   return place(s, rs.q, tr(n.m));
 }
 function revolveLeaf(n: Extract<Csg3, { k: "rotate" }>): Shape {
@@ -669,10 +644,10 @@ function revolveLeaf(n: Extract<Csg3, { k: "rotate" }>): Shape {
   if (!d) throw new BuildError("A rotate_extrude has nothing to spin");
   const ang = Math.max(-360, Math.min(360, n.angle));
   if (!(Math.abs(ang) > 1e-6)) throw new BuildError("A rotate_extrude has an angle of zero");
-  let s = d.sketchOnPlane("XZ").revolve([0, 0, 1], { angle: Math.abs(ang) }) as Shape;
+  let s = d.revolve(XZ, [0, 0, 1], { angle: Math.abs(ang) }) as Shape;
   if (ang < 0) s = s.rotate(ang, [0, 0, 0], [0, 0, 1]) as Shape;
   // a mirror in x/y (negative scale) on a part of a turn: mirror the result across the XZ plane
-  if (sx * sy < 0 && Math.abs(ang) < 360) s = s.mirror("XZ") as Shape;
+  if (sx * sy < 0 && Math.abs(ang) < 360) s = s.mirror([0, 1, 0], [0, 0, 0]);
   return place(s, rs.q, tr(n.m));
 }
 
@@ -785,7 +760,7 @@ function prismHull(leaves: Leaf3[]): Shape | null {
   if (!axis || !span || !(span[1] - span[0] > 1e-7)) return null;
   const d = hull2Drawing(prims); if (!d) return null;
   const origin = axis.map((x) => x * span![0]) as V3;
-  return d.sketchOnPlane(new R.Plane(origin, u!, axis)).extrude(span[1] - span[0]) as Shape;
+  return d.extrude({ origin, xDir: u!, normal: axis }, span[1] - span[0]);
 }
 
 /** the convex hull of 3D points, as a solid: flat faces (coplanar triangles merged), built from planar polygons */
@@ -843,15 +818,15 @@ function pointHull(pts0: V3[]): Shape {
     if (!g) { g = { n: f.n, d: f.d, idx: new Set() }; groups.push(g); }
     g.idx.add(f.a); g.idx.add(f.b); g.idx.add(f.c);
   }
-  const polys: R.Face[] = [];
+  const polys: Face[] = [];
   for (const g of groups) {
     const ref: V3 = Math.abs(g.n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
     const u = cross3(g.n, ref); const ul = len3(u); const U = u.map((v) => v / ul) as V3; const V = cross3(g.n, U);
     const ring = hull2([...g.idx].map((i) => ({ p: [dot3(pts[i], U), dot3(pts[i], V)] as V2, tag: i }))).map((x) => pts[x.tag]);
     if (ring.length < 3) continue;
-    polys.push(R.makePolygon(ring));
+    polys.push(K.polygon(ring));
   }
-  try { return R.makeSolid(polys) as Shape; } catch { throw new BuildError("Couldn't close that hull into a solid"); }
+  try { return K.solidFromFaces(polys) as Shape; } catch { throw new BuildError("Couldn't close that hull into a solid"); }
 }
 function hull3(children: Csg3[]): Shape | null {
   const leaves = hullLeaves(children);
@@ -868,16 +843,8 @@ function hull3(children: Csg3[]): Shape | null {
 const isEmpty = (s: Shape | null) => !s || (s as any).isNull || !s.faces?.length;
 /** one boolean with every tool at once (far faster and steadier than one at a time) — one at a time if that fails */
 function multi(kind: "cut" | "fuse", base: Shape, tools: Shape[]): Shape {
-  const O = oc();
-  const args = new O.NCollection_List_TopoDS_Shape(); args.Append(base.wrapped);
-  const tl = new O.NCollection_List_TopoDS_Shape(); for (const t of tools) tl.Append(t.wrapped);
-  const op = kind === "cut" ? new O.BRepAlgoAPI_Cut() : new O.BRepAlgoAPI_Fuse();
-  const pr = new O.Message_ProgressRange();
-  try {
-    op.SetArguments(args); op.SetTools(tl);
-    op.Build(pr);
-    if (op.IsDone() && !op.HasErrors()) return R.cast(op.Shape()) as Shape;
-  } finally { op.delete(); pr.delete(); args.delete(); tl.delete(); }
+  const res = K.booleanMany(kind, base, tools);
+  if (res) return res;
   let s = base;
   for (const t of tools) s = (kind === "cut" ? s.cut(t) : s.fuse(t)) as Shape;
   return s;
