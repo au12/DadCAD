@@ -1,0 +1,243 @@
+# AGENTS.md — working on DadCAD
+
+Read this before changing anything. It records how Adam (the owner) wants DadCAD built, what has been tried and
+rejected, and what serves the end goal. It is a living file: when Adam makes a new call, reverses an old one, or
+a lesson is learned the hard way, update the relevant section in the same commit (see
+[Keeping this file current](#keeping-this-file-current)).
+
+---
+
+## 1. The one goal
+
+> **Anyone — a parent with a toddler in one arm — gets from an idea to a physical 3D print as fast as possible,
+> on whatever device is closest.**
+
+Every decision is judged against that sentence. In practice:
+
+- **Fast to a printable part beats feature count.** A spacer, hook, knob or battery door should take a minute,
+  not a session.
+- **Easy, but genuinely powerful.** Fusion / SolidWorks-class core (sketch + constraints, extrude, revolve,
+  fillet/chamfer, shell, holes, real metric/imperial threads, patterns, measure/section, bodies) — none of the
+  bloat.
+- **Made for FDM printing.** Prefer features a slicer can't fix after the fact (fits, tolerances, orientation,
+  thin walls, supports, embedded hardware).
+- **Touch-first, with a strong desktop UI.** Phone and tablet must be first-class, but Adam uses it *most on
+  desktop* — never trade away desktop speed (keyboard entry, Alt-to-skip-snap, shortcuts) for touch.
+- **Yours and offline.** One self-hosted Docker container + PWA, everything cached on the device, plain-JSON
+  projects, no account, no subscription, no telemetry.
+- **Shareable.** It's public on GitHub and meant for other people; the README has to sell it and teach it.
+
+**Deliberately out of scope:** rendering, simulation / stress analysis, CAM, sheet metal, 2D drawings, cloud
+collaboration, jointed/kinematic assemblies. Don't add them, and push back if a feature drifts that way.
+
+---
+
+## 2. How to work with Adam
+
+- **Be direct.** Ranked recommendations and frank assessments, not hedged overviews. If something is a bad idea
+  or a feature didn't work, say so plainly and say what you'd do instead.
+- **Iterative and hands-on.** He tries things on his phone and desktop and comes back with precise, small
+  corrections (a ring radius 18 → 16, a stroke 2.25 → 1.5). Expect a run of follow-ups after a release; make
+  each one exactly, without re-litigating the rest.
+- **Don't wait for CI after every push.** Push and move on; he'll say if a build fails.
+- **Do it, don't ask to do it** — for clear, reversible work, start. **Ask first** (with options) for anything
+  that changes the look and feel of the whole app, removes something people already use, or is a big direction
+  call. See §8 for decisions that are explicitly his.
+- **For visual choices, show options.** Logo, icon style and control shapes were all chosen from a few rendered
+  alternatives. When the question is "what should this look like", render 2–4 variants and let him pick.
+- **Ship whole, then polish.** A finished, tested, documented feature in a release beats a half-built one behind
+  a flag.
+
+---
+
+## 3. UX rules (settled — don't regress these)
+
+### Navigation and the view
+- **Vertical orbit is "grab and tilt":** dragging up moves the near edge up, like tilting the object in your
+  hand. Orbit goes round what you grab ("Object Oriented", the default); "classic" round the view centre is a
+  setting.
+- **The model never changes size or proportion when a menu, panel, keypad or Parameters opens.** Panels cover or
+  inset; the camera must not rescale the part.
+- Tools frame what they work on; don't fight a well-placed view; back off once the user navigates. Cancel
+  restores the previous view.
+- The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
+  per device). README screenshots still show it.
+
+### Controls (modeled on Shapr3D)
+- Tool name and **Confirm (✓)** in the top bar; on-model move/rotate gizmo; every size has an on-model arrow/
+  ring/band you can drag, and a tag you can tap to type an exact value.
+- **Custom number keypad instead of the phone's keyboard.** On phones and tablets, **never auto-focus a text
+  box** — it pops the system keyboard over the model. Desktop may auto-focus.
+- The keypad's value box says which value is being typed (W, H…); ✓ is two keys tall; Next (⇥ / Tab) sits
+  above it.
+- On-model controls are shaped like what they change and must never crowd one another (the `test:controls`
+  suite checks this).
+
+### Sketching
+- A shape starts with a **press-drag for the first point** (live coordinates + snapping). After the last click
+  the size box stays focused (desktop only), and the shape finishes on **Enter / ✓**.
+- **Snapping** is on globally with a switch per target (Settings → Snapping). What's snapped is kept as
+  constraints; a suggested constraint that would clash is dropped, not forced.
+- **Momentary snap override:** Alt / Ctrl / ⌘ on desktop; on touch, the **hold-to-disable Snap button** (small
+  "Snap" with a no-sign over it, lit only while held, back to idle on release). No haptic buzz.
+- **Photo-tracing underlay** is a top-priority, high-use feature. Treat regressions there as serious.
+
+### Modeling
+- **Threads auto-pick:** internal on holes, external on shafts.
+- Real metric and imperial thread tables, with print clearance.
+
+### Look
+- Monochrome UI with the **marigold** accent; tokens live on `:root` in `src/styles.css` (`--ink`, `--paper`,
+  `--marigold`, `--teal`, …) with a dark theme. Use tokens, never hard-coded colours.
+- Fonts: **Geist Sans** for UI, **Geist Mono** for values (bundled, offline).
+- **Icons: "matte + ink"** — monochrome matte gradient fills with sharp ~1.5 px near-black mitered outlines,
+  shaded from **one shared gradient sheet** in the page (no per-icon `<defs>`). New icons must match.
+- Logo: the "Sketch to Solid" D (half constrained sketch, half solid part).
+- **No whole-app restyles without his sign-off.** The v0.11.0 "Graphite" redesign shipped unasked-for and was
+  reverted (only its grayscale icons survived). Propose big visual changes as previews first.
+
+---
+
+## 4. Architecture and constraints
+
+```
+browser/PWA: TypeScript UI (no framework) · Three.js viewport · planegcs sketch solver (WASM)
+             IndexedDB autosave ↔ /api sync
+Web Worker:  geometry engine → replicad → OpenCascade (WASM)
+Docker:      zero-dependency Node server — static files (pre-compressed) + /api/projects + /data
+```
+
+- **All modeling runs on the device.** The server only stores and serves; a Raspberry Pi must be able to host it.
+- **No UI framework.** Plain TypeScript + DOM helpers in `src/ui/`. Don't introduce React/Vue/etc.
+- **The server stays zero-dependency** (`server/server.mjs`, Node built-ins only).
+- **Offline is non-negotiable.** No runtime CDN loads, no network-only features in the core loop. Everything
+  the app needs is bundled and cached by the service worker.
+- **Watch the bundle.** Every MB is downloaded and cached on phones. New dependencies need a reason; heavy ones
+  (WASM, fonts, data tables) need a strong one.
+- **MIT licence → no GPL dependencies in the shipped app.** (This is why real OpenSCAD-WASM is deferred.)
+- **Kernel:** OpenCascade via replicad stays. The `kernel-interface` branch put the engine behind a `GeomKernel`
+  interface and benchmarked SMLib: correct but 2–5× slower, so it isn't used. Don't swap kernels without a
+  benchmark that says otherwise.
+- **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the
+  document model changes, migrate on load rather than breaking older files.
+- Feature references are geometric (points on geometry, re-matched after edits). When a match is lost, **warn
+  and ask the user to re-pick — never silently guess.**
+- Big files to know: `src/app.ts` (app shell, ~5.5k lines), `src/kernel/engine.ts` (feature evaluation),
+  `src/sketcher/sketcher.ts`, `src/view/viewport.ts`. Prefer adding new modules next to these (as
+  `src/sketcher/snapping.ts` was split out) over growing them further.
+
+### Mesh import (mesh → solid)
+- The goal is **"it just always works", like magic**: reverse-engineer the steps that most likely made the part
+  — sketches, extrusions, revolves, fillets, chamfers, holes, threads — as editable timeline steps. Fall back to
+  a solid, and only then to a mesh, for genuinely organic/sculpted regions.
+- **Every rebuilt candidate is checked** (surface against surface) and must give back the same solid before it's
+  used; otherwise fall back. Never ship a reconstruction that skips its check.
+- **A couple of percent error is fine** (e.g. thread volume). **Faster / lighter beats exact** — it has to run on
+  a phone.
+- Test against **real downloads** (FreeCAD, Fusion, SolidWorks exports in `tests/fixtures`) and report
+  before → after numbers (seconds, faces, steps recovered) in the CHANGELOG.
+
+### OpenSCAD import
+- **Native interpreter** for the common subset (no bundled OpenSCAD binary, no WASM fallback). Produce real,
+  exact solids (true arcs, real round edges). Unsupported constructs are refused **with the reason**, never
+  approximated silently.
+
+---
+
+## 5. Releases, commits and docs
+
+Releases are cut straight from `main`. CI (`docker.yml`) builds amd64 + arm64 images to
+`ghcr.io/au12/dadcad`, and when `package.json` has a version with no matching tag it creates the tag and a
+GitHub Release whose notes come from that version's CHANGELOG section.
+
+**A release commit includes all of:**
+1. `package.json` version bump — **minor** for a new capability or area (v0.13.0 snapping rebuilt), **patch**
+   for fixes, follow-ups and smaller additions (v0.13.1 the Snap button).
+2. `CHANGELOG.md` entry at the top, in this shape:
+   ```
+   ## vX.Y.Z — YYYY-MM-DD
+
+   One or two plain sentences on what this release means for the user.
+
+   ### Added / ### Changed / ### Fixed / ### Faster / ### Removed
+   - **Bold lead-in.** What the user sees and why it matters, with real numbers where there are any.
+   ```
+3. `ROADMAP.md` updated: shipped items moved to **Shipped** with the version; new ideas added to **Ideas**;
+   anything declined goes to **Deferred** *with the reason and when to revisit* (so it isn't re-argued from
+   scratch); bump the "Last updated" line.
+4. `README.md` updated: features list, **Honest limitations** kept truthful, and screenshots regenerated for any
+   UI that changed (`node scripts/screenshots.mjs <url> <group,group>`).
+5. Tests for the new behaviour.
+
+**Commit messages:** a release is `vX.Y.Z: short plain summary` (e.g. `v0.12.0: mesh import rebuilds parts as
+the steps that made them`). Polish between releases is `Area: what changed` (e.g. `Snap button: monochrome icon,
+no vibration`) with a short body giving before → after values. No version bump for those unless Adam asks.
+
+**Writing voice (README, CHANGELOG, ROADMAP, in-app text):** plain words a non-CAD person understands, from the
+user's side ("tap an edge and the action bar offers Fillet"), concrete and specific, no marketing fluff, no
+internal jargon. Say what still doesn't work, honestly.
+
+**Every Docker project of Adam's must keep:** a 512 px PNG icon in the repo (`assets/icon.png`), an Unraid XML
+template (`unraid/dadcad.xml`), the GHCR build-and-publish Action, and desktop + mobile screenshots of the web UI
+in the README. Don't remove or let any of them go stale.
+
+---
+
+## 6. Testing
+
+| Command | What | When |
+|---|---|---|
+| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, OpenCascade in Node) | Every change; CI runs it |
+| `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
+| `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
+| `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
+| `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
+| `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
+
+- New engine or logic code gets a `tests/<area>.test.ts`. Bugs get a regression test.
+- Check both a phone viewport (upright *and* on its side) and a desktop for anything visible.
+- **Tutorials are paused** (greyed out, "Coming soon"): don't write tutorial tests, don't build tutorial
+  screenshots, don't update tutorial steps — until Adam un-pauses them.
+
+---
+
+## 7. Avoid
+
+- Auto-focusing inputs or summoning the system keyboard on touch devices.
+- Anything that rescales the model when UI opens or closes.
+- Whole-app restyles, new colour schemes or layout overhauls without previews and a yes (see Graphite).
+- Haptics/vibration, sounds or animations that slow the user down.
+- Bloat features (rendering, simulation, CAM, drawings, cloud) and settings nobody asked for.
+- Network-dependent features in the core loop; accounts, telemetry, analytics.
+- GPL dependencies; large dependencies without a measured reason.
+- A UI framework, or dependencies in the server.
+- Silent guessing: lost references, unsupported OpenSCAD, failed reconstructions must say so.
+- Breaking older `.dadcad` files.
+- Shipping without the CHANGELOG / ROADMAP / README / screenshot updates.
+- Building out tutorials while they're paused.
+- Slow, "perfect" algorithms where a fast, close-enough one serves the print.
+
+---
+
+## 8. Open decisions — Adam's call, don't implement without a go-ahead
+
+| Idea | Where it stands |
+|---|---|
+| **Sketch tool overhaul** — shape variants nested in menus (3-point / centre rectangle; 2-point, 3-point and tangent circles; 3-point / centre arcs; inscribed / circumscribed polygons; arc slots…) | Wanted in principle; he'll decide which parts to build |
+| **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | Being weighed |
+| **Native apps** (Mac, Windows, Android, iOS), local-first, possibly sold direct with licensing | Being weighed — keep the code portable (client-side engine, no server-only logic) so the door stays open |
+| **Slicer hand-off** (open in slicer, OctoPrint / Moonraker / Bambu) and **printer bed profiles** | Deferred to a later version; start with "open in slicer" links when it comes |
+| **Tutorials** | Paused until further notice |
+
+When one of these is decided, move it into the right section above and record the decision.
+
+---
+
+## 9. Keeping this file current
+
+- Update AGENTS.md **in the same commit** as the change that prompted it.
+- Add a rule when Adam corrects something twice, reverses a change, or states a preference ("always…", "never…",
+  "I don't want…"). Write the rule and, briefly, why.
+- When a decision in §8 is made, move it out of §8.
+- Keep it tight: rules and reasons, not history. History belongs in CHANGELOG and ROADMAP.
+- If a rule here conflicts with what Adam says now, **what he says now wins** — then update the rule.
