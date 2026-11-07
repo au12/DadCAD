@@ -325,6 +325,13 @@ function torusSpine(P: Pts, N: Pts, r: number): { score: number; c: V3; a: V3; R
   return { score: tot / n, c: add(add(c, scale(u, cf.c[0])), scale(v, cf.c[1])), a, R: cf.r };
 }
 
+/**
+ * Spindle tori (the ring smaller than the tube: a big fillet round a thin post) are real, but a loose patch fits one
+ * far too easily: they're only tried when gathering many pieces of one surface (see segment.ts mergeClusters).
+ */
+let spindle = false;
+export function allowSpindle<T>(f: () => T): T { const was = spindle; spindle = true; try { return f(); } finally { spindle = was; } }
+
 export function fitTorus(P: Pts, N: Pts, ext: number): Model | null {
   const n = P.length / 3; if (n < 4) return null;
   let best: [number, number] | null = null;
@@ -347,12 +354,14 @@ export function fitTorus(P: Pts, N: Pts, ext: number): Model | null {
   const sp = torusSpine(P, N, r);
   const minor = Math.abs(r);
   if (n < 14) {
-    if (sp.R <= minor * 1.0001) return null;
+    if (sp.R <= minor * (spindle ? 0.15 : 1.0001)) return null;
     return { type: "torus", center: sp.c, axis: sp.a, major: sp.R, minor };
   }
   const x = lm(TORUS, [...sp.c, ...sp.a, sp.R, minor], P);
   const R = Math.abs(x[6]), mi = Math.abs(x[7]);
-  if (R <= mi * 1.0001 || R < ext * 1e-4) return null;
+  // (a "spindle" torus, its ring smaller than its tube, is real too: a fillet bigger than the round post it runs
+  // round — only its outer part is ever used)
+  if (R <= mi * (spindle ? 0.15 : 1.0001) || R < ext * 1e-4) return null;
   return { type: "torus", center: [x[0], x[1], x[2]], axis: unit([x[3], x[4], x[5]]), major: R, minor: mi };
 }
 
@@ -407,7 +416,7 @@ export function sanity(m: Model | null, ext: number, centre?: V3): boolean {
   if (!m) return false;
   ext = Math.max(ext, 1e-9);
   if (m.type === "cylinder" || m.type === "sphere") return m.radius < ext * 50;
-  if (m.type === "torus") return m.major < ext * 5 && m.minor < ext * 5 && m.major > m.minor * 1.0001;
+  if (m.type === "torus") return m.major < ext * 5 && m.minor < ext * 5 && (m.major > m.minor * 1.0001 || (spindle && m.major > m.minor * 0.15 && m.minor < ext * 2));
   if (m.type === "cone") return len(sub(m.apex, centre ?? [0, 0, 0])) < ext * 200;
   return true;
 }
@@ -456,7 +465,8 @@ export function refine(m: Model, P0: Pts): Model {
     }
     if (m.type === "torus") {
       const x = lm(TORUS, [...m.center, ...m.axis, m.major, m.minor], P);
-      if (Math.abs(x[6]) <= Math.abs(x[7])) return m;
+      // (a spindle torus stays one, an ordinary one stays ordinary)
+      if (Math.abs(x[6]) <= (m.major > m.minor ? 1.0001 : 0.15) * Math.abs(x[7])) return m;
       return { type: "torus", center: [x[0], x[1], x[2]], axis: unit([x[3], x[4], x[5]]), major: Math.abs(x[6]), minor: Math.abs(x[7]) };
     }
     if (m.type === "sphere") return fitSphere(P) ?? m;

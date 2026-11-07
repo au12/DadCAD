@@ -24,6 +24,10 @@ export interface Blend {
 export interface HoleRec {
   /** regions taken out (walls, floor, counterbore, countersink) and the opening faces whose gap gets filled */
   remove: number[]; openings: number[];
+  /** goes right through, but more of the part lies beyond its far end (so it's cut to its depth, not "through all") */
+  blocked?: boolean;
+  /** its wall is an internal thread: a tapped hole (the thread's region, as found) */
+  tapped?: ThreadRec;
   kind: "simple" | "counterbore" | "countersink";
   diameter: number; depth: number; through: boolean; flat: boolean;
   cbDiameter?: number; cbDepth?: number; csDiameter?: number; csAngle?: number;
@@ -199,6 +203,9 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       const mid = edgeMid(c, verts, ms, Math.max(r1, r2));
       if (!mid || Math.abs(dot(fit.normalAt(A.model, mid), fit.normalAt(B.model, mid))) > Math.cos(8 * DEG)) continue;
       out.push({ rid: F.id, kind: "fillet", size: r1, size2: r2, from: lo.q, supports: [A.id, B.id], edgePoint: mid });
+    } else if (F.model.type === "cone" && coneChamfer(c, F, nb, out)) {
+      // ---- a turned part's chamfer: a cone between an end face and the round side (worked out from the surfaces,
+      // since the side may be a thread whose facets run in and out of its grooves)
     } else if (F.model.type === "plane" || F.model.type === "cone") {
       // ---- chamfer: a narrow strip cut at the same distance back from both faces of an edge
       const byLen = nb.map((n) => [n, c.pairLen.get(pk(F.id, n.id)) ?? 0] as const).sort((a, b) => b[1] - a[1]);
@@ -253,6 +260,35 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
     keep.push(b); kept.add(b.rid); b.supports.forEach((s) => leaned.add(s));
   }
   return keep;
+}
+
+/** a cone chamfer between a flat end square to its axis and a cylinder round it: pushed to `out` if it is one */
+function coneChamfer(c: Ctx, F: Region, nb: Region[], out: Blend[]): boolean {
+  const cm = F.model as Extract<Model, { type: "cone" }>;
+  const byLen = nb.map((n) => [n, c.pairLen.get(pk(F.id, n.id)) ?? 0] as const).sort((a, b) => b[1] - a[1]);
+  if (byLen.length < 2 || (byLen[2] && byLen[2][1] > 0.1 * byLen[1][1])) return false;
+  const [A] = byLen[0], [B] = byLen[1];
+  const pl = [A, B].find((r) => r.model?.type === "plane"), cy = [A, B].find((r) => r.model?.type === "cylinder");
+  // (not on a thread: taking it off there leaves the thread's grooves running out into nothing)
+  if (!pl || !cy || (cy as any).crest) return false;
+  const P = pl.model as Extract<Model, { type: "plane" }>, C = cy.model as Extract<Model, { type: "cylinder" }>;
+  const a = cm.axis;
+  if (Math.abs(dot(P.normal, a)) < 0.9999 || Math.abs(dot(C.axis, a)) < 0.9999) return false;
+  const off = (p: V3) => { const d = sub(p, cm.apex); return len(sub(d, scale(a, dot(d, a)))); };
+  if (off(C.origin) > Math.max(c.tol * 10, 1e-3)) return false;
+  // heights along the cone's axis, from its apex: the cone's radius there is h·tan(angle)
+  const hp = dot(sub(P.origin, cm.apex), a), t = Math.tan(cm.angle);
+  const rAtPlane = hp * t, hAtCyl = C.radius / t;
+  const along = Math.abs(C.radius - rAtPlane), down = Math.abs(hAtCyl - hp);
+  if (!(along > c.tol * 5 && down > c.tol * 5) || along > 0.5 * C.radius) return false;
+  // the edge it stands for: the cylinder's rim on the end face, at one of the chamfer's own points
+  const v0 = c.topo.vertex(c.topo.F[3 * F.tris[0]]);
+  const d0 = sub(v0, cm.apex), rad = unit(sub(d0, scale(a, dot(d0, a))));
+  const edgePoint = add(add(cm.apex, scale(a, hp)), scale(rad, C.radius));
+  const n = outward(c, pl);
+  if (Math.abs(along - down) <= Math.max(3 * c.tol, 0.03 * Math.max(along, down))) out.push({ rid: F.id, kind: "chamfer", size: (along + down) / 2, supports: [pl.id, cy.id], edgePoint });
+  else out.push({ rid: F.id, kind: "chamfer", size: along, size2: down, along: { p: fit.project(P, edgePoint), n }, supports: [pl.id, cy.id], edgePoint });
+  return true;
 }
 
 /**
@@ -411,9 +447,13 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   } else return null;
   if (!opening) return null;
   // the far end
-  let through = false, flat = true, depth: number;
+  let through = false, flat = true, depth: number, blocked = false;
   const hBot = axialAt(bottom, H.id);
-  if (isOpening(Bt, scale(a, -1))) { through = true; depth = hTop - hBot; }
+  if (isOpening(Bt, scale(a, -1))) {
+    depth = hTop - hBot; through = true;
+    // "through all" only when nothing of the part lies further along (the far jaw of a clamp, say): else to its depth
+    blocked = hitsBeyond(c, addScaled(o, a, hBot - c.tol * 10), scale(a, -1) as V3, r * 0.5);
+  }
   else if (Bt.model?.type === "plane" && perpTo(Bt.model.normal, a) && dot(outward(c, Bt), a) > 0.99 && nbOf(Bt).length === 1) { depth = hTop - hBot; remove.push(Bt.id); }
   else if (Bt.model?.type === "cone" && nbOf(Bt).length === 1 && Math.abs(dot(Bt.model.axis, a)) > 0.9995 && Math.abs(Bt.model.angle / DEG - 59) < 4) {
     flat = false; depth = hTop - hBot; remove.push(Bt.id);
@@ -422,9 +462,26 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   const origin = addScaled(o, a, hTop);
   const holeKind = kind;
   return {
-    remove, openings: through ? [opening.id, Bt.id] : [opening.id], kind: holeKind, diameter: 2 * r, depth, through, flat,
+    remove, openings: through ? [opening.id, Bt.id] : [opening.id], kind: holeKind, diameter: 2 * r, depth, through, blocked, flat,
     cbDiameter, cbDepth, csDiameter, csAngle, origin, normal: a,
   };
+}
+
+/** does the mesh lie anywhere along the ray from p (direction d), within `rad` of it (three parallel rays)? */
+function hitsBeyond(c: Ctx, p: V3, d: V3, rad: number): boolean {
+  const [u] = perpBasis(d);
+  const starts: V3[] = [p, addScaled(p, u, rad), addScaled(p, u, -rad)];
+  const T = c.topo, F = T.F;
+  for (const o of starts) for (let t = 0; t < T.nf; t++) {
+    const A = T.vertex(F[3 * t]), B = T.vertex(F[3 * t + 1]), C = T.vertex(F[3 * t + 2]);
+    // Möller–Trumbore
+    const e1 = sub(B, A), e2 = sub(C, A), h = cross(d, e2), det = dot(e1, h);
+    if (Math.abs(det) < 1e-12) continue;
+    const s0 = sub(o, A), uu = dot(s0, h) / det; if (uu < 0 || uu > 1) continue;
+    const q = cross(s0, e1), vv = dot(d, q) / det; if (vv < 0 || uu + vv > 1) continue;
+    if (dot(e2, q) / det > c.tol * 20) return true;
+  }
+  return false;
 }
 
 // ------------------------------------------------------------------ pockets and slots
@@ -524,26 +581,34 @@ export interface Excluded { blends: Set<number>; holes: Set<number>; threads: Se
 export function recognise(topo: Topo, regions: Region[], tol: number, exclude?: Excluded): Recognised {
   const c = context(topo, regions, tol);
   // holes first (a chamfered or stepped rim makes a countersink or counterbore, not a chamfer on a plain hole)
-  let holes = findHoles(c, new Set()).filter((h) => !exclude?.holes.has(h.remove[0]));
+  // (found on the crest view: an internal thread is a tapped hole, its wall the thread)
+  const cbH = context(topo, crestView(regions), tol);
+  let holes = findHoles(cbH, new Set()).filter((h) => !exclude?.holes.has(h.remove[0]));
+  const allThreads = findThreads(c);
+  for (const h of holes) { const th = allThreads.find((t) => t.rid === h.remove[0]); if (th?.internal) h.tapped = th; }
+  holes = holes.filter((h) => !h.remove.slice(1).some((r) => allThreads.some((t) => t.rid === r)) && (!allThreads.some((t) => t.rid === h.remove[0]) || h.tapped));
   const holeRegions = new Set(holes.flatMap((h) => h.remove));
   const pockets = findPockets(c, holeRegions).filter((p) => !exclude?.pockets?.has(p.floor));
   for (const p of pockets) p.remove.forEach((r) => holeRegions.add(r));
   const openings = new Set([...holes.flatMap((h) => h.openings), ...pockets.map((p) => p.opening)]);
   isOpeningOf = (id) => openings.has(id);
-  let blends = findBlends(c, holeRegions).filter((b) => !exclude?.blends.has(b.rid));
-  let corners = findCorners(c, blends);
+  // (a thread stands in for its crest here: the chamfer a screw's end is cut with leans on it)
+  const cb = context(topo, crestView(regions), tol);
+  let blends = findBlends(cb, holeRegions).filter((b) => !exclude?.blends.has(b.rid));
+  let corners = findCorners(cb, blends);
   // drop blends whose vertices won't slide into their edge (and the corners that went with them)
   for (let i = 0; i < 4; i++) {
-    const { bad } = blendTargets(c, blends, corners);
+    const { bad } = blendTargets(cb, blends, corners);
     if (!bad.size) break;
     blends = blends.filter((b) => !bad.has(b.rid));
-    corners = findCorners(c, blends).filter((k) => !bad.has(k));
+    corners = findCorners(cb, blends).filter((k) => !bad.has(k));
   }
   // a hole whose opening face is itself rounded off can't be filled flat: leave it
   const gone = new Set([...blends.map((b) => b.rid), ...corners]);
   holes = holes.filter((h) => !h.openings.some((o) => gone.has(o)));
   const keptPockets = pockets.filter((p) => !gone.has(p.opening));
-  const threads = findThreads(c).filter((t) => !exclude?.threads.has(t.rid));
+  const tappedIds = new Set(holes.filter((h) => h.tapped).map((h) => h.tapped!.rid));
+  const threads = allThreads.filter((t) => !exclude?.threads.has(t.rid) && !tappedIds.has(t.rid));
   return { blends, corners, holes, threads, pockets: keptPockets };
 }
 let isOpeningOf: (id: number) => boolean = () => false;
@@ -552,8 +617,17 @@ let isOpeningOf: (id: number) => boolean = () => false;
  * The mesh with the chosen features taken back out: blend vertices slid into their sharp edges, blend and hole facets
  * removed, the seams zipped closed and hole openings filled flat. Returns the closed mesh and each triangle's region.
  */
+/** the regions with each thread as its crest cylinder (what the rebuilt solid has there) */
+function crestView(regions: Region[]): Region[] {
+  return regions.map((r) => {
+    const m = r.model;
+    if (m?.type !== "thread") return r;
+    return { ...r, kind: "cylinder", crest: true, model: { type: "cylinder", origin: m.origin, axis: m.axis, radius: m.radius } } as Region;
+  });
+}
+
 export function defeature(topo: Topo, regions: Region[], tol: number, blends: Blend[], corners: number[], holes: HoleRec[], pockets: PocketRec[] = []): { mesh: RawMesh; labels: Int32Array } | null {
-  const c = context(topo, regions, tol);
+  const c = context(topo, crestView(regions), tol);
   const { pos } = blendTargets(c, blends, corners);
   // blends first: slide into the edge, take out, zip the seams closed
   const removed = new Set<number>([...blends.map((b) => b.rid), ...corners]);

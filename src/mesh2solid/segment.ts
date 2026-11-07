@@ -333,9 +333,25 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   T("grow");
   let regions: Region[] = found.map(([tris, model, n], i) => ({ id: i, tris, model, kind: model ? model.type : "freeform", groups: n }));
   for (const r of o.fixed ?? []) regions.push({ ...r, id: regions.length });
+  // every triangle belongs somewhere: a facet group that straddled a fixed region (a thread) was skipped whole, so
+  // its other triangles come back here as freeform, for the clean-up below to hand to whatever explains them
+  {
+    const L = triLabels(topo, regions), left: number[] = [];
+    for (let t = 0; t < topo.nf; t++) if (L[t] < 0) left.push(t);
+    if (left.length) {
+      const inLeft = new Uint8Array(topo.nf); for (const t of left) inLeft[t] = 1;
+      for (const t0 of left) {
+        if (inLeft[t0] !== 1) continue;
+        const comp: number[] = [t0]; inLeft[t0] = 2;
+        for (let i = 0; i < comp.length; i++) for (let j = topo.nbrStart[comp[i]]; j < topo.nbrStart[comp[i] + 1]; j++) { const u = topo.nbrList[j]; if (inLeft[u] === 1) { inLeft[u] = 2; comp.push(u); } }
+        regions.push({ id: regions.length, tris: comp, model: null, kind: "freeform", groups: 1 });
+      }
+    }
+  }
   regions = postprocess(topo, regions, o.tol, ctx.smooth, ctx.maxAngle, types); T("post");
   regions = renumber(regions);
   regions = mergeByRefit(topo, regions, o.tol, ctx.maxAngle, ctx.smooth, types); T("mergeByRefit");
+  regions = mergeClusters(topo, regions, o.tol, ctx.maxAngle, ctx.smooth, types); T("mergeClusters");
   regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle); T("refine");
   regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("mergeSame");
   regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle); T("absorb");
@@ -348,9 +364,12 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   }
   regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("leftovers+mergeSame");
   if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
+  regions = absorbIntoThreads(topo, regions);
   T("threads");
   return renumber(regions);
 }
+
+const isSpindle = (m: Model | null) => m?.type === "torus" && m.major <= m.minor;
 
 // ------------------------------------------------------------------ region bookkeeping
 export function triLabels(topo: Topo, regions: Region[]): Int32Array {
@@ -461,7 +480,7 @@ function mergeSame(topo: Topo, regions: Region[], tol: number, maxAngle: number)
           m = r.model;
           if (!fit.check(m, V, C, N, tol, maxAngle)) {
             if (r.model.type === "thread") continue;
-            m = fit.bestFit(V, C, N, tol, maxAngle, [r.model.type]);
+            m = isSpindle(r.model) ? fit.allowSpindle(() => fit.bestFit(V, C, N, tol, maxAngle, [r.model!.type as fit.Analytic])) : fit.bestFit(V, C, N, tol, maxAngle, [r.model.type]);
             if (!m) continue;
           }
         }
@@ -532,6 +551,76 @@ function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: numb
   return [...byId.values()];
 }
 
+/**
+ * A torus or a ball cut into many thin slices (a fine CAD export) grows as dozens of strips that each pass for a
+ * cylinder or a small ball — and two neighbouring strips still pass for one, so merging two at a time never finds
+ * the torus: only a good stretch of them pins it down. From each small piece, the smooth neighbours bordering the
+ * gathered run most closely (by the share of their own outline they share with it) are taken one at a time, and the
+ * longest run one surface explains becomes one region.
+ */
+function mergeClusters(topo: Topo, regions: Region[], tol: number, maxAngle: number, smooth: number, types: fit.Analytic[]): Region[] {
+  const curved = types.filter((t) => t !== "plane");
+  const failed = new Set<string>();
+  for (let pass = 0; pass < 6; pass++) {
+    const L = triLabels(topo, regions);
+    const byId = new Map(regions.map((r) => [r.id, r]));
+    const perim = new Map<number, number>();
+    const shared = new Map<number, Map<number, number>>();
+    for (let i = 0; i < topo.adjA.length; i++) {
+      const a = L[topo.adjA[i]], b = L[topo.adjB[i]];
+      if (a === b) continue;
+      const p = topo.vertex(topo.adjE0[i]), q = topo.vertex(topo.adjE1[i]);
+      const l = hyp(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      perim.set(a, (perim.get(a) ?? 0) + l); perim.set(b, (perim.get(b) ?? 0) + l);
+      if (topo.adjAngle[i] >= smooth) continue;
+      for (const [x, y] of [[a, b], [b, a]]) { let m = shared.get(x); if (!m) shared.set(x, (m = new Map())); m.set(y, (m.get(y) ?? 0) + l); }
+    }
+    const eligible = (r: Region | undefined) => !!r && r.kind !== "plane" && r.kind !== "thread";
+    const consumed = new Set<number>();
+    const merged: Region[] = [];
+    const seeds = regions.filter((r) => eligible(r) && r.tris.length <= 400).sort((a, b) => a.tris.length - b.tris.length);
+    for (const seed of seeds) {
+      if (consumed.has(seed.id)) continue;
+      // gather the run
+      const order = [seed.id], inRun = new Set([seed.id]);
+      const touch = new Map<number, number>();
+      const add = (id: number) => { for (const [n, l] of shared.get(id) ?? []) if (!inRun.has(n) && !consumed.has(n) && eligible(byId.get(n))) touch.set(n, (touch.get(n) ?? 0) + l); };
+      add(seed.id);
+      let tris = seed.tris.length;
+      while (order.length < 256 && touch.size && tris < 20000) {
+        let best = -1, bs = -1;
+        for (const [n, l] of touch) { const s = l / (perim.get(n) || 1); if (s > bs) { bs = s; best = n; } }
+        // only pieces the run wraps a good part of: a slice's neighbour shares a long side, a big surface it merely
+        // touches shares a sliver of its outline
+        if (bs < 0.2) break;
+        touch.delete(best); order.push(best); inRun.add(best); tris += byId.get(best)!.tris.length; add(best);
+      }
+      // (tried before with these very pieces: no use trying again)
+      const key = order.map((id) => `${id}:${byId.get(id)!.tris.length}`).join(",");
+      if (order.length < 3 || failed.has(key)) continue;
+      let done = false;
+      for (let k = order.length; k >= 3 && !done; k = k === 3 ? 0 : Math.max(3, Math.floor(k * 0.75))) {
+        const members = order.slice(0, k).map((id) => byId.get(id)!);
+        const all = members.flatMap((r) => r.tris);
+        const d = topo.regionData(all);
+        // the biggest member's surface, refitted over the run, first; then anything that explains the lot
+        const big = members.reduce((x, y) => (y.tris.length > x.tris.length ? y : x));
+        let m: Model | null = null;
+        if (big.model && big.model.type !== "plane" && big.model.type !== "thread") { const m2 = fit.refine(big.model, d.V); if (fit.check(m2, d.V, d.C, d.N, tol, maxAngle)) m = m2; }
+        m ??= fit.allowSpindle(() => fit.bestFit(d.V, d.C, d.N, tol, maxAngle, curved));
+        if (!m) continue;
+        members.forEach((r) => consumed.add(r.id));
+        merged.push({ id: seed.id, tris: all, model: fit.clean(m), kind: m.type, groups: members.reduce((s, r) => s + r.groups, 0) });
+        done = true;
+      }
+      if (!done) failed.add(key);
+    }
+    if (!merged.length) break;
+    regions = [...regions.filter((r) => !consumed.has(r.id)), ...merged];
+  }
+  return regions;
+}
+
 /** small curved fragments left at the edge of a big surface are folded back in when it still holds */
 function absorbFragments(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
   for (let pass = 0; pass < 10; pass++) {
@@ -584,6 +673,9 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
     const nm = fit.normalAt(m, c);
     if (Math.abs(nm[0] * topo.TN[3 * t] + nm[1] * topo.TN[3 * t + 1] + nm[2] * topo.TN[3 * t + 2]) < ca) return Infinity;
     if (m.type === "plane" && !fit.check(m, new Float64Array(0), Float64Array.from(c), topo.TN.subarray(3 * t, 3 * t + 3), tol, maxAngle)) return Infinity;
+    // a curved surface can pass through all three corners of a flat facet that isn't on it (the floor under a big
+    // round's tangent line, say): its middle has to be on it too
+    if (m.type !== "plane" && Math.abs(fit.distance1(m, c[0], c[1], c[2])) > fit.centroidCap(tol)) return Infinity;
     return d;
   };
   const touched = new Set<number>();
@@ -625,7 +717,7 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
       if (m && m.type !== "thread") {
         const m2 = fit.refine(m, d.V);
         if (fit.check(m2, d.V, d.C, d.N, tol, maxAngle)) m = fit.clean(m2);
-        else if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) m = fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
+        else if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) m = isSpindle(m) ? fit.allowSpindle(() => fit.bestFit(d.V, d.C, d.N, tol, maxAngle)) : fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
       } else if (!m && c.length >= 6) m = fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
       const reg: Region = { id: i === 0 ? r.id : nextId++, tris: c, model: m, kind: m ? m.type : "freeform", groups: i === 0 ? r.groups : 1 };
       if (r.kind === "freeform" && i > 0 && m === null) reg.groups = 1;
@@ -742,6 +834,20 @@ function absorbIntoThreads(topo: Topo, regions: Region[]): Region[] {
       for (const n of (adj.get(th.id) ?? new Map()).keys()) {
         const r = byId.get(n);
         if (!r || gone.has(n) || r.kind === "thread" || r.tris.length > Math.max(60, 0.02 * th.tris.length)) continue;
+        // a real face beside the thread (the chamfer it starts at, the shoulder it ends at) is round its axis or
+        // square to it; the bits where the thread runs out are neither
+        const rm = r.model as any;
+        if (rm && rm.type === "plane" && Math.abs(dot(rm.normal, m.axis)) > 0.999) continue;
+        if (rm && (rm.type === "cylinder" || rm.type === "cone") && Math.abs(dot(rm.axis, m.axis)) > 0.999) {
+          const o = rm.type === "cone" ? rm.apex : rm.origin, d = sub(o, m.origin);
+          // (a sliver of the thread's own crest, or a short relief groove where it ends, is part of the thread)
+          let hlo = Infinity, hhi = -Infinity;
+          for (const v of topo.verts(r.tris)) { const z = dot(sub(topo.vertex(v), m.origin), m.axis); hlo = Math.min(hlo, z); hhi = Math.max(hhi, z); }
+          const crest = m.internal ? m.minor / 2 : m.major / 2;
+          const ownCrest = rm.type === "cylinder" && Math.abs(rm.radius - crest) < 0.02 * crest;
+          const relief = rm.type === "cylinder" && hhi - hlo < m.pitch;
+          if (hyp(...addScaled(d, m.axis, -dot(d, m.axis))) < 0.01 * m.major && !ownCrest && !relief) continue;
+        }
         const ok = topo.verts(r.tris).every((v) => {
           const d = sub(topo.vertex(v), m.origin), z = dot(d, m.axis);
           const rr = hyp(...addScaled(d, m.axis, -z));

@@ -166,6 +166,9 @@ function threadIn(topo: Topo, tris: number[], tol: number): FoundThread | null {
   const good = prof.filter((x) => !Number.isNaN(x));
   const rTop = Math.max(...good), rBot = Math.min(...good), band = rTop - rBot;
   if (!(band > 4 * tol) || band > 0.45 * rTop) return null;
+  // a thread is about 0.6 of its pitch deep (ISO: 0.54 inside, 0.61 outside; printed ones a little shallower or
+  // deeper). Something "pitched" but far deeper or shallower is a helix-ish coincidence: a box's rounded corners, say
+  if (band > 1.0 * pitch0 || band < 0.2 * pitch0) { D("depth vs pitch", band, pitch0); return null; }
   const on = new Uint8Array(topo.V.length / 3);
   for (const q of P) { const b = phaseBin(q); if (Math.abs(q.r - prof[b]) < Math.max(3 * tol, 0.08 * band)) on[q.id] = 1; }
   const isCand = new Uint8Array(topo.nf), cand: number[] = [];

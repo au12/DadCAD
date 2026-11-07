@@ -17,7 +17,8 @@ const fmt = (mm: number, units: Units) => (units === "in" ? `${+(mm / 25.4).toFi
 
 export interface StepInfo { feature: Feature; /** the recognised blends (region ids), holes (indices), threads (region ids) and pockets (floor ids) this step stands for */ blends: number[]; holes: number[]; threads: number[]; pockets?: number[] }
 
-export function toSteps(body: string, rec: Recognised, units: Units, tol: number): StepInfo[] {
+/** `solo`: blends (region ids) that get a step each — one of their group's step failed, and this finds which */
+export function toSteps(body: string, rec: Recognised, units: Units, tol: number, solo?: Set<number>): StepInfo[] {
   const out: StepInfo[] = [];
   // ---- chamfers and fillets, one step per size
   for (const kind of ["chamfer", "fillet"] as const) {
@@ -27,7 +28,7 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     rec.blends.forEach((b, i) => {
       if (b.kind !== kind) return;
       const s = niceSize(b.size, tol), s2 = b.size2 != null ? niceSize(b.size2, tol) : undefined;
-      const k = b.from ? `v${i}` : s2 != null ? `${s}|${s2}|${b.along?.n.map((x) => x.toFixed(3)).join(",")}` : `${s}`;
+      const k = b.from || solo?.has(b.rid) ? `v${i}` : s2 != null ? `${s}|${s2}|${b.along?.n.map((x) => x.toFixed(3)).join(",")}` : `${s}`;
       (groups.get(k) ?? groups.set(k, { size: s, size2: s2, idx: [] }).get(k)!).idx.push(i);
     });
     for (const { size, size2, idx } of [...groups.values()].sort((a, b) => b.size - a.size)) {
@@ -43,7 +44,14 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     }
   }
   // ---- holes: one step per kind of hole on one face
-  const key = (h: Recognised["holes"][number]) => [h.kind, h.through, h.flat, niceSize(h.diameter, tol), h.through ? 0 : niceSize(h.depth, tol),
+  const tapSpec = (h: Recognised["holes"][number]): ThreadSpec | null => {
+    if (!h.tapped) return null;
+    const th = h.tapped, m = matchThread(th, units);
+    return m
+      ? { standard: m.standard, label: m.thread.label, major: `${m.thread.major}`, pitch: `${m.thread.pitch}`, clearance: `${m.clearance}`, leftHand: th.leftHand }
+      : { standard: "custom", label: "", major: `${+th.major.toFixed(2)}`, pitch: `${+th.pitch.toFixed(3)}`, clearance: "0", leftHand: th.leftHand };
+  };
+  const key = (h: Recognised["holes"][number]) => [JSON.stringify(tapSpec(h)), h.kind, h.through, h.blocked, h.flat, niceSize(h.diameter, tol), h.through && !h.blocked ? 0 : niceSize(h.depth, tol),
     h.cbDiameter && niceSize(h.cbDiameter, tol), h.cbDepth && niceSize(h.cbDepth, tol), h.csDiameter && niceSize(h.csDiameter, tol), h.csAngle && Math.round(h.csAngle),
     h.normal.map((x) => x.toFixed(4)).join(","), dot(h.origin, h.normal).toFixed(3)].join("|");
   const hg = new Map<string, number[]>();
@@ -58,13 +66,14 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     const plane: PlaneDef = { origin: h0.origin as Vec3, xDir: xDir as Vec3, normal: n as Vec3 };
     const points = idx.map((i) => { const d = sub(rec.holes[i].origin, h0.origin); return [lenExpr(dot(d, xDir), units), lenExpr(dot(d, yDir), units)] as [string, string]; });
     const d = niceSize(h0.diameter, tol);
-    const label = h0.kind === "counterbore" ? "Counterbored hole" : h0.kind === "countersink" ? "Countersunk hole" : "Hole";
+    const tap = tapSpec(h0);
+    const label = tap ? `Tapped hole ${tap.label ? tap.label.replace(/ fine$/, "") : `Ø${tap.major} × ${tap.pitch}`}` : h0.kind === "counterbore" ? "Counterbored hole" : h0.kind === "countersink" ? "Countersunk hole" : "Hole";
     const f: HoleFeature = {
-      id: fid(), name: `${label}${idx.length > 1 ? "s" : ""} Ø${fmt(d, units)}${idx.length > 1 ? ` ×${idx.length}` : ""}`, type: "hole", plane, points, kind: h0.kind, fit: "exact",
-      diameter: lenExpr(d, units), depth: lenExpr(niceSize(h0.depth, tol), units), through: h0.through, flat: !h0.through && h0.flat,
+      id: fid(), name: tap ? `${label}${idx.length > 1 ? ` ×${idx.length}` : ""}` : `${label}${idx.length > 1 ? "s" : ""} Ø${fmt(d, units)}${idx.length > 1 ? ` ×${idx.length}` : ""}`, type: "hole", plane, points, kind: h0.kind, fit: "exact",
+      diameter: lenExpr(d, units), depth: lenExpr(niceSize(h0.depth, tol), units), through: h0.through && !h0.blocked, flat: h0.blocked || (!h0.through && h0.flat),
       cbDiameter: lenExpr(h0.cbDiameter ? niceSize(h0.cbDiameter, tol) : d * 1.8, units), cbDepth: lenExpr(h0.cbDepth ? niceSize(h0.cbDepth, tol) : 3, units),
       csDiameter: lenExpr(h0.csDiameter ? niceSize(h0.csDiameter, tol) : d * 2, units), csAngle: `${h0.csAngle ? Math.round(h0.csAngle) : 90}`,
-      tapped: false, thread: { standard: units === "in" ? "UNC" : "ISO", label: units === "in" ? "1/4-20 UNC" : "M6x1", major: "6", pitch: "1", clearance: "0.15", leftHand: false }, targets: [body],
+      tapped: !!tap, thread: tap ?? { standard: units === "in" ? "UNC" : "ISO", label: units === "in" ? "1/4-20 UNC" : "M6x1", major: "6", pitch: "1", clearance: "0.15", leftHand: false }, targets: [body],
     };
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }

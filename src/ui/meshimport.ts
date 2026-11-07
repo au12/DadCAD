@@ -45,15 +45,18 @@ function featuresFor(p: MeshPart, r: ConvertResult): Feature[] {
     rebuilt: { triangles: r.report.triangles, faces: r.report.faces, recognised: r.report.recognised, steps: r.steps.length, kept: r.report.kept },
   };
   // fresh ids, and anything that points at another step (a pocket's cut at its sketch) follows
-  const ids = new Map(r.steps.map((s) => [s.id, uid("f")]));
+  const tree = r.tree ?? [];
+  const ids = new Map([...tree, ...r.steps].filter((s) => s.id !== BODY_PLACEHOLDER).map((s) => [s.id, uid("f")]));
   const swap = (o: any): any => {
     if (Array.isArray(o)) return o.map(swap);
     if (o && typeof o === "object") { const c: any = {}; for (const k of Object.keys(o)) c[k] = k === "body" && o[k] === BODY_PLACEHOLDER ? id : swap(o[k]); return c; }
     return o === BODY_PLACEHOLDER ? id : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
   };
-  const steps = r.steps.map((s) => ({ ...swap(s), id: ids.get(s.id)! }) as Feature);
+  const fresh = (s: Feature) => ({ ...swap(s), id: s.id === BODY_PLACEHOLDER ? id : ids.get(s.id)! }) as Feature;
+  const steps = r.steps.map(fresh);
   for (const s of steps) if (s.type === "hole") s.targets = [id];
-  return [imp, ...steps];
+  // the base as the sketches and extrusions that make it, when it could be worked out; else the rebuilt solid
+  return [...(tree.length ? tree.map(fresh) : [imp]), ...steps];
 }
 
 export async function importMeshes(host: MeshImportHost, parts: MeshPart[], opts: { newPart?: string } = {}) {
@@ -122,7 +125,7 @@ function summary(r: { part: MeshPart; res: ConvertResult | null; error?: string 
   const s = r.res.report;
   const chip = (ic: string, n: number, one: string, many: string) => (n ? h("span", { class: "m2s-chip" }, icon(ic, 16), `${n} ${n === 1 ? one : many}`) : null);
   const chips = h("div", { class: "m2s-chips" },
-    chip("box", s.faces, "face", "faces"),
+    s.tree ? chip("sketch", s.tree.sketches, "sketch", "sketches") : chip("box", s.faces, "face", "faces"),
     chip("fillet", s.steps.fillets, "fillet", "fillets"),
     chip("chamfer", s.steps.chamfers, "chamfer", "chamfers"),
     chip("hole", s.steps.holes, "hole", "holes"),
@@ -130,6 +133,9 @@ function summary(r: { part: MeshPart; res: ConvertResult | null; error?: string 
     chip("extrude", s.steps.pockets ?? 0, "pocket or slot", "pockets and slots"));
   const steps = s.steps.fillets + s.steps.chamfers + s.steps.holes + s.steps.threads + (s.steps.pockets ?? 0);
   const notes: string[] = [];
+  if (s.tree) notes.push(s.tree.kind === "revolve"
+    ? "It's rebuilt the way it was made: a profile sketch spun round its axis. Change the sketch and the part follows."
+    : `It's rebuilt the way it was made: ${s.tree.sketches - (s.tree.cuts ?? 0) === 1 ? "a sketch pushed up into a solid" : `${s.tree.sketches - (s.tree.cuts ?? 0)} sketches pushed up in layers`}${s.tree.cuts ? `, ${s.tree.cuts === 1 ? "a pocket" : `${s.tree.cuts} pockets`} cut into it` : ""}. Change a sketch or a distance and the part follows.`);
   notes.push(steps
     ? `Each ${steps === 1 ? "is a step" : "one is a step"} on the timeline: tap it to change its size, or delete it to take it off. Flat faces can be pushed, pulled and sketched on.`
     : "Tap any flat face to push or pull it, sketch on it, or drill it.");

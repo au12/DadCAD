@@ -57,3 +57,60 @@ async function roundTrip(features: any[], id: string) {
   check("mesh import: a very finely cut CAD part is rebuilt, not left as a mesh", r.kind === "solid" && r.report.recognised > 0.95,
     `${n} triangles → ${r.kind} ${(r as any).reason ?? ""} recognised ${r.report.recognised.toFixed(3)} in ${Date.now() - t0} ms`);
 }
+
+/** the import as the app puts it into the timeline (the base's own steps when it was worked out, else the solid), built */
+async function rebuildOf(r: any) {
+  const { build: b2 } = await import("./lib");
+  const ids = new Map<string, string>([...(r.tree ?? []), ...r.steps].filter((s: any) => s.id !== "__mesh_import__").map((s: any, i: number) => [s.id, "x" + i]));
+  const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
+  const fresh = (s: any) => ({ ...fix(s), id: s.id === "__mesh_import__" ? "imp" : ids.get(s.id) });
+  const base = r.tree ? r.tree.map(fresh) : [{ id: "imp", name: "imp", type: "import", format: "brep", fileName: "x", data: Buffer.from(r.brep).toString("base64") }];
+  return b2([...base, ...r.steps.map(fresh)]);
+}
+/** a body meshed as finely as CAD programs export at their finest (long sliver facets round every curve) */
+function fineSTL(s: any, tol = 0.002, ang = 0.02) {
+  const m: any = s.mesh({ tolerance: tol, angularTolerance: ang });
+  const n = m.triangles.length / 3, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
+  dv.setUint32(80, n, true);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) dv.setFloat32(84 + 50 * i + 12 + 12 * k + 4 * a, m.vertices[3 * m.triangles[3 * i + k] + a], true);
+  return new Uint8Array(buf);
+}
+
+// a turned part (a cap: a disc, a stem, a domed top), cut finely: its round faces come back whole (a torus or a ball
+// cut into a hundred slices is one face), and the part as the profile sketch spun round its axis that made it
+{
+  const XZ = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, -1, 0] };
+  const pts = [[0, 0], [8.5, 0], [8.5, 2], [4.5, 2], [4.5, 8], [0, 12.5], [0, 8]];
+  const sk = { id: "s", name: "s", type: "sketch", plane: XZ, points: pts.map(([x, y], i) => ({ id: "p" + i, x, y })),
+    entities: [["p0", "p1"], ["p1", "p2"], ["p2", "p3"], ["p3", "p4"], ["p5", "p0"]].map(([a, b], i) => ({ id: "l" + i, kind: "line", p1: a, p2: b }))
+      .concat([{ id: "a0", kind: "arc", c: "p6", s: "p4", e: "p5", r: 4.5 } as any]), constraints: [] };
+  const t = await build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]);
+  check("turned part builds", !t.problems.length && t.volume("rv") > 0, t.problems.join("; "));
+  const r: any = await meshToSolid(oc, fineSTL(t.shape("rv"), 0.004, 0.04), "cap.stl", { units: "mm" });
+  check("mesh import: a finely cut turned part keeps whole round faces", r.kind === "solid" && r.report.faces <= 8, `${r.kind} ${r.report.faces} faces ${JSON.stringify(r.report.kinds)}`);
+  check("mesh import: …and comes back as a profile sketch, revolved", r.tree?.length === 2 && r.tree[1].type === "revolve" && r.report.tree?.kind === "revolve", JSON.stringify(r.tree?.map((f: any) => f.type)));
+  if (r.kind === "solid") {
+    const t2 = await rebuildOf(r);
+    check("mesh import: the revolved part matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("rv"), 1e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("rv")}`);
+  }
+}
+
+// an open box with rounded corners: the box drawn and pushed up, its inside cut down from the top, the corners
+// filleted — as it would have been made
+{
+  const top = { origin: [0, 0, 20], xDir: [1, 0, 0], normal: [0, 0, 1] };
+  const inner = [[-27, -17], [27, -17], [27, 17], [-27, 17]];
+  const feats = [box("b", 60, 40, 20),
+    { id: "si", name: "si", type: "sketch", plane: top, points: inner.map(([x, y], i) => ({ id: "q" + i, x, y })), entities: inner.map((_, i) => ({ id: "m" + i, kind: "line", p1: "q" + i, p2: "q" + ((i + 1) % 4) })), constraints: [] },
+    { id: "cut", name: "cut", type: "extrude", profile: { sketch: "si", seeds: [[0, 0]] }, mode: "one", distance: "17", distance2: "0", taper: "0", flip: true, op: "cut", targets: ["b"] },
+    { id: "f", name: "f", type: "fillet", edges: [[-30, -20, 10], [30, -20, 10], [30, 20, 10], [-30, 20, 10]].map((p) => ({ body: "b", p })), radius: "4" }];
+  const { t, r } = await roundTrip(feats, "b") as any;
+  check("open box builds", !t.problems.length && t.volume("b") > 0, t.problems.join("; "));
+  const kinds = [...(r.tree ?? []), ...(r.steps ?? [])].map((f: any) => f.type + (f.op === "cut" ? "-cut" : ""));
+  check("mesh import: an open box comes back as sketch, extrude and a pocket cut down into it", r.kind === "solid" && r.tree?.[1]?.type === "extrude" && kinds.filter((k: string) => k === "sketch").length === 2 && kinds.includes("extrude") && kinds.includes("extrude-cut"), `${r.kind} ${JSON.stringify(kinds)}`);
+  check("mesh import: …with its rounded corners a fillet step", r.kind === "solid" && r.steps.some((s: any) => s.type === "fillet" && s.edges.length === 4), JSON.stringify(r.steps?.map((s: any) => [s.type, s.edges?.length])));
+  if (r.kind === "solid") {
+    const t2 = await rebuildOf(r);
+    check("mesh import: the rebuilt box matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
+  }
+}

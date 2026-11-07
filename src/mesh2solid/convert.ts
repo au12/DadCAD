@@ -6,7 +6,7 @@ import { bodies, closeGaps, orientPieces } from "./repair";
 import { type Region, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
 import { mark } from "./prof";
-import { type V3, dot } from "./la";
+import { type V3, add, dot, scale, sub } from "./la";
 
 export { MeshError };
 
@@ -67,6 +67,7 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress): P
   mark("threads");
   const regions = segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f) });
   alignAxes(topo, regions, tol);
+  if (!(globalThis as any).SNAPOFF) snapCoaxial(topo, regions, tol);
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
@@ -92,6 +93,47 @@ function alignAxes(topo: Topo, regions: Region[], tol: number) {
     const d = topo.regionData(r.tris);
     const m2 = fit.withAxis(m, best, d.V);
     if (m.type === "thread" || fit.check(m2, d.V, d.C, d.N, tol, Math.PI)) r.model = m2;
+  }
+}
+
+/**
+ * Faces turned on one lathe share one axis exactly: a shaft, the fillet at its shoulder and the ball on its end. Each
+ * was fitted to its own facets, which leaves their axes a hair apart — enough that the part no longer reads as one
+ * revolve, or one round boss pushed up. Axes within a few tolerances of a bigger face's axis (and balls whose centre
+ * is that near it) are set exactly onto it, as long as the surface still fits.
+ */
+function snapCoaxial(topo: Topo, regions: Region[], tol: number) {
+  const COS = Math.cos((0.2 * Math.PI) / 180), near = 3 * tol;
+  const lines: { o: V3; a: V3 }[] = [];
+  const onLine = (p: V3, L: { o: V3; a: V3 }): V3 => add(L.o, scale(L.a, dot(sub(p, L.o), L.a)));
+  const off = (p: V3, L: { o: V3; a: V3 }) => { const q = onLine(p, L); return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]); };
+  const area = (r: Region) => topo.area(r.tris);
+  const axial = regions.filter((r) => r.model && ["cylinder", "cone", "torus", "thread"].includes(r.model.type)).sort((x, y) => area(y) - area(x));
+  for (const r of axial) {
+    const m = r.model as any;
+    const o: V3 = m.type === "cone" ? m.apex : m.type === "torus" ? m.center : m.origin;
+    const L = lines.find((l) => Math.abs(dot(l.a, m.axis)) > COS && off(o, l) < near);
+    if (!L) { lines.push({ o, a: m.axis }); continue; }
+    if (m.type === "thread") continue;
+    const a: V3 = dot(L.a, m.axis) < 0 ? scale(L.a, -1) : L.a;
+    const d = topo.regionData(r.tris);
+    let m2: any;
+    if (m.type === "cylinder") {
+      let rs = 0; const n = d.V.length / 3;
+      for (let i = 0; i < d.V.length; i += 3) rs += off([d.V[i], d.V[i + 1], d.V[i + 2]], { o: L.o, a });
+      m2 = { ...m, origin: onLine(m.origin, L), axis: a, radius: rs / n };
+    } else if (m.type === "cone") m2 = { ...m, apex: onLine(m.apex, L), axis: a };
+    else m2 = { ...m, center: onLine(m.center, L), axis: a };
+    if (fit.check(m2, d.V, d.C, d.N, tol, Math.PI)) r.model = m2;
+  }
+  for (const r of regions) {
+    if (r.model?.type !== "sphere") continue;
+    const m = r.model;
+    const L = lines.find((l) => off(m.center, l) < near);
+    if (!L) continue;
+    const d = topo.regionData(r.tris);
+    const m2 = { ...m, center: onLine(m.center, L) };
+    if (fit.check(m2, d.V, d.C, d.N, tol, Math.PI)) r.model = m2;
   }
 }
 

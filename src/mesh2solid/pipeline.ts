@@ -9,11 +9,13 @@ import { build } from "./brep";
 import { type Prepared, describeRegions, prepare } from "./convert";
 import { defeature, recognise, type Recognised } from "./features";
 import { Topo } from "./mesh";
-import { triLabels } from "./segment";
+import { regionAdjacency, triLabels } from "./segment";
 import { toSteps } from "./timeline";
 import { threadVolumeDelta } from "./threads";
 import { mark } from "./prof";
 import { TripleMap } from "./la";
+import { rebuildTree } from "./rebuild";
+import * as R from "replicad";
 
 type OC = any;
 export const BODY = "__mesh_import__";
@@ -27,16 +29,19 @@ export interface ConvertReport {
   kept: number;
   gapsFilled: number;
   warnings: string[];
+  /** the base came back as sketches and extrusions (or a revolve) instead of an imported solid */
+  tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number };
 }
 export type ConvertResult =
-  | { kind: "solid"; brep: Uint8Array; steps: Feature[]; report: ConvertReport }
+  /** `tree`: the steps that make the base (sketches, extrusions…), used instead of the imported `brep` when given */
+  | { kind: "solid"; brep: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport }
   | { kind: "mesh"; reason: string; report: ConvertReport };
 
 export type Progress = (stage: string, f: number) => void;
 
 export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean }, progress?: Progress): Promise<ConvertResult> {
   const T0 = Date.now();
-  const L = (globalThis as any).DBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
+  const L = (globalThis as any).DBG || (globalThis as any).PIPEDBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
   const p = prepare(bytes, name, progress);
   L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
   const warnings: string[] = [];
@@ -75,13 +80,30 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   const found = rec.blends.length + rec.holes.length + rec.pockets.length;
   progress?.("Building the solid", 0.72);
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
-  for (let round = 0; round < 5; round++) {
+  let plainVolume: number | undefined;
+  const solo = new Set<number>();
+  const hasThreads = p.regions.some((r) => r.model?.type === "thread");
+  let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
+  const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
+  for (let round = 0; round < 8; round++) {
     const base = buildBase(oc, p, rec);
     L(`built base: ${base ? base.faces + " faces" : "failed"}`);
     if (!base) {
       if (!rec.blends.length && !rec.holes.length && !rec.pockets.length) break;
       rec = { ...none, threads: rec.threads };
       continue;
+    }
+    // a face that wouldn't build once the blends beside it were taken out (it came back as facets): those blends
+    // stay in the solid, and the rest are tried again
+    if (base.discarded.length && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+      const bad = new Set(base.discarded);
+      const near = (rid: number) => bad.has(rid) || [...(adj().get(rid)?.keys() ?? [])].some((n) => bad.has(n));
+      let more = 0;
+      for (const b of rec.blends) if (near(b.rid) || b.supports.some((x) => bad.has(x))) { exclude.blends.add(b.rid); more++; }
+      for (const h of rec.holes) if (h.remove.some(near) || h.openings.some((o) => bad.has(o))) { exclude.holes.add(h.remove[0]); more++; }
+      for (const pk of rec.pockets) if (pk.remove.some(near) || bad.has(pk.opening)) { exclude.pockets.add(pk.floor); more++; }
+      L(`faces ${base.discarded.join(",")} came back as facets: leaving ${more} blends / holes in`);
+      if (more) { rec = find(); continue; }
     }
     // putting fillets back onto a solid of thousands of flat facets takes more memory than a browser tab has: such a
     // part comes back whole (its fillets part of the solid) instead
@@ -90,17 +112,28 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
       rec = { ...none, threads: [] };
       continue;
     }
-    const steps = toSteps(BODY, rec, opts.units, p.tol);
+    const steps = toSteps(BODY, rec, opts.units, p.tol, solo);
     progress?.("Checking the steps", Math.min(0.97, 0.85 + round * 0.03));
     // threads come back as their crest cylinder in the quick check: the solid then holds that much more
     let expected = p.meshVolume;
-    for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
+    if (hasThreads) {
+      // the solid with every face as found (its thread too, as its crest) is what the steps have to give back; an
+      // estimate of the crest's volume from the facets when that can't be built
+      plainVolume ??= brepVolume(oc, buildBase(oc, p, { ...none, threads: [] })?.brep);
+      if (Number.isFinite(plainVolume)) expected = plainVolume;
+      else for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
+    }
     mark("steps");
     const check = await validate(base.brep, steps.map((s) => s.feature), opts.units, name, expected);
     mark("validate");
     L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}`);
     if (check.failed.size) {
-      // the ones that wouldn't go back on stay in the solid instead; try again without them
+      // a step of several edges that failed is tried again edge by edge, to find the one that won't go; the ones
+      // that wouldn't go back on stay in the solid instead; try again without them
+      let split = 0;
+      for (const s of steps) if (check.failed.has(s.feature.id) && s.blends.length > 1 && s.blends.some((b) => !solo.has(b))) { s.blends.forEach((b) => solo.add(b)); split++; }
+      // (not on a part that's taken long already: there, the whole step stays in the solid)
+      if (split && Date.now() - T0 < 45000) { L(`${split} steps failed: trying their edges one by one`); continue; }
       for (const s of steps) if (check.failed.has(s.feature.id)) {
         s.blends.forEach((b) => exclude.blends.add(b));
         s.holes.forEach((i) => exclude.holes.add(rec.holes[i].remove[0]));
@@ -118,15 +151,72 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     }
     const feats = steps.map((s) => s.feature);
     const kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
-    return { kind: "solid", brep: base.brep, steps: feats, report: report(base.faces, feats, kept) };
+    progress?.("Working out how it was drawn", 0.97);
+    const tree = await treeFor(oc, base.brep, feats, opts.units, check.volume, p.tol);
+    mark("tree");
+    L(`tree: ${tree ? tree.kind + ", " + tree.sketches + " sketches" : "none"}`);
+    const rep = report(base.faces, feats, kept);
+    if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
+    return { kind: "solid", brep: base.brep, steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
   }
   // last resort: the plain rebuilt solid
   const plain = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
   if (!plain) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
-  return { kind: "solid", brep: plain.brep, steps: [], report: report(plain.faces, [], found) };
+  const tree = await treeFor(oc, plain.brep, [], opts.units, NaN, p.tol);
+  const rep = report(plain.faces, [], found);
+  if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
+  return { kind: "solid", brep: plain.brep, steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
 
-function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number): { brep: Uint8Array; faces: number } | null {
+/**
+ * The base as the steps that would have made it (see rebuild.ts), if they make exactly the same solid — checked with
+ * DadCAD's own engine, alone and then with the fillets, holes and threads on top (`withSteps`: the volume those gave
+ * on the imported solid).
+ */
+async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units, withSteps: number, tol: number) {
+  const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
+  try {
+    const name = `/m2t_${Date.now()}_${Math.random().toString(36).slice(2)}.brep`;
+    oc.FS.writeFile(name, brep);
+    const raw = new oc.TopoDS_Shape();
+    try { if (!oc.BinTools.Read(raw, name, new oc.Message_ProgressRange())) return null; } finally { try { oc.FS.unlink(name); } catch { /* */ } }
+    const shape = R.cast(raw) as R.Shape3D;
+    const tree = rebuildTree(oc, shape, units, BODY);
+    if (!tree) { D("no decomposition"); return null; }
+    const eng = new Engine("preview");
+    const doc = newDoc("tree", units);
+    doc.features = tree.features;
+    const r = await eng.evaluate(doc);
+    const bad = r.status.filter((s) => s.error || s.warning);
+    if (bad.length) { D("steps failed", bad.map((b) => `${b.id}: ${b.error ?? b.warning}`).join("; ")); return null; }
+    const made = (eng as any).state.get(BODY)?.shape as R.Shape3D | undefined;
+    if (!made) { D("no body"); return null; }
+    const v0 = R.measureVolume(shape), v1 = R.measureVolume(made);
+    // the steps make the ideal shape; the imported solid's edges were fitted to the mesh, within its tolerance
+    const tolV = Math.max(1e-5 * v0, 0.5 * tol * R.measureArea(shape), 1e-3);
+    if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); return null; }
+    // the very same solid, not just as much of it (a mirrored sketch would hold as much): every bit of each surface
+    // lies on the other. (Not by booleans: on faces that lie on one another they're unreliable.)
+    const gap = Math.max(farthest(made, shape), farthest(shape, made));
+    if (!(gap <= Math.max(20 * tol, 0.02))) { D("differs by", gap); return null; }
+    if (steps.length) {
+      const solidSteps = plainSteps(steps);
+      doc.features = [...tree.features, ...solidSteps];
+      const r2 = await eng.evaluate(doc);
+      if (r2.status.some((s) => s.error || s.warning)) { D("steps on it failed", r2.status.filter((s) => s.error || s.warning).map((s) => s.error ?? s.warning).join("; ")); return null; }
+      const v2 = eng.properties([BODY], 1).volume;
+      if (Number.isFinite(withSteps) && !(Math.abs(v2 - withSteps) <= Math.max(1e-4 * withSteps, tolV * 2))) { D("with steps", v2, "vs", withSteps); return null; }
+      if (steps.some(isThreaded)) {
+        doc.features = [...tree.features, ...steps];
+        const r3 = await eng.evaluate(doc);
+        if (r3.status.some((s) => s.error)) { D("threads failed"); return null; }
+      }
+    }
+    return tree;
+  } catch (e: any) { D("threw", e?.message ?? e); return null; }
+}
+
+function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number): { brep: Uint8Array; faces: number; discarded: number[] } | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
@@ -178,7 +268,39 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, pat
   const brep = oc.FS.readFile(file) as Uint8Array;
   try { oc.FS.unlink(file); } catch { /* */ }
   mark("brep-write");
-  return { brep: new Uint8Array(brep), faces };
+  return { brep: new Uint8Array(brep), faces, discarded: [...res.discarded] };
+}
+
+/** how far the farthest of a few hundred points spread over a's surface lies from b's */
+function farthest(a: R.Shape3D, b: R.Shape3D): number {
+  const m = a.mesh({ tolerance: 0.05, angularTolerance: 0.3 }) as any;
+  const V = m.vertices as number[], n = V.length / 3, step = Math.max(1, Math.floor(n / 300));
+  let worst = 0;
+  for (let i = 0; i < n; i += step) {
+    const v = R.makeVertex([V[3 * i], V[3 * i + 1], V[3 * i + 2]]);
+    try { worst = Math.max(worst, R.measureDistanceBetween(v as any, b)); } finally { v.delete?.(); }
+  }
+  return worst;
+}
+
+const isThreaded = (s: Feature) => s.type === "thread" || (s.type === "hole" && s.tapped);
+/**
+ * The steps as the volume check sees them: threads left off (the solid has them at their crest) and tapped holes
+ * plain, at the size the mesh has them — DadCAD's own thread is cut to its standard, not to the printed one.
+ */
+function plainSteps(steps: Feature[]): Feature[] {
+  return steps.filter((s) => s.type !== "thread").map((s) => (s.type === "hole" && s.tapped ? { ...s, tapped: false } : s));
+}
+
+function brepVolume(oc: OC, brep: Uint8Array | undefined): number {
+  if (!brep) return NaN;
+  try {
+    const name = `/m2v_${Date.now()}_${Math.random().toString(36).slice(2)}.brep`;
+    oc.FS.writeFile(name, brep);
+    const raw = new oc.TopoDS_Shape();
+    try { if (!oc.BinTools.Read(raw, name, new oc.Message_ProgressRange())) return NaN; } finally { try { oc.FS.unlink(name); } catch { /* */ } }
+    return R.measureVolume(R.cast(raw) as R.Shape3D);
+  } catch { return NaN; }
 }
 
 export function b64(u8: Uint8Array): string {
@@ -188,22 +310,26 @@ export function b64(u8: Uint8Array): string {
 }
 
 /** put the steps on the rebuilt solid with DadCAD's own engine: which fail, and does the result match the mesh? */
-async function validate(brep: Uint8Array, steps: Feature[], units: Units, name: string, meshVolume: number): Promise<{ failed: Set<string>; volumeOk: boolean }> {
+async function validate(brep: Uint8Array, steps: Feature[], units: Units, name: string, meshVolume: number): Promise<{ failed: Set<string>; volumeOk: boolean; volume: number }> {
   const eng = new Engine("preview");
   const doc = newDoc("check", units);
   const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "brep", fileName: name, data: b64(brep) };
   // threads are drawn on plain cylinders in the quick engine: check the shape without them, then that they go on
-  const solidSteps = steps.filter((s) => s.type !== "thread");
+  const solidSteps = plainSteps(steps);
   doc.features = [imp, ...solidSteps];
   const failed = new Set<string>();
   const r = await eng.evaluate(doc);
-  for (const s of r.status) if ((s.error || s.warning) && s.id !== BODY) failed.add(s.id);
-  if (r.status.find((s) => s.id === BODY)?.error) return { failed: new Set(steps.map((s) => s.id)), volumeOk: false };
-  let volumeOk = true;
+  for (const s of r.status) if ((s.error || s.warning) && s.id !== BODY) {
+    failed.add(s.id);
+    if ((globalThis as any).PIPEDBG) console.log("   step failed:", steps.find((x) => x.id === s.id)?.name, s.error ?? s.warning, JSON.stringify((steps.find((x) => x.id === s.id) as any)?.edges ?? "").slice(0, 200));
+  }
+  if (r.status.find((s) => s.id === BODY)?.error) return { failed: new Set(steps.map((s) => s.id)), volumeOk: false, volume: NaN };
+  let volumeOk = true, volume = NaN;
   if (!failed.size) {
     const v = eng.properties([BODY], 1).volume;
+    volume = v;
     volumeOk = Math.abs(v - meshVolume) <= Math.max(0.004 * meshVolume, 0.5);
-    if ((globalThis as any).DBG) {
+    if ((globalThis as any).DBG || (globalThis as any).PIPEDBG) {
       console.log("validate: volume", v, "mesh", meshVolume, volumeOk);
       if (!volumeOk) for (let k = 0; k <= solidSteps.length; k++) {
         doc.features = [imp, ...solidSteps.slice(0, k)];
@@ -212,11 +338,11 @@ async function validate(brep: Uint8Array, steps: Feature[], units: Units, name: 
       }
     }
   }
-  const threads = steps.filter((s) => s.type === "thread");
+  const threads = steps.filter(isThreaded);
   if (threads.length && !failed.size) {
-    doc.features = [imp, ...solidSteps, ...threads];
+    doc.features = [imp, ...steps];
     const r2 = await eng.evaluate(doc);
     for (const s of r2.status) if (s.error && threads.some((t) => t.id === s.id)) failed.add(s.id);
   }
-  return { failed, volumeOk };
+  return { failed, volumeOk, volume };
 }

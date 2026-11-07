@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.12.0 — 2026-11-07
+
+Imported meshes come back as the steps that made them. When the part (with its fillets, chamfers, holes and threads taken off) is a sketch pushed up — in layers, with pockets cut into it — or a profile spun round an axis, it arrives as those sketches and extrusions, or that revolve, instead of an imported solid. Tested against ten real downloads (FreeCAD, Fusion and SolidWorks exports).
+
+### Added
+- **Base as sketches and extrusions.** Each layer's outline is a sketch pushed up (a boss where the outline changes), what's cut out of it a pocket sketched on the face it opens onto and cut down, and chamfers round its ends a chamfer step. Change a sketch or a distance and the part follows. Checked with DadCAD's own engine, surface against surface, before it's used; otherwise the rebuilt solid comes in as before.
+- **Turned parts as a revolve:** one profile sketch through the axis, spun round it.
+- **Tapped holes.** A threaded hole through a flat face comes back as a tapped Hole step (the thread matched to its standard), not a solid with a thread on the inside.
+- **Through holes that stop:** a hole through one jaw of a clamp is cut to its depth, not "through all" (which would drill the other jaw too).
+- **Chamfers on turned parts** (a cone between an end face and the round side) are found.
+
+### Fixed
+- **Imports that failed with an error** (a storage box, both clamp screws): triangles left out of every face crashed the pocket finder.
+- **A thread found in a box.** Its rounded corners passed for a 105 mm thread with a 12 mm pitch. A thread now has to be about as deep as its pitch says.
+- **Round faces in a hundred pieces.** A finely cut torus or ball came back as dozens of thin "cylinders" (a cap: 172 faces, now 6). Runs of slices are now fitted together, and a fillet bigger than the post it rounds (a spindle torus) is recognised.
+- **Screws with run-out threads** wouldn't build (minutes, then a mesh). The bits where the thread runs out, its end reliefs and slivers of its crest are part of the thread now; a screw imports in about 5 seconds with its fillets and thread as steps.
+- **Faces split off a fillet's foot.** Facets whose corners lay on a curved face but whose middle didn't were handed to it, which spoiled the face.
+- **One face that wouldn't build dropped every fillet.** The blends beside a face that failed stay in the solid and the rest are tried again; a step of several edges that fails is retried edge by edge.
+- **Lines between faces turned on one lathe** (a shaft, its shoulder fillet and the ball on its end) are set onto exactly one axis.
+- **Threaded parts were checked against an estimate** of the thread's volume; they're now checked against the solid as found.
+
 ## v0.11.3 — 2026-11-06
 
 Very finely cut CAD meshes (a FreeCAD 3MF at its finest, say) are rebuilt as solids instead of being given up on.

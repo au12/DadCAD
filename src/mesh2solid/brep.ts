@@ -75,11 +75,11 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
     if (res.curveFailed.length) {
       // its patch didn't take with curved sides: those regions go back to mesh-segment sides (and facets, or pieces)
       for (const r of res.curveFailed) curveFree.delete(r);
-      if ((globalThis as any).DBG) console.log("  brep: curved-side patches failed", res.curveFailed.join(" "));
+      if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: curved-side patches failed", res.curveFailed.join(" "));
       continue;
     }
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
-    if ((globalThis as any).DBG && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
+    if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
     if (fresh.length) {
       for (const r of fresh) discarded.add(r);
       if (inp.maxFacets !== undefined) {
@@ -98,7 +98,7 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
     }
     break;
   }
-  if ((globalThis as any).DBG) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
+  if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
   if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
   return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched };
 }
@@ -251,7 +251,9 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   const pos = new Map<number, V3>();
   const baseMove = Math.max(10 * tol, 0.05);
   const extraMove = new Map<number, number>();
-  for (const [r, m] of inp.models) if (m && m.type === "thread" && analytic.has(r)) extraMove.set(r, (m.major - m.minor) / 2 + baseMove);
+  // a thread's facets go out to its crest; where it runs into a chamfer, along the chamfer's slope (further than
+  // straight out)
+  for (const [r, m] of inp.models) if (m && m.type === "thread" && analytic.has(r)) extraMove.set(r, 2.5 * (m.major - m.minor) / 2 + baseMove);
   for (const [r, s] of inp.slack ?? []) if (analytic.has(r)) extraMove.set(r, Math.max(extraMove.get(r) ?? 0, baseMove + s));
   const allowed = (labels: Iterable<number>) => { let m = baseMove; for (const r of labels) m = Math.max(m, extraMove.get(r) ?? 0); return m; };
   for (const v of corners) {
@@ -274,7 +276,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
       const v = ch.verts[i], p0 = vtx(v);
       let q = fit.projectMulti(ms, p0);
       if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
-        if ((globalThis as any).DBG && !(globalThis as any).__pf?.has(ch.key.join())) { ((globalThis as any).__pf ??= new Set()).add(ch.key.join()); console.log("   chain off its surfaces", ch.key.join("/"), ch.key.map((r) => inp.models.get(r)?.type ?? "free").join("/"), "by", dist(q, p0), "allowed", mm, "pts", ch.verts.length); }
+        if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && !(globalThis as any).__pf?.has(ch.key.join())) { ((globalThis as any).__pf ??= new Set()).add(ch.key.join()); console.log("   chain off its surfaces", ch.key.join("/"), ch.key.map((r) => inp.models.get(r)?.type ?? "free").join("/"), "by", dist(q, p0), "allowed", mm, "pts", ch.verts.length); }
         for (const r of ch.key) if (isAn(r)) failed.add(r); q = p0;
       }
       pos.set(v, q);
@@ -372,8 +374,8 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   };
   for (const [r, tris] of regionTris) {
     if (isAn(r)) {
-      const face = analyticFace(oc, analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol);
-      if (!face) { failed.add(r); continue; }
+      const face = analyticFace(oc, analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol, P);
+      if (!face) { if ((globalThis as any).BREPDBG) console.log("   face", r, inp.models.get(r)!.type, "failed at", lastWhy); failed.add(r); continue; }
       addFace(tris[0], face);
     } else {
       // freeform: one smooth patch through the region's points, bounded by its edges — when it follows the mesh
@@ -433,7 +435,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
  */
 function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => any, P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number,
   cv?: { chains: Chain[]; edgeChain: Map<number, [number, number]>; corners: Set<number>; edgeForward: (a: number, b: number) => boolean }): { face: any } | { why: "loops" | "fit" | "fail" } {
-  const dbg = (globalThis as any).DBG;
+  const dbg = ((globalThis as any).DBG || (globalThis as any).BREPDBG);
   const why = (w: "loops" | "fit" | "fail", m: string) => { if (dbg) console.log(`  patch (${tris.length} tris): ${m}`); return { why: w }; };
   if (loops.length !== 1) return why("loops", `${loops.length} loops`);
   const loop = loops[0];
@@ -449,7 +451,7 @@ function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, 
   }
   if (edges.length < 3 && !(edges.length >= 1 && cv)) return why("fail", "few edges");
   if (edges.length > 48) {
-    if ((globalThis as any).DBG && cv) {
+    if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && cv) {
       const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
       const cs = new Map<number, number>(); let nochain = 0;
       for (const i of loop) { const ec = cv.edgeChain.get(ukey(heA[i], heB[i])); if (!ec) nochain++; else cs.set(ec[0], (cs.get(ec[0]) ?? 0) + 1); }
@@ -576,7 +578,7 @@ function curveEdge(oc: OC, P: V3[], v1: any, v2: any, tolE: number): any | null 
     const arr = new oc.NCollection_Array1_gp_Pnt(1, pts.length);
     pts.forEach((q, i) => arr.SetValue(i + 1, new oc.gp_Pnt(q[0], q[1], q[2])));
     const api = new oc.GeomAPI_PointsToBSpline(arr, 2, 8, oc.GeomAbs_Shape.GeomAbs_C2, tolE * 0.5);
-    if (!api.IsDone()) { if ((globalThis as any).DBG) console.log("   spline not done pts", P.length, "kept", pts.length); return null; }
+    if (!api.IsDone()) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("   spline not done pts", P.length, "kept", pts.length); return null; }
     // a spline can pass through every point and still swing wildly between them: check it stays by the chain
     const crv = api.Curve();
     const c = typeof crv.get === "function" ? crv.get() : crv;
@@ -587,11 +589,11 @@ function curveEdge(oc: OC, P: V3[], v1: any, v2: any, tolE: number): any | null 
     for (let i = 0; i <= 64; i++) {
       const q = c.Value(u0 + ((u1 - u0) * i) / 64);
       const dd = distToPolyline([q.X(), q.Y(), q.Z()], P);
-      if (dd > lim) { if ((globalThis as any).DBG) { const sp = P.slice(1).map((q, i) => Math.hypot(q[0] - P[i][0], q[1] - P[i][1], q[2] - P[i][2])); console.log("   spline off its chain by", dd.toFixed(4), "pts", P.length, "len", len.toFixed(3), "steps", sp.map((x) => x.toFixed(3)).join(" ")); } return null; }
+      if (dd > lim) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) { const sp = P.slice(1).map((q, i) => Math.hypot(q[0] - P[i][0], q[1] - P[i][1], q[2] - P[i][2])); console.log("   spline off its chain by", dd.toFixed(4), "pts", P.length, "len", len.toFixed(3), "steps", sp.map((x) => x.toFixed(3)).join(" ")); } return null; }
     }
     const mk = new oc.BRepBuilderAPI_MakeEdge(crv, v1, v2);
     return mk.IsDone() ? mk.Edge() : null;
-  } catch (e) { if ((globalThis as any).DBG) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
+  } catch (e) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
 }
 
 /** how far a point is from a polyline */
@@ -658,12 +660,14 @@ function makeSurface(oc: OC, m: Model, pts: V3[]): { surf: any; pln?: any; vOf?:
   throw new Error("surface " + (m as any).type);
 }
 
+export let lastWhy = "";
 function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
-  segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number): any | null {
+  segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number,
+  at?: (v: number) => V3): any | null {
   const vset = new Set<number>(); for (const t of tris) for (let k = 0; k < 3; k++) vset.add(F[3 * t + k]);
   const regionPts: V3[] = [...vset].map((v) => [V[3 * v], V[3 * v + 1], V[3 * v + 2]]);
   let S: ReturnType<typeof makeSurface>;
-  try { S = makeSurface(oc, m, regionPts); } catch { return null; }
+  try { S = makeSurface(oc, m, regionPts); } catch { return (lastWhy = "L668", null); }
   // does the surface normal agree with the mesh's outward normal?
   let agreeSum = 0, meshArea = 0;
   for (const t of tris) {
@@ -680,13 +684,14 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
   const wires: any[] = [];
   for (let loop of loops) {
     const starts = loop.findIndex((j) => corners.has(heA[j]));
-    if (starts < 0) return null;
+    // (a boundary with no corner on it at all: a plain band between two rims is made from its parameters)
+    if (starts < 0) return bandFace(oc, m, S, loops, heA, V, agree, tol, at) ?? (lastWhy = "L685", null);
     loop = loop.slice(starts).concat(loop.slice(0, starts));
     const edges: any[] = [];
     let k = 0;
     while (k < loop.length) {
       const a = heA[loop[k]], b = heB[loop[k]];
-      const ec = edgeChain.get(ukey(a, b)); if (!ec) return null;
+      const ec = edgeChain.get(ukey(a, b)); if (!ec) return (lastWhy = "L691", null);
       const [ci, idx] = ec; const ch = chains[ci];
       const fwd = ch.verts[idx] === a;
       const n = ch.verts.length - 1;
@@ -695,7 +700,7 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
         for (let s = 0; s < n && k < loop.length; s++) {
           const a2 = heA[loop[k]], b2 = heB[loop[k]];
           const e = segmentEdge(a2, b2);
-          if (!e) return null;
+          if (!e) return (lastWhy = "L700", null);
           if (e !== "SKIP") edges.push(edgeForward(a2, b2) ? e : oc.TopoDS.Edge(e.Reversed()));
           k++;
         }
@@ -705,22 +710,22 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
     try {
       const mw = new oc.BRepBuilderAPI_MakeWire();
       for (const e of edges) mw.Add(e);
-      if (!mw.IsDone()) return null;
+      if (!mw.IsDone()) return (lastWhy = "L710", null);
       const w = mw.Wire();
       wires.push(agree ? w : oc.TopoDS.Wire(w.Reversed()));
-    } catch { return null; }
+    } catch { return (lastWhy = "L713", null); }
   }
   let face: any;
   try {
     if (!wires.length) {
       // a closed surface with no boundary (a whole ball or torus)
       const mf = S.pln ? new oc.BRepBuilderAPI_MakeFace(S.pln) : new oc.BRepBuilderAPI_MakeFace(S.surf, tol * 0.1);
-      if (!mf.IsDone()) return null;
+      if (!mf.IsDone()) return (lastWhy = "L720", null);
       face = mf.Face();
     } else {
       const mf = S.pln ? new oc.BRepBuilderAPI_MakeFace(S.pln, wires[0], false) : new oc.BRepBuilderAPI_MakeFace(S.surf, wires[0], false);
       for (let i = 1; i < wires.length; i++) mf.Add(wires[i]);
-      if (!mf.IsDone()) return null;
+      if (!mf.IsDone()) return (lastWhy = "L725", null);
       face = mf.Face();
       const sf = new oc.ShapeFix_Face(face);
       sf.SetPrecision(tol * 0.1); sf.SetMaxTolerance(Math.max(tol * 5, 0.1));
@@ -734,10 +739,10 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
       }
     }
     if (!agree) face = oc.TopoDS.Face(face.Reversed());
-  } catch { return null; }
+  } catch { return (lastWhy = "L739", null); }
   if (face.IsNull() || !new oc.BRepCheck_Analyzer(face, true, false).IsValid()) {
-    face = bandFace(oc, m, S, loops, heA, V, agree, tol);
-    if (!face) return null;
+    face = bandFace(oc, m, S, loops, heA, V, agree, tol, at);
+    if (!face) return (lastWhy = "L742", null);
   }
   // a mis-trimmed face (the rest of a ball instead of its cap, say) gives itself away by its area
   if (!isThread && meshArea > 0) {
@@ -745,19 +750,21 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
     oc.BRepGProp.SurfaceProperties(face, props, false, false);
     const ratio = Math.abs(props.Mass()) / meshArea;
     // (beside a thread the face loses the part that ran down into its grooves, or gains the part its crest covers)
-    if (besideThread ? !(ratio > 0.05 && ratio < 2) : !(ratio > 0.7 && ratio < 1.3)) return null;
+    if (besideThread ? !(ratio > 0.05 && ratio < 2) : !(ratio > 0.7 && ratio < 1.3)) return (lastWhy = "L750", null);
   }
   return face;
 }
 
 /** a full band of a cylinder or cone between two circles square to its axis, built from parameters */
-function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: number[][], heA: Int32Array, V: Float64Array, agree: boolean, tol: number) {
-  if ((m.type !== "cylinder" && m.type !== "cone") || loops.length !== 2 || !S.vOf) return null;
+/** (`at`: where the boundary's vertices went — a thread's edge goes out to its crest — else where the mesh has them) */
+function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: number[][], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at?: (v: number) => V3) {
+  const B = (...x: any[]) => { if ((globalThis as any).BREPDBG) console.log("   band:", ...x); };
+  if ((m.type !== "cylinder" && m.type !== "cone") || loops.length !== 2 || !S.vOf) { B("type/loops", m.type, loops.length); return null; }
   const vs: number[] = [];
   for (const loop of loops) {
-    const ps = loop.map((j) => [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3);
+    const ps = loop.map((j) => (at ? at(heA[j]) : [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3));
     const hs = ps.map((p) => dot(p, m.axis));
-    if (Math.max(...hs) - Math.min(...hs) > Math.max(tol * 2, 1e-3)) return null;
+    if (Math.max(...hs) - Math.min(...hs) > Math.max(tol * 2, 1e-3)) { B("loop not level", Math.min(...hs), Math.max(...hs), "n", hs.length); return null; }
     vs.push(S.vOf(ps[0]));
   }
   vs.sort((a, b) => a - b);
