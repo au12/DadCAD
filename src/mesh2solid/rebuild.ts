@@ -157,14 +157,27 @@ function sketchOf(oc: OC, faces: any[], fr: Frame, name: string): { sk: SketchFe
         const sweep = (from: number, to: number) => { let d = to - from; while (d < 0) d += 2 * Math.PI; while (d >= 2 * Math.PI) d -= 2 * Math.PI; return d; };
         const ccw = sweep(ang(a), ang(m)) < sweep(ang(a), ang(b));
         entities.push({ id: `${id}e${entities.length}`, kind: "arc", c: P(c), s: ccw ? P(a) : P(b), e: ccw ? P(b) : P(a), r });
-      } else return null;
+      } else {
+        // any other curve (an ellipse where a slanted round face is cut, the curve through a torus): a smooth
+        // spline through points along it (the check that follows says whether it's close enough)
+        const n = 24, closed = Math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-7;
+        const ids: string[] = [];
+        for (let k = 0; k <= n; k++) {
+          if (closed && k === n) break;
+          const q = e.pointAt(k / n), l = loc2(fr, [q.x, q.y, q.z]);
+          if (k === 0) { ids.push(P(a)); continue; }
+          if (k === n) { ids.push(P(b)); continue; }
+          const pid = `${id}p${points.length}`; points.push({ id: pid, x: +l[0].toFixed(6), y: +l[1].toFixed(6) }); ids.push(pid);
+        }
+        entities.push({ id: `${id}e${entities.length}`, kind: "spline", pts: ids, ...(closed ? { closed: true } : {}) } as SkEntity);
+      }
     }
   }
   // a point inside each face: the middle of its biggest triangle
   const seeds: [number, number][] = [];
   for (const f of faces) {
     const s = seedIn(oc, f, fr);
-    if (!s) return null;
+    if (!s) return (D("null at sketchOf:167"), null);
     seeds.push(s);
   }
   return { sk: { id, name, type: "sketch", plane: { origin: fr.o as Vec3, xDir: fr.x as Vec3, normal: fr.n as Vec3 }, points, entities, constraints: [] } as SketchFeature, seeds };
@@ -178,7 +191,7 @@ function seedIn(oc: OC, f: any, fr: Frame): [number, number] | null {
     const a = len(cross(sub(p(1), p(0)), sub(p(2), p(0))));
     if (a > best) { best = a; bi = i; }
   }
-  if (bi < 0) return null;
+  if (bi < 0) return (D("null at seedIn:181"), null);
   const c = scale(add(add([V[3 * T[bi]], V[3 * T[bi] + 1], V[3 * T[bi] + 2]], [V[3 * T[bi + 1]], V[3 * T[bi + 1] + 1], V[3 * T[bi + 1] + 2]]), [V[3 * T[bi + 2]], V[3 * T[bi + 2] + 1], V[3 * T[bi + 2] + 2]]), 1 / 3);
   const q = loc2(fr, c);
   return [+q[0].toFixed(6), +q[1].toFixed(6)];
@@ -219,14 +232,14 @@ function coneChamfer(oc: OC, f: R.Face, d: V3, levels: number[], eps: number): C
     try { const ci = ad.Circle(); const c = vec(ci.Location()); rims.push({ c, r: ci.Radius(), h: dot(c, d) }); } finally { ad.delete?.(); }
   }
   const hs = uniq(rims.map((x) => x.h), eps * 10);
-  if (hs.length !== 2) return null;
+  if (hs.length !== 2) return (D("null at coneChamfer:222"), null);
   const at = (h: number) => rims.find((x) => Math.abs(x.h - h) <= eps * 10)!;
   const capH = hs.find((h) => levels.some((l) => Math.abs(l - h) <= eps * 10));
-  if (capH == null) return null;
+  if (capH == null) return (D("null at coneChamfer:225"), null);
   const wallH = hs.find((h) => h !== capH)!;
   const cap = at(capH), wall = at(wallH);
   const along = Math.abs(wall.r - cap.r), down = Math.abs(wallH - capH);
-  if (!(along > eps * 100 && down > eps * 100)) return null;
+  if (!(along > eps * 100 && down > eps * 100)) return (D("null at coneChamfer:229"), null);
   // the edge: the wall's radius, on the cap
   const p0 = f.pointOnSurface((f.UVBounds.uMin + f.UVBounds.uMax) / 2, (f.UVBounds.vMin + f.UVBounds.vMax) / 2);
   const q: V3 = [p0.x, p0.y, p0.z];
@@ -257,6 +270,7 @@ export function rebuildTree(oc: OC, shape: Shape, units: Units, body: string): T
   if (!faces.length || faces.length > 400) return null;
   const infos = faces.map((f) => faceInfo(oc, f));
   D("faces", faces.map((f) => f.geomType).join(","));
+  if ((globalThis as any).TREEDBG > 1) infos.forEach((f, i) => D("  face", i, f.type, JSON.stringify({ n: f.n, axis: f.axis, loc: f.loc, c: f.center }, (k, v) => typeof v === "number" ? +v.toFixed(3) : v), "area", R.measureArea(faces[i]).toFixed(1)));
   if (infos.some((f) => f.type === "other")) return null;
   const bb = (shape as any).boundingBox.bounds as [number[], number[]];
   const size = Math.max(...[0, 1, 2].map((k) => bb[1][k] - bb[0][k]));
@@ -267,7 +281,14 @@ export function rebuildTree(oc: OC, shape: Shape, units: Units, body: string): T
   let bestX: { d: V3; levels: number[] } | null = null;
   for (const d0 of dirs) {
     const caps = extrudeOk(infos, d0);
-    D("dir", d0.map((x) => +x.toFixed(3)).join(","), caps ? `${caps.length} caps` : "no");
+    if (!caps && ((globalThis as any).TREEDBG)) {
+      const why: Record<string, number> = {};
+      infos.forEach((f, i) => {
+        const ok = f.type === "plane" ? (Math.abs(dot(f.n!, d0)) > PAR || Math.abs(dot(f.n!, d0)) < PERP) : (f.type === "cylinder" || f.type === "cone") ? Math.abs(dot(f.axis!, d0)) > PAR : false;
+        if (!ok) { const k = f.type; why[k] = (why[k] ?? 0) + R.measureArea(faces[i]); }
+      });
+      D("dir", d0.map((x) => +x.toFixed(3)).join(","), "blocked by", JSON.stringify(why, (k, v) => typeof v === "number" ? +v.toFixed(1) : v));
+    } else D("dir", d0.map((x) => +x.toFixed(3)).join(","), caps ? `${caps.length} caps` : "no");
     if (!caps) continue;
     const levels = uniq(caps, eps * 10);
     if (levels.length < 2) continue;
@@ -289,20 +310,178 @@ export function rebuildTree(oc: OC, shape: Shape, units: Units, body: string): T
   return null;
 }
 
+/**
+ * A part that doesn't all run one way (a hook's arm along one axis, its mount along another; a box with a clip on
+ * its side): the main body as layers along the direction most of it runs, and what that leaves over — pieces to add,
+ * pieces to cut away — each as its own sketch pushed along its own direction (or spun round its own axis). Ranked by
+ * how few sketches it takes; each one is checked by building it (pipeline.ts) before it's used.
+ */
+export function mixedTrees(oc: OC, shape: Shape, units: Units, body: string, limit = 3): Tree[] {
+  const faces = (shape as any).faces as R.Face[];
+  if (!faces.length || faces.length > 200) return [];
+  const infos = faces.map((f) => faceInfo(oc, f));
+  if (infos.some((f) => f.type === "other")) return [];
+  const bb = (shape as any).boundingBox.bounds as [number[], number[]];
+  const size = Math.max(...[0, 1, 2].map((k) => bb[1][k] - bb[0][k]));
+  const eps = Math.max(1e-6, size * 1e-7);
+  const areas = faces.map((f) => R.measureArea(f)), total = areas.reduce((a, b) => a + b, 0);
+  const vol = R.measureVolume(shape as any);
+  const dirs: V3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  [...infos.keys()].filter((i) => infos[i].type === "plane").sort((a, b) => areas[b] - areas[a]).slice(0, 3).forEach((i) => { const n = infos[i].n!; if (!dirs.some((x) => Math.abs(dot(x, n)) > PAR)) dirs.push(unit(n)); });
+  const out: Tree[] = [];
+  for (const d of dirs) {
+    try {
+      const t = mainAndPieces(oc, shape, faces, infos, areas, total, vol, d, size, eps, units, body);
+      if (t) { D("mixed along", d.join(","), "→", t.sketches, "sketches"); out.push(t); }
+    } catch (e: any) { D("mixed along", d.join(","), "threw", e?.message ?? e); }
+  }
+  return out.sort((a, b) => a.sketches - b.sketches).slice(0, limit);
+}
+
+function mainAndPieces(oc: OC, shape: Shape, faces: R.Face[], infos: FaceInfo[], areas: number[], total: number, vol: number, d: V3, size: number, eps: number, units: Units, body: string): Tree | null {
+  // the faces that run along d (caps square to it, walls along it), and how far along d the others reach
+  const caps: number[] = [], avoid: [number, number][] = [];
+  let along = 0;
+  infos.forEach((f, i) => {
+    let ok = false;
+    if (f.type === "plane") { const c = Math.abs(dot(f.n!, d)); if (c > PAR) { caps.push(dot(f.p!, d)); ok = true; } else if (c < PERP) ok = true; }
+    else if (f.type === "cylinder") ok = Math.abs(dot(f.axis!, d)) > PAR;
+    if (ok) { along += areas[i]; return; }
+    const b = (faces[i] as any).boundingBox.bounds as [number[], number[]];
+    let lo = Infinity, hi = -Infinity;
+    for (const x of [b[0][0], b[1][0]]) for (const y of [b[0][1], b[1][1]]) for (const z of [b[0][2], b[1][2]]) { const h = dot([x, y, z], d); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+    avoid.push([lo, hi]);
+  });
+  if (!avoid.length || along < 0.4 * total) { D("  along", d.join(","), "runs", (along / total).toFixed(2)); return null; }
+  const levels = uniq(caps, eps * 10);
+  if (levels.length < 2) return null;
+  const main = extrudeTree(oc, shape, d, levels, size, units, body, [], eps, { op: "new", avoid });
+  if (!main?.prism) { D("  along", d.join(","), "no main"); return null; }
+  // what's left: material the layers miss (to add), and material they have that the part hasn't (to cut)
+  const S = (shape as any).wrapped;
+  const minV = Math.max(1e-4 * vol, size * size * size * 1e-7);
+  const pieces = (x: any) => solidsOf(oc, x).filter((p) => volumeOf(oc, p) > minV);
+  const adds = pieces(cut(oc, S, main.prism)), cuts = pieces(cut(oc, main.prism, S));
+  D("  along", d.join(","), "adds", adds.length, "cuts", cuts.length);
+  if (adds.length + cuts.length > 8) return null;
+  const feats = [...main.features];
+  let sketches = main.sketches;
+  for (const [list, op] of [[adds, "join"], [cuts, "cut"]] as const) for (const p of list) {
+    const t = pieceTree(oc, R.cast(p) as any, units, body, op);
+    if (!t) {
+      const pf = (R.cast(p) as any).faces as R.Face[];
+      D("  a piece to", op, "isn't one sketch pushed along or turned:", pf.map((f) => { const i = faceInfo(oc, f); return `${i.type}${i.n ? "n" + i.n.map((x) => +x.toFixed(2)).join(",") : ""}${i.axis ? "a" + i.axis.map((x) => +x.toFixed(2)).join(",") : ""}`; }).join(" "), "vol", volumeOf(oc, p).toFixed(2));
+      return null;
+    }
+    feats.push(...t.features); sketches += t.sketches;
+  }
+  return { features: feats, kind: "layers", sketches, cuts: feats.filter((f: any) => f.type === "extrude" && f.op === "cut").length, chamfers: 0 };
+}
+
+/** a piece added to the part or cut out of it: one direction it runs along (fewest layers), or an axis it turns round */
+function pieceTree(oc: OC, piece: Shape, units: Units, body: string, op: "join" | "cut"): Tree | null {
+  const faces = (piece as any).faces as R.Face[];
+  const infos = faces.map((f) => faceInfo(oc, f));
+  if (infos.some((f) => f.type === "other")) return null;
+  const bb = (piece as any).boundingBox.bounds as [number[], number[]];
+  const size = Math.max(...[0, 1, 2].map((k) => bb[1][k] - bb[0][k]));
+  const eps = Math.max(1e-6, size * 1e-7);
+  const dirs: V3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  for (const f of infos) { const v = f.n ?? f.axis; if (v && !dirs.some((x) => Math.abs(dot(x, v)) > PAR)) dirs.push(unit(v)); }
+  let best: { d: V3; levels: number[] } | null = null;
+  for (const d of dirs) {
+    const caps = extrudeOk(infos, d);
+    if (!caps || infos.some((f) => f.type === "cone")) continue;
+    const levels = uniq(caps, eps * 10);
+    if (levels.length >= 2 && (!best || levels.length < best.levels.length)) best = { d, levels };
+  }
+  if (best) { const t = extrudeTree(oc, piece, best.d, best.levels, size, units, body, [], eps, { op }); if (t) return t; }
+  for (const f of infos) if (f.axis && f.loc && revolveOk(infos, f.loc, unit(f.axis), eps * 10)) {
+    const t = revolveTree(oc, piece, f.loc, unit(f.axis), size, units, body, op);
+    if (t) return t;
+  }
+  // part of a turn (a hook's curled arm): its two ends are flat faces through the axis
+  for (const f of infos) if (f.axis && f.loc) {
+    const t = partRevolve(oc, piece, faces, infos, f.loc, unit(f.axis), eps * 10, units, body, op);
+    if (t) return t;
+  }
+  return null;
+}
+
+/** a piece turned part of the way round the line (o, a): the profile sketched on one end, spun to the other */
+function partRevolve(oc: OC, piece: Shape, faces: R.Face[], infos: FaceInfo[], o: V3, a: V3, eps: number, units: Units, body: string, op: "join" | "cut"): Tree | null {
+  const ends: number[] = [];
+  for (let i = 0; i < infos.length; i++) {
+    const f = infos[i];
+    if (f.type === "plane") {
+      if (Math.abs(dot(f.n!, a)) > PAR) continue;
+      if (Math.abs(dot(f.n!, a)) < PERP && Math.abs(dot(sub(f.p!, o), f.n!)) <= eps) { ends.push(i); continue; }
+      return null;
+    }
+    if (f.type === "cylinder" || f.type === "cone" || f.type === "torus") { if (Math.abs(dot(f.axis!, a)) < PAR || lineDist(f.loc!, o, a) > eps) return null; continue; }
+    if (f.type === "sphere") { if (lineDist(f.center!, o, a) > eps) return null; continue; }
+    return null;
+  }
+  if (ends.length !== 2) return null;
+  // which way round, and how far: from one end, through the middle of the piece, to the other
+  const radial = (p: V3) => { const d = sub(p, o); return unit(sub(d, scale(a, dot(d, a)))); };
+  const mid = (f: R.Face) => { const c = (f as any).center ?? (f as any).boundingBox.center; return [c.x ?? c[0], c.y ?? c[1], c.z ?? c[2]] as V3; };
+  const u1 = radial(mid(faces[ends[0]])), u2 = radial(mid(faces[ends[1]]));
+  const bbc = (piece as any).boundingBox.center as number[];
+  const uc = radial([bbc[0], bbc[1], bbc[2]]);
+  const ang = (u: V3) => { let t = Math.atan2(dot(cross(u1, u), a), dot(u1, u)); if (t < 0) t += 2 * Math.PI; return t; };
+  const t2 = ang(u2), tc = ang(uc);
+  const forward = tc < t2;
+  const x = forward ? a : scale(a, -1), sweep = forward ? t2 : 2 * Math.PI - t2;
+  if (!(sweep > 1e-3 && sweep < 2 * Math.PI - 1e-3)) return null;
+  const fr: Frame = { o, x, y: u1, n: cross(x, u1) };
+  const s = sketchOf(oc, [faces[ends[0]].wrapped], fr, op === "cut" ? "Turned cut sketch" : "Profile sketch");
+  if (!s) return null;
+  const deg = +((sweep * 180) / Math.PI).toFixed(4);
+  void units;
+  return {
+    features: [s.sk, { id: fid("r"), name: `${op === "cut" ? "Turned cut" : "Revolve"} ${+deg.toFixed(1)}°`, type: "revolve", profile: { sketch: s.sk.id, seeds: s.seeds }, axis: "X", angle: `${deg}`, op, targets: [body] } as Feature],
+    kind: "revolve", sketches: 1,
+  };
+}
+
+function solidsOf(oc: OC, s: any): any[] {
+  const out: any[] = [];
+  if (!s) return out;
+  const ex = new oc.TopExp_Explorer(s, oc.TopAbs_ShapeEnum.TopAbs_SOLID, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+  for (; ex.More(); ex.Next()) out.push(oc.TopoDS.Solid(ex.Current()));
+  return out;
+}
+function volumeOf(oc: OC, s: any): number {
+  const p = new oc.GProp_GProps();
+  oc.BRepGProp.VolumeProperties(s, p, false, false, false);
+  return Math.abs(p.Mass());
+}
+
 /** the sketch-and-extrude steps for a solid that's layers along d */
-function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number, units: Units, body: string, cones: R.Face[], eps: number): Tree | null {
+interface PieceOpts {
+  /** "new": the part's first body; "join" / "cut": a piece added to it or taken out of it */
+  op: "new" | "join" | "cut";
+  /** heights along d where faces that don't run along d are: the layers are cut away from them where they can be */
+  avoid?: [number, number][];
+}
+
+function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number, units: Units, body: string, cones: R.Face[], eps: number, po: PieceOpts = { op: "new" }): (Tree & { prism?: any }) | null {
   const solid = (shape as any).wrapped;
   // chamfers round the caps: the layers are cut where the walls run straight, below or above them
   const chamfers: ConeChamfer[] = [];
-  for (const f of cones) { const c = coneChamfer(oc, f, d, levels, eps); if (!c) return null; chamfers.push(c); }
+  for (const f of cones) { const c = coneChamfer(oc, f, d, levels, eps); if (!c) return (D("null at extrudeTree:304"), null); chamfers.push(c); }
+  if (chamfers.length && po.op !== "new") return null;
+  const avoid: [number, number][] = [...chamfers.map((c) => [c.lo, c.hi] as [number, number]), ...(po.avoid ?? [])];
+  const inAvoid = (m: number) => avoid.some(([a, b]) => m > a + eps && m < b - eps);
   const sectionAt = (lo: number, hi: number) => {
-    // the middle of the longest stretch of the layer that no chamfer reaches into
-    const cuts = [lo, hi, ...chamfers.flatMap((c) => [c.lo, c.hi]).filter((h) => h > lo && h < hi)].sort((a, b) => a - b);
+    // the middle of the longest stretch of the layer that no chamfer (or other face across it) reaches into
+    const cuts = [lo, hi, ...avoid.flat().filter((h) => h > lo && h < hi)].sort((a, b) => a - b);
     let best = [lo, hi];
     for (let i = 0; i + 1 < cuts.length; i++) {
       const a = cuts[i], b = cuts[i + 1], m = (a + b) / 2;
-      if (chamfers.some((c) => m > c.lo && m < c.hi)) continue;
-      if (b - a > best[1] - best[0] || chamfers.some((c) => (best[0] + best[1]) / 2 > c.lo && (best[0] + best[1]) / 2 < c.hi)) best = [a, b];
+      if (inAvoid(m)) continue;
+      if (b - a > best[1] - best[0] || inAvoid((best[0] + best[1]) / 2)) best = [a, b];
     }
     return (best[0] + best[1]) / 2;
   };
@@ -316,13 +495,13 @@ function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number
     const mid = sectionAt(levels[i], levels[i + 1]);
     const sec = common(oc, solid, bigFace(oc, scale(d, mid), d, fr0.x, big));
     const S = facesOf(oc, sec ? translate(oc, sec, scale(d, levels[0] - mid)) : null).filter((f) => area(oc, f) > aeps);
-    if (!S.length) return null;
+    if (!S.length) return (D("null at extrudeTree:326"), null);
     // the same section as the layer below: one taller layer
     const prev = layers[layers.length - 1];
     if (prev && sameRegion(oc, prev.S, S, aeps)) { prev.hi = levels[i + 1]; continue; }
     layers.push({ lo: levels[i], hi: levels[i + 1], S });
   }
-  if (!layers.length) return null;
+  if (!layers.length) return (D("null at extrudeTree:332"), null);
   // outlines (each layer filled in) and what's cut out of them (pockets, holes, the inside of a box)
   const outline = layers.map((l) => filled(oc, l.S));
   const voids = layers.map((l, i) => facesOf(oc, cut(oc, compound(oc, outline[i]), compound(oc, l.S))).filter((f) => area(oc, f) > aeps));
@@ -336,18 +515,21 @@ function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number
     while (j + 1 < layers.length && sameRegion(oc, outline[j + 1], outline[i], aeps)) j++;
     const lo = layers[i].lo, hi = layers[j].hi;
     const fr = frameAt(lo);
-    const s = sketchOf(oc, outline[i].map((f) => translate(oc, f, scale(d, lo - levels[0]))), fr, first ? "Base sketch" : "Boss sketch");
-    if (!s) return null;
+    const isNew = first && po.op === "new";
+    const what = po.op === "cut" ? "Cut" : isNew ? "Extrude" : "Boss";
+    const s = sketchOf(oc, outline[i].map((f) => translate(oc, f, scale(d, lo - levels[0]))), fr, po.op === "cut" ? "Cut sketch" : isNew ? "Base sketch" : "Boss sketch");
+    if (!s) return (D("null at extrudeTree:347"), null);
     sketches++;
     feats.push(s.sk);
     feats.push({
-      id: first ? body : fid("x"), name: `${first ? "Extrude" : "Boss"} ${fmt(hi - lo, units)}`, type: "extrude", profile: { sketch: s.sk.id, seeds: s.seeds },
-      mode: "one", distance: lenExpr(hi - lo, units), distance2: "0", taper: "0", op: first ? "new" : "join", targets: first ? [] : [body],
+      id: isNew ? body : fid("x"), name: `${what} ${fmt(hi - lo, units)}`, type: "extrude", profile: { sketch: s.sk.id, seeds: s.seeds },
+      mode: "one", distance: lenExpr(hi - lo, units), distance2: "0", taper: "0", op: isNew ? "new" : po.op === "cut" ? "cut" : "join", targets: isNew ? [] : [body],
     } as Feature);
     first = false;
     i = j + 1;
   }
   // 2. what's cut out: each void, as far up and down as it runs unchanged, cut from the face it opens onto
+  if (po.op === "cut" && voids.some((v) => v.length)) return null;
   const done = voids.map((v) => v.map(() => false));
   const top = layers[layers.length - 1].hi, bottom = layers[0].lo;
   for (let i = 0; i < layers.length; i++) for (let k = 0; k < voids[i].length; k++) {
@@ -365,7 +547,7 @@ function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number
     const fromTop = hi >= top - 1e-9 || lo > bottom + 1e-9;
     const h0 = fromTop ? hi : lo;
     const s = sketchOf(oc, [translate(oc, v, scale(d, h0 - levels[0]))], frameAt(h0), "Pocket sketch");
-    if (!s) return null;
+    if (!s) return (D("null at extrudeTree:375"), null);
     sketches++;
     feats.push(s.sk);
     feats.push({
@@ -384,11 +566,19 @@ function extrudeTree(oc: OC, shape: Shape, d: V3, levels: number[], size: number
       distance: lenExpr(c0.along, units), ...(equal ? {} : { unequal: true, distance2: lenExpr(c0.down, units), face: { body, p: c0.capP as Vec3, n: c0.capN as Vec3 } }),
     } as unknown as Feature);
   }
-  return { features: feats, kind: sketches > 1 ? "layers" : "extrude", sketches, cuts: feats.filter((f: any) => f.type === "extrude" && f.op === "cut").length, chamfers: chamfers.length };
+  // (the solid these layers make, for what's left over when the part doesn't all run along d)
+  let prism: any = null;
+  if (po.avoid?.length) {
+    for (const l of layers) for (const f of l.S) {
+      const pf = new oc.BRepPrimAPI_MakePrism(translate(oc, f, scale(d, l.lo - levels[0])), new oc.gp_Vec(...scale(d, l.hi - l.lo)), false, true).Shape();
+      prism = prism ? fuse(oc, prism, pf) : pf;
+    }
+  }
+  return { features: feats, kind: sketches > 1 ? "layers" : "extrude", sketches, cuts: feats.filter((f: any) => f.type === "extrude" && f.op === "cut").length, chamfers: chamfers.length, prism };
 }
 
 /** a profile sketch through the axis, spun round it */
-function revolveTree(oc: OC, shape: Shape, o: V3, a: V3, size: number, units: Units, body: string): Tree | null {
+function revolveTree(oc: OC, shape: Shape, o: V3, a: V3, size: number, units: Units, body: string, op: "new" | "join" | "cut" = "new"): Tree | null {
   const solid = (shape as any).wrapped;
   // the sketch plane holds the axis (its x direction) and a direction square to it
   const ref: V3 = Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
@@ -399,12 +589,12 @@ function revolveTree(oc: OC, shape: Shape, o: V3, a: V3, size: number, units: Un
   const half = rectFace(oc, o, a, y, -size * 3, size * 3, 0, size * 3);
   const sec = common(oc, solid, half);
   const S = facesOf(oc, sec).filter((f) => area(oc, f) > size * size * 1e-8);
-  if (!S.length) return null;
+  if (!S.length) return (D("null at revolveTree:409"), null);
   const s = sketchOf(oc, S, fr, "Profile sketch");
-  if (!s) return null;
+  if (!s) return (D("null at revolveTree:411"), null);
   void units;
   return {
-    features: [s.sk, { id: body, name: "Revolve", type: "revolve", profile: { sketch: s.sk.id, seeds: s.seeds }, axis: "X", angle: "360", op: "new", targets: [] } as Feature],
+    features: [s.sk, { id: op === "new" ? body : fid("r"), name: op === "cut" ? "Turned cut" : "Revolve", type: "revolve", profile: { sketch: s.sk.id, seeds: s.seeds }, axis: "X", angle: "360", op, targets: op === "new" ? [] : [body] } as Feature],
     kind: "revolve", sketches: 1,
   };
 }

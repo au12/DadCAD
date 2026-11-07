@@ -316,9 +316,9 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   fit.setSagCap(Math.min(0.3, Math.max(3 * estimateSag(topo, o.smoothDeg ?? 40, o.fixed?.length ? fixedTris : undefined), 2 * o.tol)));
   if ((globalThis as any).DBG) console.log("cap", fit.centroidCap(o.tol));
   const types = (o.types ?? [...fit.ORDER]) as fit.Analytic[];
-  const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 8000);
+  const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 30000);
   const patches = smoothPatches(ctx).map((p) => p.filter((g) => !ctx.groups[g].some((t) => fixedTris[t]))).filter((p) => p.length).sort((a, b) => b.length - a.length);
-  const T = (globalThis as any).DBG ? (label: string) => { const t = now(); console.log("  t", label, (t - tl).toFixed(0)); tl = t; } : () => {};
+  const T = (globalThis as any).DBG || (globalThis as any).SEGT ? (label: string) => { const t = now(); console.log("  t", label, (t - tl).toFixed(0)); tl = t; } : () => {};
   let tl = now();
   const found: [number[], Model | null, number][] = [];
   let done = 0;
@@ -462,37 +462,53 @@ function postprocess(topo: Topo, regions: Region[], tol: number, smooth: number,
 
 /** merge adjacent regions that lie on the same surface (a cylinder split at a seam, say) */
 function mergeSame(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  // (the neighbours kept up to date as regions merge, and pairs that wouldn't merge not tried again while neither
+  // has changed: on a fine mesh, working these out afresh after every merge was most of the time)
+  const adj = regionAdjacency(topo, triLabels(topo, regions));
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const failed = new Set<string>();
+  const order = () => [...byId.values()];
   for (let guard = 0; guard < 10000; guard++) {
     let changed = false;
-    const L = triLabels(topo, regions);
-    const adj = regionAdjacency(topo, L);
-    const byId = new Map(regions.map((r) => [r.id, r]));
-    outer: for (const r of regions) {
-      if (!r.model) continue;
+    outer: for (const r of order()) {
+      if (!r.model || !byId.has(r.id)) continue;
       for (const [n, info] of adj.get(r.id) ?? new Map()) {
         const o = byId.get(n);
         if (!o || o === r || !o.model || o.model.type !== r.model.type) continue;
         if (!fit.sameSurface(r.model, o.model, tol) && info[0] > (40 * Math.PI) / 180) continue;
+        const key = `${r.id}:${r.tris.length}>${o.id}:${o.tris.length}`;
+        if (failed.has(key)) continue;
         const tris = r.tris.concat(o.tris);
         const { V, C, N } = topo.regionData(tris);
         let m: Model | null = fit.refine(r.model, V);
         if (!fit.check(m, V, C, N, tol, maxAngle)) {
           m = r.model;
           if (!fit.check(m, V, C, N, tol, maxAngle)) {
-            if (r.model.type === "thread") continue;
+            if (r.model.type === "thread") { failed.add(key); continue; }
             m = isSpindle(r.model) ? fit.allowSpindle(() => fit.bestFit(V, C, N, tol, maxAngle, [r.model!.type as fit.Analytic])) : fit.bestFit(V, C, N, tol, maxAngle, [r.model.type]);
-            if (!m) continue;
+            if (!m) { failed.add(key); continue; }
           }
         }
         r.tris = tris; r.model = fit.clean(m); r.groups += o.groups;
-        regions = regions.filter((x) => x !== o);
+        byId.delete(o.id);
+        const ka = adj.get(r.id) ?? new Map<number, [number, number]>();
+        for (const [x, v] of adj.get(o.id) ?? new Map<number, [number, number]>()) {
+          if (x === r.id) continue;
+          const old = ka.get(x);
+          const nv: [number, number] = old ? [Math.max(old[0], v[0]), old[1] + v[1]] : v;
+          ka.set(x, nv);
+          const xa = adj.get(x); if (xa) { xa.delete(o.id); xa.set(r.id, nv); }
+        }
+        ka.delete(o.id);
+        adj.set(r.id, ka); adj.delete(o.id);
         changed = true;
         break outer;
       }
     }
     if (!changed) break;
   }
-  return regions;
+  // (in the order they came)
+  return regions.filter((r) => byId.has(r.id));
 }
 
 /**
@@ -516,6 +532,9 @@ function mergeByRefit(topo: Topo, regions: Region[], tol: number, maxAngle: numb
         const key = r.id < o.id ? `${r.id}:${r.tris.length}/${o.id}:${o.tris.length}` : `${o.id}:${o.tris.length}/${r.id}:${r.tris.length}`;
         if (failed.has(key)) continue;
         if (fit.sameSurface(r.model, o.model, tol)) continue; // mergeSame's job
+        // (a big freeform area nothing fitted won't fit any better with a sliver more)
+        const bigger = r.tris.length >= o.tris.length ? r : o;
+        if (!bigger.model && bigger.tris.length > 500) { failed.add(key); continue; }
         const tris = r.tris.concat(o.tris);
         const d = topo.regionData(tris);
         let m: Model | null = null;

@@ -3,7 +3,7 @@ import type { Feature, HoleFeature, PlaneDef, SketchFeature, ThreadFeature, Thre
 import type { Units } from "../core/expr";
 import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
-import { type Recognised, niceSize } from "./features";
+import { type PocketRec, type Recognised, niceSize } from "./features";
 
 let seq = 0;
 const fid = () => `m2s${Date.now().toString(36)}${(++seq).toString(36)}`;
@@ -77,18 +77,29 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     };
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }
-  // ---- pockets and slots: a sketch of the outline on the face, cut down into the part
-  rec.pockets.forEach((pk) => {
-    const into = unit([-pk.normal[0], -pk.normal[1], -pk.normal[2]]) as V3;
+  // ---- pockets and slots: a sketch of the outlines on the face, cut down into the part — one sketch and one cut for
+  // every pocket on the same face and as deep (a row of label recesses, say)
+  const groups: PocketRec[][] = [];
+  for (const pk of rec.pockets) {
+    const g = solo?.has(pk.floor) ? undefined : groups.find((q) => {
+      const a = q[0];
+      return !solo?.has(a.floor) && a.slot === pk.slot && dot(a.normal, pk.normal) > 1 - 1e-6 && Math.abs(dot(sub(pk.origin, a.origin), a.normal)) < Math.max(tol * 5, 1e-3) &&
+        niceSize(a.depth, tol) === niceSize(pk.depth, tol);
+    });
+    if (g) g.push(pk); else groups.push([pk]);
+  }
+  for (const g of groups) {
+    const pk0 = g[0];
+    const into = unit([-pk0.normal[0], -pk0.normal[1], -pk0.normal[2]]) as V3;
     const t: V3 = Math.abs(into[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     const xDir = unit(sub(t, [into[0] * dot(t, into), into[1] * dot(t, into), into[2] * dot(t, into)]));
     const yDir = cross(into, xDir);
-    const loc = (p: V3): [number, number] => { const d = sub(p, pk.origin); return [+dot(d, xDir).toFixed(5), +dot(d, yDir).toFixed(5)]; };
-    const sk: SketchFeature = { id: fid(), name: pk.slot ? "Slot sketch" : "Pocket sketch", type: "sketch", plane: { origin: pk.origin as Vec3, xDir: xDir as Vec3, normal: into as Vec3 }, points: [], entities: [], constraints: [] } as SketchFeature;
+    const loc = (p: V3): [number, number] => { const d = sub(p, pk0.origin); return [+dot(d, xDir).toFixed(5), +dot(d, yDir).toFixed(5)]; };
+    const sk: SketchFeature = { id: fid(), name: pk0.slot ? "Slot sketch" : "Pocket sketch", type: "sketch", plane: { origin: pk0.origin as Vec3, xDir: xDir as Vec3, normal: into as Vec3 }, points: [], entities: [], constraints: [] } as SketchFeature;
     const pts = new Map<string, string>();
     const P = (p: V3) => { const l = loc(p), k = `${l[0].toFixed(3)},${l[1].toFixed(3)}`; let id = pts.get(k); if (!id) { id = `${sk.id}p${pts.size}`; pts.set(k, id); sk.points.push({ id, x: l[0], y: l[1] }); } return id; };
     let e = 0;
-    for (const o of pk.outline) {
+    for (const pk of g) for (const o of pk.outline) {
       if (o.k === "line") { sk.entities.push({ id: `${sk.id}e${e++}`, kind: "line", p1: P(o.a), p2: P(o.b) }); continue; }
       // anticlockwise in the sketch, from whichever end the middle point says
       const c = loc(o.c), a = loc(o.a), b = loc(o.b), m = loc(o.m);
@@ -97,16 +108,15 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
       const id = P(o.c as V3);
       sk.entities.push({ id: `${sk.id}e${e++}`, kind: "arc", c: id, s: ccw ? P(o.a) : P(o.b), e: ccw ? P(o.b) : P(o.a), r: o.r });
     }
-    const w = pk.outline.length;
-    const label = pk.slot ? "Slot" : "Pocket";
+    const label = pk0.slot ? "Slot" : "Pocket";
+    const many = g.length > 1 ? `s ×${g.length}` : "";
     out.push({ feature: sk, blends: [], holes: [], threads: [] });
     out.push({
-      feature: { id: fid(), name: `${label} ${fmt(niceSize(pk.depth, tol), units)} deep`, type: "extrude", profile: { sketch: sk.id, seeds: [loc(pk.inside)] }, mode: "one",
-        distance: lenExpr(niceSize(pk.depth, tol), units), distance2: "0", taper: "0", op: "cut", targets: [body] } as unknown as Feature,
-      blends: [], holes: [], threads: [], pockets: [pk.floor],
+      feature: { id: fid(), name: `${label}${many} ${fmt(niceSize(pk0.depth, tol), units)} deep`, type: "extrude", profile: { sketch: sk.id, seeds: g.map((pk) => loc(pk.inside)) }, mode: "one",
+        distance: lenExpr(niceSize(pk0.depth, tol), units), distance2: "0", taper: "0", op: "cut", targets: [body] } as unknown as Feature,
+      blends: [], holes: [], threads: [], pockets: g.map((pk) => pk.floor),
     });
-    void w;
-  });
+  }
   // ---- threads
   for (const th of rec.threads) {
     // as if made with the Thread tool: the standard size it is, with the clearance it was printed with

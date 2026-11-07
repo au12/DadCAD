@@ -23,8 +23,9 @@ Things that don't work well enough today, most important first.
 | Problem | What goes wrong | Direction |
 |---|---|---|
 | Mesh import: variable fillets from other CAD | DadCAD's own variable fillets come back, but one made in another program is a canal surface the recognition sees as many cylinders, so it stays part of the solid | Fit a varying-radius rolling ball along the chain of thin cylinders |
-| Mesh import: parts that don't run one way | The base comes back as sketches and extrusions only when every face runs along one direction (or turns round one axis); a box with a clip, or a part with a feature on another side, comes in as one solid | Split the base into a main extrusion plus added / cut features along other directions, each its own sketch |
-| Mesh import: big storage-unit exports (SolidWorks, 20k+ triangles, hundreds of faces) | About 2 minutes, and dozens of faces still come back as facets | Find why those faces fail to build; build each round's base only once |
+| Mesh import: rounds left in the base block its sketches | A main body plus pieces along other directions comes back as sketches, but only when every leftover piece is a plain extrusion or turn; a fillet or corner blend the recognition left in the solid (the hook's curl, the storage box's rim corners) keeps the whole base an imported solid | Defeature leftover blends on the B-rep (extend the faces they join) and put them back as fillet steps |
+| Mesh import: faces next to removed fillets that won't build | Taking a fillet out sometimes leaves its neighbour's boundary in pieces; that face comes back as facets and the fillets beside it stay in the solid (the phone holder's lip) | Clean the zipped boundary before building the face |
+| Mesh import: big storage-unit exports (SolidWorks, 20k+ triangles) | About a minute, and a couple of dozen small faces still come back as facets | Merge slivers into their neighbours before building |
 | Mesh import: very finely cut CAD meshes | They now come back as solids, but slowly (about 2 minutes for 150k triangles, most of it in region merging), their fillets stay part of the solid, and freeform corner blends come in as facets | Decimate flat regions before merging; extract fillets on the coarse base; curved patches for corner blends |
 | Mesh import: big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes still stay meshes (patching them would take too long on a phone) | Patch in a background pass after the import, region by region |
 | Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
@@ -125,6 +126,7 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 | Idea | Version |
 |---|---|
+| Mesh import: mixed-direction parts as a main body plus pieces, fillets extended along their face, ball caps, about twice as fast on big exports | v0.12.1 |
 | Mesh import rebuilds parts as the steps that made them: sketches and extrusions (with pockets and chamfers) or a revolve; tapped holes; whole tori from sliced meshes; run-out threads | v0.12.0 |
 | Fine CAD meshes (FreeCAD exports) rebuilt as solids; keep-as-mesh 3× faster for big meshes | v0.11.3 |
 | OpenSCAD `minkowski()` (exact with a sphere or an upright cylinder, and for convex shapes) and `resize()` made natively | v0.11.2 |

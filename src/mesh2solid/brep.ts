@@ -34,6 +34,8 @@ export interface BuildInput {
   scale?: number;
   /** how long to spend fitting smooth patches, ms */
   patchMs?: number;
+  /** regions known not to make a face: facets from the start */
+  discarded?: Iterable<number>;
 }
 export interface BuildResult {
   shape: any | null;
@@ -51,7 +53,8 @@ const ANALYTIC = new Set(["plane", "cylinder", "cone", "sphere", "torus", "threa
 const K21 = 0x200000;
 
 export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): BuildResult {
-  const discarded = new Set<number>();
+  // (faces already known not to build — from an earlier build of the same part — are facets from the start)
+  const discarded = new Set<number>(inp.discarded ?? []);
   let res: ReturnType<typeof buildOnce> | null = null;
   // freeform regions that aren't one simple patch (a band round a part, a plate with holes) are cut into pieces
   // that are, and the solid built again
@@ -71,14 +74,18 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
     for (const [r, k] of n) if (k >= 12) curveFree.add(r);
   }
   for (let attempt = 0; attempt < 14; attempt++) {
+    const tA = Date.now();
     res = buildOnce(oc, { ...inp, L, models, curveFree }, discarded, cache, splits < 7);
+    if ((globalThis as any).BREPDBG) console.log("  brep: attempt", attempt, Date.now() - tA, "ms; failed", res.failed.size, "split", res.split.length, "curveFailed", res.curveFailed.length, "patched", res.patched, "facets", res.facets);
+    const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if (res.curveFailed.length) {
       // its patch didn't take with curved sides: those regions go back to mesh-segment sides (and facets, or pieces)
+      // — and the faces that failed this time are facets next time too (no need to find that out again)
       for (const r of res.curveFailed) curveFree.delete(r);
+      for (const r of fresh) discarded.add(r);
       if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: curved-side patches failed", res.curveFailed.join(" "));
       continue;
     }
-    const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && fresh.length) console.log("  brep: faces failed", fresh.map((r) => `${r}:${inp.models.get(r)?.type}`).join(" "));
     if (fresh.length) {
       for (const r of fresh) discarded.add(r);
@@ -101,6 +108,12 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
   if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
   if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
   return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched };
+}
+
+function hashStr(s: string): string {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2654435761); }
+  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}${s.length}`;
 }
 
 /** cut a region in two across its longest spread (each connected piece its own region); returns the next free label */
@@ -159,6 +172,7 @@ function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model 
 }
 
 function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<string, any> = new Map(), canSplit = false) {
+  const TT = (globalThis as any).BREPDBG ? (() => { let t = Date.now(); return (l: string) => { const n = Date.now(); console.log("   time", l, n - t); t = n; }; })() : () => {};
   const { V, F, L, tol } = inp;
   const nt = F.length / 3;
   const failed = new Set<number>();
@@ -213,6 +227,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
     if (es.length !== 2 || keys.size > 1 || vlabs.get(v)!.size >= 3) corners.add(v);
   }
 
+  TT("halfedges");
   // ---- chains of boundary edges between two corners, with one region pair
   const chains: Chain[] = [];
   const edgeChain = new Map<number, [number, number]>();
@@ -247,6 +262,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   }
   chains.forEach((ch, ci) => { for (let i = 0; i + 1 < ch.verts.length; i++) edgeChain.set(ukey(ch.verts[i], ch.verts[i + 1]), [ci, i]); });
 
+  TT("chains");
   // ---- vertex positions on the intersection of the surrounding surfaces
   const pos = new Map<number, V3>();
   const baseMove = Math.max(10 * tol, 0.05);
@@ -285,6 +301,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
     ch.poly = ch.key.some((r) => r >= 0 && !isAn(r) && !cf(r)) || (ch.key[1] < 0 && !isAn(ch.key[0]) && !cf(ch.key[0]));
   }
 
+  TT("positions");
   // ---- collapse tiny chains (several mesh corners that are one CAD vertex)
   const parent = new Map<number, number>();
   const find = (x: number): number => { while ((parent.get(x) ?? x) !== x) { const p = parent.get(x)!; parent.set(x, parent.get(p) ?? p); x = parent.get(x)!; } return x; };
@@ -312,6 +329,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   const P = (v: number) => pos.get(v) ?? vtx(v);
   for (const ch of chains) ch.pts = ch.verts.map((v, i) => (i === 0 || i === ch.verts.length - 1 ? P(root(v)) : P(v)));
 
+  TT("collapse");
   // ---- topological vertices and edges
   const gp = (p: ArrayLike<number>) => new oc.gp_Pnt(p[0], p[1], p[2]);
   const tvert = new Map<number, any>();
@@ -342,6 +360,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
     if (!e) ch.poly = true; else ch.edge = e;
   }
 
+  TT("topo-edges");
   // ---- oriented boundary loops per region
   const nxt = new Map<number, number[]>();
   for (let i = 0; i < 3 * nt; i++) if (isB(i)) { const k = heLab[i] * K21 + heA[i]; (nxt.get(k) ?? nxt.set(k, []).get(k)!).push(i); }
@@ -361,6 +380,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
     (loops.get(r) ?? loops.set(r, []).get(r)!).push(loop);
   }
 
+  TT("loops");
   // ---- faces
   const regionTris = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
@@ -385,9 +405,14 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
         // the same region (same triangles) as last round: the same answer
         const curved = inp.curveFree?.has(r) ?? false;
         const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}:${curved ? "c" : "s"}`;
-        patch = cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
-        // (a face is tied to this round's edges: only the reasons it failed carry over)
+        // a patch that took is used again while its boundary is where it was (the shell is sewn, so it needn't share
+        // this round's edges): building it again is the slow part of a round
+        let at = "";
+        for (const lp of loops.get(r) ?? []) for (const j of lp) { const q = P(heA[j]); at += `${q[0].toFixed(5)},${q[1].toFixed(5)},${q[2].toFixed(5)};`; }
+        const okKey = `${key}|${hashStr(at)}`;
+        patch = cache.get(okKey) ?? cache.get(key) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
         if (patch && "why" in patch) cache.set(key, patch);
+        else if (patch) cache.set(okKey, patch);
       }
       if (patch && "face" in patch) { patched++; addFace(tris[0], patch.face); continue; }
       // curved sides but no patch: its sides can't be facets' edges — build it again with mesh-segment sides
@@ -410,6 +435,7 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   }
   if ([...failed].some((r) => !discarded.has(r)) || split.length || curveFailed.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed };
 
+  TT("faces");
   // ---- shells and solids
   const builder = new oc.TopoDS_Builder();
   const comp = new oc.TopoDS_Compound(); builder.MakeCompound(comp);
@@ -685,7 +711,7 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
   for (let loop of loops) {
     const starts = loop.findIndex((j) => corners.has(heA[j]));
     // (a boundary with no corner on it at all: a plain band between two rims is made from its parameters)
-    if (starts < 0) return bandFace(oc, m, S, loops, heA, V, agree, tol, at) ?? (lastWhy = "L685", null);
+    if (starts < 0) return bandFace(oc, m, S, loops, heA, V, agree, tol, at, regionPts) ?? (lastWhy = "L685", null);
     loop = loop.slice(starts).concat(loop.slice(0, starts));
     const edges: any[] = [];
     let k = 0;
@@ -741,7 +767,7 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
     if (!agree) face = oc.TopoDS.Face(face.Reversed());
   } catch { return (lastWhy = "L739", null); }
   if (face.IsNull() || !new oc.BRepCheck_Analyzer(face, true, false).IsValid()) {
-    face = bandFace(oc, m, S, loops, heA, V, agree, tol, at);
+    face = bandFace(oc, m, S, loops, heA, V, agree, tol, at, regionPts);
     if (!face) return (lastWhy = "L742", null);
   }
   // a mis-trimmed face (the rest of a ball instead of its cap, say) gives itself away by its area
@@ -757,8 +783,9 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
 
 /** a full band of a cylinder or cone between two circles square to its axis, built from parameters */
 /** (`at`: where the boundary's vertices went — a thread's edge goes out to its crest — else where the mesh has them) */
-function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: number[][], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at?: (v: number) => V3) {
+function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: number[][], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at?: (v: number) => V3, regionPts?: V3[]) {
   const B = (...x: any[]) => { if ((globalThis as any).BREPDBG) console.log("   band:", ...x); };
+  if (m.type === "sphere" && loops.length === 1 && regionPts?.length) return capFace(oc, m, loops[0], heA, V, agree, tol, at, regionPts);
   if ((m.type !== "cylinder" && m.type !== "cone") || loops.length !== 2 || !S.vOf) { B("type/loops", m.type, loops.length); return null; }
   const vs: number[] = [];
   for (const loop of loops) {
@@ -771,6 +798,36 @@ function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: nu
   if (vs[1] - vs[0] < 1e-6) return null;
   try {
     const mf = new oc.BRepBuilderAPI_MakeFace(S.surf, 0, 2 * Math.PI, vs[0], vs[1], tol * 0.1);
+    if (!mf.IsDone()) return null;
+    let face = mf.Face();
+    if (!agree) face = oc.TopoDS.Face(face.Reversed());
+    return new oc.BRepCheck_Analyzer(face, true, false).IsValid() ? face : null;
+  } catch { return null; }
+}
+
+/**
+ * A ball's cap — a dome on a face, a dimple in it — bounded by one flat circle, made from its parameters: the
+ * boundary fitted from facets can stray off the ball enough to spoil a trimmed face.
+ */
+function capFace(oc: OC, m: Extract<Model, { type: "sphere" }>, loop: number[], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at: ((v: number) => V3) | undefined, regionPts: V3[]) {
+  const ps = loop.map((j) => (at ? at(heA[j]) : [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3));
+  if (ps.length < 6) return null;
+  let c0: V3 = [0, 0, 0]; for (const p of ps) c0 = add(c0, scale(p, 1 / ps.length));
+  // the loop's plane (Newell), turned towards the cap
+  let n: V3 = [0, 0, 0];
+  for (let i = 0; i < ps.length; i++) { const a = ps[i], b = ps[(i + 1) % ps.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); }
+  if (Math.hypot(...n) < 1e-12) return null;
+  n = unit(n);
+  if (ps.some((p) => Math.abs(dot(sub(p, c0), n)) > Math.max(tol * 3, 2e-3))) return null;
+  let side: V3 = [0, 0, 0]; for (const p of regionPts) side = add(side, sub(p, c0));
+  if (dot(side, n) < 0) n = scale(n, -1);
+  const lat = Math.asin(Math.max(-1, Math.min(1, dot(sub(c0, m.center), n) / m.radius)));
+  if (!(lat < Math.PI / 2 - 1e-6)) return null;
+  try {
+    // (a right-handed frame: its normal points out of the ball, as the ball's surface above does)
+    const x = unit(cross3(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+    const surf = new oc.Geom_SphericalSurface(ax3(oc, m.center, n, x), m.radius);
+    const mf = new oc.BRepBuilderAPI_MakeFace(surf, 0, 2 * Math.PI, lat, Math.PI / 2, tol * 0.1);
     if (!mf.IsDone()) return null;
     let face = mf.Face();
     if (!agree) face = oc.TopoDS.Face(face.Reversed());

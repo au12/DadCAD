@@ -114,3 +114,22 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
     check("mesh import: the rebuilt box matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
   }
 }
+
+// a part that doesn't run one way: a plate with a half-round rib along x and another along y. It comes back as the
+// plate's sketch pushed up, then each rib its own sketch pushed along its own direction
+{
+  const circ = (id: string, plane: any, x: number, y: number) => ({ id, name: id, type: "sketch", plane, points: [{ id: id + "c", x, y }], entities: [{ id: id + "ci", kind: "circle", c: id + "c", r: 4 }], constraints: [] });
+  const YZ = { origin: [-28, 0, 0], xDir: [0, 1, 0], normal: [1, 0, 0] };
+  const XZ = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, -1, 0] };
+  const t = await build([box("b", 60, 40, 5),
+    circ("s1", YZ, -12, 5), { id: "r1", name: "r1", type: "extrude", profile: { sketch: "s1", seeds: [[-12, 7]] }, mode: "one", distance: "28", distance2: "0", taper: "0", op: "join", targets: ["b"] },
+    circ("s2", XZ, 15, 5), { id: "r2", name: "r2", type: "extrude", profile: { sketch: "s2", seeds: [[15, 7]] }, mode: "one", distance: "18", distance2: "0", taper: "0", flip: true, op: "join", targets: ["b"] }]);
+  const r: any = await meshToSolid(oc, fineSTL(t.shape("b"), 0.01, 0.1), "ribs.stl", { units: "mm" });
+  const ex = (r.tree ?? []).filter((f: any) => f.type === "extrude");
+  const dirs = new Set((r.tree ?? []).filter((f: any) => f.type === "sketch").map((f: any) => f.plane.normal.map((x: number) => Math.round(Math.abs(x))).join("")));
+  check("mesh import: a plate with ribs two ways comes back as three sketches pushed three ways", r.kind === "solid" && ex.length === 3 && dirs.size === 3 && ex.every((f: any) => f.op === "new" || f.op === "join"), `${r.kind} ${JSON.stringify(r.tree?.map((f: any) => f.name))}`);
+  if (r.kind === "solid") {
+    const t2 = await rebuildOf(r);
+    check("mesh import: the rebuilt ribbed plate matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
+  }
+}

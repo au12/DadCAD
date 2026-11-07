@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.12.1 — 2026-11-07
+
+Mesh import: parts that don't all run one way, fillets that wouldn't go back on, and big exports about twice as fast.
+
+### Added
+- **Parts that don't all run one way** come back as a main body pushed up in layers plus the pieces it leaves over, each its own sketch pushed along its own direction (or turned round its own axis, part of a turn too) — a plate with ribs across it is three sketches pushed three ways. Section curves that aren't lines or arcs become splines. Every candidate is still built and checked against the solid before it's used; the best (fewest sketches) that holds wins.
+
+### Fixed
+- **A fillet that runs on past the edges found for it** (round a clip and on down its neck) wouldn't go on: it's now tried again with the edges it runs into at its ends on the same face. The phone holder's clip and the cup holder's rounds come back as steps.
+- **Ball caps** (domes and dimples on a face) are built from their parameters; on the storage base unit they came back as thousands of facets.
+- **Layered parts were built wrongly** in the new decomposition (each layer a new body) — caught by its own check, so it just fell back.
+- **The same mesh could come back differently** depending on how busy the machine was: region growing had an 8-second cutoff a big export could hit. It now finishes.
+
+### Faster
+- Merging faces on a finely cut mesh no longer works out every face's neighbours again after each merge (the keyboard stand: 38 s → 1.5 s for that step).
+- Smooth patches that took are reused between build attempts instead of being fitted again; faces that can't be built are remembered from one round to the next.
+- Small fillets and chamfers (under 0.1 % of the part) that still won't go back on are left sharp, with a note, instead of building and checking the whole part again; pockets on one face at one depth are one sketch and one cut.
+- Storage base unit: 117 s → 65 s (and 832 → 492 faces); keyboard stand: 177 s → 127 s.
+
 ## v0.12.0 — 2026-11-07
 
 Imported meshes come back as the steps that made them. When the part (with its fillets, chamfers, holes and threads taken off) is a sketch pushed up — in layers, with pockets cut into it — or a profile spun round an axis, it arrives as those sketches and extrusions, or that revolve, instead of an imported solid. Tested against ten real downloads (FreeCAD, Fusion and SolidWorks exports).
