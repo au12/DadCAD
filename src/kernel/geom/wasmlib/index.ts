@@ -33,10 +33,11 @@ const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[
 const perp = (d: V3): V3 => nrm(cross(d, Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
 const DEG = 180 / Math.PI;
 /**
- * Relative accuracy asked of SMLib's integrals (volume, area, centroids). It's a bound: results land far closer (a
- * 20-turn thread's volume at 1e-4 agrees with 1e-6 to 4e-7) while 1e-6 costs ~15× the time on big B-spline faces.
+ * Relative accuracy asked of SMLib's integrals. It's a bound, and results land far closer — a tapped nut's volume at
+ * 1e-3 agrees with 1e-4 to 1e-6 — while each tenfold tightening costs 2–3× the time on threads (1e-6: ~15×). Areas
+ * converge more slowly but cost little, so they're asked for more.
  */
-const ACC = 1e-4;
+const ACC = 1e-4, VOL_ACC = 1e-3;
 const BO = { union: 1, intersect: 2, cut: 3, merge: 5 } as const;
 const BO2 = { union: 0, intersect: 1, cut: 2 } as const;
 /** SmFilletSurfaceGeneratorType */
@@ -187,11 +188,20 @@ class Body extends Base implements Shape {
     const groups = W.brepShellFaces(this.p);
     return groups.length === 1 ? [this] : groups.map((fs) => new Body(W.keepFaces(this.p, fs, true)));
   }
-  volume(): number { if (this.isEmpty || !this.faces.length) return 0; try { return W.SmApiBrepComputeVolume(this.p, ACC); } catch { return 0; } }
-  area(): number { return this.isEmpty ? 0 : W.SmApiBrepComputeArea(this.p, ACC); }
+  // (a body never changes, so its integrals are worked out once)
+  private vol?: number;
+  private ar?: number;
+  private com?: V3;
+  volume(): number {
+    if (this.vol != null) return this.vol;
+    if (this.isEmpty || !this.faces.length) return 0;
+    try { return (this.vol = W.SmApiBrepComputeVolume(this.p, VOL_ACC)); } catch { return 0; }
+  }
+  area(): number { return this.isEmpty ? 0 : (this.ar ??= W.SmApiBrepComputeArea(this.p, ACC)); }
   centerOfMass(): V3 {
     if (this.isEmpty) return [0, 0, 0];
-    try { return (W.SmApiBrepComputeMassProperties(this.p, ACC, 1, [0, 0, 0]) as any).rCentroid; }
+    if (this.com) return this.com;
+    try { const m = W.SmApiBrepComputeMassProperties(this.p, VOL_ACC, 1, [0, 0, 0]) as any; this.vol ??= m.rdVolume; return (this.com = m.rCentroid as V3); }
     catch { const b = this.bbox(); return scl(add(b[0], b[1]), 0.5); }
   }
   isValid(): boolean { if (this.isEmpty) return false; try { return this.materials().solids === 0 || !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; } }
@@ -364,14 +374,22 @@ function roundable(e: Edge): boolean {
   if (!(e instanceof BEdge)) return true;
   const fs = W.edgeFaces(e.ep);
   if (fs.length !== 2) return false;
+  const a = e.body.faceOf(fs[0]), b = e.body.faceOf(fs[1]);
+  // two flat faces: tangent only if they're the same plane's two sides, which can't share an edge
+  if (a.info.kind === "plane" && b.info.kind === "plane") return true;
   const m = e.pointAt(0.5);
-  return dot(W.faceNormal(fs[0], m).normal, W.faceNormal(fs[1], m).normal) < 1 - 1e-6;
+  return dot(outwardAt(a, m), outwardAt(b, m)) < 1 - 1e-6;
+}
+/** a face's outward normal near a point (a flat face's without asking the kernel) */
+function outwardAt(f: BFace, m: V3): V3 {
+  const i = f.info;
+  return i.kind === "plane" ? scl(nrm(i.axis!), i.sense) : W.faceNormal(f.fp, m).normal;
 }
 /** an edge's interior angle: between its two faces, inside the material (π/2 for a box's edge) */
 function interiorAngle(e: BEdge): number {
   const fs = W.edgeFaces(e.ep);
   if (fs.length < 2) return Math.PI / 2;
-  const m = e.pointAt(0.5), n1 = W.faceNormal(fs[0], m).normal, n2 = W.faceNormal(fs[1], m).normal;
+  const m = e.pointAt(0.5), n1 = outwardAt(e.body.faceOf(fs[0]), m), n2 = outwardAt(e.body.faceOf(fs[1]), m);
   return Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(n1, n2))));
 }
 
@@ -754,11 +772,13 @@ class Prof implements Profile {
   }
   /**
    * A twisted or tapered extrusion: SMLib has no such sweep, so the solid is lofted (skinned) through copies of the
-   * outline, turned and scaled step by step — cubic through 12° steps for a twist, ruled for a taper alone.
+   * outline, turned and scaled step by step — cubic for a twist, ruled for a taper alone.
    */
   private skinned(pl: Frame, h: number, twist: number, taper: number, dir: V3): Shape {
     // each loop lofted on its own; a region's holes then cut from its outline, and the regions joined
-    const n = twist ? Math.max(3, Math.ceil(Math.abs(twist) / 12)) : 1;
+    // a cubic loft through sections 24° apart keeps a thread's volume to ~6e-5 (its surface within ~1e-4 mm); 12°
+    // would halve the speed for 4e-6
+    const n = twist ? Math.max(3, Math.ceil(Math.abs(twist) / 24)) : 1;
     const P = placement(pl);
     const loft = (edges: Edge[]): number => {
       const base = curvesOf(edges), all: number[] = [], counts: number[] = [];
@@ -1126,4 +1146,7 @@ export const wasmlib: GeomKernel = {
 export async function loadWasmlib(): Promise<GeomKernel> {
   if (!W) { W = await createWASMLib(); W.init(); }
   return wasmlib;
+}
+/** the WASMLib module behind the backend (for profiling) */
+export function wasmlibModule(): WASMLib { return W;
 }
