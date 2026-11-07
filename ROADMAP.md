@@ -11,8 +11,8 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.11.2 (November 2026) — with a research pass on what trips people up when designing for FDM (see
-[Research notes](#research-notes) at the end).
+Last updated: v0.13.2 (November 2026). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+[Research notes](#research-notes) at the end.
 
 ---
 
@@ -137,6 +137,7 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 
 | Idea | Version |
 |---|---|
+| The view stops drawing when nothing moves; an edit sends only the parts that changed (less battery, faster edits) | v0.13.2 |
 | A Snap button to hold on a phone (Alt for touch): nothing snaps while it's held, sketching and placing on a face | v0.13.1 |
 | Snapping rebuilt: intersections, quadrants, tangents, parallel / perpendicular to any line, 15° steps, lining up with points and along extensions (dashed guides), equal lengths and sizes, squares, sizes rounded from the shape's start, the part's edges and projected points, snaps that hold steady, Alt to place freely, a Snap button in the sketch toolbar, and snapping when placing holes, shapes and text on a face | v0.13.0 |
 | Mesh import: a second pass takes fillets left in the rebuilt solid off it and puts them back as steps; rounds meeting along a seam come out; smooth patches reused across builds | v0.12.2 |

@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.13.2 — 2026-11-07
+
+Easier on the battery: the view stops drawing when nothing moves, and an edit only sends the parts that changed.
+
+### Faster
+- **The view rests when you do.** It used to redraw 60 times a second even with nothing moving, for as long as DadCAD was open. Now it draws only while something changes (orbiting, an animation, a rebuilt part) and then stops: 181 redraws in 3 seconds of sitting still → none.
+- **Edits only send what changed.** Every rebuild used to copy every part's mesh out of the background modeller and redraw it, even parts the edit never touched. Now an untouched part keeps what's already on screen. Changing a plate's size next to a knurled knob: 437 KB of mesh per edit → about 1 KB, and 147–176 ms → 118–120 ms per edit.
+
 ## v0.13.1 — 2026-11-07
 
 A phone's Alt key: hold the Snap button and nothing snaps.
