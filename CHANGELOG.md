@@ -5,7 +5,7 @@
 A phone's Alt key: hold the Snap button and nothing snaps.
 
 ### Added
-- **The Snap button** (phones and tablets): a small *Snap* with a no-sign over it, beside undo and redo. Hold it with one thumb while the other finger places or drags a point and the point goes exactly where the finger is — nothing snaps, not even to the grid (placing on a face, as with Alt, it skips the part's holes and corners and keeps to the grid). It lights up while held and goes back to idle when let go, so snapping is back for the next point. Works while sketching and while placing holes, shapes and text on a face, and a light buzz when it takes hold, where the phone allows. A touch on it is never taken for a pinch. It shows only while snapping is on (on a desktop, Alt / Ctrl / ⌘ still does this).
+- **The Snap button** (phones and tablets): a small *Snap* with a no-sign over it, beside undo and redo. Hold it with one thumb while the other finger places or drags a point and the point goes exactly where the finger is — nothing snaps, not even to the grid (placing on a face, as with Alt, it skips the part's holes and corners and keeps to the grid). It lights up while held and goes back to idle when let go, so snapping is back for the next point. Works while sketching and while placing holes, shapes and text on a face. A touch on it is never taken for a pinch. It shows only while snapping is on (on a desktop, Alt / Ctrl / ⌘ still does this).
 
 ## v0.13.0 — 2026-11-07
 

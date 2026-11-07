@@ -4226,7 +4226,7 @@ export class App {
   private snapHoldButton(): HTMLElement {
     const b = h("button", { type: "button", class: "icon-btn hist snap-hold", hidden: true, "aria-pressed": "false",
       "aria-label": "Hold to turn snapping off", title: "Hold to place without snapping" });
-    b.innerHTML = `<svg width="44" height="32" viewBox="0 0 44 32" aria-hidden="true"><text x="22" y="20" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">Snap</text><g class="no" fill="none" stroke-width="2.25" stroke-linecap="round"><circle cx="22" cy="16" r="14"/><path d="M12.1 6.1L31.9 25.9"/></g></svg>`;
+    b.innerHTML = `<svg width="44" height="32" viewBox="0 0 44 32" aria-hidden="true"><text x="22" y="20" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">Snap</text><g fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><circle cx="22" cy="16" r="14"/><path d="M12.1 6.1L31.9 25.9"/></g></svg>`;
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault(); e.stopPropagation();
       try { b.setPointerCapture(e.pointerId); } catch { /* (already gone) */ }
@@ -4242,7 +4242,6 @@ export class App {
     this.snapHeld = on;
     const b = this.el.snapHold;
     if (b) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on)); }
-    if (on) navigator.vibrate?.(8);
     this.sketcher?.holdSnap(on);
   }
   /** the Snap button shows on a phone or tablet while sketching or placing on a face, with snapping on */
