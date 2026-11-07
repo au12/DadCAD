@@ -6,8 +6,12 @@ not touching the engine.
 
 | Backend | Where | Kernel | Status |
 |---|---|---|---|
-| `occt` | `src/kernel/geom/occt/` | OpenCascade 7.x via replicad + opencascade.js (WASM) | **In use** (the app's worker, all tests) |
-| `smlib` | `src/kernel/geom/smlib/` | NVIDIA's SMLib via [smlibwasm](https://www.npmjs.com/package/@classcad/smlibwasm) (WASM) | Candidate: tests and benchmarks only |
+| `occt` | `src/kernel/geom/occt/` | OpenCascade 7 via replicad + opencascade.js (WASM) | **In use** (the app's worker, all tests) |
+| `occtwasm` | `src/kernel/geom/occtwasm/` | OpenCascade 8 via [occt-wasm](https://github.com/andymai/occt-wasm) (WASM) | Candidate: tests and benchmarks only |
+| `wasmlib` | `src/kernel/geom/wasmlib/` | NVIDIA's SMLib built from source as [WASMLib](https://github.com/au12/WASMLib) (WASM) | Candidate: tests and benchmarks only |
+| `smlib` | `src/kernel/geom/smlib/` | NVIDIA's SMLib via [smlibwasm](https://www.npmjs.com/package/@classcad/smlibwasm) (WASM) | Reference: tests and benchmarks only |
+
+The three candidates are dev dependencies: nothing of theirs is bundled into the app.
 
 ## The interface
 
@@ -25,91 +29,137 @@ not touching the engine.
 
 One deliberate exception: mesh import's B-rep **reconstruction** (`src/mesh2solid/brep.ts`, `rebuild.ts`) still builds
 OpenCascade shapes directly from fitted surfaces. It meets the engine through the interface; porting it is the
-remaining work for a full switch (it needs a "build a face on this analytic surface, trimmed by these curves" API that
-only makes sense to design against a second real backend).
+remaining work for a full switch.
 
 ### Picking a backend
 
-The worker calls `useKernel(occtKernel(oc))` once at start-up. Tests use OpenCascade unless told otherwise:
+The worker calls `useKernel(occtKernel(oc))` once at start-up. Tests and benchmarks load others by name
+(`tests/kernels.ts`):
 
 ```bash
-npm test                          # OpenCascade
-DADCAD_KERNEL=smlib npm test      # the same engine tests on SMLib
-node bench/run.mjs --runs 3       # OpenCascade vs SMLib on DadCAD parts → bench/results.json
+npm test                                   # OpenCascade 7 (the app's)
+DADCAD_KERNEL=wasmlib npm test             # the same engine tests on WASMLib (or occtwasm, smlib)
+node bench/run.mjs --runs 3                # all four on DadCAD parts → bench/results.json
+node bench/run.mjs --kernels occt,wasmlib  # just some
 ```
 
-## OpenCascade vs SMLib — results (November 2026)
+## Four kernels compared — results (November 2026)
 
-Both kernels compiled to WebAssembly, in the same Node 22 process DadCAD's tests use, building the same documents
-through the same engine. Median of 3 cold builds; full detail (real threads and knurls). Raw numbers:
-`bench/results.json`.
+All four compiled to WebAssembly, in the same Node 22 process DadCAD's tests use, building the same documents through
+the same engine: **OCCT 7** (opencascade.js, the app's), **OCCT 8** (occt-wasm 5.16), **WASMLib** (SMLib from usd-brep
+1.0.1, built from source for this comparison) and **smlibwasm** (SMLib as packaged by ClassCAD, the earlier
+candidate). Median of 3 cold builds per part, kernels alternated, full detail (real threads and knurls), on an
+otherwise idle 2-core machine. Raw numbers: `bench/results.json`.
 
 ### Does it work?
 
-**Yes — remarkably well.** On SMLib, every engine test outside mesh import passes: **220 of 220** (sketch → extrude,
-fillets beside fillets, variable fillets, two-distance chamfers, shell, threads, knurls, text, gears, OpenSCAD import,
-split-to-fit-bed with connectors, print checks, snapping, paint), plus the 25 interface checks. Mesh import wasn't
-counted: its reconstruction is OpenCascade-built (see above).
+| | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
+|---|---:|---:|---:|---:|
+| Engine tests outside mesh import (220) | 220 | 219 | **220** | 220 |
+| Kernel contract checks (12) | 12 | 12 | 12 | 12 |
+| Benchmark parts built valid and closed (12) | 12 | 12 | 12 | 12 |
+| Mesh import (21; its reconstruction is OpenCascade-built) | 21 | 17 | — | — |
+| STEP export / import | ✓ / ✓ | ✓ / ✓ | ✓ (WASMLib's own writer) / ✗ | ✓ / ✓ |
 
-Every benchmark part builds as a closed, valid solid on both, and the volumes agree:
+**Every kernel builds every part, and the volumes agree** — to the last digit on everything but threads (within 0.2%,
+and OCCT 7 and OCCT 8 differ from each other by as much: it's how each approximates a thread surface and integrates
+over it) and the shelled box, where both SMLib builds round the inside corners (25 faces vs 22, −0.52% — arguably
+better for printing).
 
-| Part | OCCT build | SMLib build | OCCT mesh | SMLib mesh | Volume Δ | Notes |
-|---|---:|---:|---:|---:|---:|---|
-| Box, every edge filleted (8 three-way corners) | 54 ms | 137 ms | 14 ms | 44 ms | 0.000% | |
-| L-bracket: join, 3 holes, r6 corner, then every edge r1 | 129 ms | 414 ms | 74 ms | 152 ms | 0.000% | |
-| Plate with 48 holes (one hole step) | 167 ms | 614 ms | 221 ms | 382 ms | 0.000% | |
-| Box with boss, shelled 2 mm | 140 ms | 289 ms | 2 ms | 7 ms | −0.52% | SMLib rounds the inner concave corners (25 faces vs 22) — arguably better for printing |
-| M8 bolt, real thread | 131 ms | 4 121 ms | 7 012 ms | 1 911 ms | −0.17% | thread surface approximated differently |
-| M8 nut, tapped hole | 1 835 ms | 9 130 ms | 1 268 ms | 575 ms | +0.05% | |
-| Knurled knob (3 026 faces) | 1 802 ms | 7 494 ms | 283 ms | 378 ms | 0.000% | |
-| Engraved text (796 faces) | 656 ms | 1 911 ms | 118 ms | 192 ms | 0.000% | |
-| Helical gear, 30 teeth | 823 ms | 2 482 ms | 202 ms | 452 ms | 0.000% | |
-| Coincident-face joins and a flush cut | 32 ms | 12 ms | 2 ms | 2 ms | 0.000% | |
-| 12 pins patterned and joined | 27 ms | 86 ms | 31 ms | 86 ms | 0.000% | |
-| Draft, four walls 3° | 9 ms | 14 ms | 0.7 ms | 0.6 ms | 0.000% | |
+OCCT 8's one failure is a shell that needs OpenCascade's self-intersection pass for rounded offsets, which occt-wasm's
+facade doesn't expose. Its mesh-import failures are the OpenCascade-built reconstruction, which reads shapes through
+replicad; the two SMLib backends can't run that step at all.
+
+What each backend had to build from what its kernel offers (`src/kernel/geom/<backend>`):
+
+- **WASMLib**: SMLib has no two-distance chamfer (a wedge is cut off a straight edge between flat faces), no draft of
+  existing faces (a prism drafted about a cap is rebuilt as a tapered extrusion — the cases DadCAD's draft and
+  support slopes need), no imprint (the face is taken out, split along the projected line and sewn back), no bevel
+  join for 2D offsets (mitred, tips cut), no twisted extrusion (lofted through sections 24° apart: a thread's volume
+  within ~6e-5), no STEP writer (WASMLib has its own), no STEP import, no mesh → B-rep conversion (one face per
+  triangle, sewn: fine for a few thousand). It also works round four SM_API quirks found on the way: a list union
+  (`SmApiMergeBreps`) drops pieces of disjoint tools, so many-tool booleans run one tool at a time; `SmApiCut` leaves
+  the cut open (splits intersect with a half-space box instead); a fillet set holding one tangent edge fails as a
+  whole (tangent edges and seams are dropped, as OpenCascade ignores them); exact volumes are slow on big B-spline
+  faces (asked to 1e-3, which in practice lands within ~1e-6).
+- **OCCT 8** (occt-wasm's facade, ~250 functions over shape ids): edge continuity, seams and closest points are
+  worked out from what it reports; 2D profiles are flat faces combined in 3D; offset has no "simple" mode. Its own
+  `OcctKernel` wrapper leaks on booleans, so the backend drives the raw kernel.
+
+### Speed
+
+Building each part (the modelling steps, median of 3):
+
+| Part | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
+|---|---:|---:|---:|---:|
+| Box, every edge filleted (8 three-way corners) | 44 ms | 67 ms | 100 ms | 92 ms |
+| L-bracket: join, 3 holes, r6 corner, then every edge r1 | 148 ms | 92 ms | **122 ms** | 325 ms |
+| Plate with 48 holes (one hole step) | 125 ms | 116 ms | 191 ms | 447 ms |
+| Box with boss, shelled 2 mm | 108 ms | 115 ms | 134 ms | 248 ms |
+| M8 bolt, real thread | 90 ms | 52 ms | 1 356 ms | 2 925 ms |
+| M8 nut, tapped hole | 1 388 ms | 1 116 ms | 2 009 ms | 6 851 ms |
+| Knurled knob (3 026 faces) | 1 396 ms | 1 014 ms | 3 406 ms | 6 854 ms |
+| Engraved text (796 faces) | 532 ms | 714 ms | 953 ms | 1 445 ms |
+| Helical gear, 30 teeth | 594 ms | 1 252 ms | 1 885 ms | 1 746 ms |
+| Coincident-face joins and a flush cut | 26 ms | 34 ms | **6 ms** | 9 ms |
+| 12 pins patterned and joined | 20 ms | 16 ms | 31 ms | 63 ms |
+| Draft, four walls 3° | 7 ms | 13 ms | 7 ms | 9 ms |
+
+Meshing the result for STL (fine):
+
+| Part | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
+|---|---:|---:|---:|---:|
+| Box, every edge filleted | 11 ms | 20 ms | 34 ms | 34 ms |
+| L-bracket | 68 ms | 53 ms | 80 ms | 117 ms |
+| Plate with 48 holes | 166 ms | 188 ms | **155 ms** | 285 ms |
+| M8 bolt | 4 792 ms | 9 877 ms | **727 ms** | 1 483 ms |
+| M8 nut | 936 ms | 883 ms | **205 ms** | 459 ms |
+| Knurled knob | 235 ms | 184 ms | **171 ms** | 378 ms |
+| Engraved text | 104 ms | 77 ms | **65 ms** | 136 ms |
+| Helical gear | 157 ms | 136 ms | 141 ms | 297 ms |
+| 12 pins | 23 ms | 24 ms | 38 ms | 59 ms |
 
 Single operations through the interface:
 
-| Operation | OCCT | SMLib |
-|---|---:|---:|
-| Fillet 12 box edges | 31 ms | 85 ms |
-| 48 holes, one boolean | 83 ms | 546 ms |
-| 48 holes, one at a time | 881 ms | 673 ms |
-| Twisted extrusion (thread section, 20 turns) | 29 ms | 15 985 ms |
-| Shell a filleted box | 54 ms | 531 ms |
-| STEP export | 50 ms | 117 ms |
-| Fine mesh of a filleted box | 57 ms | 170 ms |
+| Operation | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
+|---|---:|---:|---:|---:|
+| Fillet 12 box edges | 23 ms | 32 ms | 35 ms | 66 ms |
+| 48 holes, one boolean | 61 ms | 310 ms | 215 ms | 391 ms |
+| 48 holes, one at a time | 696 ms | 736 ms | **348 ms** | 523 ms |
+| Twisted extrusion (thread section, 20 turns), then its volume | 23 ms | 1 158 ms | 1 480 ms | 11 930 ms |
+| Shell a filleted box | 49 ms | 50 ms | 199 ms | 404 ms |
+| STEP export | 51 ms | 54 ms | **40 ms** | 105 ms |
+| Fine mesh of a filleted box | 57 ms | 47 ms | 55 ms | 128 ms |
 
-| | OCCT | SMLib |
-|---|---:|---:|
-| WebAssembly | 23 MB (7.3 MB gzip) | 9.4 MB (2.2 MB brotli) |
-| Load in Node | 259 ms | 171 ms |
-| Licence | LGPL-2.1 (+ exception) | Apache-2.0 (smlibwasm: MIT) |
+| | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
+|---|---:|---:|---:|---:|
+| WebAssembly | 23 MB (5.7 MB brotli) | 21.3 MB (5.3 MB brotli) | **6.9 MB (2.0 MB brotli)** | 9.4 MB (2.6 MB brotli) |
+| Load in Node | 290 ms | 168 ms | **84 ms** | 130 ms |
+| Licence | LGPL-2.1 (+ exception) | LGPL-2.1 (wrapper MIT/Apache) | **Apache-2.0** | Apache-2.0 (wrapper MIT) |
 
 ### Reading it
 
-1. **SMLib is correct enough to run DadCAD today.** Nothing in the suite or the benchmark failed on it; volumes match
-   to the last digit except where the kernels legitimately differ (inner shell corners, a thread surface's
-   approximation). On fillets — the reason to look at it — it built everything OpenCascade built, including the
-   three-way corners and the fillet-beside-a-fillet case, but this sample didn't contain a fillet OpenCascade
-   *fails* on, so it doesn't show SMLib being better there.
-2. **It's 2–5× slower on everyday steps** (fillet, holes, shell, text, gear), and **much slower on threads**: the
-   engine builds a thread as a twisted extrusion, which SMLib can only do as a twisted sweep (16 s for 20 turns vs
-   29 ms). SMLib's own way — the tooth swept along a helix, then fused — brings an M8×25 bolt to ~1.7 s, still
-   ~10× OpenCascade. It *meshes* threads 2–4× faster.
-3. **Some of the gap is the wrapper, not the kernel.** smlibwasm checks results as it goes (volume changes,
-   validity, a guard worker for fillets on imported parts) and its multi-tool boolean runs the tools one by one. A
-   leaner build straight on SMLib's `SM_API` would close part of the gap; how much is unknown.
-4. **Smaller and faster to load** (9.4 MB vs 23 MB of WASM), and **Apache-licensed**, which matters for native app
-   stores and closed-source selling.
+1. **WASMLib is SMLib done properly.** Same kernel as smlibwasm, but faster on 10 of 12 parts (1.3–3.4×; the
+   filleted box and the gear are level), on 11 of 12 meshes, and 8× on the twist; smaller and quicker to load. Its build
+   is faithful: upstream's own SM_API test suite passes 127/127 in it, within ~7% of a native build's time. Much of
+   smlibwasm's slowness was its wrapper, not SMLib.
+2. **Against OpenCascade 7, SMLib is now competitive but not ahead.** WASMLib wins the bracket, coincident-face
+   booleans, one-at-a-time holes, STEP export and nearly all meshing — threads mesh 4–7× faster, so a printable
+   bolt (build + STL) takes 2.1 s against OpenCascade's 4.9 s. But everyday fillets, shells, text and gears are
+   1.2–4× slower, the one-step hole grid 1.5×, and a thread *build* is 15× slower: SMLib has no screw sweep, so a
+   twist is a loft. It is a third the size, loads 3× faster, and is Apache-licensed.
+3. **OpenCascade 8 through occt-wasm is a wash.** Faster than OpenCascade 7 on threads, knurls and the bracket,
+   slower on gears, text, fillets and one-step booleans; its volume calculation is slow on threads (most of the
+   twisted-extrusion time) and its thread meshes are slower still. Same licence, a facade that lacks a few calls DadCAD
+   relies on (one test fails, continuity is approximated), and only a little smaller.
 
 ### Recommendation
 
-1. **Stay on OpenCascade for now.** DadCAD's feel depends on rebuilds landing in tens of milliseconds; SMLib through
-   smlibwasm would make every step 2–5× slower and threads unusable as built today.
-2. **Keep the SMLib backend alive** — it costs nothing in the app (it's a dev dependency, never bundled) and
-   `DADCAD_KERNEL=smlib npm test` keeps it honest. Re-run the benchmark when: smlibwasm or solidcore (the Rust port)
-   gets faster, DadCAD goes native (benchmark native SMLib vs native OpenCascade there — the WASM gap may not carry
-   over), or the LGPL becomes a real obstacle to selling.
-3. **If it ever becomes the default**, build threads as helical sweeps on SMLib (behind the same `threadedSolid`
-   call), and port mesh import's reconstruction.
+1. **Stay on OpenCascade 7 (opencascade.js).** It is the fastest on the steps people do most (fillets, shells, text,
+   gears), close on threads, and has no gaps. Neither challenger beats it overall.
+2. **Make WASMLib the SMLib backend and keep it tested; drop smlibwasm.** WASMLib supersedes it on every count, runs
+   every engine test, and is the switch to make if the licence ever matters (closed-source or app-store builds) — it
+   would cost speed on fillets, shells and threads, and STEP import. Re-run `node bench/run.mjs` when that question
+   comes up; the slow spots to attack first are SMLib's twist (a native screw sweep) and its volume integration.
+3. **Don't move to occt-wasm yet.** Revisit if opencascade.js stops being updated or occt-wasm's facade fills its
+   gaps; the backend is ready (`DADCAD_KERNEL=occtwasm`).

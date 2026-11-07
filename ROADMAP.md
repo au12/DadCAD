@@ -94,7 +94,7 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
 | Text on cones and spheres | Labels on tapered cups and domes | Cylinders (inside and out) are done; cones need the letters to taper |
 | Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
-| Switch the geometry kernel to SMLib | Apache-licensed (native app stores, selling), 9 MB of WASM instead of 23 MB | The engine now runs on either kernel (`src/kernel/geom`), and SMLib passes every engine test — but through smlibwasm it's 2–5× slower on everyday steps and ~10× on threads (see [docs/kernel.md](docs/kernel.md)). Re-run `node bench/run.mjs` when smlibwasm / solidcore speed up or DadCAD goes native; then threads as helical sweeps and mesh import's reconstruction ported |
+| Switch the geometry kernel to SMLib | Apache-licensed (native app stores, selling), 6.9 MB of WASM instead of 23 MB | The engine runs on four backends (`src/kernel/geom`). SMLib built from source ([WASMLib](https://github.com/au12/WASMLib)) passes every engine test and beats OpenCascade on meshing and some booleans, but is 1.2–4× slower on fillets, shells, text and gears and 15× on thread builds (see [docs/kernel.md](docs/kernel.md)). Next if the licence matters: a native screw sweep for threads in SMLib, faster volume integration, STEP import, and mesh import's reconstruction ported; re-run `node bench/run.mjs` |
 
 ### Sketching
 

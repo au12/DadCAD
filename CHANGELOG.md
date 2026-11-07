@@ -7,9 +7,11 @@ swapped. Nothing changes for you.
 
 ### Changed
 - **One kernel interface** (`src/kernel/geom`): every OpenCascade call the engine made goes through it; OpenCascade is
-  the backend in use. A second backend on NVIDIA's SMLib (via smlibwasm) runs the same engine for tests and benchmarks.
-- **Kernel benchmark**: `node bench/run.mjs` builds a dozen everyday parts on both kernels; results and what they mean
-  are in [docs/kernel.md](docs/kernel.md).
+  the backend in use. Three candidate backends run the same engine for tests and benchmarks: OpenCascade 8 (occt-wasm),
+  NVIDIA's SMLib built from source ([WASMLib](https://github.com/au12/WASMLib)), and SMLib via smlibwasm.
+  `DADCAD_KERNEL=wasmlib npm test` (or `occtwasm`, `smlib`) runs the suite on one.
+- **Kernel benchmark**: `node bench/run.mjs` builds a dozen everyday parts on all four; results and what they mean are
+  in [docs/kernel.md](docs/kernel.md).
 
 ## v0.13.0 — 2026-11-07
 
