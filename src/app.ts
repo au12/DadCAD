@@ -4226,7 +4226,7 @@ export class App {
   private snapHoldButton(): HTMLElement {
     const b = h("button", { type: "button", class: "icon-btn hist snap-hold", hidden: true, "aria-pressed": "false",
       "aria-label": "Hold to turn snapping off", title: "Hold to place without snapping" });
-    b.innerHTML = `<svg width="48" height="40" viewBox="0 0 48 40" aria-hidden="true"><text x="24" y="23.5" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">Snap</text><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="24" cy="20" r="18"/><path d="M11.27 7.27L36.73 32.73"/></g></svg>`;
+    b.innerHTML = `<svg width="48" height="40" viewBox="0 0 48 40" aria-hidden="true"><text x="24" y="23.5" text-anchor="middle" font-size="10" font-weight="700" fill="currentColor">Snap</text><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="24" cy="20" r="16"/><path d="M12.69 8.69L35.31 31.31"/></g></svg>`;
     b.addEventListener("pointerdown", (e) => {
       e.preventDefault(); e.stopPropagation();
       try { b.setPointerCapture(e.pointerId); } catch { /* (already gone) */ }
