@@ -1,40 +1,53 @@
-// OpenCascade vs SMLib on DadCAD's own work: the same documents built by the same engine (src/kernel/engine.ts),
-// once on each geometry kernel backend, then a few kernel operations on their own.
+// DadCAD's geometry kernels head to head on DadCAD's own work: the same documents built by the same engine
+// (src/kernel/engine.ts), once on each backend, then a few kernel operations on their own.
 //
-//   node bench/run.mjs [--runs N] [filter]
+//   node bench/run.mjs [--runs N] [--kernels occt,occtwasm,wasmlib,smlib] [filter]
+//
+// Backends (tests/kernels.ts): occt — OpenCascade 7 via replicad + opencascade.js (the app's); occtwasm — OpenCascade 8
+// via occt-wasm; wasmlib — NVIDIA's SMLib built from source (github.com/au12/wasmlib); smlib — SMLib via smlibwasm.
 //
 // For each part: does it build (errors / warnings), how long the build takes (the steps alone, and with the view's
 // meshes), is the result a closed, valid solid, its volume next to OpenCascade's, and how long an STL-quality mesh
 // takes. Times are the median of N cold builds (a new engine each time), alternating the kernels.
 import opencascade from "replicad-opencascadejs";
 import opentype from "opentype.js";
-import { readFileSync, writeFileSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { gzipSync, brotliCompressSync, constants as zc } from "node:zlib";
 import { useKernel, type GeomKernel, type Shape } from "../src/kernel/geom";
-import { occtKernel } from "../src/kernel/geom/occt";
+import { KERNEL_NAMES, loadKernel, type KernelName } from "../tests/kernels";
 import { Engine } from "../src/kernel/engine";
 import { newDoc, STD_PLANES } from "../src/core/types";
 import { initSolver } from "../src/core/solver";
 import { setTextFont } from "../src/kernel/text";
 
 const args = process.argv.slice(2);
-const runsAt = args.indexOf("--runs");
-const RUNS = runsAt >= 0 ? Math.max(1, +args[runsAt + 1]) : 3;
-const filter = args.filter((a, i) => !a.startsWith("--") && (runsAt < 0 || i !== runsAt + 1))[0];
+const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
+const RUNS = Math.max(1, +(flag("--runs") ?? 3));
+const NAMES = (flag("--kernels")?.split(",") ?? [...KERNEL_NAMES]) as KernelName[];
+const filter = args.filter((a, i) => !a.startsWith("--") && !args[i - 1]?.startsWith("--"))[0];
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 
 // ---------------------------------------------------------------- loading the kernels (timed)
-let t = performance.now();
-const ocWasm = here("../node_modules/replicad-opencascadejs/dist/replicad_single.wasm");
-const occt = occtKernel(await (opencascade as any)({ locateFile: () => ocWasm }));
-const occtLoadMs = performance.now() - t;
-t = performance.now();
-const { smlib } = await import("../src/kernel/geom/smlib");
-const smlibLoadMs = performance.now() - t;
-const smlibWasm = here("../node_modules/@classcad/smlibwasm/wasm/smlibwasm.wasm");
+const WASM: Record<KernelName, string> = {
+  occt: here("../node_modules/replicad-opencascadejs/dist/replicad_single.wasm"),
+  smlib: here("../node_modules/@classcad/smlibwasm/wasm/smlibwasm.wasm"),
+  wasmlib: here("../node_modules/wasmlib/dist/wasmlib.wasm"),
+  occtwasm: here("../node_modules/occt-wasm/dist/occt-wasm.wasm"),
+};
+const LABEL: Record<KernelName, string> = { occt: "OCCT 7 (opencascade.js)", occtwasm: "OCCT 8 (occt-wasm)", wasmlib: "SMLib (WASMLib)", smlib: "SMLib (smlibwasm)" };
+const KERNELS: GeomKernel[] = [];
+const load: Record<string, { ms: number; mb: number; gzipMB: number; brotliMB: number }> = {};
+for (const n of NAMES) {
+  const t = performance.now();
+  const oc = n === "occt" ? await (opencascade as any)({ locateFile: () => WASM.occt }) : undefined;
+  KERNELS.push(await loadKernel(n, oc));
+  const ms = performance.now() - t, bytes = readFileSync(WASM[n]);
+  load[n] = { ms: Math.round(ms), mb: +(bytes.length / 1e6).toFixed(1), gzipMB: +(gzipSync(bytes, { level: 9 }).length / 1e6).toFixed(1),
+    brotliMB: +(brotliCompressSync(bytes, { params: { [zc.BROTLI_PARAM_QUALITY]: 9 } }).length / 1e6).toFixed(1) };
+}
 await initSolver(here("../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm"));
 { const buf = readFileSync(here("../src/assets/fonts/Roboto-Bold.ttf")); setTextFont(opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))); }
-const KERNELS: GeomKernel[] = [occt, smlib];
 
 // ---------------------------------------------------------------- the parts
 const XY = STD_PLANES.XY;
@@ -114,7 +127,7 @@ const results: Record<string, Record<string, Result & { runs: number[] }>> = {};
 for (const part of PARTS) {
   if (filter && !part.name.includes(filter)) continue;
   process.stdout.write(`${part.name} `);
-  const runs: Record<string, Result[]> = { occt: [], smlib: [] };
+  const runs: Record<string, Result[]> = Object.fromEntries(KERNELS.map((K) => [K.name, []]));
   for (let i = 0; i < RUNS; i++) for (const K of (i % 2 ? [...KERNELS].reverse() : KERNELS)) { runs[K.name].push(await buildOnce(K, part)); process.stdout.write("."); }
   results[part.name] = {};
   for (const K of KERNELS) {
@@ -150,18 +163,23 @@ await op("STEP export (filleted box)", (K) => { const b = K.box(60, 40, 20); ret
 await op("mesh (filleted box, fine)", (K) => { const b = K.box(60, 40, 20); return b.fillet(b.edges, 3).mesh({ tolerance: 0.01, angularTolerance: 0.15 }).triangles.length; });
 
 // ---------------------------------------------------------------- report
-const size = (p: string) => statSync(p).size / 1e6;
-const env = { node: process.version, runs: RUNS, date: new Date().toISOString(), occtWasmMB: +size(ocWasm).toFixed(1), smlibWasmMB: +size(smlibWasm).toFixed(1), occtLoadMs: Math.round(occtLoadMs), smlibLoadMs: Math.round(smlibLoadMs) };
-writeFileSync(here("./results.json"), JSON.stringify({ env, parts: Object.fromEntries(PARTS.map((p) => [p.name, { what: p.what, ...results[p.name] }])), ops }, null, 2));
+const env = { node: process.version, runs: RUNS, date: new Date().toISOString(), kernels: NAMES, labels: LABEL, load };
+writeFileSync(here("./results.json"), JSON.stringify({ env, parts: Object.fromEntries(PARTS.filter((p) => results[p.name]).map((p) => [p.name, { what: p.what, ...results[p.name] }])), ops }, null, 2));
 
 const f = (x: number) => (Number.isFinite(x) ? (x >= 100 ? x.toFixed(0) : x.toFixed(1)) : "—");
-console.log(`\nkernel load: OpenCascade ${env.occtLoadMs} ms (${env.occtWasmMB} MB wasm), SMLib ${env.smlibLoadMs} ms (${env.smlibWasmMB} MB wasm)`);
-console.log("\n| part | OCCT build ms | SMLib build ms | OCCT mesh ms | SMLib mesh ms | volume Δ | OCCT | SMLib |");
-console.log("|---|---:|---:|---:|---:|---:|---|---|");
-const state = (r: Result) => !r.ok ? `✗ ${r.errors[0]?.slice(0, 70)}` : `${r.valid && r.closed ? "✓" : `⚠ ${r.valid ? "" : "invalid "}${r.closed ? "" : "open"}`}${r.warnings.length ? ` (${r.warnings[0].slice(0, 50)})` : ""} ${r.faces} faces`;
+const ks = KERNELS.map((K) => K.name);
+const head = (cols: string[]) => `| ${cols.join(" | ")} |\n|${cols.map((_, i) => (i ? "---:" : "---")).join("|")}|`;
+console.log("\n" + head(["kernel", "load ms", "wasm MB", "gzip MB", "brotli-9 MB"]));
+for (const k of ks) console.log(`| ${LABEL[k as KernelName]} | ${load[k].ms} | ${load[k].mb} | ${load[k].gzipMB} | ${load[k].brotliMB} |`);
+const state = (r: Result) => !r.ok ? `✗ ${r.errors[0]?.slice(0, 70)}` : `${r.valid && r.closed ? "✓" : `⚠ ${r.valid ? "" : "invalid "}${r.closed ? "" : "open"}`}${r.warnings.length ? ` (${r.warnings[0].slice(0, 50)})` : ""} ${r.faces}f`;
+console.log("\nbuild ms (median, steps only)\n" + head(["part", ...ks]));
+for (const [name, rs] of Object.entries(results)) console.log(`| ${name} | ${ks.map((k) => f(rs[k].buildMs)).join(" | ")} |`);
+console.log("\nSTL mesh ms\n" + head(["part", ...ks]));
+for (const [name, rs] of Object.entries(results)) console.log(`| ${name} | ${ks.map((k) => f(rs[k].meshMs)).join(" | ")} |`);
+console.log("\nresult (volume Δ vs occt)\n" + head(["part", ...ks]).replace(/---:/g, "---"));
 for (const [name, rs] of Object.entries(results)) {
-  const o = rs.occt, s = rs.smlib, dv = (s.volume - o.volume) / o.volume;
-  console.log(`| ${name} | ${f(o.buildMs)} | ${f(s.buildMs)} | ${f(o.meshMs)} | ${f(s.meshMs)} | ${Number.isFinite(dv) ? (dv * 100).toFixed(3) + "%" : "—"} | ${state(o)} | ${state(s)} |`);
+  const o = rs.occt?.volume;
+  console.log(`| ${name} | ${ks.map((k) => { const dv = o ? (rs[k].volume - o) / o : NaN; return `${state(rs[k])}${k !== "occt" && Number.isFinite(dv) ? ` ${(dv * 100).toFixed(3)}%` : ""}`; }).join(" | ")} |`);
 }
-console.log("\n| operation | OCCT ms | SMLib ms |\n|---|---:|---:|");
-for (const [name, r] of Object.entries(ops)) console.log(`| ${name} | ${typeof r.occt === "number" ? f(r.occt) : r.occt} | ${typeof r.smlib === "number" ? f(r.smlib) : r.smlib} |`);
+console.log("\n" + head(["operation (ms)", ...ks]));
+for (const [name, r] of Object.entries(ops)) console.log(`| ${name} | ${ks.map((k) => (typeof r[k] === "number" ? f(r[k] as number) : r[k])).join(" | ")} |`);

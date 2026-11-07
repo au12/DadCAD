@@ -3,9 +3,9 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { K as occt, check, near } from "./lib";
+import { check, near, oc } from "./lib";
 import type { GeomKernel } from "../src/kernel/geom";
-import { smlib } from "../src/kernel/geom/smlib";
+import { KERNEL_NAMES, loadKernel } from "./kernels";
 
 // ---------------------------------------------------------------- nothing outside a backend imports a kernel library
 {
@@ -21,7 +21,11 @@ import { smlib } from "../src/kernel/geom/smlib";
 }
 
 // ---------------------------------------------------------------- what the engine counts on, from every backend
-for (const K of [occt, smlib] as GeomKernel[]) {
+const kernels: GeomKernel[] = [];
+for (const n of KERNEL_NAMES) {
+  try { kernels.push(await loadKernel(n, oc)); } catch (e) { check(`${n}: loads`, false, String(e)); }
+}
+for (const K of kernels) {
   const ok = (name: string, pass: boolean, detail = "") => check(`${K.name}: ${name}`, pass, detail);
   const b = K.box(20, 10, 5);
   ok("a box is a solid of the right size", b.kind === "solid" && near(b.volume(), 1000) && b.faces.length === 6 && b.edges.length === 12);

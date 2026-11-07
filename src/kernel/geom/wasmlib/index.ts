@@ -1,0 +1,1129 @@
+// The WASMLib backend: the geometry kernel interface (../api.ts) on WASMLib — NVIDIA's SMLib B-rep kernel (usd-brep),
+// compiled to WebAssembly from source (github.com/au12/wasmlib) and reached through its own SM_API.
+//
+// A candidate, not in the app: the benchmarks (bench/) and the kernel contract tests run DadCAD's engine on it next to
+// OpenCascade. Where SMLib has no counterpart for something OpenCascade does, the method says so.
+//
+// How SMLib differs, and what this file does about it:
+// - SM_API's operations mostly work in place (a fillet changes its Brep; a boolean keeps the first Brep and deletes
+//   the second). The interface promises inputs are left alone, so operations run on copies (a copy of a filleted box
+//   takes well under a millisecond).
+// - Faces, edges and vertices are pointers into the Brep that owns them: their handles keep the body alive.
+// - Free curves (lines, circles, a helix…) are SMLib curves; wires are lists of edges kept here; a compound is a list.
+// - Bodies are freed when their last handle is garbage-collected or deleted (a FinalizationRegistry), as with replicad.
+// - SMLib has no STEP or OpenCascade BRep reader/writer, no face draft and no two-distance chamfer: those say so.
+//   (STEP export is WASMLib's own writer.)
+import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
+import type {
+  Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, EdgeType, Face, FaceType, FilletSize, Frame, GeomKernel,
+  MeshOptions, OffsetMode, Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
+} from "../api";
+
+let W: WASMLib;
+
+const unsupported = (what: string): never => { throw new Error(`WASMLib backend: ${what} isn't supported by SMLib`); };
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const scl = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
+const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
+const nrm = (a: V3): V3 => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/** a direction square to d */
+const perp = (d: V3): V3 => nrm(cross(d, Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+const DEG = 180 / Math.PI;
+/**
+ * Relative accuracy asked of SMLib's integrals (volume, area, centroids). It's a bound: results land far closer (a
+ * 20-turn thread's volume at 1e-4 agrees with 1e-6 to 4e-7) while 1e-6 costs ~15× the time on big B-spline faces.
+ */
+const ACC = 1e-4;
+const BO = { union: 1, intersect: 2, cut: 3, merge: 5 } as const;
+const BO2 = { union: 0, intersect: 1, cut: 2 } as const;
+/** SmFilletSurfaceGeneratorType */
+const FSG = { linear: 1, circular: 2 } as const;
+
+/** a placement taking the local XY plane to a frame (SmApiTransform maps p to origin + x·X + y·Y + z·Z) */
+const placement = (f: Frame) => { const z = nrm(f.normal), x = nrm(f.xDir); return { origin: f.origin, xAxis: x, yAxis: cross(z, x) }; };
+
+const FACE_TYPES: Record<string, FaceType> = {
+  plane: "PLANE", cylinder: "CYLINDRE", cone: "CONE", sphere: "SPHERE", torus: "TORUS", bspline: "BSPLINE_SURFACE",
+  revolution: "REVOLUTION_SURFACE", extrusion: "EXTRUSION_SURFACE", offset: "OFFSET_SURFACE", blend: "BSPLINE_SURFACE",
+};
+const EDGE_TYPES: Record<string, EdgeType> = {
+  line: "LINE", circle: "CIRCLE", ellipse: "ELLIPSE", parabola: "PARABOLA", hyperbola: "HYPERBOLA", bspline: "BSPLINE_CURVE",
+  offset: "OFFSET_CURVE",
+};
+
+// ---------------------------------------------------------------- lifetimes
+/** one kernel object (a Brep or a free curve) and how many handles hold it */
+class Held {
+  refs = 1;
+  constructor(public p: number) {}
+  release() { if (--this.refs <= 0 && this.p) { W.destroy(this.p); this.p = 0; } }
+}
+const reaper = new FinalizationRegistry<Held>((h) => h.release());
+
+/** what every handle here can do; `kernelPtr` is the SMLib object behind it */
+abstract class Base implements Topo {
+  abstract readonly kind: ShapeKind;
+  get isNull() { return false; }
+  abstract get hashCode(): number;
+  isSame(o: Topo): boolean { return this === o || ((o as Base).hashCode === this.hashCode && this.hashCode !== 0 && o.kind === this.kind); }
+  abstract bbox(): Box3;
+  exactBbox(): Box3 { return this.bbox(); }
+  abstract clone(): this;
+  delete() { /* garbage-collected */ }
+  abstract translate(v: V3): this;
+  abstract rotate(deg: number, origin: V3, axis: V3): this;
+  abstract mirror(n: V3, o: V3): this;
+  abstract scale(k: number, c: V3): this;
+  abstract transform(rows: [V3, V3, V3], t: V3): this;
+  serialize(): string { return unsupported(`saving a ${this.kind} on its own`); }
+  abstract meshEdges(o: MeshOptions): EdgeMesh;
+}
+
+// ---------------------------------------------------------------- bodies (a Brep)
+class Body extends Base implements Shape {
+  private held: Held | null;
+  private topo?: { faces: number[]; edges: number[]; vertices: number[] };
+  private faceW?: BFace[];
+  private edgeW?: BEdge[];
+  private census?: { solids: number; voids: number };
+  constructor(p: number) {
+    super();
+    this.held = new Held(p);
+    reaper.register(this, this.held, this);
+  }
+  /** another handle on the same Brep */
+  private static sharing(h: Held): Body {
+    const b = Object.create(Body.prototype) as Body;
+    (b as any).held = h;
+    h.refs++;
+    reaper.register(b, h, b);
+    return b;
+  }
+  get p(): number {
+    const p = this.held?.p;
+    if (!p) throw new Error("WASMLib backend: this shape was used up by a transform, or deleted");
+    return p;
+  }
+  get isEmpty() { return !this.held?.p; }
+  get hashCode() { return this.held?.p ?? 0; }
+  get kind(): ShapeKind {
+    if (this.isEmpty) return "compound";
+    const c = this.materials();
+    if (c.solids === 1) return "solid";
+    if (c.solids > 1) return "compound";
+    return "shell";
+  }
+  isSame(o: Topo): boolean { return o instanceof Body && !this.isEmpty && o.hashCode === this.hashCode; }
+  private materials() {
+    if (!this.census) { const c = W.SmApiBrepMaterialCensus(this.p); this.census = { solids: c.rlSolidCount, voids: c.rlVoidCount }; }
+    return this.census;
+  }
+  private topology() {
+    if (!this.topo) { const t = W.brepTopology(this.p); this.topo = { faces: t.faces, edges: t.edges, vertices: t.vertices }; }
+    return this.topo;
+  }
+  private faceAt?: Map<number, BFace>;
+  private edgeAt?: Map<number, BEdge>;
+  faceOf(ptr: number): BFace {
+    this.faceAt ??= new Map(this.faces.map((f) => [(f as BFace).fp, f as BFace]));
+    return this.faceAt.get(ptr) ?? new BFace(this, ptr);
+  }
+  edgeOf(ptr: number): BEdge {
+    this.edgeAt ??= new Map(this.edges.map((e) => [(e as BEdge).ep, e as BEdge]));
+    return this.edgeAt.get(ptr) ?? new BEdge(this, ptr);
+  }
+  get faces(): Face[] { if (this.isEmpty) return []; return (this.faceW ??= this.topology().faces.map((f) => new BFace(this, f))); }
+  get edges(): Edge[] { if (this.isEmpty) return []; return (this.edgeW ??= this.topology().edges.map((e) => new BEdge(this, e))); }
+
+  // ---- transforms: in place when this is the only handle (the interface lets a transform use its shape up)
+  /** the Brep, ours to change: taken from this handle when nothing else holds it, else a copy */
+  private take(): number {
+    const h = this.held!;
+    if (!h?.p) throw new Error("WASMLib backend: this shape was used up by a transform, or deleted");
+    if (h.refs === 1) { reaper.unregister(this); const p = h.p; h.p = 0; this.held = null; return p; }
+    return W.SmApiBrepCopy(h.p);
+  }
+  private moved(f: (p: number) => void): this {
+    if (this.isEmpty) return this;
+    const p = this.take();
+    try { f(p); } catch (e) { W.destroy(p); throw e; }
+    return new Body(p) as this;
+  }
+  clone(): this { return this.isEmpty ? this : Body.sharing(this.held!) as this; }
+  delete() { if (this.held) { reaper.unregister(this); this.held.release(); this.held = null; } }
+  translate(v: V3): this { return this.moved((p) => W.SmApiTranslate(p, v)); }
+  rotate(deg: number, o: V3, axis: V3): this { return this.moved((p) => W.SmApiRotate(p, o, axis, deg)); }
+  mirror(n: V3, o: V3): this { return this.moved((p) => W.mirror(p, n, o)); }
+  scale(k: number, c: V3): this {
+    if (k > 0) return this.moved((p) => W.SmApiScaleByPt(p, c, [k, k, k]));
+    return this.moved((p) => W.transformMatrix(p, [k, 0, 0, c[0] * (1 - k), 0, k, 0, c[1] * (1 - k), 0, 0, k, c[2] * (1 - k)]));
+  }
+  transform(q: [V3, V3, V3], t: V3): this {
+    const det = dot(q[0], cross(q[1], q[2]));
+    if (Math.abs(det - 1) < 1e-9) return this.moved((p) => W.SmApiTransform(p, { origin: t, xAxis: [q[0][0], q[1][0], q[2][0]], yAxis: [q[0][1], q[1][1], q[2][1]] }));
+    return this.moved((p) => W.transformMatrix(p, [...q[0], t[0], ...q[1], t[1], ...q[2], t[2]]));
+  }
+
+  // ---- questions
+  bbox(): Box3 { if (this.isEmpty) return [[0, 0, 0], [0, 0, 0]]; const b = W.SmApiBrepBoundingBox(this.p, 0); return [b.rMin, b.rMax]; }
+  exactBbox(): Box3 { if (this.isEmpty) return [[0, 0, 0], [0, 0, 0]]; const b = W.SmApiBrepBoundingBox(this.p, 1); return [b.rMin, b.rMax]; }
+  solids(): Shape[] {
+    if (this.isEmpty) return [] as Shape[];
+    const n = this.materials().solids;
+    if (n === 0) return [];
+    if (n === 1) return [this];
+    // one Brep per shell of faces (a solid's skin); SMLib keeps several solids in one Brep
+    return W.brepShellFaces(this.p).map((fs) => {
+      const p = W.keepFaces(this.p, fs, true);
+      if (!W.SmApiBrepMaterialCensus(p).rlSolidCount) W.SmApiStitchIntoSolid(p);
+      return new Body(p);
+    });
+  }
+  shells(): Shape[] {
+    if (this.isEmpty) return [];
+    const groups = W.brepShellFaces(this.p);
+    return groups.length === 1 ? [this] : groups.map((fs) => new Body(W.keepFaces(this.p, fs, true)));
+  }
+  volume(): number { if (this.isEmpty || !this.faces.length) return 0; try { return W.SmApiBrepComputeVolume(this.p, ACC); } catch { return 0; } }
+  area(): number { return this.isEmpty ? 0 : W.SmApiBrepComputeArea(this.p, ACC); }
+  centerOfMass(): V3 {
+    if (this.isEmpty) return [0, 0, 0];
+    try { return (W.SmApiBrepComputeMassProperties(this.p, ACC, 1, [0, 0, 0]) as any).rCentroid; }
+    catch { const b = this.bbox(); return scl(add(b[0], b[1]), 0.5); }
+  }
+  isValid(): boolean { if (this.isEmpty) return false; try { return this.materials().solids === 0 || !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; } }
+  hasOpenShell(): boolean { return !this.isEmpty && this.faces.length > 0 && this.materials().solids === 0; }
+
+  // ---- operations (on copies: SM_API's work in place)
+  fuse(o: Shape): Shape { return boolean("union", [this], parts(o)); }
+  cut(o: Shape): Shape { return boolean("cut", [this], parts(o)); }
+  intersect(o: Shape): Shape { return boolean("intersect", [this], parts(o)); }
+  fillet(edges: Edge[], size: FilletSize): Shape {
+    edges = edges.filter(roundable);
+    const sizes = edges.map((e) => (typeof size === "number" ? size : size(e)));
+    const keep = edges.filter((_, i) => sizes[i] != null), ks = sizes.filter((s) => s != null) as (number | [number, number])[];
+    if (!keep.length) return this;
+    const fixed = keep.filter((_, i) => typeof ks[i] === "number"), radii = ks.filter((s) => typeof s === "number") as number[];
+    const { brep, map } = W.copyMapped(this.p, fixed.map(edgePtr));
+    try {
+      if (fixed.length) {
+        if (radii.every((r) => r === radii[0])) W.SmApiFilletEdges(brep, map, radii[0], 1, 1, 1);
+        else W.SmApiFilletEdgesPerEdge(brep, map, radii, map.map(() => FSG.circular), 1, 1);
+      }
+      // radii that change along the edge: one edge at a time, each found again on the part as the last one left it
+      keep.forEach((e, i) => {
+        const s = ks[i];
+        if (typeof s === "number") return;
+        const now = nearestEdge(brep, e.pointAt(0.5));
+        W.SmApiVariableRadiusFillet(brep, [now], s[0], s[1], 1, 1);
+      });
+    } catch (e) { W.destroy(brep); throw e; }
+    return new Body(brep);
+  }
+  chamfer(edges: Edge[], size: ChamferSize): Shape {
+    // SMLib's chamfer is a fillet with a straight cross-section, sized as a rolling ball: its setback on each face is
+    // r / tan(α/2) for faces meeting at α, so r = d · tan(α/2) gives OpenCascade's equal-distance chamfer d. SMLib has
+    // no two-distance chamfer: a straight edge between two flat faces is cut with a wedge instead; others aren't supported.
+    const keep: Edge[] = [], radii: number[] = [], wedges: number[] = [];
+    try {
+      for (const e of edges.filter(roundable)) {
+        const d = typeof size === "number" ? size : size(e);
+        if (d == null) continue;
+        if (typeof d === "number") { keep.push(e); radii.push(d * Math.tan(interiorAngle(e as BEdge) / 2)); continue; }
+        wedges.push(chamferWedge(e as BEdge, d.distances, d.face as BFace));
+      }
+    } catch (err) { for (const w of wedges) W.destroy(w); throw err; }
+    if (!keep.length && !wedges.length) return this;
+    let body: number;
+    if (keep.length) {
+      const { brep, map } = W.copyMapped(this.p, keep.map(edgePtr));
+      try { W.SmApiFilletEdgesPerEdge(brep, map, radii, map.map(() => FSG.linear), 1, 1); }
+      catch (e) { W.destroy(brep); for (const w of wedges) W.destroy(w); throw e; }
+      body = brep;
+    } else body = W.SmApiBrepCopy(this.p);
+    if (!wedges.length) return new Body(body);
+    const tool = wedges.length === 1 ? wedges[0] : W.SmApiMergeBreps(wedges, BO.union).rpResult;
+    try { return new Body(W.SmApiBooleanDifference(body, tool)); }
+    catch (e) { W.destroy(body); W.destroy(tool); throw e; }
+  }
+  shell(open: Face[], th: number): Shape {
+    return new Body(W.SmApiShellBrepFull(this.p, -th, 1, 1, 1, open.map((f) => (f as BFace).fp)));
+  }
+  split(pl: Frame) {
+    // SmApiCut leaves the cut open, so each side is the body's intersection with a box filling that half of space
+    const bb = this.bbox(), c = scl(add(bb[0], bb[1]), 0.5), n = nrm(pl.normal);
+    const D = 2 * len(sub(bb[1], bb[0])) + len(sub(c, pl.origin)) + 1;
+    const o = sub(c, scl(n, dot(sub(c, pl.origin), n)));  // the plane's point nearest the middle of the body
+    const side = (m: V3) => {
+      const half = W.SmApiCreateBox([-D, -D, 0], 2 * D, 2 * D, D);
+      W.SmApiTransform(half, placement({ origin: o, xDir: perp(m), normal: m }));
+      const a = W.SmApiBrepCopy(this.p);
+      let r = 0;
+      try { r = W.SmApiBooleanIntersection(a, half); } catch { W.destroy(a); W.destroy(half); return null; }
+      if (!r) return null;
+      const b = new Body(r);
+      return b.faces.length ? b : (b.delete(), null);
+    };
+    return { pos: side(n), neg: side(scl(n, -1)), on: null };
+  }
+  mesh(o: MeshOptions): TriMesh {
+    if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
+    const deg = o.angularTolerance * DEG;
+    const m = W.mesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: deg, surfaceAngleTolDeg: deg });
+    const faceGroups: { start: number; count: number }[] = [];
+    for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
+    return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
+  }
+  displayMesh(o: MeshOptions): TriMesh { return this.mesh(o); }
+  meshEdges(o: MeshOptions): EdgeMesh {
+    if (this.isEmpty) return { lines: [], edgeGroups: [] };
+    const m = W.edgeLines(this.p, Math.max(1, o.angularTolerance * DEG));
+    const edgeGroups: { start: number; count: number }[] = [];
+    for (let i = 0; i < m.groups.length; i += 2) edgeGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
+    return { lines: m.lines, edgeGroups };
+  }
+  displayEdges(o: MeshOptions): EdgeMesh { return this.meshEdges(o); }
+  encodeRegularity() { /* continuity is answered from the faces directly */ }
+  serialize(): string { return this.isEmpty ? "E" : b64(W.writeBrep(this.p, false)); }
+}
+
+// ---------------------------------------------------------------- faces, edges, vertices of a Brep
+const edgePtr = (e: Edge): number => {
+  if (e instanceof BEdge) return e.ep;
+  return unsupported("filleting an edge that isn't on the body");
+};
+
+class BFace extends Base implements Face {
+  private inf?: FaceInfo;
+  constructor(public body: Body, public fp: number) { super(); }
+  get kind(): ShapeKind { return "face"; }
+  get hashCode() { return this.fp; }
+  get info(): FaceInfo { return (this.inf ??= W.faceInfo(this.fp)); }
+  get geomType(): FaceType {
+    const i = this.info;
+    if (i.kind === "cone" && Math.abs(i.semiAngleDeg ?? 1) < 1e-9) return "CYLINDRE";
+    return FACE_TYPES[i.kind] ?? "OTHER_SURFACE";
+  }
+  bbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 0); return [b.rMin, b.rMax]; }
+  exactBbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 1); return [b.rMin, b.rMax]; }
+  /** this face as a Brep of its own (a copy) */
+  sheet(): number { return W.keepFaces(this.body.p, [this.fp], false); }
+  clone(): this { return this; }
+  private alone(): Body { return new Body(this.sheet()); }
+  translate(v: V3): this { return this.alone().translate(v).faces[0] as this; }
+  rotate(d: number, o: V3, a: V3): this { return this.alone().rotate(d, o, a).faces[0] as this; }
+  mirror(n: V3, o: V3): this { return this.alone().mirror(n, o).faces[0] as this; }
+  scale(k: number, c: V3): this { return this.alone().scale(k, c).faces[0] as this; }
+  transform(q: [V3, V3, V3], t: V3): this { return this.alone().transform(q, t).faces[0] as this; }
+  serialize(): string { return this.alone().serialize(); }
+  meshEdges(o: MeshOptions): EdgeMesh { return edgeLines(this.edges, o); }
+
+  get center(): V3 { return (W.SmApiFaceComputeCentroid(this.fp, ACC) as any).rCentroid; }
+  normalAt(at?: V3): V3 { return W.faceNormal(this.fp, at ?? null).normal; }
+  area(): number { return W.SmApiFaceComputeArea(this.fp, ACC); }
+  surface(): Surface {
+    const i = this.info, type = this.geomType;
+    if (type === "PLANE") return { type, origin: i.origin!, axis: i.axis!, xDir: i.xAxis! };
+    if (type === "CYLINDRE") {
+      const o = i.origin!, d = nrm(i.axis!);
+      // a hole when the face's outward normal points at the axis
+      const { normal, point } = W.faceNormal(this.fp, null);
+      const rel = sub(point, o), radial = sub(rel, scl(d, dot(rel, d)));
+      let lo = Infinity, hi = -Infinity;
+      for (const e of this.edges) for (const p of (e as BEdge).samples([0, 0.25, 0.5, 0.75, 1])) { const s = dot(sub(p, o), d); lo = Math.min(lo, s); hi = Math.max(hi, s); }
+      return { type, origin: o, axis: d, radius: i.radius!, internal: dot(normal, radial) < 0, axialMin: lo, axialMax: hi };
+    }
+    if (type === "CONE") return { type, origin: i.origin!, axis: i.axis!, semiAngle: (i.semiAngleDeg! * Math.PI) / 180, refRadius: i.radius! };
+    if (type === "SPHERE") return { type, center: i.origin!, radius: i.radius! };
+    return { type } as Surface;
+  }
+  get uvBounds(): UVBounds { const u = this.info.uv; return { uMin: u[0], uMax: u[1], vMin: u[2], vMax: u[3] }; }
+  pointOnSurface(u: number, v: number): V3 { return W.facePoint(this.fp, u, v); }
+  private edgeList?: Edge[];
+  get edges(): Edge[] { return (this.edgeList ??= W.faceEdges(this.fp, false).map((e) => this.body.edgeOf(e))); }
+  get wires(): Wire[] {
+    const l = W.SmApiFaceGetBoundaryLoops(this.fp);
+    const out: Wire[] = [];
+    let k = 0;
+    for (const n of l.rEdgeCountsPerLoop) { out.push(new SWire(l.rEdges.slice(k, k + n).map((e: number) => this.body.edgeOf(e)))); k += n; }
+    return out;
+  }
+  outerWire(): Wire { return this.wires[0]; }
+  filled(): Face { return planarFaces(curvesOf(this.outerWire().edges))[0]; }
+  extrude(v: V3): Shape { return new Body(W.SmApiCreateLinearSweep(this.wires.flatMap((w) => curvesOf(w.edges)), nrm(v), len(v), 1)); }
+}
+
+/**
+ * An edge there's something to round: not a seam (one face on both sides) and not a smooth join (faces tangent across
+ * it). OpenCascade passes over such edges in a fillet; SMLib rejects the whole set.
+ */
+function roundable(e: Edge): boolean {
+  if (!(e instanceof BEdge)) return true;
+  const fs = W.edgeFaces(e.ep);
+  if (fs.length !== 2) return false;
+  const m = e.pointAt(0.5);
+  return dot(W.faceNormal(fs[0], m).normal, W.faceNormal(fs[1], m).normal) < 1 - 1e-6;
+}
+/** an edge's interior angle: between its two faces, inside the material (π/2 for a box's edge) */
+function interiorAngle(e: BEdge): number {
+  const fs = W.edgeFaces(e.ep);
+  if (fs.length < 2) return Math.PI / 2;
+  const m = e.pointAt(0.5), n1 = W.faceNormal(fs[0], m).normal, n2 = W.faceNormal(fs[1], m).normal;
+  return Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(n1, n2))));
+}
+
+/**
+ * The wedge a two-distance chamfer takes off a straight edge between two flat faces: `ds[0]` along `face`, `ds[1]`
+ * along the other, as a solid reaching a little past both faces (so its other sides stay clear of the body).
+ */
+function chamferWedge(e: BEdge, ds: [number, number], face: BFace): number {
+  const fs = W.edgeFaces(e.ep);
+  if (e.geomType !== "LINE" || fs.length !== 2 || fs.some((f) => W.faceInfo(f).kind !== "plane")) unsupported("a two-distance chamfer on anything but a straight edge between flat faces");
+  const f1 = fs.includes(face?.fp) ? face.fp : fs[0], f2 = fs[0] === f1 ? fs[1] : fs[0];
+  const A = e.startPoint, B = e.endPoint, t = nrm(sub(B, A)), m = e.pointAt(0.5);
+  const n1 = W.faceNormal(f1, m).normal, n2 = W.faceNormal(f2, m).normal;
+  if (Math.abs(dot(n1, n2)) > 1 - 1e-9) unsupported("a chamfer between faces that don't meet at an angle");
+  let u1 = nrm(cross(n1, t)), u2 = nrm(cross(n2, t));
+  if (dot(u1, n2) > 0) u1 = scl(u1, -1);
+  if (dot(u2, n1) > 0) u2 = scl(u2, -1);
+  if (dot(cross(n1, n2), t) === 0 || interiorAngle(e) > Math.PI) unsupported("a chamfer on an inside corner");
+  const g = Math.max(ds[0], ds[1]);
+  const X1 = add(A, scl(u1, ds[0])), X2 = add(A, scl(u2, ds[1]));
+  const outline = [X1, add(X1, scl(n1, g)), add(A, scl(add(n1, n2), g)), add(X2, scl(n2, g)), X2];
+  const cs = polyCurves(outline);
+  try { return W.SmApiCreateLinearSweep(cs, t, len(sub(B, A)), 1); } finally { for (const c of cs) W.destroy(c); }
+}
+
+/** what an edge shows, whether it's one of a Brep's or a free curve */
+abstract class EdgeBase extends Base implements Edge {
+  protected abstract get einfo(): EdgeInfo & { length?: number };
+  protected abstract sample(fr: number[], tangents: boolean): Float64Array;
+  get kind(): ShapeKind { return "edge"; }
+  get geomType(): EdgeType { return EDGE_TYPES[this.einfo.kind] ?? "OTHER_CURVE"; }
+  get startPoint(): V3 { return this.einfo.start; }
+  get endPoint(): V3 { return this.einfo.end; }
+  abstract get length(): number;
+  samples(fr: number[]): V3[] { const s = this.sample(fr, false), out: V3[] = []; for (let i = 0; i < s.length; i += 3) out.push([s[i], s[i + 1], s[i + 2]]); return out; }
+  pointAt(t: number): V3 { const s = this.sample([t], false); return [s[0], s[1], s[2]]; }
+  tangentAt(t: number): V3 { const s = this.sample([t], true); return [s[3], s[4], s[5]]; }
+  circle() { const i = this.einfo; return i.kind === "circle" ? { center: i.center!, axis: i.axis!, radius: i.radius! } : null; }
+  get degenerated() { return false; }
+  isSeamOf(_f: Face): boolean { return false; }
+  continuity(f1: Face, f2: Face): Continuity {
+    const m = this.pointAt(0.5);
+    return dot(f1.normalAt(m), f2.normalAt(m)) > 0.99996 ? "G1" : "C0";
+  }
+  bbox(): Box3 {
+    const ps = this.samples([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]);
+    return [[0, 1, 2].map((k) => Math.min(...ps.map((p) => p[k]))) as V3, [0, 1, 2].map((k) => Math.max(...ps.map((p) => p[k]))) as V3];
+  }
+  meshEdges(o: MeshOptions): EdgeMesh { return edgeLines([this], o); }
+  /** a free copy of the curve (yours) */
+  abstract curve(): number;
+}
+
+class BEdge extends EdgeBase {
+  private inf?: EdgeInfo;
+  private len?: number;
+  constructor(public body: Body, public ep: number) { super(); }
+  get hashCode() { return this.ep; }
+  protected get einfo() { return (this.inf ??= W.edgeInfo(this.ep)); }
+  protected sample(fr: number[], t: boolean) { return W.edgeSample(this.ep, fr, t); }
+  get length() { return (this.len ??= W.SmApiEdgeComputeLength(this.ep, ACC)); }
+  isSeamOf(f: Face): boolean {
+    if (!(f instanceof BFace)) return false;
+    const l = W.SmApiFaceGetBoundaryLoops(f.fp);
+    return l.rEdges.filter((e: number) => e === this.ep).length > 1;
+  }
+  curve() { return W.edgeCurve(this.ep); }
+  clone(): this { return this; }
+  private free(): CEdge { return new CEdge(this.curve()); }
+  translate(v: V3): this { return this.free().translate(v) as unknown as this; }
+  rotate(d: number, o: V3, a: V3): this { return this.free().rotate(d, o, a) as unknown as this; }
+  mirror(n: V3, o: V3): this { return this.free().mirror(n, o) as unknown as this; }
+  scale(k: number, c: V3): this { return this.free().scale(k, c) as unknown as this; }
+  transform(q: [V3, V3, V3], t: V3): this { return this.free().transform(q, t) as unknown as this; }
+}
+
+/** a free curve: a line, a circle, a helix… */
+class CEdge extends EdgeBase {
+  private held: Held | null;
+  private inf?: EdgeInfo & { length: number };
+  constructor(p: number) { super(); this.held = new Held(p); reaper.register(this, this.held, this); }
+  get cp(): number { const p = this.held?.p; if (!p) throw new Error("WASMLib backend: this curve was used up by a transform"); return p; }
+  get hashCode() { return this.held?.p ?? 0; }
+  protected get einfo() { return (this.inf ??= W.curveInfo(this.cp) as any); }
+  protected sample(fr: number[], t: boolean) { return W.curveSample(this.cp, fr, t); }
+  get length() { return this.einfo.length!; }
+  curve() { return W.curveCopy(this.cp); }
+  clone(): this { const c = Object.create(CEdge.prototype) as CEdge; (c as any).held = this.held; this.held!.refs++; reaper.register(c, this.held!, c); return c as this; }
+  delete() { if (this.held) { reaper.unregister(this); this.held.release(); this.held = null; } }
+  private moved(f: (p: number) => void): this {
+    const h = this.held!;
+    let p: number;
+    if (h.refs === 1) { reaper.unregister(this); p = h.p; h.p = 0; this.held = null; } else p = W.curveCopy(h.p);
+    try { f(p); } catch (e) { W.destroy(p); throw e; }
+    return new CEdge(p) as this;
+  }
+  translate(v: V3): this { return this.moved((p) => W.SmApiTranslate(p, v)); }
+  rotate(d: number, o: V3, a: V3): this { return this.moved((p) => W.SmApiRotate(p, o, a, d)); }
+  mirror(n: V3, o: V3): this { const c = new CEdge(W.curveMirror(this.cp, n, o)); return c as this; }
+  scale(k: number, c: V3): this { return this.moved((p) => W.SmApiScaleByPt(p, c, [k, k, k])); }
+  transform(q: [V3, V3, V3], t: V3): this {
+    return this.moved((p) => W.SmApiTransform(p, { origin: t, xAxis: [q[0][0], q[1][0], q[2][0]], yAxis: [q[0][1], q[1][1], q[2][1]] }));
+  }
+}
+
+class SVertex extends Base implements Vertex {
+  constructor(public point: V3, private vp = 0) { super(); }
+  get kind(): ShapeKind { return "vertex"; }
+  get hashCode() { return this.vp || Math.round(this.point[0] * 1e6) ^ Math.round(this.point[1] * 1e6) ^ Math.round(this.point[2] * 1e6); }
+  isSame(o: Topo): boolean { return o instanceof SVertex && (this.vp ? o.vp === this.vp : len(sub(o.point, this.point)) < 1e-9); }
+  bbox(): Box3 { return [this.point, this.point]; }
+  clone(): this { return this; }
+  translate(v: V3): this { return new SVertex(add(this.point, v)) as this; }
+  rotate(d: number, o: V3, a: V3): this { return new SVertex(rotatePoint(this.point, d, o, a)) as this; }
+  mirror(n: V3, o: V3): this { const u = nrm(n), k = 2 * dot(sub(this.point, o), u); return new SVertex(sub(this.point, scl(u, k))) as this; }
+  scale(k: number, c: V3): this { return new SVertex(add(c, scl(sub(this.point, c), k))) as this; }
+  transform(q: [V3, V3, V3], t: V3): this { const p = this.point; return new SVertex([dot(q[0], p) + t[0], dot(q[1], p) + t[1], dot(q[2], p) + t[2]]) as this; }
+  meshEdges(): EdgeMesh { return { lines: [], edgeGroups: [] }; }
+}
+function rotatePoint(p: V3, deg: number, o: V3, axis: V3): V3 {
+  const k = nrm(axis), v = sub(p, o), a = (deg * Math.PI) / 180, c = Math.cos(a), s = Math.sin(a);
+  return add(o, add(add(scl(v, c), scl(cross(k, v), s)), scl(k, dot(k, v) * (1 - c))));
+}
+
+class SWire extends Base implements Wire {
+  constructor(public items: Edge[]) { super(); }
+  get kind(): ShapeKind { return "wire"; }
+  get hashCode() { return this.items.length; }
+  get edges(): Edge[] { return this.items; }
+  bbox(): Box3 { return unionBox(this.items.map((e) => e.bbox())); }
+  clone(): this { return new SWire(this.items.map((e) => e.clone())) as this; }
+  translate(v: V3): this { return new SWire(this.items.map((e) => e.translate(v))) as this; }
+  rotate(d: number, o: V3, a: V3): this { return new SWire(this.items.map((e) => e.rotate(d, o, a))) as this; }
+  mirror(n: V3, o: V3): this { return new SWire(this.items.map((e) => e.mirror(n, o))) as this; }
+  scale(k: number, c: V3): this { return new SWire(this.items.map((e) => e.scale(k, c))) as this; }
+  transform(q: [V3, V3, V3], t: V3): this { return new SWire(this.items.map((e) => e.transform(q, t))) as this; }
+  meshEdges(o: MeshOptions): EdgeMesh { return edgeLines(this.items, o); }
+}
+
+/** shapes held together here (SMLib has no compound): hole tools, split pieces, drawn-on lines */
+class Compound extends Base implements Shape {
+  constructor(public items: Topo[]) { super(); }
+  get kind(): ShapeKind { return "compound"; }
+  get hashCode() { return this.items.length; }
+  isSame(o: Topo): boolean { return o === this; }
+  bbox(): Box3 { return unionBox(this.items.map((i) => i.bbox())); }
+  exactBbox(): Box3 { return unionBox(this.items.map((i) => i.exactBbox())); }
+  clone(): this { return new Compound(this.items.map((i) => i.clone())) as this; }
+  delete() { for (const i of this.items) i.delete(); }
+  translate(v: V3): this { return new Compound(this.items.map((i) => i.translate(v))) as this; }
+  rotate(d: number, o: V3, a: V3): this { return new Compound(this.items.map((i) => i.rotate(d, o, a))) as this; }
+  mirror(n: V3, o: V3): this { return new Compound(this.items.map((i) => i.mirror(n, o))) as this; }
+  scale(k: number, c: V3): this { return new Compound(this.items.map((i) => i.scale(k, c))) as this; }
+  transform(q: [V3, V3, V3], t: V3): this { return new Compound(this.items.map((i) => i.transform(q, t))) as this; }
+  serialize(): string { return JSON.stringify(this.items.map((i) => i.serialize())); }
+  meshEdges(o: MeshOptions): EdgeMesh { return concatEdges(this.items.map((i) => i.meshEdges(o))); }
+  get faces(): Face[] { return this.items.flatMap((i) => (i instanceof Body || i instanceof Compound ? i.faces : i instanceof BFace ? [i] : [])); }
+  get edges(): Edge[] { return this.items.flatMap((i) => (i instanceof EdgeBase ? [i] : i instanceof SWire ? i.edges : i instanceof Body || i instanceof Compound ? i.edges : [])); }
+  solids(): Shape[] { return this.items.flatMap((i) => (i instanceof Body || i instanceof Compound ? i.solids() : [])); }
+  shells(): Shape[] { return this.items.flatMap((i) => (i instanceof Body || i instanceof Compound ? i.shells() : [])); }
+  private bodies(): (Body | Compound)[] { return this.items.filter((i) => i instanceof Body || i instanceof Compound) as (Body | Compound)[]; }
+  volume(): number { return this.bodies().reduce((s, i) => s + i.volume(), 0); }
+  area(): number { return this.bodies().reduce((s, i) => s + i.area(), 0); }
+  centerOfMass(): V3 {
+    let v = 0; const c: V3 = [0, 0, 0];
+    for (const i of this.bodies()) { const w = i.volume(), p = i.centerOfMass(); v += w; for (let k = 0; k < 3; k++) c[k] += p[k] * w; }
+    return v ? scl(c, 1 / v) : c;
+  }
+  isValid(): boolean { return this.bodies().every((i) => i.isValid()); }
+  hasOpenShell(): boolean { return this.bodies().some((i) => i.hasOpenShell()); }
+  fuse(o: Shape): Shape { const [a, ...rest] = parts(this); return boolean("union", [a, ...rest], parts(o)); }
+  cut(o: Shape): Shape { return boolean("cut", parts(this), parts(o)); }
+  intersect(o: Shape): Shape { return boolean("intersect", parts(this), parts(o)); }
+  fillet(e: Edge[], s: FilletSize): Shape { return one(this).fillet(e, s); }
+  chamfer(e: Edge[], s: ChamferSize): Shape { return one(this).chamfer(e, s); }
+  shell(f: Face[], th: number): Shape { return one(this).shell(f, th); }
+  split(pl: Frame) { return one(this).split(pl); }
+  mesh(o: MeshOptions): TriMesh { return concatMeshes(this.bodies().map((i) => i.mesh(o))); }
+  displayMesh(o: MeshOptions): TriMesh { return this.mesh(o); }
+  displayEdges(o: MeshOptions): EdgeMesh { return this.meshEdges(o); }
+  encodeRegularity() { /* */ }
+}
+/** the Breps behind a handle (a compound's members) */
+function parts(s: Topo): Body[] {
+  if (s instanceof Compound) return s.items.flatMap(parts);
+  if (s instanceof Body) return s.isEmpty ? [] : [s];
+  if (s instanceof BFace) return [new Body(s.sheet())];
+  return unsupported(`a ${s.kind} in a boolean`);
+}
+/** a compound as one body (its members joined) */
+function one(c: Compound): Body { const ps = parts(c); return ps.length === 1 ? ps[0] : boolean("union", [ps[0]], ps.slice(1)) as Body; }
+const compound = (items: Topo[]) => (items.length === 1 ? items[0] : new Compound(items)) as Shape;
+function unionBox(bs: Box3[]): Box3 {
+  if (!bs.length) return [[0, 0, 0], [0, 0, 0]];
+  return [[0, 1, 2].map((k) => Math.min(...bs.map((b) => b[0][k]))) as V3, [0, 1, 2].map((k) => Math.max(...bs.map((b) => b[1][k]))) as V3];
+}
+
+// ---------------------------------------------------------------- booleans
+/**
+ * `as` op `bs`, leaving both alone: one working copy, the others applied to it in turn (SM_API's booleans change
+ * their first Brep and use up the second). Several on the left are joined first; several on the right are each cut
+ * or joined in turn (SmApiMergeBreps unions a list in one call, but drops pieces of disjoint tools, and its
+ * "difference" isn't left-minus-the-rest); an intersection takes the right ones joined.
+ */
+function boolean(op: "union" | "cut" | "intersect", as: Body[], bs: Body[]): Shape {
+  const apply = (o: "union" | "cut" | "intersect", a: number, x: Body): number => {
+    const b = W.SmApiBrepCopy(x.p);
+    try { return o === "union" ? W.SmApiBooleanUnion(a, b) : o === "cut" ? W.SmApiBooleanDifference(a, b) : W.SmApiBooleanIntersection(a, b); }
+    catch (e) { W.destroy(b); throw e; }
+  };
+  const joined = (xs: Body[]): number => {
+    let a = W.SmApiBrepCopy(xs[0].p);
+    try { for (const x of xs.slice(1)) a = apply("union", a, x); } catch (e) { W.destroy(a); throw e; }
+    return a;
+  };
+  if (!as.length) return op === "union" && bs.length ? new Body(joined(bs)) : new Compound([]);
+  if (!bs.length) return op === "intersect" ? new Compound([]) : new Body(joined(as));
+  let a = joined(op === "union" ? [...as, ...bs] : as);
+  if (op === "union") return new Body(a);
+  try {
+    if (op === "intersect") {
+      const b = joined(bs);
+      try { a = W.SmApiBooleanIntersection(a, b); } catch (e) { W.destroy(b); throw e; }
+    } else {
+      for (const x of bs) { a = apply("cut", a, x); if (!a) break; }
+    }
+  } catch (e) { if (a) W.destroy(a); throw e; }
+  return a ? new Body(a) : new Compound([]);
+}
+
+function nearestEdge(brep: number, p: V3): number {
+  let best = 0, bd = Infinity;
+  for (const e of W.brepEdges(brep)) { const d = W.SmApiEdgeClosestPoint(e, p).rdDistance; if (d < bd) { bd = d; best = e; } }
+  return best;
+}
+
+// ---------------------------------------------------------------- meshes
+function concatMeshes(ms: TriMesh[]): TriMesh {
+  const nv = ms.reduce((s, m) => s + m.vertices.length, 0), nt = ms.reduce((s, m) => s + m.triangles.length, 0);
+  const vertices = new Float32Array(nv), normals = new Float32Array(nv), triangles = new Uint32Array(nt), faceGroups: { start: number; count: number }[] = [];
+  let vo = 0, to = 0;
+  for (const m of ms) {
+    vertices.set(m.vertices as ArrayLike<number>, vo); normals.set(m.normals as ArrayLike<number>, vo);
+    const off = vo / 3;
+    for (let i = 0; i < m.triangles.length; i++) triangles[to + i] = m.triangles[i] + off;
+    for (const g of m.faceGroups) faceGroups.push({ start: g.start + to, count: g.count });
+    vo += m.vertices.length; to += m.triangles.length;
+  }
+  return { vertices, normals, triangles, faceGroups };
+}
+/** edges as segment pairs: lines as one segment, curves by their length and the tolerance */
+function edgeLines(edges: Edge[], o: MeshOptions): EdgeMesh {
+  const lines: number[] = [], edgeGroups: { start: number; count: number }[] = [];
+  for (const e of edges) {
+    const start = lines.length / 3;
+    let n = 1;
+    if (e.geomType !== "LINE") {
+      const c = e.circle();
+      n = c ? Math.ceil(e.length / c.radius / Math.max(0.05, o.angularTolerance)) : Math.ceil(e.length / Math.max(0.05, o.tolerance * 20));
+      n = Math.max(4, Math.min(512, n));
+    }
+    const ps = (e as EdgeBase).samples(Array.from({ length: n + 1 }, (_, i) => i / n));
+    for (let i = 1; i <= n; i++) lines.push(...ps[i - 1], ...ps[i]);
+    edgeGroups.push({ start, count: lines.length / 3 - start });
+  }
+  return { lines, edgeGroups };
+}
+function concatEdges(ms: EdgeMesh[]): EdgeMesh {
+  const lines: number[] = [], edgeGroups: { start: number; count: number }[] = [];
+  for (const m of ms) { const off = lines.length / 3; for (let i = 0; i < m.lines.length; i++) lines.push(m.lines[i]); for (const g of m.edgeGroups) edgeGroups.push({ start: g.start + off, count: g.count }); }
+  return { lines, edgeGroups };
+}
+
+// ---------------------------------------------------------------- curves into faces
+/** free copies of edges' curves (for SM_API calls that take curves; CreatePlanarFaces keeps them) */
+const curvesOf = (edges: Edge[]): number[] => edges.map((e) => (e as EdgeBase).curve());
+/** flat faces bounded by these curves (it takes them over) */
+function planarFaces(curves: number[]): Face[] {
+  let b: number;
+  try { b = W.SmApiCreatePlanarFaces(curves); } catch (e) { for (const c of curves) W.destroy(c); throw e; }
+  return new Body(b).faces;
+}
+
+// ---------------------------------------------------------------- 2D
+/** regions in the XY plane, as an SMLib sheet Brep (one or more flat faces) */
+class Prof implements Profile {
+  constructor(public b: Body) {}
+  static of(curves: number[]): Prof {
+    let b: number;
+    try { b = W.SmApiCreatePlanarFaces(curves); } catch (e) { for (const c of curves) W.destroy(c); throw e; }
+    return new Prof(new Body(b));
+  }
+  private bool(o: Profile, op: keyof typeof BO2): Prof {
+    const other = (o as Prof).b;
+    if (this.b.isEmpty) return op === "union" ? new Prof(other.clone()) : this;
+    if (other.isEmpty) return op === "intersect" ? new Prof(other) : this;
+    const a = W.SmApiBrepCopy(this.b.p), c = W.SmApiBrepCopy(other.p);
+    try { const r = W.SmApiBoolean2d(a, c, BO2[op]); return new Prof(r ? new Body(r) : emptyBody()); }
+    catch (e) { W.destroy(a); W.destroy(c); throw e; }
+  }
+  fuse(o: Profile) { return this.bool(o, "union"); }
+  cut(o: Profile) { return this.bool(o, "cut"); }
+  intersect(o: Profile) { return this.bool(o, "intersect"); }
+  translate(x: number, y: number) { return new Prof(this.b.clone().translate([x, y, 0])); }
+  rotate(deg: number, c: V2 = [0, 0]) { return new Prof(this.b.clone().rotate(deg, [c[0], c[1], 0], [0, 0, 1])); }
+  offset(d: number, join: "round" | "miter" | "bevel"): Profile {
+    if (!d || this.b.isEmpty) return this;
+    // SmApiCreateOffsetProfile offsets left (1) or right (2) of each loop's direction: try both, keep the one that grows
+    // (d > 0) or shrinks the region
+    const curves = this.loops().flat();
+    const area = (b: number) => W.brepFaces(b).reduce((s, f) => s + W.SmApiFaceComputeArea(f, ACC), 0);
+    const a0 = this.b.faces.reduce((s, f) => s + f.area(), 0);
+    let best = 0, bestScore = -Infinity;
+    for (const side of [1, 2]) {
+      let r = 0;
+      try { r = W.SmApiCreateOffsetProfile(curves, Math.abs(d), side, join === "round" ? 1 : 0, 0); } catch { continue; }
+      const score = (area(r) - a0) * Math.sign(d);
+      if (score > bestScore) { if (best) W.destroy(best); best = r; bestScore = score; } else W.destroy(r);
+    }
+    for (const c of curves) W.destroy(c);
+    if (!best) throw new Error("WASMLib backend: offsetting the profile failed");
+    const out = new Prof(new Body(best));
+    return join === "bevel" ? out.bevelled(this, d) : out;
+  }
+  /**
+   * SMLib's offset has round and sharp (mitred) corners only: a bevel is the mitred offset with the tip of each
+   * corner that sticks out cut off straight between the ends of its two offset sides (straight-sided outlines; others
+   * keep the mitre).
+   */
+  private bevelled(orig: Prof, d: number): Prof {
+    const tips: V3[][] = [];
+    for (const f of orig.b.faces) {
+      f.wires.forEach((w, li) => {
+        const es = w.edges;
+        if (!es.every((e) => e.geomType === "LINE")) return;
+        // the corners in order round the loop
+        const pts: V3[] = [];
+        const near = (p: V3, q: V3) => len(sub(p, q)) < 1e-7;
+        // start where the first edge leaves its neighbour before it, then walk on
+        const nx = es[1 % es.length];
+        let at = near(es[0].endPoint, nx.startPoint) || near(es[0].endPoint, nx.endPoint) ? es[0].startPoint : es[0].endPoint;
+        for (const e of es) { pts.push(at); at = near(e.startPoint, at) ? e.endPoint : e.startPoint; }
+        let area2 = 0;
+        for (let i = 0; i < pts.length; i++) { const p = pts[i], q = pts[(i + 1) % pts.length]; area2 += p[0] * q[1] - q[0] * p[1]; }
+        // the region is on the left of a counter-clockwise outline and of a clockwise hole
+        const left = (li === 0) === (area2 > 0), sd = Math.sign(d), k = Math.abs(d);
+        for (let i = 0; i < pts.length; i++) {
+          const P = pts[(i + pts.length - 1) % pts.length], V = pts[i], N = pts[(i + 1) % pts.length];
+          const a = nrm(sub(V, P)), b = nrm(sub(N, V));
+          const out = (t: V3): V3 => scl(left ? [t[1], -t[0], 0] : [-t[1], t[0], 0], sd);
+          const n1 = out(a), n2 = out(b), turn = a[0] * b[1] - a[1] * b[0];
+          // only corners the offset carries outwards (a mitre's spike) get the bevel
+          if (!((left ? turn : -turn) * sd > 1e-9)) continue;
+          const m = nrm(add(n1, n2)), c = dot(n1, m);
+          if (c > 1 - 1e-9) continue;
+          const A = add(V, scl(m, k / c)), P1 = add(V, scl(n1, k)), P2 = add(V, scl(n2, k));
+          tips.push([add(P1, scl(sub(P1, P2), 0.5)), add(P2, scl(sub(P2, P1), 0.5)), add(A, scl(m, k * 0.5))]);
+        }
+      });
+    }
+    let r: Prof = this;
+    for (const t of tips) r = r.cut(Prof.of(polyCurves(t)));
+    return r;
+  }
+  bounds(): [V2, V2] { const b = this.b.exactBbox(); return [[b[0][0], b[0][1]], [b[1][0], b[1][1]]]; }
+  /** every face's loops, as free curves */
+  private loops(): number[][] { return this.b.faces.flatMap((f) => f.wires.map((w) => curvesOf(w.edges))); }
+  /** all the boundary curves, placed on the plane */
+  private placed(pl: Frame): number[] {
+    const P = placement(pl);
+    const cs = this.loops().flat();
+    for (const c of cs) W.SmApiTransform(c, P);
+    return cs;
+  }
+  extrude(pl: Frame, h: number, opts: { twist?: number; direction?: V3; taper?: number } = {}): Shape {
+    const dir = nrm(opts.direction ?? pl.normal), d = h < 0 ? scl(dir, -1) : dir;
+    if (opts.twist || (opts.taper != null && opts.taper !== 1)) return this.skinned(pl, h, opts.twist ?? 0, opts.taper ?? 1, dir);
+    const cs = this.placed(pl);
+    try { return new Body(W.SmApiCreateLinearSweep(cs, d, Math.abs(h), 1)); } finally { for (const c of cs) W.destroy(c); }
+  }
+  /**
+   * A twisted or tapered extrusion: SMLib has no such sweep, so the solid is lofted (skinned) through copies of the
+   * outline, turned and scaled step by step — cubic through 12° steps for a twist, ruled for a taper alone.
+   */
+  private skinned(pl: Frame, h: number, twist: number, taper: number, dir: V3): Shape {
+    // each loop lofted on its own; a region's holes then cut from its outline, and the regions joined
+    const n = twist ? Math.max(3, Math.ceil(Math.abs(twist) / 12)) : 1;
+    const P = placement(pl);
+    const loft = (edges: Edge[]): number => {
+      const base = curvesOf(edges), all: number[] = [], counts: number[] = [];
+      try {
+        for (const c of base) W.SmApiTransform(c, P);
+        for (let k = 0; k <= n; k++) {
+          const t = k / n, s = 1 + (taper - 1) * t;
+          for (const c of base) {
+            const x = W.curveCopy(c);
+            all.push(x);
+            if (s !== 1) W.SmApiScaleByPt(x, pl.origin, [s, s, s]);
+            if (twist) W.SmApiRotate(x, pl.origin, pl.normal, twist * t);
+            W.SmApiTranslate(x, scl(dir, h * t));
+          }
+          counts.push(base.length);
+        }
+        return W.SmApiCreateSkinPrimitive(counts, all, twist ? 3 : 1, 1).rpResult;
+      } finally { for (const c of [...base, ...all]) W.destroy(c); }
+    };
+    const regions = this.b.faces.map((f) => {
+      const [outer, ...holes] = f.wires;
+      const solid = new Body(loft(outer.edges));
+      return holes.length ? boolean("cut", [solid], holes.map((w) => new Body(loft(w.edges)))) as Body : solid;
+    });
+    return regions.length === 1 ? regions[0] : boolean("union", [regions[0]], regions.slice(1));
+  }
+  revolve(pl: Frame, axis: V3, opts: { origin?: V3; angle?: number } = {}): Shape {
+    const cs = this.placed(pl);
+    try { return new Body(W.SmApiCreateRotationalSweep(cs, opts.origin ?? pl.origin, axis, opts.angle ?? 360, 1)); }
+    finally { for (const c of cs) W.destroy(c); }
+  }
+  wire(pl: Frame): Wire {
+    const P = placement(pl);
+    const cs = curvesOf(this.b.faces[0].outerWire().edges);
+    for (const c of cs) W.SmApiTransform(c, P);
+    return new SWire(cs.map((c) => new CEdge(c)));
+  }
+  faces(pl: Frame): Face[] { return this.b.clone().transform(frameRows(pl), pl.origin).faces; }
+}
+/** the rotation rows taking local XY to a frame */
+function frameRows(pl: Frame): [V3, V3, V3] {
+  const P = placement(pl), z = cross(P.xAxis, P.yAxis);
+  return [[P.xAxis[0], P.yAxis[0], z[0]], [P.xAxis[1], P.yAxis[1], z[1]], [P.xAxis[2], P.yAxis[2], z[2]]];
+}
+const emptyBody = () => { const b = Object.create(Body.prototype) as Body; (b as any).held = null; return b; };
+
+const p3 = (p: V2): V3 => [p[0], p[1], 0];
+/** the pen gathers the outline's curves (in XY) and makes the region when it's closed */
+class SPen implements Pen {
+  constructor(private start: V2, private at: V2, private segs: number[]) {}
+  private to(p: V2, c: number) { return new SPen(this.start, p, [...this.segs, c]); }
+  lineTo(p: V2) { return this.to(p, W.SmApiCreateLineSegment(p3(this.at), p3(p))); }
+  hLine(dx: number) { return this.lineTo([this.at[0] + dx, this.at[1]]); }
+  hLineTo(x: number) { return this.lineTo([x, this.at[1]]); }
+  arcTo(end: V2, mid: V2) { return this.to(end, arc2(this.at, mid, end)); }
+  bezierTo(end: V2, c1: V2, c2: V2) { return this.to(end, bezierCurve([p3(this.at), p3(c1), p3(c2), p3(end)])); }
+  close(): Profile {
+    const segs = Math.hypot(this.at[0] - this.start[0], this.at[1] - this.start[1]) > 1e-9 ? [...this.segs, W.SmApiCreateLineSegment(p3(this.at), p3(this.start))] : this.segs;
+    return Prof.of(segs);
+  }
+}
+/** the arc from a through m to b in the XY plane */
+function arc2(a: V2, m: V2, b: V2): number {
+  const d = 2 * (a[0] * (m[1] - b[1]) + m[0] * (b[1] - a[1]) + b[0] * (a[1] - m[1]));
+  if (Math.abs(d) < 1e-14) return W.SmApiCreateLineSegment(p3(a), p3(b));
+  const s = (p: V2) => p[0] * p[0] + p[1] * p[1];
+  const cx = (s(a) * (m[1] - b[1]) + s(m) * (b[1] - a[1]) + s(b) * (a[1] - m[1])) / d;
+  const cy = (s(a) * (b[0] - m[0]) + s(m) * (a[0] - b[0]) + s(b) * (m[0] - a[0])) / d;
+  const r = Math.hypot(a[0] - cx, a[1] - cy);
+  const ang = (p: V2) => Math.atan2(p[1] - cy, p[0] - cx) * DEG;
+  let a0 = ang(a), a1 = ang(b), am = ang(m);
+  const ccw = (x: number, y: number) => ((y - x) % 360 + 360) % 360;
+  // counter-clockwise from a0 to a1 passes m: that arc; otherwise the counter-clockwise arc from b to a (the same arc)
+  if (ccw(a0, am) > ccw(a0, a1)) [a0, a1] = [a1, a0];
+  let e = a0 + ccw(a0, a1);
+  if (e <= a0) e += 360;
+  return W.SmApiCreateArc([cx, cy, 0], r, a0, e);
+}
+/** a Bézier curve through its control points */
+function bezierCurve(pts: V3[]): number {
+  const deg = pts.length - 1;
+  return W.SmApiCreateCanonicalCurve(pts, [0, 1], [deg + 1, deg + 1], null, deg, 6);
+}
+
+// ---------------------------------------------------------------- distances
+/** the point of a shape nearest p */
+function nearestOn(s: Topo, p: V3): { d: number; q: V3 } {
+  if (s instanceof SVertex) return { d: len(sub(s.point, p)), q: s.point };
+  if (s instanceof Body) { const r = W.SmApiBrepClosestPoint(s.p, p); return { d: r.rdDistance, q: r.rClosestPoint }; }
+  if (s instanceof BFace) { const r = W.SmApiFaceClosestPoint(s.fp, p); return { d: r.rdDistance, q: r.rClosestPoint }; }
+  if (s instanceof BEdge) { const r = W.SmApiEdgeClosestPoint(s.ep, p); return { d: r.rdDistance, q: r.rClosestPoint }; }
+  if (s instanceof CEdge) { const r = W.SmApiCurveClosestPoint(s.cp, p); return { d: r.rdDistance, q: r.rClosestPoint }; }
+  const items = s instanceof Compound ? s.items : s instanceof SWire ? s.items : [];
+  let best = { d: Infinity, q: [NaN, NaN, NaN] as V3 };
+  for (const i of items) { const r = nearestOn(i, p); if (r.d < best.d) best = r; }
+  return best;
+}
+/** seeds for the alternating search: points spread over a shape */
+function seeds(s: Topo): V3[] {
+  if (s instanceof SVertex) return [s.point];
+  if (s instanceof EdgeBase) return s.samples([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]);
+  const b = s.bbox(), c = scl(add(b[0], b[1]), 0.5);
+  return [c, b[0], b[1]];
+}
+/** closest points: from seeds on each, project back and forth until it settles */
+function closestPts(a: Topo, b: Topo): Closest {
+  let best: Closest = { d: Infinity, p1: [NaN, NaN, NaN], p2: [NaN, NaN, NaN] };
+  for (const s of [...seeds(b).map((p) => ({ from: p, onA: true })), ...seeds(a).map((p) => ({ from: p, onA: false }))]) {
+    let p1: V3, p2: V3;
+    if (s.onA) { p1 = nearestOn(a, s.from).q; p2 = nearestOn(b, p1).q; } else { p2 = nearestOn(b, s.from).q; p1 = nearestOn(a, p2).q; }
+    let d = len(sub(p1, p2));
+    for (let k = 0; k < 24; k++) {
+      const q1 = nearestOn(a, p2).q, q2 = nearestOn(b, q1).q, e = len(sub(q1, q2));
+      if (!(e < d - 1e-12)) break;
+      p1 = q1; p2 = q2; d = e;
+    }
+    if (d < best.d) best = { d, p1, p2 };
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------- solids from flat pieces
+function sewn(sheets: number[]): Shape {
+  const all = W.combineSheets(sheets);
+  for (const s of sheets) W.destroy(s);
+  try { W.SmApiStitchIntoSolid(all); } catch (e) { W.destroy(all); throw e; }
+  return new Body(all);
+}
+const polyCurves = (pts: V3[]) => pts.map((p, i) => W.SmApiCreateLineSegment(p, pts[(i + 1) % pts.length]));
+
+// ---------------------------------------------------------------- files
+/** "#rrggbb" as [r, g, b] from 0 to 1 */
+function rgb(c?: string): [number, number, number] | null {
+  const m = c && /^#?([0-9a-f]{6})$/i.exec(c.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+}
+function b64(u8: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+function readStl(bytes: Uint8Array): { V: number[]; F: number[] } {
+  const V: number[] = [], F: number[] = [], key = new Map<string, number>();
+  const vert = (x: number, y: number, z: number) => { const k = `${x},${y},${z}`; let i = key.get(k); if (i == null) { i = V.length / 3; key.set(k, i); V.push(x, y, z); } return i; };
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const n = bytes.length >= 84 ? dv.getUint32(80, true) : 0;
+  if (bytes.length === 84 + n * 50) {
+    for (let t = 0; t < n; t++) { const o = 84 + t * 50 + 12; for (let k = 0; k < 3; k++) F.push(vert(dv.getFloat32(o + k * 12, true), dv.getFloat32(o + k * 12 + 4, true), dv.getFloat32(o + k * 12 + 8, true))); }
+  } else {
+    const nums = new TextDecoder().decode(bytes).match(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g) ?? [];
+    for (const v of nums) { const [, x, y, z] = v.split(/\s+/); F.push(vert(+x, +y, +z)); }
+  }
+  return { V, F };
+}
+
+// ---------------------------------------------------------------- the kernel
+export const wasmlib: GeomKernel = {
+  name: "wasmlib",
+
+  box: (w, d, h) => new Body(W.SmApiCreateBox([-w / 2, -d / 2, 0], w, d, h)),
+  boxBetween: (p0, p1) => new Body(W.SmApiCreateBox([Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.min(p0[2], p1[2])], Math.abs(p1[0] - p0[0]), Math.abs(p1[1] - p0[1]), Math.abs(p1[2] - p0[2]))),
+  cylinder: (r, h, base = [0, 0, 0], dir = [0, 0, 1]) => {
+    const d = nrm(dir);
+    if (d[2] > 1 - 1e-12) return new Body(W.SmApiCreateCylinder(base, r, h));
+    const b = W.SmApiCreateCylinder([0, 0, 0], r, h);
+    W.SmApiTransform(b, placement({ origin: base, xDir: perp(d), normal: d }));
+    return new Body(b);
+  },
+  sphere: (r) => new Body(W.SmApiCreateSphere([0, 0, 0], r)),
+  ellipsoid: (a, b, c) => { const s = W.SmApiCreateSphere([0, 0, 0], 1); W.SmApiScale(s, [a, b, c]); return new Body(s); },
+
+  vertex: (p) => new SVertex(p),
+  line: (a, b) => new CEdge(W.SmApiCreateLineSegment(a, b)),
+  circle: (r, c, n) => { const x = W.SmApiCreateCircle_Circle([0, 0, 0], r); W.SmApiTransform(x, placement({ origin: c, xDir: perp(nrm(n)), normal: n })); return new CEdge(x); },
+  arc: (a, m, b) => {
+    // in the plane of the three points
+    const z = nrm(cross(sub(m, a), sub(b, a))), x = perp(z), y = cross(z, x);
+    const loc = (p: V3): V2 => [dot(sub(p, a), x), dot(sub(p, a), y)];
+    const c = arc2(loc(a), loc(m), loc(b));
+    W.SmApiTransform(c, { origin: a, xAxis: x, yAxis: y });
+    return new CEdge(c);
+  },
+  bezier: (pts) => new CEdge(bezierCurve(pts)),
+  helix: (pitch, h, r, center, dir, left) => {
+    const c = W.SmApiCreateHelix([0, 0, 0], h, r, r, h / pitch, left ? 0 : 1, 1e-4);
+    W.SmApiTransform(c, placement({ origin: center, xDir: perp(nrm(dir)), normal: dir }));
+    return new Compound([new CEdge(c)]);
+  },
+  wire: (edges) => new SWire(edges.flatMap((e) => (e instanceof SWire ? e.items : [e as Edge]))),
+
+  polygon: (pts) => planarFaces(polyCurves(pts))[0],
+  planarFace: (outer, holes = []) => planarFaces([outer, ...holes].flatMap((w) => curvesOf(w.edges)))[0],
+  solidFromFaces: (faces) => sewn(faces.map((f) => (f as BFace).sheet())),
+  polyhedron: (polys) => sewn(polys.map((p) => W.SmApiCreatePlanarFaces(polyCurves(p)))),
+  meshSolid(V, F) {
+    // SMLib has no mesh-to-Brep conversion: one flat face per triangle, sewn — fine for a few thousand, hopeless (and
+    // memory-hungry) beyond, where it gives up and the caller falls back
+    if (F.length / 3 > 4000) return null;
+    try {
+      const polys: V3[][] = [];
+      for (let t = 0; t < F.length; t += 3) polys.push([0, 1, 2].map((k) => [V[3 * F[t + k]], V[3 * F[t + k] + 1], V[3 * F[t + k] + 2]] as V3));
+      const s = wasmlib.polyhedron(polys, () => [0, 0, 1]);
+      return s.kind === "solid" ? s : null;
+    } catch { return null; }
+  },
+  compound: (shapes) => new Compound(shapes.flatMap((s) => (s instanceof Compound ? s.items : [s]))),
+
+  pen: (start) => new SPen(start, start, []),
+  circle2: (r) => Prof.of([W.SmApiCreateCircle_Circle([0, 0, 0], r)]),
+  rect: (w, h) => Prof.of(W.SmApiCreateRectangle([0, 0, 0], w, h)),
+  roundedRect: (w, h, r) => {
+    if (r <= 0) return wasmlib.rect(w, h);
+    const x = w / 2, y = h / 2, k = r * (1 - Math.SQRT1_2);
+    return new SPen([-x + r, -y], [-x + r, -y], []).lineTo([x - r, -y]).arcTo([x, -y + r], [x - k, -y + k]).lineTo([x, y - r])
+      .arcTo([x - r, y], [x - k, y - k]).lineTo([-x + r, y]).arcTo([-x, y - r], [-x + k, y - k]).lineTo([-x, -y + r])
+      .arcTo([-x + r, -y], [-x + k, -y + k]).close();
+  },
+  regularPolygon: (r, n) => Prof.of(W.SmApiCreateRegularPolygon([0, 0, 0], n, r)),
+  ellipse2: (rx, ry) => Prof.of([W.SmApiCreateEllipse([0, 0, 0], rx, ry)]),
+  interpolated: (pts) => {
+    // a closed curve through the points (the last one may already repeat the first)
+    const q = pts.length > 1 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-9 ? pts.slice(0, -1) : pts;
+    return Prof.of([W.SmApiCreateCurveInterpPoints([...q, q[0]].map(p3), 1)]);
+  },
+
+  loft(wires, o) {
+    const cs = wires.map((w) => curvesOf(w.edges));
+    try { return new Body(W.SmApiCreateSkinPrimitive(cs.map((c) => c.length), cs.flat(), o.ruled ? 1 : 3, 1).rpResult); }
+    finally { for (const c of cs.flat()) W.destroy(c); }
+  },
+  sweep(profile, spine) {
+    const path = spine.edges.length === 1 ? (spine.edges[0] as EdgeBase).curve() : unsupported("sweeping along a path of several edges");
+    const prof = curvesOf(profile.edges);
+    try { return new Body(W.SmApiCreateCurveSweep(prof, path, 0, 0, { capEnds: true }).rpResult); }
+    finally { for (const c of [...prof, path]) W.destroy(c); }
+  },
+  prism: (edge, v) => { const c = (edge as EdgeBase).curve(); try { return new Body(W.SmApiCreateLinearSweep([c], nrm(v), len(v), 0)); } finally { W.destroy(c); } },
+  booleanMany(kind, base, tools) {
+    try { return boolean(kind === "cut" ? "cut" : "union", parts(base), tools.flatMap(parts)); } catch { return null; }
+  },
+  section(a, b) {
+    const A = a instanceof BFace ? [new Body(a.sheet())] : parts(a);
+    const curves: number[] = [];
+    for (const x of A) for (const y of parts(b)) curves.push(...W.SmApiIntersectBreps(x.p, y.p).rCurves3d);
+    return curves.length ? compound(curves.map((c) => new CEdge(c))) : null;
+  },
+  imprint(shape, edges) {
+    // SMLib has no imprint, but it can split a lone face along a curve projected onto it: so each line's face is
+    // taken out, split, and sewn back in with the rest
+    try {
+      const ps = parts(shape);
+      if (ps.length !== 1) return null;
+      let body = W.SmApiBrepCopy(ps[0].p);
+      const lines = edges instanceof Compound ? edges.edges : (edges as Shape).edges ?? [edges as unknown as Edge];
+      for (const e of lines) {
+        const m = (e as EdgeBase).pointAt(0.5);
+        let face = 0, best = Infinity;
+        for (const f of W.brepFaces(body)) { const d = W.SmApiFaceClosestPoint(f, m).rdDistance; if (d < best) { best = d; face = f; } }
+        if (!face || best > 1e-4) { W.destroy(body); return null; }
+        const n = W.faceNormal(face, m).normal, crv = (e as EdgeBase).curve();
+        const rest = W.brepFaces(body).filter((f) => f !== face);
+        let piece = W.keepFaces(body, [face], false), split = 0;
+        try { split = W.SmApiTrimProjectParallel(piece, crv, scl(n, -1), m, 2); piece = 0; }
+        finally { W.destroy(crv); if (piece) W.destroy(piece); }
+        const others = W.keepFaces(body, rest, false);
+        W.destroy(body);
+        body = W.combineSheets([others, split]);
+        W.destroy(others); W.destroy(split);
+        W.SmApiStitchIntoSolid(body);
+      }
+      const out = new Body(body);
+      return out.kind === "solid" ? out : (out.delete(), null);
+    } catch { return null; }
+  },
+  unify: (shape) => shape,
+  offsetSolid(shape, d, mode: OffsetMode) {
+    try { return new Body(W.SmApiOffsetBrepFull(one(new Compound([shape])).p, d, mode === "intersection" ? 1 : 0, 1)); } catch { return null; }
+  },
+  draft(shape, faces, dir, angle, neutral) {
+    // SMLib has no face draft, but it can extrude a profile with tapered sides: so a prism with all its side faces
+    // drafted about one of its caps (a draft feature on a block, a support's slope) is rebuilt that way. Anything else
+    // isn't supported (null).
+    try {
+      const ps = parts(shape);
+      if (ps.length !== 1) return { shape: null };
+      const d = nrm(dir), all = ps[0].faces as BFace[], caps: BFace[] = [], sides: BFace[] = [];
+      for (const f of all) {
+        const k = dot(f.normalAt(), d);
+        if (f.info.kind === "plane" && Math.abs(Math.abs(k) - 1) < 1e-9) caps.push(f);
+        else if (Math.abs(k) < 1e-9 && Math.abs(dot(f.normalAt(f.pointOnSurface(0.25, 0.75)), d)) < 1e-9) sides.push(f);
+        else return { shape: null };
+      }
+      const chosen = new Set(faces.map((f) => (f as BFace).fp));
+      if (caps.length !== 2 || sides.length !== chosen.size || !sides.every((f) => chosen.has(f.fp))) return { shape: null };
+      // the neutral plane at one of the caps (within a loose box's slack)
+      const level = (f: BFace) => dot(f.center, d), n0 = dot(neutral, d), tall = Math.abs(level(caps[0]) - level(caps[1]));
+      const base = caps.find((f) => Math.abs(level(f) - n0) < Math.max(1e-4, 1e-3 * tall));
+      if (!base) return { shape: null };
+      const h = level(caps[0] === base ? caps[1] : caps[0]) - level(base), up = h > 0 ? d : scl(d, -1);
+      // the base cap's loops, laid in XY with the prism above them
+      const P = placement({ origin: base.center, xDir: perp(up), normal: up });
+      const z = cross(P.xAxis, P.yAxis), o = P.origin;
+      const toLocal = { origin: [-dot(P.xAxis, o), -dot(P.yAxis, o), -dot(z, o)] as V3, xAxis: [P.xAxis[0], P.yAxis[0], z[0]] as V3, yAxis: [P.xAxis[1], P.yAxis[1], z[1]] as V3 };
+      const cs = base.wires.flatMap((w) => curvesOf(w.edges));
+      let r = 0;
+      try {
+        for (const c of cs) W.SmApiTransform(c, toLocal);
+        // OpenCascade's angle leans the walls in towards +dir; the taper narrows along the extrusion
+        r = W.SmApiCreateTaperExtrude(cs, Math.abs(h), up === d ? angle : -angle, 3, 0);
+      } finally { for (const c of cs) W.destroy(c); }
+      // the loops' winding picks the side it grows to: turn it over if it went below
+      const bb = W.SmApiBrepBoundingBox(r, 0);
+      if (bb.rMin[2] + bb.rMax[2] < 0) W.mirror(r, [0, 0, 1], [0, 0, 0]);
+      W.SmApiTransform(r, P);
+      return { shape: new Body(r) };
+    } catch { return { shape: null }; }
+  },
+  distance(a, b) {
+    if (Array.isArray(a) && Array.isArray(b)) return len(sub(a, b));
+    if (Array.isArray(a)) return nearestOn(b as Topo, a).d;
+    if (Array.isArray(b)) return nearestOn(a, b).d;
+    if (a instanceof SVertex) return nearestOn(b as Topo, a.point).d;
+    if (b instanceof SVertex) return nearestOn(a, (b as SVertex).point).d;
+    if (a instanceof Body && b instanceof Body) return W.SmApiBrepDistance(a.p, b.p);
+    return closestPts(a, b as Topo).d;
+  },
+  closest(a, b) { try { return closestPts(a, b); } catch { return null; } },
+  segmentHits(shape, a, b) {
+    const out: V3[] = [];
+    const hits = (p: Body, a: V3, b: V3): V3[] => {
+      const l = W.SmApiCreateLineSegment(a, b);
+      try { return W.SmApiIntersectCurveBrep(l, p.p).rPoints; } finally { W.destroy(l); }
+    };
+    for (const p of parts(shape)) {
+      try { out.push(...hits(p, a, b)); continue; } catch { /* the segment grazes an edge: nudge it */ }
+      const d = nrm(sub(b, a)), side = scl(perp(d), 1e-6 * Math.max(1, len(sub(b, a))));
+      try { out.push(...hits(p, add(a, side), add(b, side))); continue; } catch { /* face by face, then */ }
+      const l = W.SmApiCreateLineSegment(a, b);
+      try { for (const f of W.brepFaces(p.p)) { try { out.push(...W.SmApiIntersectCurveFace(l, f).rPoints); } catch { /* */ } } } finally { W.destroy(l); }
+    }
+    return out.sort((x, y) => len(sub(x, a)) - len(sub(y, a)));
+  },
+
+  importStep: async () => unsupported("STEP import"),
+  // WASMLib's own STEP writer (SMLib has none)
+  exportStep: (items: StepItem[]) => new Blob([W.stepWrite(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
+  readBrep: () => unsupported("reading OpenCascade BRep files"),
+  importStl(bytes) {
+    const { V, F } = readStl(bytes);
+    const s = wasmlib.meshSolid(V, F);
+    if (!s) throw new Error("The STL isn't a closed solid");
+    return s;
+  },
+  deserialize: (text) => {
+    if (text === "E") return emptyBody();
+    if (text.startsWith("[")) return compound((JSON.parse(text) as string[]).map((t) => wasmlib.deserialize(t)));
+    return new Body(W.readBrep(unb64(text), false));
+  },
+};
+
+/** load WASMLib (once) and hand back the backend */
+export async function loadWasmlib(): Promise<GeomKernel> {
+  if (!W) { W = await createWASMLib(); W.init(); }
+  return wasmlib;
+}

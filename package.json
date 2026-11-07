@@ -30,10 +30,12 @@
   "devDependencies": {
     "@classcad/smlibwasm": "^0.6.2",
     "@types/three": "^0.186.0",
+    "occt-wasm": "^5.16.0",
     "playwright": "^1.64.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "wasmlib": "github:au12/wasmlib#main"
   },
   "type": "module"
 }
