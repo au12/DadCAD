@@ -61,9 +61,10 @@ otherwise idle 2-core machine. Raw numbers: `bench/results.json`.
 | Mesh import (21; its reconstruction is OpenCascade-built) | 21 | 17 | — | — |
 | STEP export / import | ✓ / ✓ | ✓ / ✓ | ✓ (WASMLib's own writer) / ✗ | ✓ / ✓ |
 
-**Every kernel builds every part, and the volumes agree** — to the last digit on everything but threads (within 0.2%,
-and OCCT 7 and OCCT 8 differ from each other by as much: it's how each approximates a thread surface and integrates
-over it) and the shelled box, where both SMLib builds round the inside corners (25 faces vs 22, −0.52% — arguably
+**Every kernel builds every part, and the volumes agree** — to the last digit on everything but threads (within 0.2%:
+the thread solids are the same, but OCCT 7's volume, replicad's quick integration with no tolerance, reads about 0.16%
+high on a thread's twisted surface — 1 175.42 mm³ against 1 173.49 mm³ on the M8 bolt — where OCCT 8 integrates to a
+tolerance) and the shelled box, where both SMLib builds round the inside corners (25 faces vs 22, −0.52% — arguably
 better for printing).
 
 OCCT 8's one failure is a shell that needs OpenCascade's self-intersection pass for rounded offsets, which occt-wasm's
