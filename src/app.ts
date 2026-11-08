@@ -343,9 +343,10 @@ export class App {
 
   // ================================================================ evaluation
   private rebuildSeq = 0;
-  async rebuild(fit = false) {
+  /** `fast`: mid-drag — a quick mesh preview will do (the drag's end asks for the exact build) */
+  async rebuild(fit = false, fast = false) {
     const seq = ++this.rebuildSeq;
-    const res = await this.kernel.evaluate(this.docForEval(), this.detail);
+    const res = await this.kernel.evaluate(this.docForEval(), this.detail, fast);
     if (!res || seq !== this.rebuildSeq) return;
     this.applyResult(res);
     if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
@@ -807,7 +808,7 @@ export class App {
       const t = toField(a.from + a.rate * (v - hd.value));
       setPath(f, a.key, t); this.setFieldText(a.key, t);
     }
-    this.draftChanged(false, 40);
+    this.draftChanged(false, 40, true);
   }
   /** a full-length band is no longer full length, from the moment a drag at one of its ends starts */
   private dragSet = false;
@@ -851,7 +852,7 @@ export class App {
       setPath(f, k, str);
       this.setFieldText(k, str);
     }
-    this.draftChanged(false, 40);
+    this.draftChanged(false, 40, true);
   }
   /** a field's name, as the panel shows it ("Width", "Offset Y"…) */
   private fieldLabel(key: string): string {
@@ -1928,8 +1929,8 @@ export class App {
     this.updateSnapHold();
     if (render) this.renderSheet();
   }
-  /** called whenever a field changes */
-  draftChanged(rerender: boolean, delay = 220) {
+  /** called whenever a field changes; `fast` while a drag is still going (see rebuild) */
+  draftChanged(rerender: boolean, delay = 220, fast = false) {
     if (!this.draft) return;
     // a library part keeps the name of what it is (M3 × 12 screw) as its size changes — unless it's been renamed
     const d = this.draft;
@@ -1952,7 +1953,7 @@ export class App {
     }
     this.vp.setSelection(this.draft?.type === "paint" ? [] : this.draftPicks()); // paint shows itself
     clearTimeout(this.previewTimer);
-    this.previewTimer = window.setTimeout(() => this.rebuild(), delay);
+    this.previewTimer = window.setTimeout(() => this.rebuild(false, fast), delay);
   }
   /**
    * A typed value was committed. The panel is redrawn only if that changes what it shows (a box appearing, a note's

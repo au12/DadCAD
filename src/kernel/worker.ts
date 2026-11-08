@@ -4,6 +4,8 @@ import opencascade from "replicad-opencascadejs";
 import ocWasm from "replicad-opencascadejs/wasm?url";
 import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
+import manifoldWasm from "manifold-3d/manifold.wasm?url";
+import { initFast } from "./fastbool";
 import * as R from "replicad";
 import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { initSolver } from "../core/solver";
@@ -16,6 +18,9 @@ const quick = new Engine("preview"), full = new Engine("full", idbShapeStore());
 /** the engine whose result is on screen (picks, measures and projections must use the same shapes) */
 let engine = quick;
 let lastDoc: any = null;
+/** the last evaluation was a quick mesh preview (a drag): the engine's shapes are the step before it, so anything that
+reads them builds the exact result first */
+let quickShown = false;
 /** the mesh of each body as last sent to the page (by object: the engine hands back the same one while unchanged) */
 const sent = new Map<string, BodyMesh>();
 /** threads loosened for the printer (Automatically Adjust Tolerances): its own engine, so the view's stays as it is */
@@ -45,10 +50,13 @@ let ready: Promise<void> | null = null;
 function init() {
   if (!ready) {
     ready = (async () => {
+      // (Manifold, for quick previews while dragging, loads alongside; if it can't, drags just build exactly)
+      const fast = initFast(manifoldWasm).catch((e) => console.warn("quick previews unavailable", e));
       const oc = await (opencascade as any)({ locateFile: () => ocWasm });
       R.setOC(oc);
       await initSolver(gcsWasm);
       try { setTextFont(await R.loadFont(fontUrl, "default")); } catch (e) { console.warn("font load failed", e); }
+      await fast;
     })();
   }
   return ready;
@@ -72,12 +80,14 @@ self.onmessage = async (ev: MessageEvent) => {
   const reply = (result: any, transfer: Transferable[] = []) => (self as any).postMessage({ id, ok: true, result }, transfer);
   try {
     await init();
+    if (quickShown && cmd !== "evaluate" && lastDoc) { await engine.evaluate(lastDoc); quickShown = false; }
     switch (cmd) {
       case "init": return reply(true);
       case "evaluate": {
         engine = (args.detail as Detail) === "full" ? full : quick;
         lastDoc = args.doc;
-        const r = await engine.evaluate(args.doc);
+        const r = await engine.evaluate(args.doc, { fast: !!args.fast });
+        quickShown = !!r.fast;
         // bodies the page already has (the same mesh as last sent) go as a stub: no copy, no transfer, no re-upload
         if (args.fresh) sent.clear();
         const fresh = r.bodies.filter((b) => sent.get(b.id) !== b);
