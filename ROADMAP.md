@@ -82,6 +82,8 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 
 | Idea | Why it matters | Notes |
 |---|---|---|
+| Quick previews for patterns, combine and text | Dragging a pattern's count or spacing, or text cut into a part, still rebuilds exactly every step (seconds on big parts) | Same Manifold path as holes and extrusions: copies of the drawn mesh moved, then one boolean |
+| Multithreaded OpenCascade | Booleans and meshing could use the phone's other cores | The threaded build already ships in replicad's package. Measured on 2 cores: meshing 9.7 → 5.0 s, a 192-hole boolean 1.0 → 0.5 s; needs COOP/COEP headers from the server and DadCAD calling the mesher in parallel itself (replicad's doesn't); fillets, shells and threads don't gain |
 | Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
 | Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
 | Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap, so any design becomes a mount |
