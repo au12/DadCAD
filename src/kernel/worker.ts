@@ -1,12 +1,14 @@
 /// <reference lib="webworker" />
-// Kernel worker: hosts OpenCascade (replicad) off the UI thread (sketches whose sizes follow parameters are re-solved
-// here too, with the same solver the sketcher uses).
+// Kernel worker: hosts the geometry kernel (OpenCascade, through the kernel interface in ./geom) off the UI thread
+// (sketches whose sizes follow parameters are re-solved here too, with the same solver the sketcher uses).
 import opencascade from "replicad-opencascadejs";
 import ocWasm from "replicad-opencascadejs/wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { initFast } from "./fastbool";
-import * as R from "replicad";
+import { useKernel } from "./geom";
+import { occtKernel } from "./geom/occt";
+import { loadFont } from "./font";
 import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { setTextFont } from "./text";
 import { idbShapeStore } from "./shapestore";
@@ -51,9 +53,8 @@ function init() {
     ready = (async () => {
       // (Manifold, for quick previews while dragging, loads alongside; if it can't, drags just build exactly)
       const fast = initFast(manifoldWasm).catch((e) => console.warn("quick previews unavailable", e));
-      const oc = await (opencascade as any)({ locateFile: () => ocWasm });
-      R.setOC(oc);
-      try { setTextFont(await R.loadFont(fontUrl, "default")); } catch (e) { console.warn("font load failed", e); }
+      useKernel(occtKernel(await (opencascade as any)({ locateFile: () => ocWasm })));
+      try { setTextFont(await loadFont(fontUrl)); } catch (e) { console.warn("font load failed", e); }
       await fast;
     })();
   }

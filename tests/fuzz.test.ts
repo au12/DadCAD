@@ -1,13 +1,13 @@
 // Edge cases a beta tester found by feeding odd values in: each should give a clear message, never a crash,
 // a hang, or a silently wrong part
-import { build, check, box, cylinder, R, oc } from "./lib";
+import { build, check, box, cylinder } from "./lib";
 import { evaluate, paramCtx } from "../src/core/expr";
 import { parsePath, parseSVG, parseDXF, toSVG, toDXF } from "../src/io/vector";
 
 const XY = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1] };
 const P = (shape: string, params: Record<string, string>, extra: any = {}) =>
   ({ id: "b", name: "b", type: "primitive", shape, params, plane: XY, offset: ["0", "0", "0"], rotate: "0", centered: false, op: "new", targets: [], ...extra });
-const valid = (s: any) => { try { const an = new oc.BRepCheck_Analyzer(s.wrapped, false, false); return an.IsValid() && R.measureVolume(s) > 0; } catch { return false; } };
+const valid = (s: any) => { try { return s.isValid() && s.volume() > 0; } catch { return false; } };
 const errOf = (t: any, id: string) => t.r.status.find((s: any) => s.id === id)?.error ?? "";
 const timed = async (f: () => Promise<any>) => { const t0 = Date.now(); const r = await f(); return { r, ms: Date.now() - t0 }; };
 
@@ -95,7 +95,7 @@ for (const [rad, th] of [["1", "2"], ["3", "2"], ["1", "1"]]) {
   const thr = { id: "th", name: "th", type: "thread", face: { body: "b", p: [3, 0, 10] }, spec: { standard: "ISO", label: "M6x1", clearance: "0.15" }, full: true, length: "10", offset: "0", chamfer: false };
   const t = await build([P("tube", { diameter: "6", inner: "3", height: "20" }), thr]);
   const s = t.shape("b")!;
-  const bore = s.faces.some((f: any) => { if (f.geomType !== "CYLINDRE") return false; const bb = f.boundingBox; return Math.abs(bb.width - 3) < 0.05; });
+  const bore = s.faces.some((f: any) => { if (f.geomType !== "CYLINDRE") return false; const bb = f.exactBbox(); return Math.abs(bb[1][0] - bb[0][0] - 3) < 0.05; });
   check("a threaded tube keeps its bore", !t.problems.length && bore, t.problems.join(";"));
 }
 
@@ -156,5 +156,5 @@ for (const [k, v] of [["backlash", "5"], ["backlash", "2"], ["pressure", "50"], 
   doc.features.push(P("tube", { diameter: "6", inner: "3", height: "20" }) as any, { id: "th", name: "th", type: "thread", face: { body: "b", p: [3, 0, 10] }, spec: { standard: "ISO", label: "M6x1", clearance: "0.15" }, full: true, length: "10", offset: "0", chamfer: false } as any);
   await eng.evaluate(doc);
   const s = (eng as any).state.get("b").shape;
-  check("the quick look of a threaded tube keeps its bore", s.faces.some((f: any) => f.geomType === "CYLINDRE" && Math.abs(f.boundingBox.width - 3) < 0.05));
+  check("the quick look of a threaded tube keeps its bore", s.faces.some((f: any) => f.geomType === "CYLINDRE" && Math.abs(f.exactBbox()[1][0] - f.exactBbox()[0][0] - 3) < 0.05));
 }

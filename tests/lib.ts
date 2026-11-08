@@ -1,6 +1,7 @@
 // Shared set-up for the engine tests: the geometry kernel and solver loaded in Node, an Engine, and small checks.
 import opencascade from "replicad-opencascadejs";
-import * as R from "replicad";
+import { K, useKernel, type Shape } from "../src/kernel/geom";
+import { occtKernel } from "../src/kernel/geom/occt";
 import { fileURLToPath } from "url";
 import { Engine } from "../src/kernel/engine";
 import { newDoc, STD_PLANES, type CadDoc } from "../src/core/types";
@@ -9,10 +10,18 @@ const g = globalThis as any;
 if (!g.__dadcadOC) {
   const wasm = fileURLToPath(new URL("../node_modules/replicad-opencascadejs/dist/replicad_single.wasm", import.meta.url));
   g.__dadcadOC = await (opencascade as any)({ locateFile: () => wasm });
-  R.setOC(g.__dadcadOC);
+  g.__dadcadKernel = occtKernel(g.__dadcadOC);
 }
+// DADCAD_KERNEL=smlib | wasmlib | occtwasm runs the engine tests on another backend (see docs/kernel.md)
+const which = process.env.DADCAD_KERNEL;
+if (which && which !== "occt" && !g.__dadcadAlt) {
+  g.__dadcadAlt = await (await import("./kernels")).loadKernel(which as any, g.__dadcadOC);
+  g.__dadcadKernel = g.__dadcadAlt;
+}
+useKernel(g.__dadcadKernel);
+/** the OpenCascade module (mesh import still builds its B-reps on it directly) */
 export const oc = g.__dadcadOC;
-export { R, STD_PLANES };
+export { K, STD_PLANES };
 g.__dadcadTests ??= { pass: 0, fail: 0, failures: [] as string[] };
 const T = g.__dadcadTests;
 
@@ -28,8 +37,8 @@ export async function build(features: any[], params: { name: string; expr: strin
   const doc: CadDoc = newDoc("test"); doc.features.push(...features); doc.params = params;
   const r = await eng.evaluate(doc);
   const problems = r.status.filter((s) => s.error).map((s) => `${s.id}: ${s.error}`);
-  const shape = (id: string) => (eng as any).state.get(id)?.shape as R.Shape3D | undefined;
-  const volume = (id: string) => { const s = shape(id); return s ? R.measureVolume(s) : 0; };
+  const shape = (id: string) => (eng as any).state.get(id)?.shape as Shape | undefined;
+  const volume = (id: string) => { const s = shape(id); return s ? s.volume() : 0; };
   return { eng, doc, r, problems, shape, volume };
 }
 

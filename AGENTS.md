@@ -122,9 +122,18 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Watch the bundle.** Every MB is downloaded and cached on phones. New dependencies need a reason; heavy ones
   (WASM, fonts, data tables) need a strong one.
 - **MIT licence → no GPL dependencies in the shipped app.** (This is why real OpenSCAD-WASM is deferred.)
-- **Kernel:** OpenCascade via replicad stays. The `kernel-interface` branch put the engine behind a `GeomKernel`
-  interface and benchmarked SMLib: correct but 2–5× slower, so it isn't used. Don't swap kernels without a
-  benchmark that says otherwise.
+- **Kernel interface** (`src/kernel/geom`, design and results in `docs/kernel.md`): the engine talks only to `K` and
+  the opaque `Shape` / `Face` / `Edge` handles in `geom/api.ts`; each kernel is a backend behind it. Nothing outside
+  `src/kernel/geom/<backend>` imports replicad (`tests/kernel.test.ts` fails if it does) — except mesh import's
+  reconstruction (`src/mesh2solid/brep.ts`, `rebuild.ts`), which still builds OpenCascade shapes. New engine code goes
+  through `K`; what a backend can't do, it refuses with an error naming it (its `unsupported(...)`), never a silent
+  approximation.
+- **Kernel:** OpenCascade 7 via replicad (backend `occt`) is the one the app ships and the default everywhere. The
+  others — `wasmlib` (SMLib built from source, [au12/WASMLib](https://github.com/au12/WASMLib)), `occtwasm`
+  (OpenCascade 8) and `smlib` (smlibwasm) — are dev dependencies for tests and the benchmark only; nothing of theirs
+  is bundled. `DADCAD_KERNEL=wasmlib npm test` runs the suite on one. **The four-way benchmark is the gate:** don't
+  switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
+  it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`).
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is
   combined on the meshes already drawn, in Manifold; the drag's end asks for the exact build. A preview is only
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).

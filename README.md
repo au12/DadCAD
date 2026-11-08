@@ -401,7 +401,7 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Geometry:** [OpenCascade](https://dev.opencascade.org/) via [replicad](https://replicad.xyz/) — the same industrial B-rep kernel behind FreeCAD, so fillets, booleans and STEP export are exact, not mesh approximations.
+- **Geometry:** [OpenCascade](https://dev.opencascade.org/) via [replicad](https://replicad.xyz/) — the same industrial B-rep kernel behind FreeCAD, so fillets, booleans and STEP export are exact, not mesh approximations. The engine reaches it through one kernel interface (`src/kernel/geom`), so another kernel can be put behind it and compared on the same parts ([docs/kernel.md](docs/kernel.md)).
 - **Quick previews:** [Manifold](https://github.com/elalish/manifold) cuts and joins the meshes already on screen while you drag a size; OpenCascade builds the exact part when you let go. The preview is only drawn — never saved, exported, measured or built on.
 - **Sketch solver:** DadCAD's own (MIT, plain TypeScript, `src/core/solve`). It merges what's simply equal before iterating, splits the sketch into independent pieces, solves each with sparse Levenberg–Marquardt (with fallbacks for the awkward ones), and works out exactly which constraints repeat or clash. It runs on the UI thread so dragging is instant, and in the worker when parameters change. Against FreeCAD's planegcs, which it replaced, on thousands of random sketches: it solves everything planegcs does and more (started 100 mm off a known answer: 600 of 600 against 441), never by squashing geometry, about 1.6× faster to solve and 11× faster to say what's still free. How it works and how to add to it: [docs/solver.md](docs/solver.md).
 - **Everything runs on your device.** The server just stores files and serves the app; all modeling happens client-side, so a Raspberry Pi can host it.
@@ -430,6 +430,8 @@ node server/server.mjs   # in another terminal, for sync
 npm run build        # type-check, bundle, pre-compress into dist/
 npm start            # serve dist/ + API on :3000
 npm test             # engine tests (OpenCascade in Node): modelling, export, mesh import, connectors, paint, supports…
+DADCAD_KERNEL=wasmlib npm test   # the same tests on another geometry kernel (wasmlib, occtwasm or smlib; see docs/kernel.md)
+node bench/run.mjs   # four kernels build the same everyday parts: speed, validity, volumes → bench/results.json
 npm run test:smoke   # Playwright: sketch → extrude → fillet → export, on a desktop and a phone (needs a running build)
 npm run test:controls  # Playwright, by touch: every tool's controls on the model — each one can be grabbed where it's drawn, none crowd another, and a drag moves its value the way it shows (phone upright and on its side, with Parameters open, and a desktop)
 ```
@@ -442,7 +444,8 @@ The screenshots in this README are made by `node scripts/screenshots.mjs`, which
 
 ```
 src/core/       document model, expressions & units, the sketch solver (solve/) and its bridge, profile detection, thread tables
-src/kernel/     OpenCascade engine (feature evaluation, threads, queries), part generators + Web Worker + RPC client
+src/kernel/     the modelling engine (feature evaluation, threads, queries), part generators + Web Worker + RPC client;
+                geom/ is the kernel interface and its backends (OpenCascade, the app's; SMLib and OpenCascade 8 for comparison)
 src/sketcher/   the touch-first sketcher and its editing operations (fillet, offset, mirror, pattern, project)
 src/view/       Three.js viewport, picking, view cube, section caps, print analysis
 src/ui/         feature definitions & forms, icons, DOM helpers

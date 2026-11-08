@@ -15,7 +15,8 @@ import { threadVolumeDelta } from "./threads";
 import { mark } from "./prof";
 import { TripleMap } from "./la";
 import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
-import * as R from "replicad";
+import { K, type Edge, type Shape } from "../kernel/geom";
+import { replicadOf } from "../kernel/geom/occt";
 
 type OC = any;
 export const BODY = "__mesh_import__";
@@ -235,14 +236,12 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
 async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units, withSteps: number, tol: number) {
   const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
   try {
-    const name = `/m2t_${Date.now()}_${Math.random().toString(36).slice(2)}.brep`;
-    oc.FS.writeFile(name, brep);
-    const raw = new oc.TopoDS_Shape();
-    try { if (!oc.BinTools.Read(raw, name, new oc.Message_ProgressRange())) return null; } finally { try { oc.FS.unlink(name); } catch { /* */ } }
-    const shape = R.cast(raw) as R.Shape3D;
-    const one = rebuildTree(oc, shape, units, BODY);
+    let shape: Shape;
+    try { shape = K.readBrep(brep); } catch { return null; }
+    // (the steps are worked out on OpenCascade's own shape: see rebuild.ts)
+    const one = rebuildTree(oc, replicadOf(shape), units, BODY);
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
-    const candidates = one ? [one] : mixedTrees(oc, shape, units, BODY);
+    const candidates = one ? [one] : mixedTrees(oc, replicadOf(shape), units, BODY);
     if (!candidates.length) { D("no decomposition"); return null; }
     for (const tree of candidates) if (await treeHolds(tree)) return tree;
     return null;
@@ -253,11 +252,11 @@ async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units,
       const r = await eng.evaluate(doc);
       const bad = r.status.filter((s) => s.error || s.warning);
       if (bad.length) { D("steps failed", bad.map((b) => `${b.id}: ${b.error ?? b.warning}`).join("; ")); return false; }
-      const made = (eng as any).state.get(BODY)?.shape as R.Shape3D | undefined;
+      const made = (eng as any).state.get(BODY)?.shape as Shape | undefined;
       if (!made) { D("no body"); return false; }
-      const v0 = R.measureVolume(shape), v1 = R.measureVolume(made);
+      const v0 = shape.volume(), v1 = made.volume();
       // the steps make the ideal shape; the imported solid's edges were fitted to the mesh, within its tolerance
-      const tolV = Math.max(1e-5 * v0, 0.5 * tol * R.measureArea(shape), 1e-3);
+      const tolV = Math.max(1e-5 * v0, 0.5 * tol * shape.area(), 1e-3);
       if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); return false; }
       // the very same solid, not just as much of it (a mirrored sketch would hold as much): every bit of each surface
       // lies on the other. (Not by booleans: on faces that lie on one another they're unreliable.)
@@ -416,13 +415,13 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, pat
 }
 
 /** how far the farthest of a few hundred points spread over a's surface lies from b's */
-function farthest(a: R.Shape3D, b: R.Shape3D): number {
-  const m = a.mesh({ tolerance: 0.05, angularTolerance: 0.3 }) as any;
-  const V = m.vertices as number[], n = V.length / 3, step = Math.max(1, Math.floor(n / 300));
+function farthest(a: Shape, b: Shape): number {
+  const m = a.mesh({ tolerance: 0.05, angularTolerance: 0.3 });
+  const V = m.vertices, n = V.length / 3, step = Math.max(1, Math.floor(n / 300));
   let worst = 0;
   for (let i = 0; i < n; i += step) {
-    const v = R.makeVertex([V[3 * i], V[3 * i + 1], V[3 * i + 2]]);
-    try { worst = Math.max(worst, R.measureDistanceBetween(v as any, b)); } finally { v.delete?.(); }
+    const v = K.vertex([V[3 * i], V[3 * i + 1], V[3 * i + 2]]);
+    try { worst = Math.max(worst, K.distance(v, b)); } finally { v.delete(); }
   }
   return worst;
 }
@@ -432,17 +431,17 @@ async function extendFailedBlends(eng: Engine, doc: ReturnType<typeof newDoc>, i
   if (!bad.length || bad.length > 6) return false;
   doc.features = [imp];
   await eng.evaluate(doc);
-  const base = (eng as any).state.get(BODY)?.shape as R.Shape3D | undefined;
+  const base = (eng as any).state.get(BODY)?.shape as Shape | undefined;
   if (!base) return false;
   const edges = base.edges, faces = base.faces;
-  const near = (a: any, b: any) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) < 1e-4;
+  const near = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-4;
   let any = false;
   for (const st of bad) {
-    const chain: R.Edge[] = [];
+    const chain: Edge[] = [];
     for (const e of st.edges as { p: [number, number, number] }[]) {
-      const v = R.makeVertex(e.p);
-      let best: R.Edge | null = null, bd = Infinity;
-      for (const ed of edges) { const d = R.measureDistanceBetween(v as any, ed as any); if (d < bd) { bd = d; best = ed; } }
+      const v = K.vertex(e.p);
+      let best: Edge | null = null, bd = Infinity;
+      for (const ed of edges) { const d = K.distance(v, ed); if (d < bd) { bd = d; best = ed; } }
       if (!best || bd > 1e-3) { chain.length = 0; break; }
       if (!chain.some((c) => c.isSame(best!))) chain.push(best);
     }
@@ -454,7 +453,7 @@ async function extendFailedBlends(eng: Engine, doc: ReturnType<typeof newDoc>, i
     const ends = pts.filter((p) => pts.filter((q) => near(p, q)).length === 1);
     const extra = floor.edges.filter((fe) => !chain.some((e) => e.isSame(fe)) && ends.some((p) => near(fe.startPoint, p) || near(fe.endPoint, p)));
     if (!extra.length) continue;
-    const tryStep = { ...st, edges: [...st.edges, ...extra.map((e) => { const m = e.pointAt(0.5); return { body: BODY, p: [m.x, m.y, m.z] }; })] };
+    const tryStep = { ...st, edges: [...st.edges, ...extra.map((e) => ({ body: BODY, p: e.pointAt(0.5) }))] };
     doc.features = [imp, tryStep];
     const r = await eng.evaluate(doc);
     const stt = r.status.find((x) => x.id === st.id);
@@ -475,11 +474,7 @@ function plainSteps(steps: Feature[]): Feature[] {
 function brepVolume(oc: OC, brep: Uint8Array | undefined): number {
   if (!brep) return NaN;
   try {
-    const name = `/m2v_${Date.now()}_${Math.random().toString(36).slice(2)}.brep`;
-    oc.FS.writeFile(name, brep);
-    const raw = new oc.TopoDS_Shape();
-    try { if (!oc.BinTools.Read(raw, name, new oc.Message_ProgressRange())) return NaN; } finally { try { oc.FS.unlink(name); } catch { /* */ } }
-    return R.measureVolume(R.cast(raw) as R.Shape3D);
+    return K.readBrep(brep).volume();
   } catch { return NaN; }
 }
 
