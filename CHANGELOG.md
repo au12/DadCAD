@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.14.0 — 2026-11-07
+
+Dragging a size no longer waits for the full rebuild. While you drag, DadCAD shows a quick version of the cut, join or pattern made from the part as it's already drawn, and builds the exact part the moment you let go.
+
+### Faster
+- **Quick previews while you drag.** Drag an arrow, ring, grip or the move dot on a step that adds to, cuts into or overlaps a part — an extrusion, a revolve, a box or cylinder, holes, a sweep or loft, gears, hinges and snap-fits, a pattern, Combine, or text — and the model follows your finger using the shapes already on screen ([Manifold](https://github.com/elalish/manifold) does the cutting and joining). Let go and the exact part replaces it, the same as before. Time per drag step on a 2-core test machine, before → after:
+  - a hole in a knob with a diamond knurl (real threads and knurls on): 1.4 s → 17 ms
+  - a pattern of 100 pins, dragging the spacing: 282 → 7 ms
+  - a boss on a plate with 48 holes, dragging its height: 146 → 14 ms
+  - a pocket in a filleted bracket, dragging its depth: 92 → 15 ms
+  - 12 or more ribs joined round a hub, dragging the count: 1.6 s → 0.64 s
+  - a plate with 192 holes, dragging their diameter: 1.4 s → 0.42 s
+  - text engraved in a plate, dragging its size: 426 → 235 ms (building the letters themselves still takes most of it)
+- **What you see while dragging is drawn, not built.** Nothing is saved, exported or measured from it, and it's never used as the starting point for anything else. Typing a value still builds exactly, straight away.
+
 ## v0.13.2 — 2026-11-07
 
 Easier on the battery: the view stops drawing when nothing moves, and an edit only sends the parts that changed.

@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.13.2 (November 2026). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: v0.14.0 (November 2026). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -82,8 +82,8 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Quick previews for patterns, combine and text | Dragging a pattern's count or spacing, or text cut into a part, still rebuilds exactly every step (seconds on big parts) | Same Manifold path as holes and extrusions: copies of the drawn mesh moved, then one boolean |
-| Multithreaded OpenCascade | Booleans and meshing could use the phone's other cores | The threaded build already ships in replicad's package. Measured on 2 cores: meshing 9.7 → 5.0 s, a 192-hole boolean 1.0 → 0.5 s; needs COOP/COEP headers from the server and DadCAD calling the mesher in parallel itself (replicad's doesn't); fillets, shells and threads don't gain |
+| Quick previews for the remaining steps | Fillet, chamfer, shell, draft, thread and knurl drags still rebuild exactly every step | These change faces rather than combine solids, so a mesh boolean can't stand in; the knurl and thread bands could show the quick-look lines while dragging |
+| Faster drawing of faces with many holes | Turning the exact part into triangles is most of a rebuild: 963 of 1,490 ms on a plate with 192 holes, nearly all of it on the two faces the holes go through | Triangulate flat faces ourselves (as thread flanks already are) instead of OpenCascade's mesher |
 | Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
 | Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
 | Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap, so any design becomes a mount |
@@ -133,12 +133,14 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
 | Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
+| Multithreaded OpenCascade (its threaded build, on the phone's other cores) | Measured in November 2026 on DadCAD's 13 benchmark parts: rebuilds were no faster with threads on (192-hole plate 1,069 → 1,071 ms) and some slower (a box with every edge filleted 120 → 182 ms). replicad meshes on one thread whatever OpenCascade could do, and a face with many holes can't be split across cores. Fine STL/3MF exports were 1.1–1.7× faster, but not enough for two server headers, a 22 MB kernel swapped in every offline cache and a fallback for plain-HTTP setups | replicad's mesher can use OpenCascade's parallel mesher, or exports become the slow part people notice |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
 
 ## Shipped
 
 | Idea | Version |
 |---|---|
+| Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger on the drawn meshes (Manifold), the exact part built when you let go | v0.14.0 |
 | The view stops drawing when nothing moves; an edit sends only the parts that changed (less battery, faster edits) | v0.13.2 |
 | A Snap button to hold on a phone (Alt for touch): nothing snaps while it's held, sketching and placing on a face | v0.13.1 |
 | Snapping rebuilt: intersections, quadrants, tangents, parallel / perpendicular to any line, 15° steps, lining up with points and along extensions (dashed guides), equal lengths and sizes, squares, sizes rounded from the shape's start, the part's edges and projected points, snaps that hold steady, Alt to place freely, a Snap button in the sketch toolbar, and snapping when placing holes, shapes and text on a face | v0.13.0 |

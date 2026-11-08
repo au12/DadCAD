@@ -122,8 +122,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is
   combined on the meshes already drawn, in Manifold; the drag's end asks for the exact build. A preview is only
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).
-  Only `applyOp` booleans are previewed so far. Don't use Manifold's `getMesh(normalIdx)`: it corrupts Manifold's
-  memory on big cuts.
+  Covers `applyOp` booleans, patterns, Combine and text; fillet/shell/draft/thread/knurl rebuild exactly. Don't
+  use Manifold's `getMesh(normalIdx)`: it corrupts Manifold's memory on big cuts.
+- **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
+  on one thread. Deferred; see ROADMAP before re-arguing it.
 - **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the
   document model changes, migrate on load rather than breaking older files.
 - Feature references are geometric (points on geometry, re-matched after edits). When a match is lost, **warn
