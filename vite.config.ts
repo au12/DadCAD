@@ -10,7 +10,7 @@ export default defineConfig({
   worker: { format: "es" },
   build: { target: "es2022", chunkSizeWarningLimit: 4000, assetsInlineLimit: 0 },
   server: { host: true, proxy: { "/api": "http://localhost:3000" } },
-  optimizeDeps: { exclude: ["replicad-opencascadejs", "@salusoft89/planegcs"] },
+  optimizeDeps: { exclude: ["replicad-opencascadejs"] },
   plugins: [
     VitePWA({
       registerType: "prompt",

@@ -4,14 +4,12 @@ import * as R from "replicad";
 import { fileURLToPath } from "url";
 import { Engine } from "../src/kernel/engine";
 import { newDoc, STD_PLANES, type CadDoc } from "../src/core/types";
-import { initSolver } from "../src/core/solver";
 
 const g = globalThis as any;
 if (!g.__dadcadOC) {
   const wasm = fileURLToPath(new URL("../node_modules/replicad-opencascadejs/dist/replicad_single.wasm", import.meta.url));
   g.__dadcadOC = await (opencascade as any)({ locateFile: () => wasm });
   R.setOC(g.__dadcadOC);
-  await initSolver(fileURLToPath(new URL("../node_modules/@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm", import.meta.url)));
 }
 export const oc = g.__dadcadOC;
 export { R, STD_PLANES };
