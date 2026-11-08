@@ -93,70 +93,68 @@ What each backend had to build from what its kernel offers (`src/kernel/geom/<ba
 
 ### Speed
 
-Building each part (the modelling steps, median of 3):
+Building each part (the modelling steps, median of 3; a run's first part also pays for warming up, so the filleted
+box reads high on every kernel — the paired runs in [Making WASMLib faster](#making-wasmlib-faster-november-2026) are
+warm):
 
 | Part | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
 |---|---:|---:|---:|---:|
-| Box, every edge filleted (8 three-way corners) | 65 ms | 97 ms | 130 ms | 130 ms |
-| L-bracket: join, 3 holes, r6 corner, then every edge r1 | 154 ms | 119 ms | 137 ms | 400 ms |
-| Plate with 48 holes (one hole step) | 136 ms | 169 ms | 298 ms | 621 ms |
-| Box with boss, shelled 2 mm | 112 ms | 157 ms | 141 ms | 291 ms |
-| M8 bolt, real thread | 109 ms | 87 ms | 461 ms | 3 904 ms |
-| M8 nut, tapped hole | 1 817 ms | 1 446 ms | **150 ms** | 9 112 ms |
-| Knurled knob (3 026 faces) | 1 907 ms | 1 424 ms | 4 394 ms | 7 521 ms |
-| Engraved text (796 faces) | 695 ms | 807 ms | 1 619 ms | 2 125 ms |
-| Helical gear, 30 teeth | 1 002 ms | 1 860 ms | 1 166 ms | 2 386 ms |
-| Coincident-face joins and a flush cut | 32 ms | 60 ms | **7 ms** | 12 ms |
-| 12 pins patterned and joined | 27 ms | 22 ms | 43 ms | 82 ms |
-| Draft, four walls 3° | 10 ms | 17 ms | 11 ms | 13 ms |
+| Box, every edge filleted (8 three-way corners) | **71 ms** | 131 ms | 111 ms | 140 ms |
+| L-bracket: join, 3 holes, r6 corner, then every edge r1 | 129 ms | **78 ms** | 139 ms | 571 ms |
+| Plate with 48 holes (one hole step) | **156 ms** | 159 ms | 189 ms | 733 ms |
+| Box with boss, shelled 2 mm | 144 ms | **102 ms** | 153 ms | 313 ms |
+| M8 bolt, real thread | 209 ms | **95 ms** | 458 ms | 5 724 ms |
+| M8 nut, tapped hole | 1 978 ms | 1 683 ms | **182 ms** | 10 636 ms |
+| Knurled knob (3 026 faces) | 2 184 ms | **1 749 ms** | 2 606 ms | 9 012 ms |
+| Engraved text (796 faces) | 809 ms | 1 264 ms | **721 ms** | 2 161 ms |
+| Helical gear, 30 teeth | 942 ms | 1 986 ms | **883 ms** | 2 646 ms |
+| Coincident-face joins and a flush cut | 37 ms | 69 ms | **9 ms** | 13 ms |
+| 12 pins patterned and joined | 34 ms | **24 ms** | 39 ms | 91 ms |
+| Draft, four walls 3° | **9 ms** | 19 ms | **9 ms** | 14 ms |
 
 Meshing the result for STL (fine):
 
 | Part | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
 |---|---:|---:|---:|---:|
-| Box, every edge filleted | 13 ms | 26 ms | 24 ms | 45 ms |
-| L-bracket | 76 ms | 66 ms | 102 ms | 158 ms |
-| Plate with 48 holes | 199 ms | 187 ms | 191 ms | 364 ms |
-| M8 bolt | 6 375 ms | 13 008 ms | **925 ms** | 2 022 ms |
-| M8 nut | 1 297 ms | 1 177 ms | **225 ms** | 645 ms |
-| Knurled knob | 268 ms | 332 ms | **226 ms** | 353 ms |
-| Engraved text | 108 ms | 103 ms | **80 ms** | 181 ms |
-| Helical gear | 226 ms | 189 ms | **165 ms** | 380 ms |
-| 12 pins | 28 ms | 31 ms | 53 ms | 79 ms |
+| Box, every edge filleted | **20 ms** | 30 ms | 33 ms | 68 ms |
+| L-bracket | **91 ms** | 97 ms | 95 ms | 164 ms |
+| Plate with 48 holes | **249 ms** | 251 ms | 259 ms | 378 ms |
+| M8 bolt | 8 740 ms | 14 760 ms | **1 060 ms** | 2 158 ms |
+| M8 nut | 1 329 ms | 1 804 ms | **350 ms** | 707 ms |
+| Knurled knob | 339 ms | 307 ms | **261 ms** | 405 ms |
+| Engraved text | 134 ms | 149 ms | **115 ms** | 269 ms |
+| Helical gear | 211 ms | 213 ms | **203 ms** | 514 ms |
+| 12 pins | 42 ms | **34 ms** | 55 ms | 95 ms |
 
 Single operations through the interface:
 
 | Operation | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
 |---|---:|---:|---:|---:|
-| Fillet 12 box edges | 34 ms | 50 ms | 46 ms | 94 ms |
-| 48 holes, one boolean | 98 ms | 271 ms | 427 ms¹ | 650 ms |
-| 48 holes, one at a time | 830 ms | 891 ms | **349 ms** | 642 ms |
-| Twisted extrusion (thread section, 20 turns), then its volume | 28 ms | 1 476 ms | 590 ms | 15 754 ms |
-| Shell a filleted box | 54 ms | 61 ms | 252 ms | 593 ms |
-| STEP export | 86 ms | 90 ms | **54 ms** | 148 ms |
-| Fine mesh of a filleted box | 60 ms | 75 ms | 94 ms | 160 ms |
-
-¹ A noisy run: nine back-to-back runs of the same operation gave 315–348 ms (median), on this build and on the one
-before it alike. WASMLib still cuts the tools one at a time here; see below.
+| Fillet 12 box edges, then the volume | 33 ms | 53 ms | **32 ms** | 88 ms |
+| 48 holes, one boolean | **98 ms** | 309 ms | 259 ms | 618 ms |
+| 48 holes, one at a time | 887 ms | 1 230 ms | **350 ms** | 778 ms |
+| Twisted extrusion (thread section, 20 turns), then its volume | **30 ms** | 1 758 ms | 540 ms | 17 646 ms |
+| Shell a filleted box | 65 ms | **58 ms** | 229 ms | 593 ms |
+| STEP export | 122 ms | 100 ms | **41 ms** | 147 ms |
+| Fine mesh of a filleted box | **72 ms** | 80 ms | 141 ms | 249 ms |
 
 | | OCCT 7 | OCCT 8 | WASMLib | smlibwasm |
 |---|---:|---:|---:|---:|
 | WebAssembly | 23 MB (5.7 MB brotli) | 21.3 MB (5.3 MB brotli) | **7.0 MB (2.0 MB brotli)** | 9.4 MB (2.6 MB brotli) |
-| Load in Node | 295 ms | 219 ms | **148 ms** | 157 ms |
+| Load in Node | 440 ms | 396 ms | **178 ms** | 322 ms |
 | Licence | LGPL-2.1 (+ exception) | LGPL-2.1 (wrapper MIT/Apache) | **Apache-2.0** | Apache-2.0 (wrapper MIT) |
 
 ### Reading it
 
-1. **WASMLib is SMLib done properly.** Same kernel as smlibwasm, but faster on 10 of 12 parts (up to 60× on the
-   tapped nut; the filleted box and the draft are level), on every mesh, and 27× on the twist; smaller and quicker to
-   load. Its build is faithful: upstream's own SM_API test suite passes 127/127 in it, within ~7% of a native build's
-   time. Much of smlibwasm's slowness was its wrapper, not SMLib.
-2. **Against OpenCascade 7, SMLib is now competitive on threads and still behind on everyday features.** WASMLib wins
-   the tapped nut (12× quicker), coincident-face booleans, one-at-a-time holes, STEP export and nearly all meshing —
-   threads mesh 6–7× faster, so a printable bolt (build + STL) takes 1.4 s against OpenCascade's 6.5 s. Its own screw
-   sweep brought a bolt's *build* from 15× slower to about 4× (0.46 s against 0.11 s) and the helical gear level. But
-   fillets, shells, text, knurls and the one-step hole grid are 1.3–4.7× slower. It is a third the size, loads 2×
-   faster, and is Apache-licensed.
+1. **WASMLib is SMLib done properly.** Same kernel as smlibwasm, but faster on all 12 parts (up to 58× on the
+   tapped nut), on every mesh, and 33× on the twist; smaller and quicker to load. Upstream's own SM_API test suite
+   passes 127/127 in it, with its speed patches as without. Much of smlibwasm's slowness was its wrapper, not SMLib.
+2. **Against OpenCascade 7, SMLib is now level on everyday features and ahead on threads and meshing.** WASMLib wins
+   the tapped nut (11× quicker), engraved text, the helical gear, coincident-face booleans, one-at-a-time holes (2.5×),
+   STEP export (3×) and most meshing — thread meshes 4–8× faster, so a printable bolt (build + STL) takes 1.5 s against
+   OpenCascade's 8.9 s. Fillets, the bracket, the shelled box and the draft are level. Still slower: shelling curved
+   faces (3.5×), one boolean with many tools (2.6×), a bolt's build (2.2×), knurls (1.2×) and the plate of holes
+   (1.2×). It is a third the size, loads 2.5× faster, and is Apache-licensed.
 3. **OpenCascade 8 through occt-wasm is a wash.** Faster than OpenCascade 7 on threads, knurls and the bracket,
    slower on gears, text, fillets and one-step booleans; its volume calculation is slow on threads (most of the
    twisted-extrusion time) and its thread meshes are slower still. Same licence, a facade that lacks a few calls DadCAD
@@ -164,13 +162,13 @@ before it alike. WASMLib still cuts the tools one at a time here; see below.
 
 ### Recommendation
 
-1. **Stay on OpenCascade 7 (opencascade.js).** It is the fastest on the steps people do most (fillets, shells, text,
-   gears), close on threads, and has no gaps. Neither challenger beats it overall.
+1. **Stay on OpenCascade 7 (opencascade.js).** It has no gaps (STEP import, mesh import's reconstruction), is
+   fastest on shells and one-step booleans, and the app is built and tested on it. WASMLib now matches or beats it on
+   most parts, so this is no longer a speed call but a completeness one.
 2. **Make WASMLib the SMLib backend and keep it tested; drop smlibwasm.** WASMLib supersedes it on every count, runs
    every engine test, and is the switch to make if the licence ever matters (closed-source or app-store builds) — it
-   would cost speed on fillets, shells and text, and STEP import. Re-run `node bench/run.mjs` when that question
-   comes up; the slow spots to attack next are how SMLib evaluates cylinders and cones (below) and its volume
-   integration.
+   would cost speed on shells and knurls, and STEP import. Re-run `node bench/run.mjs` when that question comes up;
+   what's left to attack is listed under [Making WASMLib faster](#making-wasmlib-faster-november-2026).
 3. **Don't move to occt-wasm yet.** Revisit if opencascade.js stops being updated or occt-wasm's facade fills its
    gaps; the backend is ready (`DADCAD_KERNEL=occtwasm`).
 
@@ -231,14 +229,77 @@ or join does the lot. It works — same volumes, valid — but it isn't faster, 
 
 **The lead for next time:** in every profile with cylinders in it — hole cuts, building cylinders, their volumes —
 30–45% of the time is `SmCone::Evaluate`, because SMLib evaluates a cylinder's or cone's derivatives through its NURBS
-form (`N_SrfDerivs`) and only its points from the circle. Working the derivatives out from the circle would speed up
-every hole, but it is a change inside SMLib, which WASMLib so far builds unmodified from upstream.
+form (`N_SrfDerivs`) and only its points from the circle. (`N_SrfDerivs` itself is now 2.6× quicker — see below —
+which took most of the sting out of this.)
 
 ### Bounding boxes
 
 SMLib's quick box goes by control nets, which bulge up to two fifths of a radius outside round faces turned off the
 axes, and its tight box is slow (70 ms on the 48-hole plate). Ø6 pins copied round an axis came back with boxes up to
-1.2 mm too big — boxes the view and the bed checks use (`tests/fastbool.test.ts` failed on WASMLib). WASMLib's `brepBox` takes the quick box of every face and
-tightens only the round faces that reach outside the rest — a flat face from its outer loop's edges, a cylinder or cone
+1.2 mm too big — boxes the view and the bed checks use (`tests/fastbool.test.ts` failed on WASMLib). WASMLib's
+`brepBox` takes the quick box of every face and tightens only the round faces that reach outside the rest — a flat face from its outer loop's edges, a cylinder or cone
 from its edges (a ruled face never reaches past them), only the edges that stick out: exact on both, 0.09 ms on the
 plate (the quick box: 0.06 ms).
+
+## Making WASMLib faster (November 2026)
+
+After the screw sweep, WASMLib was still 1.3–4.7× slower than OpenCascade on fillets, shells, engraved text and
+knurls. Replaying the real calls from these benchmark parts natively (g++ -O2) under callgrind showed it wasn't
+WebAssembly — native SMLib was as slow — but SMLib doing far more work than the answer needs:
+
+- **Curved work** (fillets, shells, volumes, hole cuts): 33–58% of the time in `N_SrfDerivs`, NLib's NURBS surface
+  derivatives, which took the rational derivatives of every basis function before summing them — and cylinders and
+  cones are evaluated through it too.
+- **Booleans between many faces** (the knurl, text): every face of one body intersected with every face of the other —
+  435 456 pairs to join a knurl's ring to its knob — and, for faces lying in one plane, every edge of both classified
+  against both: a 126-sided knob end against each of 126 coplanar facets.
+- **Text**: classifying a point on the plate's top face marched round every letter-shaped hole already cut in it.
+- **Volume**, which the engine asks for after nearly every fillet, shell and boolean as a check: SMLib integrated all
+  26 mass properties (moments, products of inertia) at every step to return one number.
+
+Five patches in WASMLib (`patches/`, each explained in its README) fix those without changing what's built: a
+face pair or edge or loop is only skipped where its answer is known in advance, and the derivative rewrite is the same
+maths done the textbook way (The NURBS Book, A4.4). Volumes move within the accuracy asked for (a filleted box's error
+went from 1.7e-6 to 1.1e-6, a cylinder's from 3e-7 to 1.3e-5). Upstream's SM_API suite still passes 127/127 —
+quicker, 78 → 57 s in WebAssembly — every part in this benchmark is valid with the same volume, and the engine tests on
+WASMLib are unchanged. And in the backend, a flat face's normal now comes from its plane instead of a call into the
+kernel: deciding which edges to draw asked 36 000 times on the knurl.
+
+Before → after on WASMLib, the two builds alternated on the same machine, median of 5 warm runs each, two rounds
+(OpenCascade 7 alongside, from the two four-way runs):
+
+| | Before | After | OpenCascade 7 |
+|---|---:|---:|---:|
+| Engraved text | 1 350–1 500 ms | **670–710 ms** (2.1×) | 695–809 ms |
+| Knurled knob | 4 740–4 890 ms | **2 530–2 900 ms** (1.7–1.9×) | 1 907–2 184 ms |
+| Plate with 48 holes | 308–345 ms | **196–202 ms** (1.6×) | 136–156 ms |
+| Box, every edge filleted | 59–84 ms | **44–53 ms** (1.3–1.5×) | 65–71 ms |
+| L-bracket | 136–231 ms | **108–128 ms** (1.3×) | 129–154 ms |
+| Fillet 12 box edges, then the volume | 46–69 ms | **34 ms** (1.4×) | 33–34 ms |
+| Shell a filleted box | 234–245 ms | **186–195 ms** (1.3×) | 54–65 ms |
+| 48 holes, one at a time | 388–520 ms | **308–320 ms** (1.3×) | 830–887 ms |
+| Box with boss, shelled | 117–204 ms | 100–144 ms (noisy) | 112–144 ms |
+
+Natively, per call (instructions where this machine's timing was too noisy to tell): a fillet 22% fewer
+instructions, a shell 26% fewer, a volume 16.5 → 6.4 ms, the knurl's join 3.7 → 1.4 s, the 11th letter's cut
+295 → 75 ms.
+
+**Does Manifold make up for it?** No — it covers a different moment. Manifold (`src/kernel/fastbool.ts`) only stands
+in while a size is being dragged, and only for steps that add, cut or intersect (booleans, patterns, Combine, text):
+it cuts the meshes already drawn so the view keeps up, then the exact kernel rebuilds when the finger lifts. Fillets,
+shells, threads and knurls are never previewed that way, and every rebuild after an edit, every export and every
+measurement runs on the exact kernel. Manifold is kernel-agnostic, so it would do the same over WASMLib; it hides
+boolean latency mid-drag, not kernel speed.
+
+**What's left, if WASMLib is to match OpenCascade everywhere:**
+
+- **Shells (3.5×).** SMLib's offset algorithm: tracing curves onto the offset surfaces to make their 2D trim curves
+  (a third of the time), merging the offset pieces with a boolean, extending trimmed edges. Each is its own piece of
+  work inside `SmOffsetExecutive`.
+- **One boolean with many tools (2.6×)**, partly making each cylinder: SMLib finds a new solid's outside by
+  ray-casting (`FindInfiniteRegion`, 7 M instructions for a three-face cylinder). Real hole steps make one and copy it.
+- **Knurls (1.2×).** Joining the ring still deletes the 126 faces it shares with the knob one at a time, each walking
+  the whole 3 400-face shell to see whether it split it (40% of the join); a batched delete with one connectivity pass
+  at the end would remove that, but it changes how SMLib keeps regions in the middle of a boolean — tests first. The
+  ring itself is made as 3 400 faces and stitched (0.6 s); gluing them pair by pair was tried and is slower.
+- **A bolt's build (2.2×)**, now the screw sweep's own fitting and gluing.

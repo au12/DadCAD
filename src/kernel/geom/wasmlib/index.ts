@@ -355,7 +355,9 @@ class BFace extends Base implements Face {
   meshEdges(o: MeshOptions): EdgeMesh { return edgeLines(this.edges, o); }
 
   get center(): V3 { return (W.SmApiFaceComputeCentroid(this.fp, ACC) as any).rCentroid; }
-  normalAt(at?: V3): V3 { return W.faceNormal(this.fp, at ?? null).normal; }
+  // (a flat face's from its plane, without asking the kernel: the engine asks for every edge's two face normals when
+  // it decides which lines to draw, 36 000 times on a knurl's 3 000 facets)
+  normalAt(at?: V3): V3 { return this.info.kind === "plane" ? outwardAt(this, at ?? [0, 0, 0]) : W.faceNormal(this.fp, at ?? null).normal; }
   area(): number { return W.SmApiFaceComputeArea(this.fp, ACC); }
   surface(): Surface {
     const i = this.info, type = this.geomType;
