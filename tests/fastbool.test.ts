@@ -4,6 +4,10 @@ import { check, box, cylinder, near, XY } from "./lib";
 import { Engine, type BodyMesh } from "../src/kernel/engine";
 import { initFast } from "../src/kernel/fastbool";
 import { newDoc } from "../src/core/types";
+import { setTextFont } from "../src/kernel/text";
+import opentype from "opentype.js";
+import { readFileSync } from "fs";
+{ const buf = readFileSync(new URL("../src/assets/fonts/Roboto-Bold.ttf", import.meta.url)); setTextFont(opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))); }
 
 await initFast();
 
@@ -90,4 +94,33 @@ check("a preview is never reused as the result", !again.fast && again.bodies.fin
   const r = await e3.evaluate(d3, { fast: true });
   check("a preview that cuts a body away warns, as the exact build does", r.bodies.length === 0 && !!r.status.find((s) => s.id === "k")?.warning);
 }
-void XY;
+
+/**
+ * The step being dragged is the last one: build it quickly and exactly, and compare every body (same bodies, volume
+ * within 1%, same place)
+ */
+async function same(label: string, features: any[]) {
+  const e = new Engine("preview"), d = newDoc(label);
+  d.features.push(...features);
+  d.focus = features[features.length - 1].id;
+  const q = await e.evaluate(d, { fast: true });
+  const x = await e.evaluate(d);
+  const qs = new Map(q.bodies.map((b) => [b.id, b])), xs = new Map(x.bodies.map((b) => [b.id, b]));
+  const sameIds = qs.size === xs.size && [...xs.keys()].every((k) => qs.has(k));
+  const bad = [...xs].filter(([id, xb]) => { const qb = qs.get(id); return !qb || !near(meshVolume(qb), meshVolume(xb), 0.01) || !qb.bbox.every((p, i) => p.every((v, k) => Math.abs(v - xb.bbox[i][k]) < 0.05)); }).map(([id]) => id);
+  const st = q.status[q.status.length - 1];
+  check(`${label}: previewed, and it matches the exact build`, q.fast === true && !x.fast && sameIds && !bad.length && !st.error, `fast ${q.fast}, bodies ${[...qs.keys()]} vs ${[...xs.keys()]}, off: ${bad}${st.error ? ", " + st.error : ""}`);
+}
+const XYp = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1] };
+const pat = (o: any) => ({ id: "p", name: "p", type: "pattern", bodies: ["k"], kind: "linear", dir: "X", count: "6", spacing: "12", count2: "1", spacing2: "0", dir2: "none", axis: "Z", center: ["0", "0", "0"], angle: "360", join: false, ...o });
+await same("a row of copies", [cylinder("k", 6, 10, { at: [0, 0, 0] }), pat({})]);
+await same("a grid of copies, joined", [box("k", 8, 8, 4), pat({ dir2: "Y", count2: "4", spacing2: "6", join: true })]);
+await same("copies round an axis", [cylinder("k", 6, 10, { at: [22, 0, 0] }), pat({ kind: "circular", count: "12" })]);
+await same("copies round an axis, joined to overlap", [box("k", 30, 4, 4, { at: [0, -2, 0] }), pat({ kind: "circular", count: "8", join: true })]);
+await same("combine: join", [box("a", 40, 40, 10), cylinder("c", 12, 20, { at: [10, 10, 5] }), { id: "cb", name: "cb", type: "combine", target: "a", tools: ["c"], op: "join", keepTools: false }]);
+await same("combine: cut, keeping the tool", [box("a", 40, 40, 10), cylinder("c", 12, 20, { at: [10, 10, -5] }), { id: "cb", name: "cb", type: "combine", target: "a", tools: ["c"], op: "cut", keepTools: true }]);
+await same("combine: intersect", [box("a", 40, 40, 10), cylinder("c", 30, 20, { at: [20, 20, -5] }), { id: "cb", name: "cb", type: "combine", target: "a", tools: ["c"], op: "intersect", keepTools: false }]);
+const textOn = (op: string) => ({ id: "t", name: "t", type: "text", text: "DadCAD", plane: { origin: [0, 0, 5], xDir: [1, 0, 0], normal: [0, 0, 1] }, offset: ["0", "0"], size: "8", depth: "1", rotate: "0", align: "center", layout: 2, op, targets: ["b"] });
+await same("text engraved", [box("b", 70, 20, 5, { at: [-35, -10, 0] }), textOn("cut")]);
+await same("text embossed", [box("b", 70, 20, 5, { at: [-35, -10, 0] }), textOn("join")]);
+void XYp; void XY;

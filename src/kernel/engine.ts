@@ -25,7 +25,7 @@ import { librarySolid } from "./library";
 import { fixWinding, readTriangles, weld } from "../mesh2solid/mesh";
 import { scadSolid } from "./scadbuild";
 import { runScad, scadParams } from "../core/scad";
-import { fastCombine, fastReady, type FaceMesh, type FastOp } from "./fastbool";
+import { fastCombine, fastReady, moveMesh, shiftMat, turnMat, type FaceMesh, type FastOp, type Mat34 } from "./fastbool";
 
 type Shape = R.Shape3D;
 /**
@@ -675,7 +675,7 @@ export class Engine {
     }
     this.noteTool(tb);
     if (this.fastId && tg.length && id.startsWith(this.fastId)) {
-      const quick = this.fastOp(state, tool, op, tg, threaded, cosmetic, parts);
+      const quick = this.fastOp(state, parts ?? [tool], op, tg, { threaded, cosmetic, slid: !!parts });
       if (quick) return quick;
     }
     if (!tg.length) {
@@ -710,40 +710,48 @@ export class Engine {
     return state;
   }
 
+  /** while dragging (see evaluate's `fast`): may step `id` be combined quickly on meshes? */
+  private quick(id: string) { return !!this.fastId && id === this.fastId; }
+  private markFast(ids: string[]) { this.fastBodies = [...(this.fastBodies ?? []), ...ids]; }
+  /** a body as it's drawn now: its quick preview, or its mesh (made now if it hasn't been) */
+  private drawn(b: BodyState): BodyMesh {
+    if (b.preview) return b.preview;
+    let m = meshCache.get(b.shape);
+    if (!m) { m = meshBody("", b); meshCache.set(b.shape, m); }
+    return m;
+  }
+
   /**
-   * The quick version of applyOp's boolean, on meshes (see fastbool.ts): the targets as drawn, the tool meshed as
-   * finely. Null if Manifold can't do it (a mesh that isn't closed): then it's built exactly, as always.
+   * The quick version of a boolean, on meshes (see fastbool.ts): the targets as drawn, the tools meshed as finely.
+   * Join puts every target and the tools into the first target; cut and intersect work on each target. `slid`: the
+   * tools are one shape slid to different spots (meshed once). `warnGone`: say so when a cut takes a whole body away
+   * (as applyOp does). Null if Manifold can't do it (a mesh that isn't closed): then it's built exactly, as always.
    */
-  private fastOp(state: State, tool: Shape, op: BoolOp, tg: string[], threaded: boolean, cosmetic?: Shape[], parts?: Shape[]): State | null {
+  private fastOp(state: State, tools: Shape[], op: BoolOp, tg: string[], o: { threaded?: boolean; cosmetic?: Shape[]; slid?: boolean; warnGone?: boolean } = {}): State | null {
+    const threaded = !!o.threaded;
     try {
-      const drawn = (b: BodyState): BodyMesh => {
-        if (b.preview) return b.preview;
-        let m = meshCache.get(b.shape);
-        if (!m) { m = meshBody("", b); meshCache.set(b.shape, m); }
-        return m;
-      };
       const first = state.get(tg[0])!;
       const { tol, ang } = meshTol(bboxOf(first.shape), "draft", false);
-      const tools = toolMeshes(parts ?? [tool], tol, ang, !!parts);
+      const meshes = toolMeshes(tools, tol, ang, !!o.slid);
       // all worked out before anything changes, so a failure leaves the state as it was for the exact build
       if (op === "join") {
-        const res = fastCombine("join", tg.map((t) => drawn(state.get(t)!)), tools);
+        const res = fastCombine("join", tg.map((t) => this.drawn(state.get(t)!)), meshes);
         if (!res) return null;
         let th = first.threaded || threaded, cos = first.cosmetic, paint = first.paint;
         for (const t of tg.slice(1)) { const b = state.get(t)!; th = th || !!b.threaded; cos = joinCos(cos, b.cosmetic); paint = joinPaint(paint, b); state.delete(t); }
         state.set(tg[0], { ...first, preview: { ...res, id: tg[0] }, threaded: th, cosmetic: cos, paint });
-        this.fastBodies = [tg[0]];
+        this.markFast([tg[0]]);
         return state;
       }
-      const out = tg.map((t) => fastCombine(op as FastOp, [drawn(state.get(t)!)], tools));
+      const out = tg.map((t) => fastCombine(op as FastOp, [this.drawn(state.get(t)!)], meshes));
       let gone = 0;
       tg.forEach((t, i) => {
         const b = state.get(t)!, res = out[i];
         if (!res) { state.delete(t); gone++; }
-        else state.set(t, { ...b, preview: { ...res, id: t }, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, cosmetic) });
+        else state.set(t, { ...b, preview: { ...res, id: t }, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, o.cosmetic) });
       });
-      this.fastBodies = tg;
-      if (gone) throw new Warning(op === "cut"
+      this.markFast(tg);
+      if (gone && o.warnGone !== false) throw new Warning(op === "cut"
         ? `It cut away ${gone === 1 ? "a whole body" : `${gone} whole bodies`} — nothing of ${gone === 1 ? "it" : "them"} is left`
         : `Nothing of ${gone === 1 ? "the body" : `${gone} bodies`} is inside it, so ${gone === 1 ? "it's" : "they're"} gone`, state);
       return state;
@@ -1290,6 +1298,7 @@ export class Engine {
         f.bodies.forEach((bid, bi) => {
           const b = this.body(state, bid);
           const xfs: ((s: Shape) => Shape)[] = [];
+          const mats: Mat34[] = []; // the same moves, for the quick preview's meshes
           if (f.kind === "linear") {
             const n2 = f.dir2 !== "none" ? Math.max(1, Math.round(N(f.count2))) : 1;
             const sp2 = f.dir2 !== "none" ? E(f.spacing2 || "0") : 0;
@@ -1298,13 +1307,36 @@ export class Engine {
               let v = scale(ax(f.dir), i * sp1);
               if (f.dir2 !== "none") v = add(v, scale(ax(f.dir2), j * sp2));
               xfs.push((x) => x.clone().translate(v) as Shape);
+              mats.push(shiftMat(v));
             }
           } else {
             const total = A(f.angle || "360");
             // round a construction axis: about that line (the centre isn't used)
             const c = namedOrConstructAxis(f.axis, this.cons).origin ?? (f.centerPoint ? constructPoint(f.centerPoint, this.cons) : (f.center.map((x) => E(x || "0")) as Vec3));
             const step = Math.abs(total) >= 359.999 ? total / n1 : total / Math.max(1, n1 - 1);
-            for (let i = 1; i < n1; i++) xfs.push((x) => x.clone().rotate(step * i, c, ax(f.axis)) as Shape);
+            for (let i = 1; i < n1; i++) { xfs.push((x) => x.clone().rotate(step * i, c, ax(f.axis)) as Shape); mats.push(turnMat(step * i, c, ax(f.axis))); }
+          }
+          const cosOf0 = (x: (s: Shape) => Shape) => b.cosmetic?.map(x);
+          // while dragging: the copies are the body's mesh moved (joined on meshes), not built and meshed again
+          if (this.quick(f.id)) {
+            try {
+              const m = this.drawn(b), moved = mats.map((x) => moveMesh(m, x));
+              if (f.join) {
+                const res = fastCombine("join", [m], moved);
+                if (!res) throw new Error("nothing");
+                const ps = seedsOf(b);
+                state.set(bid, { ...b, preview: { ...res, id: bid }, cosmetic: b.cosmetic && [...b.cosmetic, ...xfs.flatMap((x) => cosOf0(x) ?? [])], paint: ps && [...ps, ...xfs.flatMap((x) => xfPaint(ps, x) ?? [])] });
+                this.markFast([bid]);
+              } else {
+                // (each copy still gets its real shape: copying is quick, it's meshing them that isn't)
+                moved.forEach((mm, i) => {
+                  const id = `${f.id}:${bi}:${i}`;
+                  state.set(id, { ...b, shape: xfs[i](b.shape), source: f.id, imprints: b.imprints?.map(xfs[i]), cosmetic: cosOf0(xfs[i]), paint: xfPaint(b.paint, xfs[i]), preview: { ...mm, id } });
+                });
+                this.markFast(moved.map((_, i) => `${f.id}:${bi}:${i}`));
+              }
+              return;
+            } catch { /* (built exactly) */ }
           }
           const copies = xfs.map((x) => x(b.shape));
           const cosOf = (x: (s: Shape) => Shape) => b.cosmetic?.map(x);
@@ -1371,6 +1403,25 @@ export class Engine {
       }
       case "combine": {
         const tb = this.body(state, f.target);
+        // while dragging: on meshes (an intersect only with one tool: with more it's what's inside all of them)
+        const others = f.tools.filter((t) => t !== f.target);
+        if (this.quick(f.id) && others.length && (f.op !== "intersect" || others.length === 1)) {
+          try {
+            const meshes = others.map((t) => this.drawn(this.body(state, t)));
+            const res = fastCombine(f.op === "join" ? "join" : f.op === "cut" ? "cut" : "intersect", [this.drawn(tb)], meshes);
+            if (!res) throw new Error("Result is empty");
+            let th = !!tb.threaded, cos = tb.cosmetic, paint = tb.paint;
+            for (const t of others) {
+              const b = state.get(t)!;
+              th = th || !!b.threaded;
+              if (f.op === "join") { cos = joinCos(cos, b.cosmetic); paint = joinPaint(paint, b); }
+              if (!f.keepTools) state.delete(t);
+            }
+            state.set(f.target, { ...tb, preview: { ...res, id: f.target }, threaded: th, cosmetic: cos, paint });
+            this.markFast([f.target]);
+            return state;
+          } catch (e) { if (errMsg(e) === "Result is empty") throw e; /* (built exactly) */ }
+        }
         let s = tb.shape; let th = !!tb.threaded; let cos = tb.cosmetic, paint = tb.paint;
         for (const t of f.tools) {
           if (t === f.target) continue;
@@ -1478,6 +1529,8 @@ export class Engine {
             if (!tg.length) {
               if (cut) throw new Error("Nothing to engrave — the text isn't on a body. Tap a face of the part to place it.");
               state.set(f.id, { shape: whole, source: f.id });
+            } else if (this.quick(f.id) && this.fastOp(state, tools, cut ? "cut" : "join", cut ? tg : [tg[0]], { warnGone: false })) {
+              /* (previewed on meshes while dragging) */
             } else if (cut) {
               for (const t of tg) { const b0 = state.get(t)!; const res = multiBoolean("cut", b0.shape, tools); if (isEmpty(res)) state.delete(t); else state.set(t, { ...b0, shape: res }); }
             } else { const b0 = state.get(tg[0])!; state.set(tg[0], { ...b0, shape: multiBoolean("fuse", b0.shape, tools) }); }
@@ -1506,6 +1559,8 @@ export class Engine {
           if (!tg.length) {
             if (cut) throw new Error("Nothing to engrave — the text isn't on a body. Tap a face of the part to place it.");
             state.set(f.id, { shape: s, source: f.id });
+          } else if (this.quick(f.id) && this.fastOp(state, tools, cut ? "cut" : "join", cut ? tg : [tg[0]], { warnGone: false })) {
+            /* (previewed on meshes while dragging) */
           } else if (cut) {
             for (const t of tg) {
               const b = state.get(t)!;

@@ -193,3 +193,48 @@ function edgesOf(out: any, vertices: Float32Array, normals: Float32Array, tv: Ui
   const edges = new Float32Array(lines);
   return { edges, edgeGroups: new Int32Array([0, edges.length / 3]) };
 }
+
+/** a 3×4 matrix, row by row: [r00 r01 r02 tx, r10 r11 r12 ty, r20 r21 r22 tz] */
+export type Mat34 = number[];
+export const shiftMat = (v: Vec3): Mat34 => [1, 0, 0, v[0], 0, 1, 0, v[1], 0, 0, 1, v[2]];
+/** turned `deg` degrees about the line through `c` along `axis` (right-handed, as OpenCascade turns things) */
+export function turnMat(deg: number, c: Vec3, axis: Vec3): Mat34 {
+  const l = Math.hypot(axis[0], axis[1], axis[2]) || 1, [x, y, z] = [axis[0] / l, axis[1] / l, axis[2] / l];
+  const a = (deg * Math.PI) / 180, co = Math.cos(a), si = Math.sin(a), t = 1 - co;
+  const r = [
+    t * x * x + co, t * x * y - si * z, t * x * z + si * y,
+    t * x * y + si * z, t * y * y + co, t * y * z - si * x,
+    t * x * z - si * y, t * y * z + si * x, t * z * z + co,
+  ];
+  // p' = R (p - c) + c
+  const tr = [0, 1, 2].map((i) => c[i] - (r[i * 3] * c[0] + r[i * 3 + 1] * c[1] + r[i * 3 + 2] * c[2]));
+  return [r[0], r[1], r[2], tr[0], r[3], r[4], r[5], tr[1], r[6], r[7], r[8], tr[2]];
+}
+/** a drawn mesh moved by `m` (a pattern's copy): the same triangles, faces and edges, in the new place */
+export function moveMesh<T extends FaceMesh & { edges?: Float32Array; bbox?: [Vec3, Vec3] }>(src: T, m: Mat34): T {
+  const pt = (a: ArrayLike<number>) => {
+    const out = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i += 3) {
+      const x = a[i], y = a[i + 1], z = a[i + 2];
+      for (let r = 0; r < 3; r++) out[i + r] = m[r * 4] * x + m[r * 4 + 1] * y + m[r * 4 + 2] * z + m[r * 4 + 3];
+    }
+    return out;
+  };
+  const dir = (a: ArrayLike<number>) => {
+    const out = new Float32Array(a.length);
+    for (let i = 0; i < a.length; i += 3) {
+      const x = a[i], y = a[i + 1], z = a[i + 2];
+      for (let r = 0; r < 3; r++) out[i + r] = m[r * 4] * x + m[r * 4 + 1] * y + m[r * 4 + 2] * z;
+    }
+    return out;
+  };
+  const vertices = pt(src.vertices);
+  const out: any = { ...src, vertices, normals: dir(src.normals) };
+  if (src.edges) out.edges = pt(src.edges);
+  if (src.bbox) {
+    const lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < vertices.length; i += 3) for (let k = 0; k < 3; k++) { const v = vertices[i + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    out.bbox = [lo, hi];
+  }
+  return out;
+}
