@@ -101,7 +101,7 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 ## 4. Architecture and constraints
 
 ```
-browser/PWA: TypeScript UI (no framework) · Three.js viewport · planegcs sketch solver (WASM)
+browser/PWA: TypeScript UI (no framework) · Three.js viewport · DadCAD's own sketch solver (TypeScript)
              IndexedDB autosave ↔ /api sync
 Web Worker:  geometry engine → replicad → OpenCascade (WASM)
              Manifold (WASM, Apache-2.0): quick mesh previews while a size is dragged
@@ -124,6 +124,12 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).
   Covers `applyOp` booleans, patterns, Combine and text; fillet/shell/draft/thread/knurl rebuild exactly. Don't
   use Manifold's `getMesh(normalIdx)`: it corrupts Manifold's memory on big cuts.
+- **Sketch solver:** DadCAD's own, MIT (`src/core/solve`, bridged by `src/core/solver.ts`; design and how to add a
+  constraint in `docs/solver.md`). It replaced planegcs (LGPL), which stays only as a devDependency for
+  `tests/solver-compare`. Its promises are tested and must hold: every answer checked independently, never solved by
+  squashing a line/circle or running off to infinity, everything planegcs solves, clashes named. A change to it runs
+  `SOLVER_COMPARE_N=4 npm test solver-compare` before it's merged. A continuation (homotopy) fallback was tried and
+  dropped: it never rescued a solve in ~5,000 test solves and doubled the time to report a clash.
 - **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
   on one thread. Deferred; see ROADMAP before re-arguing it.
 - **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the

@@ -11,8 +11,11 @@ let initPromise: Promise<void> | null = null;
 export function initSolver(locate: string): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
-      const mod = await init_planegcs_module({ locateFile: () => locate });
-      gcs = new GcsWrapper(new mod.GcsSystem());
+      // (quietly: its debug printing would bury the test output)
+      const mod = await init_planegcs_module({ locateFile: () => locate, print: () => {}, printErr: () => {} } as any);
+      const sys = new mod.GcsSystem();
+      sys.set_debug_mode(0);
+      gcs = new GcsWrapper(sys);
     })();
   }
   return initPromise;

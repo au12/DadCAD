@@ -9,15 +9,19 @@
 // 2. Splitting. The remaining equations fall into independent groups (no shared class); each is solved on its own.
 // 3. Solving. Levenberg–Marquardt with identity damping and minimum-norm steps (Δ = −Jᵀ(JJᵀ + λI)⁻¹r when there are
 //    fewer equations than unknowns): geometry that doesn't have to move doesn't. The linear systems are factored
-//    sparsely (linalg.ts). A drag's targets are soft goals: first pulled towards together with the rules (the goals
-//    lightly weighted), then the rules alone are polished to full accuracy from there.
+//    sparsely (linalg.ts). If that doesn't get there: Powell's dogleg, then "keeping shapes" (every line's length and
+//    radius held while solving, then let go), then a small nudge; then the failed groups once more without merging.
+//    A drag's targets are soft goals: first pulled towards together with the rules (the goals lightly weighted), then
+//    the rules alone are polished to full accuracy from there.
 // 4. Diagnosis. The equations' derivatives at the solution, taken oldest first, show which equations add nothing
 //    (rank): degrees of freedom, which parameters are still free, and — only when something does depend on something
 //    else — the exact groups: newest-first, the constraints that only repeat others (redundant), and the sets that
-//    can't all hold (conflicting).
+//    can't all hold (conflicting). When a solve fails with no contradiction in sight it looks again — at what every
+//    answer squashed, at the start, and at the rules still pulling against each other where it stopped.
 // Guards keep a solve from "succeeding" by collapsing geometry: a line squashed to a point, or a radius to nothing,
-// meets almost any rule (a zero-length line points every way at once). An answer that collapses something that wasn't
-// collapsed before isn't taken; the solver looks for another, and if there's none it says so (with the clash).
+// meets almost any rule (a zero-length line points every way at once) — and from running off towards infinity. Such
+// an answer isn't taken; the solver looks for another, and if there's none it says so (with the clash).
+// More in docs/solver.md, including how to add a kind of rule.
 import { orderedQR, spanProjections, SparseGram, type CSR } from "./linalg";
 import { Distance, Linear, Pin, type Rule } from "./rules";
 
@@ -98,6 +102,9 @@ export class System {
   readonly internal = new Set<string>();
   /** a typical length of the model (sets the tolerances) */
   scale = 1;
+  /** how far anything may move in a solve: an answer further off than this ran away to infinity, and isn't one */
+  reach = Infinity;
+  private zStart = new Float64Array(0);
 
   addParam(value: number, fixed = false): number { this.vals.push(value); this.fixedP.push(fixed); return this.vals.length - 1; }
   get size() { return this.vals.length; }
@@ -192,7 +199,7 @@ export class System {
     }
     report.residual = worst;
     report.ok = worst <= tol * 10 && !illPosed.length;
-    let pinned = new Uint8Array(0), dof = 0;
+    let pinned = new Uint8Array(0), dof = 0, squashTold = false;
     if (opts.diagnose !== false || analyse) {
       const d = this.diagnose(C, groups, x, tol, analyse);
       Object.assign(report, d.report);
@@ -202,7 +209,8 @@ export class System {
         // no contradiction in sight where it stopped. Look again: what the rules squash (if every answer squashed
         // something), then at the start (a solved sketch with one rule added: exactly what that rule clashes with)
         const found = (r: Partial<Report>) => { if (r.conflicting?.length) { report.conflicting = r.conflicting; report.conflictGroups = r.conflictGroups!; return true; } return false; };
-        if (!((this.squashed.size || this.suspects.size) && found(this.keepDiagnosis(x0, x, tol))))
+        if ((this.squashed.size || this.suspects.size) && found(this.keepDiagnosis(x0, x, tol))) squashTold = true;
+        else
           if (!found(this.diagnose(C, groups, this.expand(C, zStart), tol, false).report)) {
             // still nothing proven: name the rules pulling against each other where it got stuck (it may yet be
             // possible from somewhere else — so `stuck` stays)
@@ -215,7 +223,9 @@ export class System {
       report.conflicting = [...new Set(report.conflicting)];
       if (!report.ok && !report.conflicting.length) report.stuck = true;
     } else if (!report.ok) report.stuck = true;
-    if (!report.ok && this.squashed.size) report.squashed = [...this.squashed].map((g) => g.tag);
+    // "it would squash X" is the story only when that's what showed the clash (or nothing else did): Parallel on a
+    // horizontal and a vertical line clashes plainly, whatever an answer squashing one of them would look like
+    if (!report.ok && this.squashed.size && (squashTold || !report.conflicting.length)) report.squashed = [...this.squashed].map((g) => g.tag);
     return { report, x, dof, pinned };
   }
 
@@ -332,16 +342,20 @@ export class System {
     return this.active.filter((g) => g.vars.some((p) => mine.has(C.cls[p])));
   }
   /**
-   * Has the group (at C.z) collapsed something it mustn't? `res`: its residual there — if that counts as solved, the
-   * guards it broke are noted (every answer squashing the same thing is how a clash with it shows)
+   * Has the group (at C.z) collapsed something it mustn't — or run off towards infinity (a line parallel to another
+   * that it also has to rise across "meets" both a hundred million mm out)? `res`: its residual there — if that counts
+   * as solved, the guards it broke are noted (every answer squashing the same thing is how a clash with it shows)
    */
-  private collapsed(C: Classes, gs: Guard[], res = Infinity, tol = 0) {
-    if (!gs.length) return false;
-    const x = this.expand(C), broke = gs.filter((g) => this.gap(g, x) < g.min);
-    if (broke.length && res <= tol * 10) for (const g of broke) this.squashed.add(g);
+  private collapsed(C: Classes, gs: Guard[], res = Infinity, tol = 0, grp?: Group) {
+    const x = this.expand(C);
+    let away = false;
+    if (grp && isFinite(this.reach)) for (const k of grp.classes) { const d = Math.abs(C.z[k] - this.zStart[k]); if (!(d <= this.reach)) { away = true; break; } }
+    if (!gs.length) return away;
+    const small = gs.filter((g) => this.gap(g, x) < g.min), big = gs.filter((g) => !(this.gap(g, x) <= this.reach));
+    if (res <= tol * 10) { for (const g of small) this.squashed.add(g); for (const g of big) this.suspects.add(g); }
     // heading that way without getting there (shrunk to a hundredth): a suspect, if nothing else explains a failure
     for (const g of gs) if (this.gap(g, x) < 1e-2 * (this.startGap.get(g) ?? 0)) this.suspects.add(g);
-    return broke.length > 0;
+    return away || small.length > 0 || big.length > 0;
   }
 
   private maxResidual(ri: number, x: Float64Array): number {
@@ -404,6 +418,7 @@ export class System {
   private solveGroup(C: Classes, grp: Group, soft: Rule[], tol: number, maxIter: number): number {
     const hard = grp.rules.map((i) => this.rules[i]);
     const z0 = Float64Array.from(C.z);
+    this.zStart = z0;
     const gs = this.guardsOf(C, grp);
     if (soft.length) {
       // a drag: pull towards the goals together with the rules, then hold to the rules alone — halving the pull if
@@ -413,7 +428,7 @@ export class System {
         const goals = frac === 1 ? soft : soft.map((g) => g instanceof Pin ? new Pin(g.tag, g.vars[0], C.z[C.cls[g.vars[0]]] + C.off[g.vars[0]] + frac * (g.value - (C.z[C.cls[g.vars[0]]] + C.off[g.vars[0]]))) : g);
         this.lm(C, grp, [...hard, ...goals], [...hard.map(() => 1), ...goals.map(() => 0.01)], hard.length, tol, 60, false);
         const res = this.lm(C, grp, hard, hard.map(() => 1), hard.length, tol, maxIter, true);
-        if (res <= tol && !this.collapsed(C, gs, res, tol)) return res;
+        if (res <= tol && !this.collapsed(C, gs, res, tol, grp)) return res;
       }
       C.z.set(z0);
     }
@@ -431,7 +446,7 @@ export class System {
     for (const t of tries) {
       C.z.set(z0);
       const res = t(C);
-      if (this.collapsed(C, gs, res, tol)) continue; // "solved" by squashing something: not an answer
+      if (this.collapsed(C, gs, res, tol, grp)) continue; // "solved" by squashing something (or running away): not an answer
       if (res < best) { best = res; bestZ = Float64Array.from(C.z); }
       if (res <= tol) break;
     }
@@ -720,11 +735,26 @@ export class System {
     return adj;
   }
 
-  /** links joining two of a rule's parameters where the rule is flat in both (it can't see them apart) */
+  /**
+   * Links joining two of a rule's parameters where the rule has gone flat in both because the geometry collapsed there
+   * (two centres on top of each other: a hair's nudge and the slope is back) — not merely lined up (a horizontal line's
+   * length doesn't change with its ends' heights, nudged or not).
+   */
   private flatLinks(ri: number, C: Classes, adj: Map<number, { to: number; rule: number }[]>, x: Float64Array): number[] {
     const rule = this.rules[ri], nv = rule.vars.length, J = new Float64Array(rule.size * nv), r = new Float64Array(rule.size);
     rule.eval(x, r, 0, J, 0);
-    const flat = rule.vars.filter((_, j) => { let m = 0; for (let k = 0; k < rule.size; k++) m = Math.max(m, Math.abs(J[k * nv + j])); return m < 1e-9; });
+    const slope = (j: number) => { let m = 0; for (let k = 0; k < rule.size; k++) m = Math.max(m, Math.abs(J[k * nv + j])); return m; };
+    const h = 1e-7 * Math.max(1, this.scale), xn = Float64Array.from(x), Jn = new Float64Array(J.length);
+    // (a rule flat in everything at once — Parallel on a horizontal and a vertical line, at the top of its sine — is
+    // held there by whatever links its parameters, collapsed or not)
+    let level = true; for (let j = 0; j < nv; j++) if (slope(j) >= 1e-9) { level = false; break; }
+    const flat = rule.vars.filter((p, j) => {
+      if (slope(j) >= 1e-9) return false;
+      if (level) return true;
+      xn[p] = x[p] + h; rule.eval(xn, r, 0, Jn, 0); xn[p] = x[p];
+      let m = 0; for (let k = 0; k < rule.size; k++) m = Math.max(m, Math.abs(Jn[k * nv + j]));
+      return m > 1e-3;
+    });
     const out: number[] = [];
     for (let i = 0; i < flat.length; i++) for (let j = i + 1; j < flat.length; j++)
       if (flat[i] !== flat[j] && C.root[flat[i]] === C.root[flat[j]]) out.push(...this.linkPath(flat[i], flat[j], adj));
@@ -756,15 +786,15 @@ export class System {
     };
     for (const g of [...this.squashed, ...this.suspects]) keep(g);
     try {
-      // (keeping one thing can push the squash onto another — a circle kept, its partner's radius goes negative: keep
-      // that too, and look again)
+      // (keeping one thing can push the squash onto another — a circle kept, its partner's radius goes negative — or
+      // send something off to infinity instead: keep that too, and look again)
       for (let round = 0; ; round++) {
         const C = this.classes(x), groups = this.groups(C, []);
         for (const grp of groups.list) {
           const hard = grp.rules.map((i) => this.rules[i]);
           this.lm(C, grp, hard, hard.map(() => 1), hard.length, tol, 200, true);
         }
-        const xx = this.expand(C), more = this.active.filter((g) => !kept.has(g) && this.gap(g, xx) < g.min);
+        const xx = this.expand(C), more = this.active.filter((g) => !kept.has(g) && !(this.gap(g, xx) >= g.min && this.gap(g, xx) <= this.reach));
         if (!more.length || round === 3) return this.diagnose(C, groups, xx, tol, false).report;
         more.forEach(keep);
       }

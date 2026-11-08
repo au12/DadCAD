@@ -109,6 +109,10 @@ function build(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>): Built {
     ids.add(c.id);
     for (const rule of rulesFor(c, v, { ent, pts, P, rad, len, turnScale, sys })) sys.add(rule);
   }
+  // how far a solve may move anything: a thousand times the sketch or its biggest size, whichever is more
+  let biggest = S;
+  for (const c of sk.constraints) if (c.value != null && c.type !== "angle") biggest = Math.max(biggest, Math.abs(c.value));
+  sys.reach = 1e3 * biggest;
   // guards: no answer that squashes a line to a point or a circle to nothing (unless a size asks for about that)
   const min = 1e-6 * S, tiny = new Set<string>();
   for (const c of sk.constraints) {

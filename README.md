@@ -83,7 +83,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Built for thumbs:** line (chained), rectangle (2-corner or centred), circle, 3-point arc, spline, polygon, slot, point, dimension and construction geometry. Press to drop a point and slide your finger to fine-tune it, with a live X/Y readout.
 - **Size it as you go:** after the last tap the size box is ready — type the numbers (the preview follows) and ✓, or just tap where the next shape starts.
 - **Edit like you'd expect:** *Trim* back to the nearest crossings, *Fillet* a corner (tangency and radius added for you), *Offset* a whole outline, *Mirror* (copies stay tied to the originals), *Pattern* in a row or round a centre, and *Project* model edges or a face's outline as linked reference geometry that follows the model.
-- **Real constraints and dimensions:** join (coincident), horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, on line/curve, symmetric, lock; lengths, distances, radius, diameter and angle. Shared points and horizontal/vertical are added while you draw. Solved by FreeCAD's *planegcs*, so dragging moves everything that's tied to it.
+- **Real constraints and dimensions:** join (coincident), horizontal, vertical, parallel, perpendicular, equal, tangent, concentric, midpoint, on line/curve, symmetric, lock; lengths, distances, radius, diameter and angle. Shared points and horizontal/vertical are added while you draw. Solved by DadCAD's own constraint solver, so dragging moves everything that's tied to it — and when a constraint can't hold, it says exactly which ones clash (or which it only repeats) instead of squashing a line to a point to make it fit.
 - **Every constraint shows — and says what it does.** Each one has a small badge beside what it holds (turn them off with *Constraints* to see only those on what's selected). Tap a badge and what it holds lights up, the banner says it in plain words (*"Horizontal: this line stays level"*), and *Remove* takes just that one away. Tap a point to see what it's joined to, and *Disconnect* to take a corner apart.
 - **Drag to connect:** drag a point onto another point, the middle of a line, or a line or curve — a tag says what letting go will do (*Let go to join*) — and it's joined there.
 - **It says why something won't move:** when a drag is held back, the constraints holding it flash red, a tag by your finger names them (*Held by 20 mm · Lock*), and after you let go there's a button to remove each.
@@ -378,7 +378,7 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 ```
 ┌───────────────────────────── browser / PWA ──────────────────────────────┐
 │  UI (TypeScript, no framework)        Three.js viewport, touch gestures  │
-│  Sketcher ── planegcs (WASM)          IndexedDB autosave ↔ /api sync     │
+│  Sketcher ── own solver (TypeScript)  IndexedDB autosave ↔ /api sync     │
 │        │ document JSON (feature timeline)                                 │
 │        ▼                                                                  │
 │  Web Worker: geometry engine ── replicad ── OpenCascade (22 MB WASM)      │
@@ -394,7 +394,7 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 
 - **Geometry:** [OpenCascade](https://dev.opencascade.org/) via [replicad](https://replicad.xyz/) — the same industrial B-rep kernel behind FreeCAD, so fillets, booleans and STEP export are exact, not mesh approximations.
 - **Quick previews:** [Manifold](https://github.com/elalish/manifold) cuts and joins the meshes already on screen while you drag a size; OpenCascade builds the exact part when you let go. The preview is only drawn — never saved, exported, measured or built on.
-- **Sketch solver:** [planegcs](https://github.com/Salusoft89/planegcs), FreeCAD's constraint solver compiled to WebAssembly. It runs on the UI thread so dragging is instant, and in the worker when parameters change.
+- **Sketch solver:** DadCAD's own (MIT, plain TypeScript, `src/core/solve`). It merges what's simply equal before iterating, splits the sketch into independent pieces, solves each with sparse Levenberg–Marquardt (with fallbacks for the awkward ones), and works out exactly which constraints repeat or clash. It runs on the UI thread so dragging is instant, and in the worker when parameters change. Against FreeCAD's planegcs, which it replaced, on thousands of random sketches: it solves everything planegcs does and more (started 100 mm off a known answer: 600 of 600 against 441), never by squashing geometry, about 1.6× faster to solve and 11× faster to say what's still free. How it works and how to add to it: [docs/solver.md](docs/solver.md).
 - **Everything runs on your device.** The server just stores files and serves the app; all modeling happens client-side, so a Raspberry Pi can host it.
 - **Feature references** (which edge you filleted, which face you shelled) are stored as points on the geometry and re-matched after upstream edits. If something moves a long way, the feature shows a warning and you re-pick.
 - **Project format:** `.dadcad` is plain, human-readable JSON — easy to back up, diff and script.
@@ -432,7 +432,7 @@ The screenshots in this README are made by `node scripts/screenshots.mjs`, which
 **Repo layout**
 
 ```
-src/core/       document model, expressions & units, sketch solver bridge, profile detection, thread tables
+src/core/       document model, expressions & units, the sketch solver (solve/) and its bridge, profile detection, thread tables
 src/kernel/     OpenCascade engine (feature evaluation, threads, queries), part generators + Web Worker + RPC client
 src/sketcher/   the touch-first sketcher and its editing operations (fillet, offset, mirror, pattern, project)
 src/view/       Three.js viewport, picking, view cube, section caps, print analysis
@@ -459,6 +459,7 @@ unraid/         Unraid container template
 - **Imported meshes:** analytic faces (planes, cylinders, cones, balls, tori), ISO-style threads, pockets and slots are recognised; freeform areas become smooth patches when they're modest, but heavily sculpted or scanned meshes stay meshes. Fillets come back as steps only when they're constant-size (a variable fillet made in another CAD isn't recognised yet), holes only when they open onto flat faces. The base comes back as sketches when it's layers pushed one way, a turned part, or a main body plus pieces pushed or turned along other directions; a fillet or corner blend that still won't come off (rounded corners where three rounds meet in a ball, a round that has rounded a face away altogether) keeps it one rebuilt solid with its steps on it. A fillet OpenCascade can't put back on (a large round on a thin tab) stays part of the solid.
 - **OpenSCAD files:** `include` / `use` libraries aren't supported yet, nor `minkowski()` of shapes that are neither round (a sphere, an upright cylinder) nor convex; `text()` always uses DadCAD's font; a 3D `hull()` of round things that aren't upright prisms is faceted (finely); `$fa` / `$fs` are ignored (circles are made truly round), and a shape skewed by its transforms (a non-uniform scale after a rotation) is refused.
 - **Lens correction needs the paper.** The photo underlay measures the lens's bulge from the sheet's straight edges, so a photo with only a ruler in it is straightened for scale but not for lens bulge. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, a couple of minutes for a very finely cut 150k-triangle CAD export, more on a phone); on such very fine meshes fillets stay part of the solid rather than coming back as steps, so for a part from another CAD program a STEP file is always the better import.
+- **The sketch solver finds the nearest answer, not every answer.** When the only way a constraint can hold is the mirror image of part of the sketch (circles touching inside instead of outside, an angle that needs a line flipped over), it stays on the side the sketch is on and says it can't; drag the part over first. Whether circles touch inside or outside is picked from how they sit when you add Tangent. And now and then (about 1 refusal in 30 in testing) it can't tell which constraints are to blame and only says it couldn't solve it.
 - **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
 
 ## Roadmap
@@ -473,12 +474,11 @@ DadCAD is released under the **MIT License** (see [LICENSE](LICENSE)). It stands
 
 - [OpenCascade Technology](https://dev.opencascade.org/) — LGPL-2.1 with exception (via `replicad-opencascadejs`, LGPL-2.1)
 - [replicad](https://github.com/sgenoud/replicad) — MIT
-- [planegcs](https://github.com/Salusoft89/planegcs) (from FreeCAD) — LGPL-2.0-or-later
 - [three.js](https://threejs.org/) — MIT
 - [Manifold](https://github.com/elalish/manifold) — Apache-2.0
 - [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT · [Clipper](https://github.com/junmer/clipper-lib) (Angus Johnson, JS port by Timo) — Boost Software License 1.0
 - [Geist and Geist Mono](https://vercel.com/font) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
 
-The LGPL components are shipped unmodified as separate WebAssembly modules and can be swapped out.
+OpenCascade, the one LGPL component, is shipped unmodified as a separate WebAssembly module and can be swapped out. (FreeCAD's planegcs, LGPL, is used only by the tests, to check DadCAD's own sketch solver against it; it isn't in the app.)
 
 <p align="center"><i>Built during nap times. Tested by a toddler who presses every button.</i></p>

@@ -223,6 +223,13 @@ const rect = (extra: Partial<SkConstraint>[] = []) => sk(
   // a point mirrored about one of its own pair is a Join: it takes 2 freedoms (planegcs counts 1)
   const f = analyzeFreedom(sk([["a", 0, 0], ["b", 0, 0]], [], [{ id: "s", type: "symmetric", refs: ["a", "b", "b"] }]));
   check("freedom: two points mirrored about one of them take 2 (they're one point)", f?.dof === 2, JSON.stringify(f && { ...f, free: [...f.free] }));
+  const f2 = analyzeFreedom(sk([["a", 0, 0], ["b", 10, 0]], [L("l", "a", "b")], [{ id: "on", type: "onEntity", refs: ["b", "l"] }]));
+  check("freedom: a line's own end put on it takes nothing (and is a repeat)", f2?.dof === 4 && f2.redundant.includes("on"), JSON.stringify(f2 && { ...f2, free: [...f2.free] }));
+  const f3 = analyzeFreedom(sk([["a", 0, 0], ["b", 10, 0], ["p", 4, 0], ["q", 4, 0]], [L("l", "a", "b")], [{ id: "m", type: "symmetric", refs: ["p", "q", "l"] }, { id: "on", type: "onEntity", refs: ["p", "l"] }]));
+  check("freedom: a point mirrored about a line it's on is its own mirror (2 for the mirror, 1 for being on it)", f3?.dof === 5, JSON.stringify(f3 && { ...f3, free: [...f3.free] }));
+  // a line can't be parallel to a horizontal one and rise 2 mm along its length — except a hundred million mm out
+  const r = solveSketch(sk([["a", 0, 0], ["b", 10, 0], ["c", 0, 5], ["d", 8, 7]], [L("l1", "a", "b"), L("l2", "c", "d")], [{ id: "h", type: "horizontal", refs: ["l1"] }, { id: "par", type: "parallel", refs: ["l1", "l2"] }, { id: "v", type: "vdistance", refs: ["c", "d"], expr: "2" }]));
+  check("clash: parallel to a horizontal line but rising — not solved by running off to infinity", !r.ok && ["h", "par", "v"].every((x) => r.conflicting.includes(x)), JSON.stringify(r));
 }
 {
   // a line's end pulled straight through its other end (here, onto another line's midpoint, the angle between them
