@@ -2,7 +2,7 @@
 
 <h1 align="center">DadCAD</h1>
 
-<p align="center"><b>Dads, Moms, or anyone can easily take an idea from thought to a physical 3D print in record time.
+<p align="center"><b>Dads, Moms, kids, anyone can easily take an idea from thought to a physical 3D print in record time.
 <br><br>
 Toddler in your arms? No problem, DadCAD works on your phone. Phones dead? Any laptop, desktop, tablet, or smart toaster with a web browser can run it anywhere you're at.</b><br><br>
 Self-hosted · Caches for full offline use · Phone, tablet and desktop · So easy, even your dad could use it</p>
