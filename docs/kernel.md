@@ -382,13 +382,27 @@ engine tests didn't cover, and keeping OpenCascade for what SMLib can't read:
   now follows the chain (within ~0.5°) before calling SMLib: the block's volume 35 632 → 35 516 mm³, OpenCascade's.
 - **Sweeps along paths of several edges** were refused (SMLib's curve sweep takes one curve), and even along one edge
   the profile was moved: SMLib's sweep puts the profile's first point on the path. WASMLib's `sweepPath` keeps the
-  profile where it was drawn — a prism along a line, a revolve round an arc, SMLib's curve sweep (centred profiles)
-  along anything else — carries it on across smooth joins and mitres corners as OpenCascade's "right corner" pipe
-  (each straight pipe cut back to the plane halfway between the directions, and run on to it outside the corner).
-  Volumes and bounding boxes match OpenCascade on straight, bent, cornered, closed and off-centre paths
-  (`tests/sweep.test.ts`, both kernels). An off-centre profile along a spline is refused, saying so.
+  profile where it was drawn — a prism along a line, a revolve round an arc, along anything else SMLib's own sweep
+  surface with nothing moved first (v0.16.1: the path's start put at the origin heading along x, the profile moved
+  with it, then everything moved back; v0.16.0 refused a profile off the path there) — carries it on across smooth
+  joins and mitres corners as OpenCascade's "right corner" pipe (each straight pipe cut back to the plane halfway
+  between the directions, and run on to it outside the corner). Volumes and bounding boxes match OpenCascade on
+  straight, bent, cornered, closed and spline paths, with round or lopsided profiles on the path or off it
+  (`tests/sweep.test.ts`, both kernels).
+- **Two-distance chamfers** (v0.16.1): SMLib has none, and v0.16.0 only cut a wedge off a straight edge between flat
+  faces — wrongly, in an inside corner, where it cut into the part. Now each edge's chamfer is a solid: its
+  cross-section at the edge's start (the edge, the two points the distances away on the faces — on a round face, that
+  far in a straight line, as OpenCascade measures — and two corners a little past the faces) carried along the edge by
+  `sweepPath` when it's the same cross-section all along (checked at eight points: straight edges, round edges between
+  faces turned about the same axis, flat curves such as an extruded spline's outline), or lofted through sections every
+  few degrees when the faces meet at a changing angle (a slanted cut through a cylinder, two pipes' junction). It's cut
+  off an outside edge and added in an inside corner. One picked edge carries on along a smooth chain. Fourteen cases
+  match OpenCascade's volume to within 0.01 mm³ at tight integration (`tests/chamfer.test.ts`); round an extruded
+  spline OpenCascade's own chamfer is 3.5% short of Pappus, and WASMLib's matches Pappus. SMLib's booleans can come
+  back empty where lofted pieces close a ring face to face (two pipes' junction, in one order of its three pieces):
+  the pieces are applied on copies, and a failure starts again with the failed piece first.
 
-The tests run on WASMLib by default now: 515 checks pass on it (21 of them mesh import's, its reconstruction on
+The tests run on WASMLib by default now: 537 checks pass on it at v0.16.1 (21 of them mesh import's, its reconstruction on
 OpenCascade and its results built on SMLib), and the same suite passes with `DADCAD_KERNEL=occt`. The benchmark after
 these changes (OpenCascade 7 and WASMLib, one run): every part valid and closed, volumes as in the four-way run (the
 shelled box with a boss −0.52%, as noted above), times within the run-to-run spread of the tables above.

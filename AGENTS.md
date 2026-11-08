@@ -153,8 +153,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
 - **Behave like OpenCascade did.** Users built parts on OpenCascade until v0.15: where a backend's answer differs
   (a fillet on one edge of a smooth chain rounds the whole chain; a sweep keeps the profile where it was drawn and
-  mitres corners), match OpenCascade and test it on both kernels (`tests/sweep.test.ts`, the chain cases in
-  `tests/basics.test.ts`).
+  mitres corners; a two-distance chamfer in an inside corner adds material), match OpenCascade and test it on both
+  kernels (`tests/sweep.test.ts`, `tests/chamfer.test.ts`, the chain cases in `tests/basics.test.ts`). Compare
+  WASMLib's volumes tightly when the difference is small (`SmApiBrepComputeVolume(p, 1e-7)`, as `chamfer.test` does):
+  its usual 1e-3 can hide a wrong 1 mm chamfer on a big part. Where OpenCascade itself is off (its chamfer round an
+  extruded spline is 3.5% short of Pappus), test against the exact answer.
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is
   combined on the meshes already drawn, in Manifold; the drag's end asks for the exact build. A preview is only
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).

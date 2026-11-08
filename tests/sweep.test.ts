@@ -1,7 +1,7 @@
 // Sweeps: a profile carried along a path of lines, arcs and splines — round smooth joins, mitred at corners (as
 // OpenCascade's "right corner" pipe), the profile kept exactly where it was drawn. Volumes by Pappus: the profile's
 // area times the length of the path its centre of area follows.
-import { build, check, near, K } from "./lib";
+import { build, check, near } from "./lib";
 
 const XY = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1] };
 const XZ = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, -1, 0] };   // sketch y is world z
@@ -41,14 +41,23 @@ for (const [what, prof, path, vol, bb] of cases) {
     check(`sweep, ${what}: where it is`, b.flat().every((x, i) => Math.abs(x - bb.flat()[i]) < 0.01), JSON.stringify(b));
   }
 }
-// a spline path (one piece per span): a centred profile follows it
+// a spline path (one piece per span): the profile follows it — centred or not, round or lopsided — kept where it was
+// drawn (SMLib's own curve sweep would move it onto the path; volumes and boxes are OpenCascade's)
 {
-  const t = await build([circle(), spline, sweep]);
-  const s = t.shape("sw");
-  check("sweep along a spline: builds", !t.problems.length && !!s && s.isValid(), t.problems.join("; "));
-  if (s) check("sweep along a spline: its volume (OpenCascade's 421.21)", near(s.volume(), 421.21, ACC), String(s.volume()));
-  // off the path: OpenCascade carries it; SMLib's curve sweep would move it onto the path, so it's refused, saying why
-  const o = await build([circle(1, 0.5), spline, sweep]);
-  if (K.name === "wasmlib") check("sweep along a spline, profile off the path: refused, saying why", /isn't centred on the path/.test(o.problems.join("; ")), o.problems.join("; "));
-  else check("sweep along a spline, profile off the path", !o.problems.length && near(o.shape("sw")!.volume(), 411.34, ACC), o.problems.join("; "));
+  const lopsided = { ...rect, points: [[0, -1], [3, -1], [3, 1], [0, 1]].map(([x, y], i) => ({ id: "q" + i, x, y })) };
+  const along: [string, any, number, number[][]][] = [
+    ["a round profile on the path", circle(), 421.21, [[-2.43, -2, 0], [21.41, 2, 23.41]]],
+    ["a round profile off the path", circle(1, 0.5), 411.34, [[-1.43, -1.5, 0], [22.12, 2.5, 22.71]]],
+    ["a flat bar on the path", rect, 268.15, [[-2.43, -1, 0], [21.41, 1, 23.41]]],
+    ["a flat bar to one side of the path", lopsided, 194.04, [[-0.43, -1, 0], [22.12, 1, 22]]],
+  ];
+  for (const [what, prof, vol, bb] of along) {
+    const t = await build([prof, spline, sweep]);
+    const s = t.shape("sw");
+    check(`sweep along a spline, ${what}: builds`, !t.problems.length && !!s && s.isValid(), t.problems.join("; "));
+    if (!s) continue;
+    check(`sweep along a spline, ${what}: its volume`, near(s.volume(), vol, ACC), String(s.volume()));
+    const b = s.exactBbox();
+    check(`sweep along a spline, ${what}: where it is`, b.flat().every((x, i) => Math.abs(x - bb.flat()[i]) < 0.01), JSON.stringify(b));
+  }
 }

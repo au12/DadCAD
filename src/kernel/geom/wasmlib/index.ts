@@ -16,7 +16,7 @@
 //   by WASMLib's own writer. Files the reader doesn't know, and OpenCascade's BRep files, are read by OpenCascade —
 //   loaded only then (setOcctLoader) — and brought across as STEP.
 // - No face draft and no two-distance chamfer: built here from what SMLib has, or refused where they can't be.
-// - Its curve sweep takes one curve and moves the profile: sweeps go through WASMLib's sweepPath.
+// - Its curve sweep takes one curve and moves the profile onto it: sweeps go through WASMLib's sweepPath.
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
 import { stepSolids, type FaceSpec } from "./step";
 import type {
@@ -265,30 +265,56 @@ class Body extends Base implements Shape {
   }
   chamfer(edges: Edge[], size: ChamferSize): Shape {
     // SMLib's chamfer is a fillet with a straight cross-section, sized as a rolling ball: its setback on each face is
-    // r / tan(α/2) for faces meeting at α, so r = d · tan(α/2) gives OpenCascade's equal-distance chamfer d. SMLib has
-    // no two-distance chamfer: a straight edge between two flat faces is cut with a wedge instead; others aren't supported.
-    const keep: Edge[] = [], radii: number[] = [], wedges: number[] = [];
+    // r / tan(α/2) for faces meeting at α, so r = d · tan(α/2) gives OpenCascade's equal-distance chamfer d (outside
+    // edges and inside corners alike). SMLib has no two-distance chamfer: each such edge's chamfer is built as a solid
+    // and cut off (an outside edge) or added on (an inside corner) — see chamferTool.
+    const keep: Edge[] = [], radii: number[] = [], cuts: number[] = [], adds: number[] = [];
     const rs = edges.filter(roundable), chained = withTangentChains(this, rs, rs.map((e) => (typeof size === "number" ? size : size(e))));
     try {
       for (const [k, e] of chained.edges.entries()) {
         const d = chained.sizes[k];
         if (d == null) continue;
         if (typeof d === "number") { keep.push(e); radii.push(d * Math.tan(interiorAngle(e as BEdge) / 2)); continue; }
-        wedges.push(chamferWedge(e as BEdge, d.distances, d.face as BFace));
+        const t = chamferTool(e as BEdge, d.distances, d.face as BFace);
+        (t.add ? adds : cuts).push(...t.tools);
       }
-    } catch (err) { for (const w of wedges) W.destroy(w); throw err; }
-    if (!keep.length && !wedges.length) return this;
+    } catch (err) { for (const w of [...cuts, ...adds]) W.destroy(w); throw err; }
+    if (!keep.length && !cuts.length && !adds.length) return this;
     let body: number;
     if (keep.length) {
       const { brep, map } = W.copyMapped(this.p, keep.map(edgePtr));
       try { W.SmApiFilletEdgesPerEdge(brep, map, radii, map.map(() => FSG.linear), 1, 1); }
-      catch (e) { W.destroy(brep); for (const w of wedges) W.destroy(w); throw e; }
+      catch (e) { W.destroy(brep); for (const w of [...cuts, ...adds]) W.destroy(w); throw e; }
       body = brep;
     } else body = W.SmApiBrepCopy(this.p);
-    if (!wedges.length) return new Body(body);
-    const tool = wedges.length === 1 ? wedges[0] : W.SmApiMergeBreps(wedges, BO.union).rpResult;
-    try { return new Body(W.SmApiBooleanDifference(body, tool)); }
-    catch (e) { W.destroy(body); W.destroy(tool); throw e; }
+    // one tool at a time (SMLib's list union drops pieces of tools that don't touch), each step on copies: now and then
+    // SMLib's boolean comes back empty where pieces close a ring (two pipes' junction, in one order of the three pieces
+    // round it), and then it starts again with the piece that failed first
+    const tools = [...cuts.map((t) => [t, "cut"] as const), ...adds.map((t) => [t, "add"] as const)];
+    if (tools.length) {
+      let order = tools, done = 0;
+      try {
+        for (let attempt = 0; attempt <= tools.length; attempt++) {
+          let b = W.SmApiBrepCopy(body), failed = -1;
+          for (let i = 0; i < order.length; i++) {
+            const [t, op] = order[i];
+            let r = 0;
+            const c = W.SmApiBrepCopy(t), keep = W.SmApiBrepCopy(b);
+            try { r = op === "cut" ? W.SmApiBooleanDifference(b, c) : W.SmApiBooleanUnion(b, c); } catch { W.destroy(b); W.destroy(c); }
+            if (r && W.SmApiBrepMaterialCensus(r).rlSolidCount > 0) { b = r; W.destroy(keep); continue; }
+            if (r) W.destroy(r);
+            b = keep; failed = i;
+            break;
+          }
+          if (failed < 0) { W.destroy(body); body = b; done = 1; break; }
+          W.destroy(b);
+          order = [order[failed], ...order.filter((_, j) => j !== failed)];
+        }
+        if (!done) throw new Error("Chamfer failed — the kernel couldn't combine its pieces");
+      } catch (e) { W.destroy(body); throw e; }
+      finally { for (const [t] of tools) W.destroy(t); }
+    }
+    return new Body(body);
   }
   shell(open: Face[], th: number): Shape {
     return new Body(W.SmApiShellBrepFull(this.p, -th, 1, 1, 1, open.map((f) => (f as BFace).fp)));
@@ -417,11 +443,13 @@ function roundable(e: Edge): boolean {
  * The edges with every edge that runs on smoothly from them added: a rounded corner's top edge goes with the straight
  * edges either side of it, as OpenCascade (and every CAD program) rounds a tangent chain whole when one edge of it is
  * picked. At each end, the one roundable edge leaving the vertex in line with this one (within ~0.5°) is taken, and
- * the chain followed on; it gets the size of the edge it was reached from. Edges with a size that changes along them
- * don't spread.
+ * the chain followed on; it gets the size of the edge it was reached from (a two-distance chamfer's distance along the
+ * face that carries on from the picked one). Edges with a size that changes along them don't spread.
  */
 function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: Edge[]; sizes: S[] } {
-  const seeds = edges.map((e, i) => [e, sizes[i]] as const).filter(([e, s]) => e instanceof BEdge && typeof s === "number");
+  // a size that spreads: one number, or a two-distance chamfer's (its face carried on to the next edge's matching face)
+  const spreads = (s: unknown) => typeof s === "number" || (!!s && typeof s === "object" && "distances" in (s as object));
+  const seeds = edges.map((e, i) => [e, sizes[i]] as const).filter(([e, s]) => e instanceof BEdge && spreads(s));
   if (!seeds.length) return { edges, sizes };
   const at = new Map<number, BEdge[]>(), ends = new Map<BEdge, [number | null, number | null]>();
   for (const e of body.edges as BEdge[]) {
@@ -447,7 +475,15 @@ function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: E
       if (!d) continue;
       const next = (at.get(v) ?? []).filter((o) => o !== e && roundable(o) && (() => { const q = leaving(o, v); return !!q && dot(q, d) < -(1 - 4e-5); })());
       if (next.length !== 1 || have.has(next[0].ep)) continue;
-      have.add(next[0].ep); outE.push(next[0]); outS.push(sz); todo.push([next[0], sz]);
+      let nsz = sz;
+      if (typeof sz === "object" && sz && "distances" in (sz as object)) {
+        // the distance along the picked face goes on along the face that carries on from it: the same face, or the
+        // one facing the same way at the joint
+        const was = (sz as any).face as BFace, fs = W.edgeFaces(next[0].ep), p = W.vertexPoint(v);
+        const pick = fs.includes(was.fp) ? was.fp : fs.reduce((a, b) => (dot(outwardAt(body.faceOf(b), p), outwardAt(was, p)) > dot(outwardAt(body.faceOf(a), p), outwardAt(was, p)) ? b : a));
+        nsz = { ...(sz as object), face: body.faceOf(pick) } as S;
+      }
+      have.add(next[0].ep); outE.push(next[0]); outS.push(nsz); todo.push([next[0], nsz]);
     }
   }
   return { edges: outE, sizes: outS };
@@ -466,25 +502,129 @@ function interiorAngle(e: BEdge): number {
 }
 
 /**
- * The wedge a two-distance chamfer takes off a straight edge between two flat faces: `ds[0]` along `face`, `ds[1]`
- * along the other, as a solid reaching a little past both faces (so its other sides stay clear of the body).
+ * A two-distance chamfer on one edge, as a solid: cut off at an outside edge, added on in an inside corner (OpenCascade's
+ * chamfer adds material there). Its cross-section, in the plane square to the edge at its start: the edge, the point
+ * `ds[0]` along `face` and the point `ds[1]` along the other face from it (on a round face, that far from the edge in a
+ * straight line), and two corners a little way out past the faces (into the material, for an inside corner) so the
+ * tool crosses them cleanly. Where that cross-section is the same all along the edge (checked at points along it:
+ * the faces meeting at the same angle, carried the way the sweep carries it), WASMLib's sweepPath carries it: pushed
+ * along a straight edge, turned about a round edge's axis (exact planes, cones and tori), carried along a curve that
+ * lies flat. Where it isn't (a slanted cut through a cylinder), it's worked out every few degrees and lofted through.
  */
-function chamferWedge(e: BEdge, ds: [number, number], face: BFace): number {
+function chamferTool(e: BEdge, ds: [number, number], face: BFace): { tools: number[]; add: boolean } {
   const fs = W.edgeFaces(e.ep);
-  if (e.geomType !== "LINE" || fs.length !== 2 || fs.some((f) => W.faceInfo(f).kind !== "plane")) unsupported("a two-distance chamfer on anything but a straight edge between flat faces");
-  const f1 = fs.includes(face?.fp) ? face.fp : fs[0], f2 = fs[0] === f1 ? fs[1] : fs[0];
-  const A = e.startPoint, B = e.endPoint, t = nrm(sub(B, A)), m = e.pointAt(0.5);
-  const n1 = W.faceNormal(f1, m).normal, n2 = W.faceNormal(f2, m).normal;
-  if (Math.abs(dot(n1, n2)) > 1 - 1e-9) unsupported("a chamfer between faces that don't meet at an angle");
-  let u1 = nrm(cross(n1, t)), u2 = nrm(cross(n2, t));
-  if (dot(u1, n2) > 0) u1 = scl(u1, -1);
-  if (dot(u2, n1) > 0) u2 = scl(u2, -1);
-  if (dot(cross(n1, n2), t) === 0 || interiorAngle(e) > Math.PI) unsupported("a chamfer on an inside corner");
-  const g = Math.max(ds[0], ds[1]);
-  const X1 = add(A, scl(u1, ds[0])), X2 = add(A, scl(u2, ds[1]));
-  const outline = [X1, add(X1, scl(n1, g)), add(A, scl(add(n1, n2), g)), add(X2, scl(n2, g)), X2];
-  const cs = polyCurves(outline);
-  try { return W.SmApiCreateLinearSweep(cs, t, len(sub(B, A)), 1); } finally { for (const c of cs) W.destroy(c); }
+  if (fs.length !== 2) unsupported("a chamfer on an edge that doesn't join two faces");
+  const f1 = e.body.faceOf(fs.includes(face?.fp) ? face.fp : fs[0]), f2 = e.body.faceOf(fs[0] === f1.fp ? fs[1] : fs[0]);
+  const F = [f1, f2], D = ds;
+  const size = Math.max(D[0], D[1]), tol = 1e-6 * Math.max(1, size);
+  /** the outward normal, and the closest point, of face f's surface near p */
+  const at = (f: BFace, p: V3) => {
+    if (f.info.kind === "plane") { const n = outwardAt(f, p); return { n, q: sub(p, scl(n, dot(sub(p, f.info.origin!), n))) }; }
+    const r = W.faceNormal(f.fp, p);
+    return { n: r.normal as V3, q: r.point as V3 };
+  };
+  /** the point on face f at distance d from P, setting off along u (on a curved face: on its surface, d away in a straight line) */
+  const along = (f: BFace, P: V3, u: V3, d: number): V3 => {
+    if (f.info.kind === "plane") return add(P, scl(u, d));
+    let Y = at(f, add(P, scl(u, d))).q;
+    for (let k = 0; k < 20; k++) {
+      const Z = at(f, add(P, scl(nrm(sub(Y, P)), d))).q;
+      const moved = len(sub(Z, Y));
+      Y = Z;
+      if (moved < tol * 1e-3) break;
+    }
+    return Y;
+  };
+  // which way each face lies from the edge, found once in the middle of the edge (at an end the face's corner may be
+  // sharper than square): the point a hair along each way, and which is on the face
+  const mid = { P: e.pointAt(0.5), t: nrm(e.tangentAt(0.5)) };
+  const sides = F.map((f) => {
+    const w = nrm(cross(mid.t, at(f, mid.P).n)), h = 1e-3 * Math.min(D[0], D[1]);
+    const dist = (q: V3) => W.SmApiFaceClosestPoint(f.fp, q).rdDistance;
+    return dist(add(mid.P, scl(w, h))) <= dist(sub(mid.P, scl(w, h))) ? 1 : -1;
+  });
+  /** the cross-section at a fraction s of the edge */
+  const section = (s: number) => {
+    const P = e.pointAt(s), t = nrm(e.tangentAt(s));
+    const n = F.map((f) => at(f, P).n);
+    const u = F.map((_, i) => scl(nrm(cross(t, n[i])), sides[i]));
+    const X = F.map((f, i) => along(f, P, u[i], D[i]));
+    return { P, t, n, u, X, nX: F.map((f, i) => at(f, X[i]).n) };
+  };
+  const S0 = section(0);
+  // how the cross-section is carried along the edge (as sweepPath carries it): a rotation for each sample
+  const info = W.edgeInfo(e.ep);
+  const rotate = (axis: V3, a: number) => (v: V3) => add(add(scl(v, Math.cos(a)), scl(cross(axis, v), Math.sin(a))), scl(axis, dot(axis, v) * (1 - Math.cos(a))));
+  let turnAt: ((P: V3, t: V3) => (v: V3) => V3) | null = null;
+  if (e.geomType === "LINE") turnAt = () => (v) => v;
+  else if (info.kind === "circle" && info.center && info.axis) {
+    const c = info.center, ax = nrm(info.axis), r0 = sub(S0.P, c);
+    turnAt = (P) => { const r = sub(P, c); return rotate(ax, Math.atan2(dot(cross(r0, r), ax), dot(r0, r))); };
+  } else {
+    // a curve that lies in a plane turns about that plane's normal as its direction does
+    const ps = [0, 1 / 3, 2 / 3, 1].map((s) => e.pointAt(s));
+    let N = cross(sub(ps[1], ps[0]), sub(ps[2], ps[0]));
+    if (len(N) < 1e-12) N = cross(sub(ps[1], ps[0]), sub(ps[3], ps[0]));
+    N = nrm(N);
+    const flat = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].every((s) => Math.abs(dot(sub(e.pointAt(s), S0.P), N)) < 1e-6 * Math.max(1, e.length) && Math.abs(dot(nrm(e.tangentAt(s)), N)) < 1e-6);
+    if (flat) turnAt = (_P, t) => rotate(N, Math.atan2(dot(cross(S0.t, t), N), dot(S0.t, t)));
+  }
+  // the same cross-section all along (so one can be carried)? — else it's lofted through many
+  const samples = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(section);
+  const add_ = dot(samples[3].u[0], samples[3].n[1]) > 0;   // an inside corner: the other face leans out over this one
+  const same = !!turnAt && samples.every((Si) => {
+    const R = turnAt!(Si.P, Si.t);
+    return [0, 1].every((i) => len(sub(R(sub(S0.X[i], S0.P)), sub(Si.X[i], Si.P))) <= 1e-5 * Math.max(1, size));
+  });
+  // the chamfer's lines must stay on the faces (a chamfer wider than a face fails, as a fillet that size would)
+  for (const Si of [S0, samples[3], samples[7]])
+    for (let i = 0; i < 2; i++) if (W.SmApiFaceClosestPoint(F[i].fp, Si.X[i]).rdDistance > 1e-4 * Math.max(1, size)) throw new Error("The chamfer is wider than a face it runs along");
+  // how far the tool's corners stand off the faces: a fraction of the chamfer, more than a round face bulges past its chord
+  const bulge = Math.max(...[S0, samples[3]].flatMap((Si) => F.map((f, i) => { const m = scl(add(Si.P, Si.X[i]), 0.5); return len(sub(at(f, m).q, m)); })));
+  const g = Math.max(0.1 * Math.min(D[0], D[1]), 4 * bulge, 1e-3);
+  const k = add_ ? -g : g;
+  const outlineOf = (Si: typeof S0) => {
+    const [X1, X2] = Si.X, [n1, n2] = Si.n, [m1, m2] = Si.nX;
+    return [X1, add(X1, scl(m1, k)), add(Si.P, scl(add(n1, n2), k)), add(X2, scl(m2, k)), X2]
+      .map((q) => sub(q, scl(Si.t, dot(sub(q, Si.P), Si.t))));   // all in the plane square to the edge
+  };
+  if (!same) {
+    // the faces meet at an angle that changes along the edge (a slanted cut through a cylinder, two pipes crossing):
+    // the cross-section worked out every few degrees of the edge's turn and lofted through — the chamfer's face runs
+    // straight between its two lines on the faces, which pass through every section (a closed edge in two halves)
+    let turn = 0;
+    for (let i = 0; i < 64; i++) turn += Math.acos(Math.max(-1, Math.min(1, dot(nrm(e.tangentAt(i / 64)), nrm(e.tangentAt((i + 1) / 64))))));
+    const n = Math.min(96, Math.max(16, Math.ceil(turn / (4 * Math.PI / 180)), Math.ceil(e.length / Math.max(D[0], D[1]))));
+    const halves = info.closed ? [[0, 0.5], [0.5, 1]] : [[0, 1]];
+    const tools: number[] = [];
+    try {
+      for (const [a, b] of halves) {
+        const m = Math.max(8, Math.ceil(n * (b - a)));
+        const secs = Array.from({ length: m + 1 }, (_, j) => section(a + ((b - a) * j) / m));
+        // (SMLib's skin comes out inside out unless each section winds clockwise round the way it runs)
+        const curves = secs.map((Si) => {
+          const o = outlineOf(Si);
+          let N: V3 = [0, 0, 0];
+          for (let q = 0; q < o.length; q++) N = add(N, cross(sub(o[q], Si.P), sub(o[(q + 1) % o.length], Si.P)));
+          return polyCurves(dot(N, Si.t) > 0 ? o.reverse() : o);
+        });
+        try { tools.push(W.SmApiCreateSkinPrimitive(curves.map((c) => c.length), curves.flat(), 3, 1).rpResult); }
+        finally { for (const c of curves.flat()) W.destroy(c); }
+      }
+      return { tools, add: add_ };
+    } catch (err) { for (const t of tools) W.destroy(t); throw err; }
+  }
+  const cs = polyCurves(outlineOf(S0));
+  // the edge's curve as the path (a closed curve that isn't a circle in two halves, so the sweep doesn't end on itself)
+  const c = e.curve(), ci = W.curveInfo(c);
+  let path = [c];
+  if (info.closed && info.kind !== "circle") {
+    const a = Math.min(ci.t0, ci.t1), b = Math.max(ci.t0, ci.t1), m = (a + b) / 2, c2 = W.curveCopy(c);
+    W.curveTrim(c, a, m); W.curveTrim(c2, m, b);
+    path = [c, c2];
+  }
+  try { return { tools: [W.sweepPath(cs, path, 1e-5, 0.5)], add: add_ }; }
+  finally { for (const x of [...cs, ...path]) W.destroy(x); }
 }
 
 /** what an edge shows, whether it's one of a Brep's or a free curve */
@@ -1145,11 +1285,10 @@ export const wasmlib: GeomKernel = {
   },
   sweep(profile, spine) {
     // WASMLib's path sweep, the profile kept where it lies: along a line a prism, round an arc a revolve, along other
-    // curves SMLib's curve sweep (centred profiles only); smooth joins carried on and corners mitred, as OpenCascade's
-    // "right corner" pipe. (SMLib's curve sweep on its own moves the profile's first point onto the path.)
+    // curves SMLib's sweep surface; smooth joins carried on and corners mitred, as OpenCascade's "right corner" pipe.
+    // (SMLib's curve sweep on its own moves the profile's first point onto the path.)
     const prof = curvesOf(profile.edges), path = curvesOf(spine.edges);
     try { return new Body(W.sweepPath(prof, path, 1e-5, 0.5)); }
-    catch (e: any) { if (/isn't centred/.test(e?.message)) unsupported("sweeping a profile that isn't centred on the path along a spline"); throw e; }
     finally { for (const c of [...prof, ...path]) W.destroy(c); }
   },
   prism: (edge, v) => { const c = (edge as EdgeBase).curve(); try { return new Body(W.SmApiCreateLinearSweep([c], nrm(v), len(v), 0)); } finally { W.destroy(c); } },

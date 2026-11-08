@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.16.0 (November 2026: WASMLib — SMLib built from source — is the geometry kernel; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.16.1 (November 2026: WASMLib — SMLib built from source — is the geometry kernel, now with two-distance chamfers on curved edges and in inside corners, and sweeps of a profile off the path along a spline; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -62,12 +62,11 @@ What OpenCascade still does in v0.16.0. All of these go before it can (and its 2
 
 ### What SMLib doesn't do yet
 
-Things OpenCascade did in v0.15 that the kernel refuses in v0.16.0, saying so in the step:
+Things OpenCascade did in v0.15 that the kernel still can't (v0.16.1 closed the chamfers and off-path sweeps that were
+here):
 
 | What | Today | Direction |
 |---|---|---|
-| **Two-distance chamfers on curved edges, and chamfers on inside corners** | SMLib has no two-distance chamfer; DadCAD cuts a wedge, which works on a straight edge between flat faces only | A two-distance chamfer from SMLib's fillet with a straight, lopsided cross-section, or a wedge swept along any edge |
-| **A profile off the path's centre, swept along a spline** | SMLib's curve sweep moves the profile's middle onto the path (along lines and arcs DadCAD keeps it where it was drawn) | Sweep along the curve the profile's middle follows (the path's offset), or a "keep the profile where it lies" option in SMLib's sweep |
 | **Split Face results kept between sessions** | A body with Split Face lines can't be saved to the results cache, so it's rebuilt when the part opens (slower to open, nothing lost) | Save the lines' curves alongside the body |
 
 ## Next up
@@ -181,6 +180,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| The new kernel's gaps closed: two-distance chamfers on curved edges and in inside corners (built as a solid swept or lofted along the edge, then cut off or added on), and a profile drawn off the path swept along a spline | v0.16.1 |
 | WASMLib (SMLib built from source, Apache-2.0) as the geometry kernel: a third the size of OpenCascade, ahead on knurls, text, gears, nuts and meshing; STEP read by DadCAD itself; sweeps along paths of lines, arcs and splines with mitred corners; smooth edge chains rounded whole; OpenCascade loaded only for imports | v0.16.0 |
 | Snapping follow-ups: moving bodies (and placed shapes and holes) line up with other bodies' corners, centers and edge middles; points snap along splines and stay on them as they're reshaped; Tab (or holding still on a phone) steps through snaps on one spot; a magnifier beside the finger on phones | v0.15.0 |
 | Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger on the drawn meshes (Manifold), the exact part built when you let go | v0.14.0 |

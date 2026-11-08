@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.16.1 — 2026-11-08
+
+The three things v0.16.0's new kernel couldn't do now work: two-distance chamfers on curved edges, two-distance chamfers in inside corners, and a profile drawn off the path swept along a spline.
+
+### Fixed
+- **Two-distance chamfers on curved edges.** Chamfer a hole's rim 1 mm across the top and 2 mm down the hole, a cylinder's top, a boss's foot, a dome's rim, the straight edge where a flat meets a cylinder, the outline of an extruded spline, a cylinder cut on a slant, or the seam where two pipes meet. Each comes out at the volume OpenCascade gave in v0.15, to within a hundredth of a cubic millimetre. Round an extruded spline it's now exact, where OpenCascade's came out 3.5% short. Pick one edge of a smooth chain and the whole chain is chamfered, as with an equal chamfer.
+- **Two-distance chamfers in inside corners add the chamfer.** In v0.16.0 they cut a wedge into the part instead. The v0.16.0 notes said they were refused; they weren't, they came out wrong. An inside corner chamfered 1 mm along the floor and 3 up the wall now adds that triangle of material. Equal chamfers in inside corners were already right.
+- **Sweeping a profile drawn off the path along a spline** works, and the profile stays exactly where you drew it, round or lopsided. A circle drawn 1 mm off a spline path comes out at OpenCascade's volume, in the same place, and so does a flat bar to one side of it.
+
 ## v0.16.0 — 2026-11-08
 
 A new geometry kernel. DadCAD now models with SMLib, built from source as [WASMLib](https://github.com/au12/WASMLib): open source under Apache-2.0, a third the size of OpenCascade, and faster on most everyday parts. OpenCascade stays in the app, but only loads when an import needs it. The sketch solver is DadCAD's own too.
