@@ -16,7 +16,7 @@ export class Kernel {
   private seq = 0;
   private pending = new Map<number, Pending>();
   private evalRunning = false;
-  private evalNext: { doc: CadDoc; detail: "full" | "preview"; resolve: (r: EvalResult | null) => void } | null = null;
+  private evalNext: { doc: CadDoc; detail: "full" | "preview"; fast: boolean; resolve: (r: EvalResult | null) => void } | null = null;
   busy = 0;
   onBusy: (busy: boolean) => void = () => {};
   ready: Promise<void>;
@@ -45,11 +45,15 @@ export class Kernel {
     });
   }
 
-  /** Evaluate a document; if called again while busy, only the most recent request runs. Superseded calls resolve null. */
-  evaluate(doc: CadDoc, detail: "full" | "preview" = "preview"): Promise<EvalResult | null> {
+  /**
+   * Evaluate a document; if called again while busy, only the most recent request runs. Superseded calls resolve null.
+   * `fast`: a size is being dragged — a step that adds or cuts may come back as a quick mesh preview (`fast` set on the
+   * result); ask again without it when the drag ends.
+   */
+  evaluate(doc: CadDoc, detail: "full" | "preview" = "preview", fast = false): Promise<EvalResult | null> {
     return new Promise((resolve) => {
       if (this.evalNext) this.evalNext.resolve(null);
-      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), detail, resolve };
+      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), detail, fast, resolve };
       this.pump();
     });
   }
@@ -60,7 +64,7 @@ export class Kernel {
     const job = this.evalNext; this.evalNext = null;
     this.evalRunning = true;
     try {
-      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail });
+      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fast: job.fast });
       // (a stub for a mesh this side doesn't have shouldn't happen: if it does, ask for everything again)
       if (r.bodies.some((b) => (b as any).same && !this.meshes.has(b.id))) r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fresh: true });
       const bodies = r.bodies.map((b) => ((b as any).same ? this.meshes.get(b.id)! : b));

@@ -25,6 +25,7 @@ import { librarySolid } from "./library";
 import { fixWinding, readTriangles, weld } from "../mesh2solid/mesh";
 import { scadSolid } from "./scadbuild";
 import { runScad, scadParams } from "../core/scad";
+import { fastCombine, fastReady, type FaceMesh, type FastOp } from "./fastbool";
 
 type Shape = R.Shape3D;
 /**
@@ -45,6 +46,11 @@ export interface BodyState {
    * Turned into a colour per face when the body is meshed: each spot colours the face it lies on.
    */
   paint?: PaintMark[];
+  /**
+   * Drawn instead of meshing `shape` (a quick boolean while a size is dragged, see fastbool.ts): `shape` is then the
+   * body as it was before that step, so nothing may build on it — only the step being dragged ever gets one.
+   */
+  preview?: BodyMesh;
 }
 export interface PaintMark { at: Vec3 | null; color: string }
 /** how much detail to build: "full" makes real threads and knurls; "preview" draws them on plain surfaces */
@@ -89,6 +95,8 @@ export interface EvalResult {
   constructs: { id: string; geom: ConstructGeom }[];
   /** embedded pockets (Hole → embed): the top of each, in Z as the part sits — where the print has to pause */
   pauses: { id: string; z: number }[];
+  /** the step being dragged was combined quickly on meshes (see fastbool.ts): for the view only, an exact build follows */
+  fast?: boolean;
 }
 
 // ---------------------------------------------------------------- helpers
@@ -367,17 +375,27 @@ export class Engine {
   private toolNormals: Vec3[] = [];
   /** what an "auto" extrusion turned out to do (see FeatureStatus.autoOp) */
   private autoOp: FeatureStatus["autoOp"] = undefined;
+  /** the step that may be combined quickly on meshes this time (the one being dragged), and the bodies it did that to */
+  private fastId: string | null = null;
+  private fastBodies: string[] | null = null;
   private noteTool(b: [Vec3, Vec3] | null) {
     if (!b || b.some((p) => p.some((x) => !isFinite(x)))) return;
     const t = this.toolBox;
     this.toolBox = t ? [[0, 1, 2].map((i) => Math.min(t[0][i], b[0][i])) as Vec3, [0, 1, 2].map((i) => Math.max(t[1][i], b[1][i])) as Vec3] : b;
   }
 
-  async evaluate(doc: CadDoc): Promise<EvalResult> {
+  /**
+   * `fast`: a size of the open step is being dragged — if that step adds to, cuts or intersects a body, combine the
+   * meshes in Manifold instead of building it exactly (only when it's the last step built, as while editing). The
+   * result is for the view only: it isn't kept, and the caller asks for the exact build when the drag ends.
+   */
+  async evaluate(doc: CadDoc, opts: { fast?: boolean } = {}): Promise<EvalResult> {
     const t0 = performance.now();
     this.doc = doc;
     const ctx = (this.ctx = ctxOf(doc));
     const feats = activeFeatures(doc);
+    const fastAt = opts.fast && doc.focus && fastReady() && feats.length && feats[feats.length - 1].id === doc.focus ? feats.length - 1 : -1;
+    let anyFast = false;
     const base = hashStr(JSON.stringify({ u: doc.units, p: doc.params }));
     let key = base, key2 = hash2(base);
     let state: State = new Map();
@@ -501,6 +519,7 @@ export class Engine {
             if (g?.kind !== "plane") throw new Error("The construction plane it was placed on is gone");
             ff = { ...f, plane: { ...g.plane, label: (f as any).plane.label, construct: pc } } as Feature;
           }
+          this.fastId = i === fastAt ? f.id : null; this.fastBodies = null;
           state = ff.type === "import" ? await this.importFeature(ff, new Map(state)) : this.apply(ff, new Map(state), sketches, ctx);
         } catch (e: any) {
           if (e instanceof Warning) { state = e.state; st.warning = e.message; }
@@ -514,7 +533,9 @@ export class Engine {
             else st.error = errMsg(e);
           }
         }
-        if (state !== before) {
+        this.fastId = null;
+        if (this.fastBodies) { anyFast = true; st.bodies = this.fastBodies.filter((id) => state.has(id)); }
+        else if (state !== before) {
           st.bodies = [...state].filter(([id, b]) => before.get(id)?.shape !== b.shape).map(([id]) => id);
           // one smooth face where the kernel left several on the same surface (an extruded circle is built as two
           // half-cylinders): no seam line down the middle, and picking or highlighting takes the whole surface
@@ -537,8 +558,11 @@ export class Engine {
       let pauseZ: number | undefined;
       if (f.type === "hole" && f.embed && !f.suppressed && !st.error && this.lastTool) { pauseZ = +this.lastTool.toFixed(4); pauses.push({ id: f.id, z: pauseZ }); }
       this.lastTool = null;
-      const entry: CacheEntry = { key: long, state, status: st, sketch: sketchCopy, construct: consGeom, pauseZ };
+      // (a quick mesh result is never reused: its key can't match, and it isn't remembered or saved)
+      const quick = !!this.fastBodies; this.fastBodies = null;
+      const entry: CacheEntry = { key: quick ? "fast" : long, state, status: st, sketch: sketchCopy, construct: consGeom, pauseZ };
       newChain.push(entry);
+      if (quick) continue;
       this.remember(entry);
       // slow to build: keep it for next time (written after the reply, so it never holds anything up)
       if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
@@ -559,7 +583,7 @@ export class Engine {
     const bodies: BodyMesh[] = [];
     for (const [id, b] of state) {
       try {
-        let m = meshCache.get(b.shape);
+        let m = b.preview ?? meshCache.get(b.shape);
         if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
         // a body nothing touched comes back as the very same object, so the worker and the view can skip it
         const was = this.shown.get(id);
@@ -570,7 +594,7 @@ export class Engine {
       } catch (e) { /* skip broken mesh */ }
     }
     for (const id of this.shown.keys()) if (!state.has(id)) this.shown.delete(id);
-    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses };
+    return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses, ...(anyFast ? { fast: true } : {}) };
   }
 
   /**
@@ -629,7 +653,10 @@ export class Engine {
     return hits;
   }
 
-  /** `parts`: the tool as separate pieces (that may overlap), cut together in one boolean */
+  /**
+   * `parts`: the tool as separate pieces (that may overlap), cut together in one boolean — always one shape slid to
+   * different spots (a hole step's holes), which the quick preview relies on
+   */
   private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[], parts?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
     // flat as paper (a 0° revolve, two loft sections on one plane) or inside out: nothing to make
@@ -647,6 +674,10 @@ export class Engine {
       tb = a.every((v, i) => v <= b[i]) ? [a, b] : null;
     }
     this.noteTool(tb);
+    if (this.fastId && tg.length && id.startsWith(this.fastId)) {
+      const quick = this.fastOp(state, tool, op, tg, threaded, cosmetic, parts);
+      if (quick) return quick;
+    }
     if (!tg.length) {
       if (op === "join") {
         state.set(id, { shape: tool, threaded, source: id });
@@ -677,6 +708,49 @@ export class Engine {
       ? `It cut away ${gone === 1 ? "a whole body" : `${gone} whole bodies`} — nothing of ${gone === 1 ? "it" : "them"} is left`
       : `Nothing of ${gone === 1 ? "the body" : `${gone} bodies`} is inside it, so ${gone === 1 ? "it's" : "they're"} gone`, state);
     return state;
+  }
+
+  /**
+   * The quick version of applyOp's boolean, on meshes (see fastbool.ts): the targets as drawn, the tool meshed as
+   * finely. Null if Manifold can't do it (a mesh that isn't closed): then it's built exactly, as always.
+   */
+  private fastOp(state: State, tool: Shape, op: BoolOp, tg: string[], threaded: boolean, cosmetic?: Shape[], parts?: Shape[]): State | null {
+    try {
+      const drawn = (b: BodyState): BodyMesh => {
+        if (b.preview) return b.preview;
+        let m = meshCache.get(b.shape);
+        if (!m) { m = meshBody("", b); meshCache.set(b.shape, m); }
+        return m;
+      };
+      const first = state.get(tg[0])!;
+      const { tol, ang } = meshTol(bboxOf(first.shape), "draft", false);
+      const tools = toolMeshes(parts ?? [tool], tol, ang, !!parts);
+      // all worked out before anything changes, so a failure leaves the state as it was for the exact build
+      if (op === "join") {
+        const res = fastCombine("join", tg.map((t) => drawn(state.get(t)!)), tools);
+        if (!res) return null;
+        let th = first.threaded || threaded, cos = first.cosmetic, paint = first.paint;
+        for (const t of tg.slice(1)) { const b = state.get(t)!; th = th || !!b.threaded; cos = joinCos(cos, b.cosmetic); paint = joinPaint(paint, b); state.delete(t); }
+        state.set(tg[0], { ...first, preview: { ...res, id: tg[0] }, threaded: th, cosmetic: cos, paint });
+        this.fastBodies = [tg[0]];
+        return state;
+      }
+      const out = tg.map((t) => fastCombine(op as FastOp, [drawn(state.get(t)!)], tools));
+      let gone = 0;
+      tg.forEach((t, i) => {
+        const b = state.get(t)!, res = out[i];
+        if (!res) { state.delete(t); gone++; }
+        else state.set(t, { ...b, preview: { ...res, id: t }, threaded: b.threaded || threaded, cosmetic: joinCos(b.cosmetic, cosmetic) });
+      });
+      this.fastBodies = tg;
+      if (gone) throw new Warning(op === "cut"
+        ? `It cut away ${gone === 1 ? "a whole body" : `${gone} whole bodies`} — nothing of ${gone === 1 ? "it" : "them"} is left`
+        : `Nothing of ${gone === 1 ? "the body" : `${gone} bodies`} is inside it, so ${gone === 1 ? "it's" : "they're"} gone`, state);
+      return state;
+    } catch (e) {
+      if (e instanceof Warning) throw e;
+      return null;
+    }
   }
 
   private body(state: State, id: string): BodyState {
@@ -2608,6 +2682,41 @@ function multiBoolean(kind: "cut" | "fuse", base: Shape, tools: Shape[]): Shape 
   } finally { op.delete(); pr.delete(); args.delete(); tl.delete(); }
 }
 
+/** how finely a body this size is meshed */
+function meshTol(bb: [Vec3, Vec3], quality: "draft" | "normal" | "fine", threaded: boolean) {
+  const dg = diag(bb);
+  // (finer than half a millimetre only matters on small parts; something metres across is drawn coarser, or it
+  // takes minutes)
+  let tol = Math.min(Math.max(0.5, dg / 20000), Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
+  let ang = quality === "fine" ? 0.15 : quality === "normal" ? 0.25 : 0.35;
+  if (threaded) { tol = Math.max(tol, quality === "fine" ? 0.03 : quality === "normal" ? 0.06 : 0.12); ang = Math.max(ang, quality === "fine" ? 0.3 : quality === "normal" ? 0.45 : 0.5); }
+  return { tol, ang };
+}
+/** a tool for a quick mesh boolean: meshed whole (watertight), grouped by face */
+function toolMesh(s: Shape, tol: number, ang: number): FaceMesh {
+  const m = s.mesh({ tolerance: tol, angularTolerance: ang });
+  const faceGroups = new Int32Array(m.faceGroups.length * 2);
+  m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
+  return { vertices: new Float32Array(m.vertices), normals: new Float32Array(m.normals), triangles: new Uint32Array(m.triangles), faceGroups, faceTypes: s.faces.map((f) => f.geomType) };
+}
+
+/**
+ * Tools for a quick mesh boolean. `slid`: the shapes are all one shape slid to different spots (a hole step's holes,
+ * one per point on its plane) — meshed once, and the mesh moved to each spot (by how far its box moved).
+ */
+function toolMeshes(shapes: Shape[], tol: number, ang: number, slid: boolean): FaceMesh[] {
+  if (!slid || shapes.length < 2) return shapes.map((s) => toolMesh(s, tol, ang));
+  const m = toolMesh(shapes[0], tol, ang), b0 = bboxOf(shapes[0]);
+  const n = m.vertices.length / 3;
+  return shapes.map((s, k) => {
+    if (k === 0) return m;
+    const b = bboxOf(s), d = [b[0][0] - b0[0][0], b[0][1] - b0[0][1], b[0][2] - b0[0][2]];
+    const vertices = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { vertices[i * 3] = m.vertices[i * 3] + d[0]; vertices[i * 3 + 1] = m.vertices[i * 3 + 1] + d[1]; vertices[i * 3 + 2] = m.vertices[i * 3 + 2] + d[2]; }
+    return { ...m, vertices };
+  });
+}
+
 let stlSeq = 0;
 /** a solid in OpenCascade's binary format (what a mesh is rebuilt into) */
 export function readBrep(bytes: Uint8Array): Shape {
@@ -3035,12 +3144,7 @@ function quietEdges(shape: Shape): boolean[] {
 
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
   const bb = bboxOf(b.shape);
-  const dg = diag(bb);
-  // (finer than half a millimetre only matters on small parts; something metres across is drawn coarser, or it
-  // takes minutes)
-  let tol = Math.min(Math.max(0.5, dg / 20000), Math.max(0.01, dg / (quality === "fine" ? 6000 : quality === "normal" ? 3000 : 1500)));
-  let ang = quality === "fine" ? 0.15 : quality === "normal" ? 0.25 : 0.35;
-  if (b.threaded) { tol = Math.max(tol, quality === "fine" ? 0.03 : quality === "normal" ? 0.06 : 0.12); ang = Math.max(ang, quality === "fine" ? 0.3 : quality === "normal" ? 0.45 : 0.5); }
+  const { tol, ang } = meshTol(bb, quality, !!b.threaded);
   // for the view, big untrimmed spline faces (a thread's flank) are sampled on a grid instead: the general mesher
   // takes seconds on them; exports keep the mesher's watertight result
   const m = (withEdges ? meshWithGrids(b.shape, tol, ang) : null) ?? b.shape.mesh({ tolerance: tol, angularTolerance: ang });
