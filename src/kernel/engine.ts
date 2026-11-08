@@ -653,7 +653,10 @@ export class Engine {
     return hits;
   }
 
-  /** `parts`: the tool as separate pieces (that may overlap), cut together in one boolean */
+  /**
+   * `parts`: the tool as separate pieces (that may overlap), cut together in one boolean — always one shape slid to
+   * different spots (a hole step's holes), which the quick preview relies on
+   */
   private applyOp(state: State, id: string, tool: Shape, op: BoolOp, targets: string[], threaded = false, cosmetic?: Shape[], parts?: Shape[]): State {
     if (isEmpty(tool)) throw new Error("Feature produced no geometry");
     // flat as paper (a 0° revolve, two loft sections on one plane) or inside out: nothing to make
@@ -721,7 +724,7 @@ export class Engine {
       };
       const first = state.get(tg[0])!;
       const { tol, ang } = meshTol(bboxOf(first.shape), "draft", false);
-      const tools = (parts ?? [tool]).map((s) => toolMesh(s, tol, ang));
+      const tools = toolMeshes(parts ?? [tool], tol, ang, !!parts);
       // all worked out before anything changes, so a failure leaves the state as it was for the exact build
       if (op === "join") {
         const res = fastCombine("join", tg.map((t) => drawn(state.get(t)!)), tools);
@@ -2695,6 +2698,23 @@ function toolMesh(s: Shape, tol: number, ang: number): FaceMesh {
   const faceGroups = new Int32Array(m.faceGroups.length * 2);
   m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
   return { vertices: new Float32Array(m.vertices), normals: new Float32Array(m.normals), triangles: new Uint32Array(m.triangles), faceGroups, faceTypes: s.faces.map((f) => f.geomType) };
+}
+
+/**
+ * Tools for a quick mesh boolean. `slid`: the shapes are all one shape slid to different spots (a hole step's holes,
+ * one per point on its plane) — meshed once, and the mesh moved to each spot (by how far its box moved).
+ */
+function toolMeshes(shapes: Shape[], tol: number, ang: number, slid: boolean): FaceMesh[] {
+  if (!slid || shapes.length < 2) return shapes.map((s) => toolMesh(s, tol, ang));
+  const m = toolMesh(shapes[0], tol, ang), b0 = bboxOf(shapes[0]);
+  const n = m.vertices.length / 3;
+  return shapes.map((s, k) => {
+    if (k === 0) return m;
+    const b = bboxOf(s), d = [b[0][0] - b0[0][0], b[0][1] - b0[0][1], b[0][2] - b0[0][2]];
+    const vertices = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { vertices[i * 3] = m.vertices[i * 3] + d[0]; vertices[i * 3 + 1] = m.vertices[i * 3 + 1] + d[1]; vertices[i * 3 + 2] = m.vertices[i * 3 + 2] + d[2]; }
+    return { ...m, vertices };
+  });
 }
 
 let stlSeq = 0;

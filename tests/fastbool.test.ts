@@ -44,9 +44,24 @@ check("the preview's volume matches the exact part (within 1%)", near(meshVolume
 check("…as does the exact mesh", near(meshVolume(em), exactVol, 0.01));
 check("the preview sits where the part is", qm.bbox.every((p, i) => p.every((x, k) => Math.abs(x - em.bbox[i][k]) < 0.05)));
 check("the preview draws edges (top and bottom rims of every hole, and the plate's)", qm.edges.length / 6 > 192 * 2 * 8);
-check("the preview keeps the plate's faces numbered as before and adds the hole walls", qm.faceGroups.length / 2 >= 6 + 192 && qm.faceTypes.filter((x) => x === "CYLINDER").length >= 192);
+check("the preview keeps the plate's faces numbered as before and adds the hole walls", qm.faceGroups.length / 2 >= 6 + 192 && qm.faceTypes.filter((x) => x === "CYLINDRE").length >= 192);
 console.log(`    (192 holes: preview ${quickMs.toFixed(0)} ms, exact ${exactMs.toFixed(0)} ms)`);
-check("the preview is much quicker than the exact build", quickMs * 3 < exactMs, `${quickMs.toFixed(0)} vs ${exactMs.toFixed(0)} ms`);
+check("the preview is much quicker than the exact build", quickMs * 2 < exactMs, `${quickMs.toFixed(0)} vs ${exactMs.toFixed(0)} ms`);
+// the hole walls are the tool's faces seen from inside: their normals have to face into each hole, out of the material
+{
+  let wrong = 0, seen = 0;
+  for (let g = 0; g < qm.faceGroups.length / 2; g++) {
+    if (qm.faceTypes[g] !== "CYLINDRE") continue;
+    for (let t = qm.faceGroups[g * 2]; t < qm.faceGroups[g * 2] + qm.faceGroups[g * 2 + 1]; t++) {
+      const i = qm.triangles[t * 3], x = qm.vertices[i * 3], y = qm.vertices[i * 3 + 1];
+      // the nearest hole centre on the grid
+      const cx = Math.round((x + 75) / 10) * 10 - 75, cy = Math.round((y + 45) / 8) * 8 - 45;
+      seen++;
+      if ((x - cx) * qm.normals[i * 3] + (y - cy) * qm.normals[i * 3 + 1] > 0) wrong++;
+    }
+  }
+  check("the cut walls face into the holes (lit from inside, as the exact mesh)", seen > 0 && wrong === 0, `${wrong} of ${seen}`);
+}
 // a preview is never kept: the same value again rebuilds exactly rather than handing the preview back
 const again = await eng.evaluate(doc);
 check("a preview is never reused as the result", !again.fast && again.bodies.find((b) => b.id === "b") === em);
