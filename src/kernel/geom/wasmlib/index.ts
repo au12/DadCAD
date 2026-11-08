@@ -38,6 +38,15 @@ const DEG = 180 / Math.PI;
  * converge more slowly but cost little, so they're asked for more.
  */
 const ACC = 1e-4, VOL_ACC = 1e-3;
+/** how far a screw sweep's surface may stray from the true screw surface (mm) — fitted helices a few degrees apart */
+const SCREW_TOL = 2e-4;
+/**
+ * Several tools in one boolean — off: in SMLib it measured slower than one tool at a time (48 holes: 220–290 ms against
+ * 165 ms; docs/kernel.md), its cost being each intersection, not each boolean. DADCAD_WASMLIB_MANY=1 turns it on.
+ */
+const MANY = (globalThis as any).process?.env?.DADCAD_WASMLIB_MANY === "1";
+/** the screw sweep is used (DADCAD_WASMLIB_SCREW=0 goes back to lofting, to compare) */
+const SCREW = (globalThis as any).process?.env?.DADCAD_WASMLIB_SCREW !== "0";
 const BO = { union: 1, intersect: 2, cut: 3, merge: 5 } as const;
 const BO2 = { union: 0, intersect: 1, cut: 2 } as const;
 /** SmFilletSurfaceGeneratorType */
@@ -147,11 +156,20 @@ class Body extends Base implements Shape {
     if (h.refs === 1) { reaper.unregister(this); const p = h.p; h.p = 0; this.held = null; return p; }
     return W.SmApiBrepCopy(h.p);
   }
-  private moved(f: (p: number) => void): this {
+  /**
+   * `f` done to our Brep (or a copy). A volume already worked out comes along, times `k` (how much the move scales
+   * volumes) — integrating it again is slow on big B-spline faces (seconds, on a thread) — and the area too when the
+   * move is rigid.
+   */
+  private moved(f: (p: number) => void, k = 1, rigid = true): this {
     if (this.isEmpty) return this;
+    const vol = this.vol, ar = this.ar;
     const p = this.take();
     try { f(p); } catch (e) { W.destroy(p); throw e; }
-    return new Body(p) as this;
+    const b = new Body(p);
+    if (vol != null) b.vol = vol * k;
+    if (rigid && ar != null) b.ar = ar;
+    return b as this;
   }
   clone(): this { return this.isEmpty ? this : Body.sharing(this.held!) as this; }
   delete() { if (this.held) { reaper.unregister(this); this.held.release(); this.held = null; } }
@@ -159,17 +177,22 @@ class Body extends Base implements Shape {
   rotate(deg: number, o: V3, axis: V3): this { return this.moved((p) => W.SmApiRotate(p, o, axis, deg)); }
   mirror(n: V3, o: V3): this { return this.moved((p) => W.mirror(p, n, o)); }
   scale(k: number, c: V3): this {
-    if (k > 0) return this.moved((p) => W.SmApiScaleByPt(p, c, [k, k, k]));
-    return this.moved((p) => W.transformMatrix(p, [k, 0, 0, c[0] * (1 - k), 0, k, 0, c[1] * (1 - k), 0, 0, k, c[2] * (1 - k)]));
+    const k3 = Math.abs(k) ** 3, rigid = Math.abs(Math.abs(k) - 1) < 1e-12;
+    if (k > 0) return this.moved((p) => W.SmApiScaleByPt(p, c, [k, k, k]), k3, rigid);
+    return this.moved((p) => W.transformMatrix(p, [k, 0, 0, c[0] * (1 - k), 0, k, 0, c[1] * (1 - k), 0, 0, k, c[2] * (1 - k)]), k3, rigid);
   }
   transform(q: [V3, V3, V3], t: V3): this {
     const det = dot(q[0], cross(q[1], q[2]));
-    if (Math.abs(det - 1) < 1e-9) return this.moved((p) => W.SmApiTransform(p, { origin: t, xAxis: [q[0][0], q[1][0], q[2][0]], yAxis: [q[0][1], q[1][1], q[2][1]] }));
-    return this.moved((p) => W.transformMatrix(p, [...q[0], t[0], ...q[1], t[1], ...q[2], t[2]]));
+    const rigid = [0, 1, 2].every((i) => [0, 1, 2].every((j) => Math.abs(dot(q[i], q[j]) - (i === j ? 1 : 0)) < 1e-9));
+    if (Math.abs(det - 1) < 1e-9) return this.moved((p) => W.SmApiTransform(p, { origin: t, xAxis: [q[0][0], q[1][0], q[2][0]], yAxis: [q[0][1], q[1][1], q[2][1]] }), Math.abs(det), rigid);
+    return this.moved((p) => W.transformMatrix(p, [...q[0], t[0], ...q[1], t[1], ...q[2], t[2]]), Math.abs(det), rigid);
   }
 
   // ---- questions
-  bbox(): Box3 { if (this.isEmpty) return [[0, 0, 0], [0, 0, 0]]; const b = W.SmApiBrepBoundingBox(this.p, 0); return [b.rMin, b.rMax]; }
+  // (SMLib's quick box with the round faces at the extremes tightened — turned, their control nets bulge up to two
+  // fifths of a radius outside them; about as quick. Worked out once: a body never changes)
+  private box?: Box3;
+  bbox(): Box3 { if (this.isEmpty) return [[0, 0, 0], [0, 0, 0]]; return (this.box ??= W.brepBox(this.p)); }
   exactBbox(): Box3 { if (this.isEmpty) return [[0, 0, 0], [0, 0, 0]]; const b = W.SmApiBrepBoundingBox(this.p, 1); return [b.rMin, b.rMax]; }
   solids(): Shape[] {
     if (this.isEmpty) return [] as Shape[];
@@ -607,6 +630,22 @@ function boolean(op: "union" | "cut" | "intersect", as: Body[], bs: Body[]): Sha
   };
   if (!as.length) return op === "union" && bs.length ? new Body(joined(bs)) : new Compound([]);
   if (!bs.length) return op === "intersect" ? new Compound([]) : new Body(joined(as));
+  // several tools cut or joined at once (off unless MANY): those that don't touch go in one Brep side by side, and
+  // one boolean does the lot
+  if (op !== "intersect" && bs.length > 1 && MANY) {
+    let a = joined(as);
+    let tool = 0;
+    try {
+      tool = toolsTogether(bs);
+      a = op === "union" ? W.SmApiBooleanUnion(a, tool) : W.SmApiBooleanDifference(a, tool);
+      tool = 0;
+      return a ? new Body(a) : new Compound([]);
+    } catch {
+      // (a failed boolean hands both Breps back: free them and go one tool at a time)
+      if (tool) W.destroy(tool);
+      W.destroy(a);
+    }
+  }
   let a = joined(op === "union" ? [...as, ...bs] : as);
   if (op === "union") return new Body(a);
   try {
@@ -618,6 +657,29 @@ function boolean(op: "union" | "cut" | "intersect", as: Body[], bs: Body[]): Sha
     }
   } catch (e) { if (a) W.destroy(a); throw e; }
   return a ? new Body(a) : new Compound([]);
+}
+
+/**
+ * Several tools as one Brep: those whose boxes overlap joined first (they may touch), then the groups — which can't
+ * touch — copied in side by side (WASMLib's mergeDisjoint: no intersecting at all). A new Brep, the caller's.
+ */
+function toolsTogether(bs: Body[]): number {
+  const n = bs.length, up = bs.map((_, i) => i), f = (i: number): number => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  const boxes = bs.map((b) => b.bbox()), gap = 1e-6;
+  const overlaps = (a: Box3, b: Box3) => [0, 1, 2].every((k) => a[0][k] <= b[1][k] + gap && b[0][k] <= a[1][k] + gap);
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (overlaps(boxes[i], boxes[j])) up[f(j)] = f(i);
+  const groups = new Map<number, Body[]>();
+  bs.forEach((b, i) => (groups.get(f(i)) ?? groups.set(f(i), []).get(f(i))!).push(b));
+  const made: number[] = [];
+  try {
+    for (const g of groups.values()) {
+      let a = W.SmApiBrepCopy(g[0].p);
+      try { for (const x of g.slice(1)) { const b = W.SmApiBrepCopy(x.p); try { a = W.SmApiBooleanUnion(a, b); } catch (e) { W.destroy(b); throw e; } } }
+      catch (e) { W.destroy(a); throw e; }
+      made.push(a);
+    }
+    return made.length === 1 ? made.pop()! : W.mergeDisjoint(made);
+  } finally { for (const m of made) W.destroy(m); }
 }
 
 function nearestEdge(brep: number, p: V3): number {
@@ -771,10 +833,30 @@ class Prof implements Profile {
     try { return new Body(W.SmApiCreateLinearSweep(cs, d, Math.abs(h), 1)); } finally { for (const c of cs) W.destroy(c); }
   }
   /**
-   * A twisted or tapered extrusion: SMLib has no such sweep, so the solid is lofted (skinned) through copies of the
-   * outline, turned and scaled step by step — cubic for a twist, ruled for a taper alone.
+   * A twisted extrusion (a thread, a helical gear): WASMLib's screw sweep — each outline curve sweeps one B-spline
+   * face fitted to the true screw surface, and the outline and its turned copy close the ends; a region's holes go in
+   * the same solid. Its volume comes back exact (the outline's area × the height), so it's never integrated.
+   */
+  private screwed(pl: Frame, h: number, twist: number, dir: V3): Shape {
+    const P = placement(pl);
+    const regions = this.b.faces.map((f) => {
+      const cs = f.wires.flatMap((w) => curvesOf(w.edges));
+      try {
+        for (const c of cs) W.SmApiTransform(c, P);
+        const r = W.screwSweep(cs, pl.origin, nrm(pl.normal), scl(dir, h), twist, SCREW_TOL);
+        const b = new Body(r.brep);
+        (b as any).vol = r.volume;
+        return b;
+      } finally { for (const c of cs) W.destroy(c); }
+    });
+    return regions.length === 1 ? regions[0] : boolean("union", [regions[0]], regions.slice(1));
+  }
+  /**
+   * A tapered extrusion (or a twist where WASMLib has no screw sweep): lofted (skinned) through copies of the outline,
+   * turned and scaled step by step — cubic for a twist, ruled for a taper alone.
    */
   private skinned(pl: Frame, h: number, twist: number, taper: number, dir: V3): Shape {
+    if (twist && taper === 1 && SCREW) return this.screwed(pl, h, twist, dir);
     // each loop lofted on its own; a region's holes then cut from its outline, and the regions joined
     // a cubic loft through sections 24° apart keeps a thread's volume to ~6e-5 (its surface within ~1e-4 mm); 12°
     // would halve the speed for 4e-6

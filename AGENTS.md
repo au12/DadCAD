@@ -133,7 +133,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   (OpenCascade 8) and `smlib` (smlibwasm) — are dev dependencies for tests and the benchmark only; nothing of theirs
   is bundled. `DADCAD_KERNEL=wasmlib npm test` runs the suite on one. **The four-way benchmark is the gate:** don't
   switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
-  it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`).
+  it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
+  WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`) behind a `DADCAD_WASMLIB_*` switch;
+  DadCAD pins WASMLib as a codeload tarball of a pushed commit (`github:` URLs need git, which the Docker build hasn't).
+  A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is
   combined on the meshes already drawn, in Manifold; the drag's end asks for the exact build. A preview is only
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).

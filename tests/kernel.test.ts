@@ -54,6 +54,30 @@ for (const K of kernels) {
   // a profile on a plane, extruded, with a twist
   const sq = K.rect(4, 4).extrude({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1] }, 10, { twist: 90 });
   ok("a twisted extrusion keeps its volume", near(sq.volume(), 160, 1e-3), String(sq.volume()));
+  // a thread-like twist: a lobed ring (a hole in the profile) turned 3 turns and 30° over 6 mm. Its triangles, not
+  // the volume the kernel reports, show the solid is closed, the right size, and turned the right way at the top
+  const lobes: [number, number][] = [];
+  for (let i = 0; i < 48; i++) { const a = (2 * Math.PI * i) / 48, r = 4 + 0.5 * Math.cos(3 * a); lobes.push([r * Math.cos(a), r * Math.sin(a)]); }
+  lobes.push(lobes[0]);
+  const ring = K.interpolated(lobes, 1e-4).cut(K.circle2(1.5));
+  const XY = { origin: [0, 0, 0] as [number, number, number], xDir: [1, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number] };
+  const area = ring.faces(XY).reduce((s, f) => s + f.area(), 0);
+  const tw = ring.extrude(XY, 6, { twist: 1110 });
+  const m = tw.mesh({ tolerance: 0.005, angularTolerance: 0.1 });
+  const V = m.vertices, T = m.triangles;
+  let mv = 0;
+  for (let i = 0; i < T.length; i += 3) {
+    const [a, b2, c] = [T[i] * 3, T[i + 1] * 3, T[i + 2] * 3];
+    mv += (V[a] * (V[b2 + 1] * V[c + 2] - V[b2 + 2] * V[c + 1]) - V[a + 1] * (V[b2] * V[c + 2] - V[b2 + 2] * V[c]) + V[a + 2] * (V[b2] * V[c + 1] - V[b2 + 1] * V[c])) / 6;
+  }
+  // the top is the profile turned 30° anticlockwise (right-handed about the normal): the lobe tip that started at
+  // (4.5, 0) is at 30° — turned the other way it would be at −30°, where there's no tip (they're 120° apart)
+  const near2 = (x: number, y: number) => { let d = Infinity; for (let i = 0; i < V.length; i += 3) if (Math.abs(V[i + 2] - 6) < 1e-6) d = Math.min(d, Math.hypot(V[i] - x, V[i + 1] - y)); return d; };
+  const c30 = Math.cos(Math.PI / 6), s30 = Math.sin(Math.PI / 6);
+  const tip = near2(4.5 * c30, 4.5 * s30), wrongWay = near2(4.5 * c30, -4.5 * s30);
+  ok("a twisted ring is one valid solid", tw.solids().length === 1 && tw.isValid(), `${tw.kind}, ${tw.solids().length} solids, valid ${tw.isValid()}`);
+  ok("a twisted ring's triangles hold its area × height", near(mv, area * 6, 0.004), `${mv} vs ${area * 6}`);
+  ok("a twisted ring's top is its profile, turned the right way", tip < 0.01 && wrongWay > 0.1, `${tip}, ${wrongWay}`);
   // distances, with points
   ok("distance from a point", near(K.distance([0, 0, 8], b), 3));
   const cl = K.closest(b, K.box(2, 2, 2).translate([0, 0, 7]));
