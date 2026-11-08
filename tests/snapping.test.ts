@@ -6,7 +6,7 @@ import type { V2 } from "../src/core/types";
 
 const PX = 0.1; // mm per pixel: points within 1.2 mm, lines within 0.9 mm
 const AXES = [{ id: "axX", a: [0, 0] as V2, b: [1, 0] as V2, axis: "x" as const }, { id: "axY", a: [0, 0] as V2, b: [0, 1] as V2, axis: "y" as const }];
-const geom = (g: Partial<SnapGeom>): SnapGeom => ({ points: [{ id: "o", p: [0, 0], role: "origin" }, ...(g.points ?? [])], lines: [...AXES, ...(g.lines ?? [])], circles: g.circles ?? [], model: g.model ?? null });
+const geom = (g: Partial<SnapGeom>): SnapGeom => ({ points: [{ id: "o", p: [0, 0], role: "origin" }, ...(g.points ?? [])], lines: [...AXES, ...(g.lines ?? [])], circles: g.circles ?? [], splines: g.splines, model: g.model ?? null });
 const q = (raw: V2, o: Partial<SnapQuery> = {}, cfg: Partial<SnapConfig> = {}): SnapQuery => ({ raw, px: PX, touch: false, cfg: { ...DEFAULT_SNAP, ...cfg }, step: 1, tool: "point", ...o });
 const at = (p: V2, x: number, y: number, tol = 1e-6) => near(p[0], x, tol) && near(p[1], y, tol);
 const look = { kindOf: (id: string) => (id === "axX" ? "axisX" as const : id === "axY" ? "axisY" as const : id.startsWith("c") ? "circle" as const : id.startsWith("a") ? "arc" as const : "line" as const) };
@@ -149,4 +149,86 @@ const G = geom({ points: [...rectPts, { id: "pc", p: [40, 0], role: "center" }],
   for (let i = 0; i < 60; i++) findSnap(big, q([rnd(), rnd()], { tool: "line", anchor: [200, 200], track: [[10, 10], [300, 50]], hotLines: ["L1", "L2"] }));
   const ms = (performance.now() - t0) / 60;
   check(`3000 lines + 400 circles: ${ms.toFixed(1)} ms a move`, ms < 25);
+}
+{
+  // splines: snapping along one, and a point kept on it as it's reshaped or dragged
+  const { splineBeziers, splineAt, splineNearest } = await import("../src/core/spline");
+  const { solveSketch } = await import("../src/core/solver");
+  const thru: V2[] = [[0, 0], [10, 8], [20, 0], [30, 8]];
+  const bs = splineBeziers(thru);
+  const gs = geom({ points: thru.map((p, i) => ({ id: "s" + i, p, role: "end" as const })), splines: [{ id: "sp1", bs }] });
+  const mid = splineAt(bs, 0.42);
+  const on = findSnap(gs, q([mid[0] + 0.3, mid[1] - 0.4], {}, { grid: false }));
+  check("on a spline", on.kind === "on" && on.entity === "sp1" && splineNearest(bs, on.p).d < 1e-6, JSON.stringify(on));
+  check("words: on a spline", snapWords(on, { kindOf: (id) => (id === "sp1" ? "spline" : "line") }) === "On curve");
+  const noSp = findSnap(gs, q([mid[0] + 0.3, mid[1] - 0.4], {}, { grid: false, splines: false }));
+  check("splines off: not on it", noSp.kind !== "on", JSON.stringify(noSp));
+  // a horizontal line crossing the spline at y = 4: the crossing
+  const gx = geom({ points: thru.map((p, i) => ({ id: "s" + i, p, role: "end" as const })), lines: [{ id: "h1", a: [-5, 4], b: [35, 4] }], splines: [{ id: "sp1", bs }] });
+  const cr = splineAt(bs, splineNearest(bs, [4.5, 4]).t);
+  const x = findSnap(gx, q([cr[0] + 0.3, 4.2]));
+  check("where a line crosses a spline", x.kind === "int" && near(x.p[1], 4, 1e-3) && splineNearest(bs, x.p).d < 1e-3, JSON.stringify(x));
+  // the solver: a point on the spline follows it when a through-point moves
+  const sk: any = { id: "k", name: "k", type: "sketch", plane: { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1] },
+    points: [...thru.map((p, i) => ({ id: "s" + i, x: p[0], y: p[1] })), { id: "q", x: 0, y: 0 }],
+    entities: [{ id: "sp1", kind: "spline", pts: ["s0", "s1", "s2", "s3"] }, { id: "pq", kind: "point", p: "q" }],
+    constraints: [{ id: "c1", type: "onEntity", refs: ["q", "sp1"], along: 0.42 }] };
+  for (let i = 0; i < 4; i++) sk.constraints.push({ id: "f" + i, type: "fix", refs: ["s" + i], at: thru[i] });
+  let r = solveSketch(sk);
+  const at0 = splineAt(bs, 0.42), qp = () => sk.points.find((p: any) => p.id === "q");
+  check("solver: point held on the spline", r.ok && near(qp().x, at0[0], 1e-6) && near(qp().y, at0[1], 1e-6), JSON.stringify(qp()));
+  // reshape: move the second through-point up
+  sk.constraints = sk.constraints.filter((c: any) => c.id !== "f1"); sk.points.find((p: any) => p.id === "s1").y = 14;
+  sk.constraints.push({ id: "f1", type: "fix", refs: ["s1"], at: [10, 14] });
+  r = solveSketch(sk);
+  const bs2 = splineBeziers([[0, 0], [10, 14], [20, 0], [30, 8]]), at1 = splineAt(bs2, 0.42);
+  check("solver: it follows the curve when it's reshaped", r.ok && near(qp().x, at1[0], 1e-6) && near(qp().y, at1[1], 1e-6), JSON.stringify(qp()));
+  // drag it: it slides along the curve to the nearest place, and remembers it
+  const want = splineAt(bs2, 0.7);
+  r = solveSketch(sk, {}, [{ point: "q", x: want[0] + 1, y: want[1] + 1 }]);
+  check("solver: dragged, it slides along the curve", r.ok && splineNearest(bs2, [qp().x, qp().y]).d < 1e-6 && Math.abs(sk.constraints[0].along - 0.7) < 0.05, `${qp().x},${qp().y} along ${sk.constraints[0].along}`);
+  // a line ending on it follows too
+  sk.points.push({ id: "l0", x: -10, y: -10 }); sk.entities.push({ id: "L", kind: "line", p1: "l0", p2: "q" });
+  r = solveSketch(sk);
+  check("solver: a line's end on it goes along", r.ok && splineNearest(bs2, [qp().x, qp().y]).d < 1e-6);
+}
+{
+  // overlapping snaps: step through them (Tab / holding still), then "none of them"
+  const gO = geom({ points: [{ id: "e1", p: [10, 20], role: "end" }, { id: "e2", p: [40, 20], role: "end" }, { id: "f1", p: [10.4, 20.8], role: "end" }, { id: "f2", p: [10.4, 30], role: "end" }],
+    lines: [{ id: "a1", a: [10, 20], b: [40, 20] }, { id: "m1", a: [10.4, 20.8], b: [10.4, 30] }] });
+  const at: V2 = [10.2, 20.3];
+  const s0 = findSnap(gO, q(at, {}, { grid: false }));
+  check("overlap: best first, with the count", s0.kind === "point" && s0.ref === "e1" && (s0.overlap ?? 0) >= 2 && s0.alt === 0, JSON.stringify(s0));
+  const s1 = findSnap(gO, q(at, { pick: 1 }, { grid: false }));
+  check("overlap: the next one", s1.alt === 1 && !(s1.kind === "point" && s1.ref === "e1"), JSON.stringify(s1));
+  const last = findSnap(gO, q(at, { pick: (s0.alts ?? 1) - 1 }, { grid: false }));
+  check("overlap: last is none of the points", last.kind !== "point" && last.kind !== "mid" && last.kind !== "int" && last.alt === (s0.alts ?? 0) - 1, JSON.stringify(last));
+  const wrap = findSnap(gO, q(at, { pick: s0.alts }, { grid: false }));
+  check("overlap: and round again", wrap.kind === "point" && wrap.ref === "e1");
+  check("words: which of them", snapWords(s1, look).length > 0);
+}
+{
+  // moving bodies: line up with another body's corners and centres
+  const { alignMove, bodyKeyPoints, circumcenter3 } = await import("../src/view/movesnap");
+  const box = (x0: number, y0: number, z0: number, w: number, d: number, h: number) => {
+    const c = [[x0, y0, z0], [x0 + w, y0, z0], [x0 + w, y0 + d, z0], [x0, y0 + d, z0]];
+    const e: number[] = [], g: number[] = []; let k = 0;
+    for (const z of [z0, z0 + h]) for (let i = 0; i < 4; i++) { const a = c[i], b = c[(i + 1) % 4]; e.push(a[0], a[1], z, b[0], b[1], z); g.push(k, 2); k += 2; }
+    for (let i = 0; i < 4; i++) { e.push(c[i][0], c[i][1], z0, c[i][0], c[i][1], z0 + h); g.push(k, 2); k += 2; }
+    return { edges: new Float32Array(e), edgeGroups: new Int32Array(g), bbox: [[x0, y0, z0], [x0 + w, y0 + d, z0 + h]] as [any, any] };
+  };
+  const A = bodyKeyPoints(box(0, 0, 0, 20, 20, 10)), B = bodyKeyPoints(box(40, 3, 0, 10, 10, 10));
+  check("key points: corners, edge middles, the middle", A.some((p) => p.name === "Corner") && A.some((p) => p.name === "Edge midpoint") && A.some((p) => p.name === "Middle"));
+  // drag B along X towards A: its left face lands flush with A's right (x = 20)
+  const r = alignMove([{ key: "translate.0", dir: [1, 0, 0], v0: 0, raw: -19.6 }], B, A, 1);
+  check("along X: flush with the other body's side", !!r && Math.abs(r.vals["translate.0"] + 20) < 1e-6, JSON.stringify(r?.vals));
+  // drag B along Y: its middle level with A's middle (y = 10, B's middle y = 8)
+  const r2 = alignMove([{ key: "translate.1", dir: [0, 1, 0], v0: 0, raw: 2.3 }], B, A, 0.5);
+  check("along Y: level with something on the other body", !!r2 && [2, 12 - 8, 0 - 3, 20 - 13, 10 - 13 + 3].some((v) => Math.abs(r2.vals["translate.1"] - v) < 1e-6), JSON.stringify(r2?.vals));
+  // the dot (two at once): a corner right onto a corner
+  const r3 = alignMove([{ key: "translate.0", dir: [1, 0, 0], v0: 0, raw: -20.4 }, { key: "translate.1", dir: [0, 1, 0], v0: 0, raw: 16.6 }], B, A, 1);
+  check("the dot: right onto a point", !!r3 && r3.onto && Math.abs(r3.vals["translate.0"] + 20) < 1e-6 && Math.abs(r3.vals["translate.1"] - 17) < 1e-6, JSON.stringify(r3));
+  check("nothing near: no line-up", alignMove([{ key: "translate.0", dir: [1, 0, 0], v0: 0, raw: -7.3 }], B, A, 0.2) === null);
+  const cc = circumcenter3([5, 0, 2], [0, 5, 2], [-5, 0, 2]);
+  check("circle centre through three points in space", !!cc && Math.abs(cc[0]) < 1e-9 && Math.abs(cc[1]) < 1e-9 && Math.abs(cc[2] - 2) < 1e-9, JSON.stringify(cc));
 }

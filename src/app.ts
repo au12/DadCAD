@@ -20,6 +20,7 @@ import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, printColors, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { projectConstruct } from "./sketcher/ops";
 import { modelSnapData, type ModelSnaps } from "./sketcher/snapping";
+import { alignMove, bodyKeyPoints, type KeyPt } from "./view/movesnap";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
@@ -127,6 +128,8 @@ export class App {
       setAxis: (key, v) => { if (this.draft) { setPath(this.draft, key, v); this.draftChanged(true, 0); } },
       // a tool's move arrows came out: its own arrows (and their values) step aside until they're put away
       open: (on) => { if (this.vp.handles) this.vp.handles.enabled = !on; this.vp.requestRender(); this.renderBanner(); this.renderMoveTop(on); },
+      align: (q) => this.alignGizmo(q),
+      alignTag: (t, at) => this.showAlignTag(t, at),
     });
     this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => hd.key === "section.offset" ? this.editSectionOffset(at) : this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : hd.unit === "len" ? "len" : "count", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
     this.vp.onTap = (p, e) => { if (this.swallowTap) { this.swallowTap = false; return; } this.onTap(p, e); };
@@ -4060,7 +4063,7 @@ export class App {
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
       group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
-      group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"]]),
+      group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"], ["Tab (while drawing)", "Next snap, where several overlap"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
   /**
@@ -4136,6 +4139,7 @@ export class App {
                 snapRow("origin", "Origin", "The sketch's 0, 0 point")),
               card("Along",
                 snapRow("curves", "On lines & curves", "Anywhere along lines, circles, arcs and the part's edges"),
+                snapRow("splines", "On splines", "Anywhere along a spline — the point stays on it when the curve is reshaped"),
                 snapRow("axes", "Axes", "The sketch's X and Y axes"),
                 snapRow("model", "The part under the sketch", "Its holes, corners and edges — in sketches, and when you tap a face to place a hole, shape or text")),
               card("Lining up while you draw",
@@ -4145,7 +4149,10 @@ export class App {
                 snapRow("tangent", "Tangent", "Lines touch circles just so, and leave an arc's end smoothly"),
                 snapRow("align", "Line up with points", "Pass over a point, then draw: dashed guides line you up level or upright with it, or along a line's extension"),
                 snapRow("equal", "Equal sizes", "As long as another line, the same size as another circle, squares — kept with an Equal constraint"),
-                note("Parallel, tangent and equal are kept as constraints when they fit; if one would clash with what's there, the shape is still drawn, just without it. Hold Alt (or Ctrl / ⌘) while drawing to put a point exactly where it is."))));
+                note("Parallel, tangent and equal are kept as constraints when they fit; if one would clash with what's there, the shape is still drawn, just without it. Hold Alt (or Ctrl / ⌘) while drawing to put a point exactly where it is. Where several snaps overlap, Tab picks the next — on a phone, hold your finger still.")),
+              card("Moving & phones",
+                snapRow("bodies", "Line up when moving", "Dragging Move's arrows, or a placed shape's or hole's, lines its corners, centres and edge middles up with other bodies (a dashed guide shows which)"),
+                snapRow("loupe", "Magnifier under your finger", "On a phone or tablet, a circle above your finger shows exactly where the point will land"))));
           break;
         case "part":
           page.append(
@@ -4327,6 +4334,45 @@ export class App {
     const w = toWorld(pl, at[0], at[1]);
     const mk = this.vp.addLabel(h("div", { class: "face-snap-mark" }), w), tag = this.vp.addLabel(h("div", { class: "snap-tag" }, name), w, [0, -26]);
     setTimeout(() => { mk.remove(); tag.remove(); }, 1300);
+  }
+  // ---------------------------------------------- lining things up while they're moved
+  /** what's moving and what it lines up with, worked out once when a drag starts */
+  private alignCache: { drag: number; moving: KeyPt[]; targets: KeyPt[] } | null = null;
+  /**
+   * Dragging Move's arrows (or a placed shape's, a hole's…): line what's moving up with the other bodies. What moves:
+   * Move's bodies; a new shape's own body; otherwise just the control's middle (a shape joined into a body moves with
+   * it, so its own corners can't be told apart there).
+   */
+  private alignGizmo(q: { drag: number; center: Vec3; axes: { key: string; dir: Vec3; v0: number; raw: number }[]; mpp: number; touch: boolean }) {
+    const c = this.settings.snap;
+    if (!c.enabled || !c.bodies) return null;
+    const f = this.draft as any; if (!f) return null;
+    if (this.alignCache?.drag !== q.drag) {
+      const bodies = this.sketchMeshes();
+      const movingIds = new Set<string>(f.type === "move" ? (f.bodies ?? []) : f.op === "new" ? [f.id] : []);
+      const moving = bodies.filter((b) => movingIds.has(b.id)).flatMap((b) => bodyKeyPoints(b, 400));
+      if (!moving.length) moving.push({ p: q.center, name: "Middle", rank: 3 });
+      const targets: KeyPt[] = [{ p: [0, 0, 0], name: "Origin", rank: 3 }]; // (the bodies' own points first, where they line up too)
+      for (const b of bodies) if (!movingIds.has(b.id)) targets.push(...bodyKeyPoints(b, 1500));
+      this.alignCache = { drag: q.drag, moving, targets };
+    }
+    const { moving, targets } = this.alignCache;
+    const tol = (q.touch ? 16 : 10) * q.mpp;
+    const r = alignMove(q.axes, moving, targets, tol);
+    if (!r) return null;
+    // the guide: from the moving point, where it is now, to the one it's level with
+    const now = (m: Vec3) => { let p = m; for (const a of q.axes) { const v = r.vals[a.key] ?? a.raw, l = Math.hypot(...a.dir) || 1; p = [p[0] + a.dir[0] / l * (v - a.v0), p[1] + a.dir[1] / l * (v - a.v0), p[2] + a.dir[2] / l * (v - a.v0)]; } return p; };
+    const guides = r.hits.map((h) => [now(h.m), h.t.p] as [Vec3, Vec3]);
+    const names = [...new Set(r.hits.map((h) => h.t.name.toLowerCase()))];
+    const tag = r.onto ? `Onto ${r.hits[0].t.name.toLowerCase()}` : `Lined up with ${names.join(" & ")}`;
+    return { vals: r.vals, guides, tag };
+  }
+  private alignLbl: { el: HTMLElement; lbl: { remove: () => void; set: (p: Vec3) => void } } | null = null;
+  private showAlignTag(text: string | null, at: Vec3 | null) {
+    if (!text || !at) { this.alignLbl?.lbl.remove(); this.alignLbl = null; return; }
+    if (!this.alignLbl) { const el = h("div", { class: "snap-tag" }); this.alignLbl = { el, lbl: this.vp.addLabel(el, at, [0, touchUI() ? 92 : 78]) }; }
+    else this.alignLbl.lbl.set(at);
+    this.alignLbl.el.textContent = text[0].toUpperCase() + text.slice(1);
   }
   /** grid snapping for points tapped on a face (holes, text, shapes): mm in, mm out */
   private snapOnFace(v: number): number {

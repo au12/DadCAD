@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: v0.14.0 (November 2026). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: v0.15.0 (November 2026). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -60,14 +60,14 @@ The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that compar
 
 ### Snapping
 
-v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
+v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). What's left:
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| Snap while moving bodies and placed shapes | Dragging Move's arrows only steps by the grid; lining a part up with another means typing numbers | Drag a body by a corner or a hole's centre onto another body's point or face, the way sketch points snap (reuse `modelSnapData`, in 3D) |
-| A loupe under the finger on a phone | The finger hides the exact spot it's snapping to | A small magnified circle above the finger while placing a point, like the photo-corner magnifier |
-| Snap targets for splines | Points snap onto lines, circles and arcs but not along a spline | Needs a point-on-spline constraint in the solver first |
-| Choose between snaps that overlap | Two candidates on one spot (a midpoint on another line's end) pick by distance and rank | Tab (or a second tap) to cycle, as SolidWorks does |
+| Line up a joined shape by its own corners | A box joined onto a part lines up only by its middle while it's moved, because its corners are part of the body by then | Mesh the placed shape on its own for the drag (the quick-preview tool shape is already there) |
+| Snap turning to other bodies | Turning with Move steps by the angle step only; squaring a part up to another means typing | Snap the angle where one of its edges runs parallel to another body's edge |
+| Tangent to a spline | Points stay on splines, but a line can't be kept touching one smoothly | Needs the curve's direction in the second solving pass, like the point's place |
+| Tell the free count about points on splines | A point held on a spline counts as free to slide anywhere | Count it as one way free (along the curve) |
 
 ### Fit, strength and printing tricks
 
@@ -140,6 +140,7 @@ v0.13.0 rebuilt sketch snapping (see Shipped). What's left, roughly in order:
 
 | Idea | Version |
 |---|---|
+| Snapping follow-ups: moving bodies (and placed shapes and holes) line up with other bodies' corners, centers and edge middles; points snap along splines and stay on them as they're reshaped; Tab (or holding still on a phone) steps through snaps on one spot; a magnifier beside the finger on phones | v0.15.0 |
 | Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger on the drawn meshes (Manifold), the exact part built when you let go | v0.14.0 |
 | The view stops drawing when nothing moves; an edit sends only the parts that changed (less battery, faster edits) | v0.13.2 |
 | A Snap button to hold on a phone (Alt for touch): nothing snaps while it's held, sketching and placing on a face | v0.13.1 |

@@ -40,6 +40,15 @@ export interface GizmoEvents {
   setAxis?: (key: string, value: string) => void;
   /** a tool's move arrows came out (true) or were put away */
   open?: (on: boolean) => void;
+  /**
+   * While dragging an arrow or the dot: line the values up with other bodies (the app knows what's moving). Given
+   * each axis's direction, start value and where it's been dragged to; back come the lined-up values, the dashed
+   * guides to draw (world points), and what it lined up with in words.
+   */
+  align?: (q: { drag: number; center: Vec3; axes: { key: string; dir: Vec3; v0: number; raw: number }[]; mpp: number; touch: boolean }) =>
+    { vals: Record<string, number>; guides: [Vec3, Vec3][]; tag: string } | null;
+  /** the line-up guide's words, shown by the dot (null: none) */
+  alignTag?: (text: string | null, at: Vec3 | null) => void;
 }
 
 interface Drag {
@@ -73,6 +82,10 @@ export class GizmoLayer {
   private ringMid = 0;
   /** where round its circle the waiting arrow sits (degrees in the part-fixed frame), and when it was last placed */
   private rest: { axis: string; angle: number; t: number; gliding: boolean } | null = null;
+  /** lined up with another body while dragging: the dashed guides (world points) */
+  private guides: [Vec3, Vec3][] = [];
+  private guidePath!: SVGPathElement;
+  private dragSeq = 0;
   private els: {
     dot: SVGGElement; arrows: SVGGElement[]; ring: SVGGElement; ringPath: SVGPathElement; ringHit: SVGPathElement; ringLine: SVGPathElement; ringBack: SVGPathElement;
     ringGhost: SVGPathElement; spindle: SVGGElement; spindleNeg: SVGPathElement; spindlePos: SVGPathElement; spindleEnd: SVGCircleElement; spindleOn: SVGGElement;
@@ -83,6 +96,8 @@ export class GizmoLayer {
     const svg = this.svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement;
     svg.setAttribute("class", "vp-gizmo");
     const mk = <T extends Element>(tag: string, cls: string, parent: Element = svg) => { const e = document.createElementNS(SVGNS, tag) as unknown as T; e.setAttribute("class", cls); parent.append(e as unknown as Node); return e; };
+    // lined up with another body: dashed guides from the moving point to the one it's level with (beneath all)
+    this.guidePath = mk<SVGPathElement>("path", "gz-align");
     // turning: the axis it turns about, through the middle (beneath everything else)
     const spindle = mk<SVGGElement>("g", "gz-spindle");
     const spindleNeg = mk<SVGPathElement>("path", "gz-spindle-neg", spindle);
@@ -296,6 +311,14 @@ export class GizmoLayer {
     if (off) return;
     const { c, dirs } = this.screen(g, center);
     const [cx, cy] = c;
+    let gd = "";
+    for (const [a, b] of this.guides) {
+      const p = this.vp.worldToScreen(a), q = this.vp.worldToScreen(b);
+      gd += `M${p[0].toFixed(1)} ${p[1].toFixed(1)}L${q[0].toFixed(1)} ${q[1].toFixed(1)}`;
+      // (the point it's level with, marked)
+      gd += `M${(q[0] - 5).toFixed(1)} ${(q[1] - 5).toFixed(1)}l10 10m0 -10l-10 10`;
+    }
+    this.guidePath.setAttribute("d", gd);
     E.dot.setAttribute("transform", `translate(${cx.toFixed(1)} ${cy.toFixed(1)})`);
     E.dot.classList.toggle("active", this.drag?.kind === "free");
     // the dot's room on the model: the size arrows keep clear of it (see controls.ts)
@@ -518,6 +541,7 @@ export class GizmoLayer {
     el.setPointerCapture(e.pointerId);
     const base: GizmoGeom = JSON.parse(JSON.stringify(g));
     const d: Drag = { kind, id: e.pointerId, i, base, sx: e.clientX, sy: e.clientY, moved: false, vals: {}, a0: 0, last: 0, turned: 0, v0: g.rotate?.value ?? 0 };
+    this.dragSeq++;
     if (kind === "free") d.startHit = this.planeHit(base, e) ?? undefined;
     if (kind === "turn" && base.rotate) {
       const c = v3(base.center);
@@ -551,6 +575,7 @@ export class GizmoLayer {
       const along = (e.clientX - d.sx) * u.ux + (e.clientY - d.sy) * u.uy; // screen pixels along the arrow
       const raw = ax.value + along / Math.max(1e-6, u.pxPerMm);
       d.vals = { [ax.key]: this.snap(raw, false, mpp / Math.max(0.05, u.seen), fine) };
+      this.lineUp(e, d, [{ key: ax.key, dir: ax.dir, v0: ax.value, raw }], mpp / Math.max(0.05, u.seen));
     } else if (d.kind === "free" && g.free) {
       const hit = this.planeHit(g, e);
       if (!hit || !d.startHit) return;
@@ -558,6 +583,7 @@ export class GizmoLayer {
       const mpp = this.mmPerPx(center);
       d.vals = {};
       for (const i of g.free) { const ax = g.axes[i]; d.vals[ax.key] = this.snap(ax.value + delta.dot(v3(ax.dir)), false, mpp, fine); }
+      this.lineUp(e, d, g.free.map((i) => { const ax = g.axes[i]; return { key: ax.key, dir: ax.dir, v0: ax.value, raw: ax.value + delta.dot(v3(ax.dir)) }; }), mpp);
     } else if (d.kind === "turn" && g.rotate) {
       let raw: number;
       // edge-on: slid along the line the ring makes on screen, half a degree a pixel
@@ -592,6 +618,7 @@ export class GizmoLayer {
   }
   private up(e: PointerEvent, cancel = false) {
     const d = this.drag; if (!d || e.pointerId !== d.id) return;
+    this.guides = []; this.guidePath.setAttribute("d", ""); this.ev.alignTag?.(null, null);
     try { (e.target as Element).releasePointerCapture?.(e.pointerId); } catch { /* */ }
     this.drag = null;
     // a tap (no drag) on the dot: turning, back to the arrows; otherwise out come the move arrows — or, on the ✕,
@@ -609,6 +636,18 @@ export class GizmoLayer {
     }
     this.ev.end(d.moved && !cancel);
     this.vp.requestRender();
+  }
+  /** line the dragged values up with other bodies (unless Alt / Ctrl / ⌘ is held): the app's call */
+  private lineUp(e: PointerEvent, d: Drag, axes: { key: string; dir: Vec3; v0: number; raw: number }[], mpp: number) {
+    this.guides = [];
+    const r = !this.ev.align || e.altKey || e.ctrlKey || e.metaKey ? null
+      : this.ev.align({ drag: this.dragSeq, center: d.base.center, axes, mpp, touch: e.pointerType !== "mouse" });
+    if (!r) { this.ev.alignTag?.(null, null); return; }
+    Object.assign(d.vals, r.vals);
+    this.guides = r.guides;
+    // (the words below the arrows, clear of them; the guide marks the point itself)
+    const c = this.centerNow();
+    this.ev.alignTag?.(r.tag, c ? (c.toArray() as Vec3) : r.guides[0]?.[1] ?? null);
   }
   private snap(raw: number, angle: boolean, mpp: number, fine: boolean) {
     const st = this.ev.step(angle, mpp, fine);

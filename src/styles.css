@@ -261,6 +261,7 @@ body[data-mode="sketch"] .view-btns .home-btn { display: none; }
 .range-chip { gap: 8px; }
 .range-chip input[type="range"] { width: 110px; accent-color: var(--marigold); touch-action: pan-x; }
 /* photo underlay: magnifier that follows the finger while placing calibration points */
+.sk-loupe { position: absolute; left: 0; top: 0; width: 130px; height: 130px; border-radius: 50%; pointer-events: none; z-index: 14; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
 .photo-loupe { position: absolute; left: 0; top: 0; width: 140px; height: 140px; border-radius: 50%; pointer-events: none; z-index: 14; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
 .photo-pill .dim-toggles { flex-wrap: wrap; }
 .sk-tools {
@@ -1147,6 +1148,7 @@ body:not([data-mode="feature"]) .sel-btn { display: none; }
 .vp-gizmo { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 3; touch-action: none; }
 .vp-gizmo > g { pointer-events: auto; touch-action: none; cursor: grab; }
 .vp-gizmo .gz-hit { fill: transparent; }
+.vp-gizmo .gz-align { fill: none; stroke: var(--teal); stroke-width: 1.5; stroke-dasharray: 5 4; pointer-events: none; }
 .gz-shape { stroke: #fff; stroke-width: 2.2; stroke-linejoin: round; paint-order: stroke; filter: drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition: transform .1s; }
 /* a shade darker the more it points away from you (--dim / --sat, set as the view turns), and fading as it turns
    end-on — both eased, so orbiting never makes an arrow pop or flicker */

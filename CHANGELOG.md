@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.15.0 — 2026-11-08
+
+Four snapping follow-ups from the roadmap. Moving a body lines it up with the others. Points snap along splines and stay on them. Where several snaps land on one spot you can pick the one you want. And on a phone, a magnifier shows what's under your finger.
+
+### Added
+- **Moving things lines them up.** Drag Move's arrows, or the position arrows of a new shape, text, a gear or a hole, and what's moving lines up with the other bodies: one of its corners, hole or arc centers or edge middles level with one of theirs along the arrow. Two boxes go flush side to side, and a post's center lines up over a base's middle. A dashed guide runs to the point it lines up with, and a tag says what it is ("Lined up with edge midpoint"). Dragging the dot, a point can land right onto another ("Onto corner"). Hold Alt (or Ctrl / ⌘) to move freely. There's a switch in Settings → Snapping.
+- **Snapping along splines.** A point snaps anywhere along a spline, or where a line or circle crosses one, and keeps an On curve constraint that remembers where along it the point sits. Reshape the spline and the point follows the curve, taking the line ending there with it. Drag the point and it slides along the curve. Trimmed splines snap only along the part that's left.
+- **Choose between snaps on one spot.** Where several snaps overlap (a line's end on another line's middle, a corner on a circle's quadrant), the tag counts them: *Endpoint · 1 of 3*. **Tab** steps to the next, and the last choice is none of them (what's underneath, such as the line or the grid). On a phone, hold your finger still and it steps through them about once a second; lift on the one you want. Lines meeting at a corner don't count twice: the corner is the corner.
+- **A magnifier under your finger.** On a phone or tablet, while a finger places or drags a point in a sketch, a circle up and to the side of it shows that spot three times bigger, snap mark and all, with a crosshair on exactly where the point will land. It moves beside the finger when there's no room above. You can turn it off in Settings → Snapping.
+
+### Changed
+- Settings → Snapping has three new switches: *On splines*, *Line up when moving* and *Magnifier under your finger*.
+
 ## v0.14.0 — 2026-11-07
 
 Dragging a size no longer waits for the full rebuild. While you drag, DadCAD shows a quick version of the cut, join or pattern made from the part as it's already drawn, and builds the exact part the moment you let go.

@@ -14,6 +14,7 @@ import { d2, distToSeg, normAngle, angleInArc, toLocal, toWorld } from "../core/
 import { entityBeziers, inRange, nearestInRange, splineAt, splineBeziers, splinePoly } from "../core/spline";
 import type { Viewport } from "../view/viewport";
 import { h, icon, ICONS, readyInput, touchUI } from "../ui/dom";
+import { Loupe } from "./loupe";
 import { closeKeypad, openKeypad } from "../ui/keypad";
 import { UnderlayEditor } from "./underlay";
 import { DEFAULT_SNAP, findSnap, modelSnapData, snapWords, type Lineup as SnapLineup, type ModelSnaps, type Snap as SnapResult, type SnapConfig, type SnapGeom, type SnapTool } from "./snapping";
@@ -186,6 +187,7 @@ export class Sketcher {
   }
   end() {
     this.active = false;
+    this.fingerUp();
     clearTimeout(this.heldTimer); this.held = null; this.dropAt = null; this.hideDragTag(); this.hideSnapTag();
     clearTimeout(this.freedomTimer);
     this.photo.close();
@@ -248,13 +250,20 @@ export class Sketcher {
   }
   /** what a point snapped somewhere keeps to: on the line or curve, its middle, a crossing, a circle's quadrant */
   private snapCons(id: string, s: Snap) {
-    const onOK = (e?: string) => { const en = e ? this.ent(e) : undefined; return !!en && (en.kind === "line" || en.kind === "circle" || en.kind === "arc"); };
+    const onOK = (e?: string) => { const en = e ? this.ent(e) : undefined; return !!en && (en.kind === "line" || en.kind === "circle" || en.kind === "arc" || (en.kind === "spline" && !en.pts.includes(id))); };
+    // (on a spline: where along it, so it follows the curve when it's reshaped)
+    const onCon = (pt: string, e: string) => {
+      const en = this.ent(e);
+      if (en?.kind !== "spline") return this.addCon("onEntity", [pt, e]);
+      const bs = splineBeziers(en.pts.map((q) => this.pv(q)), !!en.closed && en.pts.length >= 3);
+      return this.addCon("onEntity", [pt, e], { along: nearestInRange(bs, this.pv(pt), en.range).t });
+    };
     if (s.kind === "mid" && onOK(s.entity)) this.addCon("midpoint", [id, s.entity!]);
     else if ((s.kind === "on" || s.kind === "ext" || s.kind === "perp" || s.kind === "tan" || s.kind === "quad" || s.kind === "int") && onOK(s.entity)) {
-      this.addCon("onEntity", [id, s.entity!]);
-      if (s.kind === "int" && onOK(s.entity2) && this.soft) this.addCon("onEntity", [id, s.entity2!]);
+      onCon(id, s.entity!);
+      if (s.kind === "int" && onOK(s.entity2) && this.soft) onCon(id, s.entity2!);
       if (s.kind === "quad" && s.center && this.soft && this.sk.points.some((q) => q.id === s.center)) this.addCon(s.quad === "v" ? "vertical" : "horizontal", [id, s.center]);
-    } else if (s.kind === "int" && onOK(s.entity2)) this.addCon("onEntity", [id, s.entity2!]);
+    } else if (s.kind === "int" && onOK(s.entity2)) onCon(id, s.entity2!);
   }
   /**
    * A change with suggested constraints (parallel, tangent, equal…, as snapped): kept with them if they fit; if they
@@ -416,6 +425,15 @@ export class Sketcher {
   private noSnap = false;
   /** the on-screen Snap button held down (a phone's Alt): snapping off until it's let go */
   private snapHeld = false;
+  /** stepping through snaps that overlap (Tab, or holding still on a phone): which one, and where it started */
+  private pickIdx = 0;
+  private pickAt: V2 | null = null;
+  private holdTimer = 0;
+  private holdAt: V2 | null = null;
+  /** the magnifier above the finger, and where the finger is */
+  private _loupe: Loupe | null = null;
+  private get loupe() { return (this._loupe ??= new Loupe(this.host.vp)); }
+  private finger: { x: number; y: number } | null = null;
   /** the last snap (it holds a little past its reach) and what it was for */
   private lastSnap: Snap | null = null;
   private lastSnapFor = "";
@@ -434,7 +452,10 @@ export class Sketcher {
     const ctx = this.snapContext(exclude);
     const forKey = `${this.tool}|${ctx.anchor?.join(",") ?? ""}|${[...exclude].join(",")}`;
     const sticky = forKey === this.lastSnapFor ? this.lastSnap : null;
+    // a choice made with Tab (or by holding still) lasts until the pointer moves on
+    if (this.pickIdx && (forKey !== this.lastSnapFor || !this.pickAt || Math.hypot(raw[0] - this.pickAt[0], raw[1] - this.pickAt[1]) > 6 * this.host.vp.pixelSize() * (touch ? 1.7 : 1))) { this.pickIdx = 0; this.pickAt = null; }
     const s = findSnap(this.snapGeom(exclude), {
+      pick: this.pickIdx,
       raw, px: this.host.vp.pixelSize(), touch, cfg, step: this.snapStep(), tool: ctx.tool, anchor: ctx.anchor, prevLine: ctx.prevLine,
       tangentFrom: ctx.tangentFrom, track: ctx.track, hotLines: this.hotLines.filter((id) => !exclude.has(id) && this.ent(id)), sticky,
     });
@@ -463,6 +484,9 @@ export class Sketcher {
         else if (e.id === AX_Y) g.lines.push({ id: e.id, a: [0, 0], b: [0, 1], axis: "y" });
         else if (!isSystem(e.id)) g.lines.push({ id: e.id, a: pv(e.p1), b: pv(e.p2) });
       } else if (e.kind === "circle") g.circles.push({ id: e.id, c: pv(e.c), r: e.r, cid: e.c });
+      else if (e.kind === "spline" && this.snapCfg.splines && e.pts.length >= 2 && !e.pts.some((id) => exclude.has(id))) {
+        (g.splines ??= []).push({ id: e.id, bs: splineBeziers(e.pts.map(pv), !!e.closed && e.pts.length >= 3), range: e.range });
+      }
       else if (e.kind === "arc") {
         const c = pv(e.c), a = pv(e.s), b = pv(e.e);
         g.circles.push({ id: e.id, c, r: e.r, cid: e.c, arc: [Math.atan2(a[1] - c[1], a[0] - c[0]), Math.atan2(b[1] - c[1], b[0] - c[0])] });
@@ -553,8 +577,49 @@ export class Sketcher {
   }
   /** a snap in words, for the tag by the finger ("Endpoint", "Horizontal · On circle", "Parallel · Equal length"…) */
   snapName(s: Snap | null): string {
-    return snapWords(s, { kindOf: (id) => (id === AX_X ? "axisX" : id === AX_Y ? "axisY" : (this.ent(id)?.kind as any)) });
+    const w = snapWords(s, { kindOf: (id) => (id === AX_X ? "axisX" : id === AX_Y ? "axisY" : (this.ent(id)?.kind as any)) });
+    // overlapping snaps here: which one this is, and how to get the next
+    if (s?.alts && (s.overlap ?? 0) >= 2) {
+      const which = `${(s.alt ?? 0) + 1} of ${s.alts}`;
+      return `${w || "No snap"} · ${which} — ${this.lastRaw?.touch ? "hold still to switch" : "Tab for next"}`;
+    }
+    return w;
   }
+  /** the next of the snaps that overlap where the pointer is */
+  private nextSnap(): boolean {
+    const s = this.lastSnap, lr = this.lastRaw;
+    if (!s?.alts || s.alts < 2 || !lr || this.pending || this.tool === "photo" || PICK_TOOLS.includes(this.tool)) return false;
+    if (this.tool === "select" && !this.drag?.point) return false;
+    this.pickIdx = ((s.alt ?? 0) + 1) % s.alts;
+    this.pickAt = lr.raw;
+    if (this.tool === "select") { this.dragPointTo(lr.raw, lr.touch); return true; }
+    this.cursor = this.snap(lr.raw, lr.touch);
+    if (this.firstDrag || this.needsFirstPoint()) { if (this.coordTag) this.showCoord(this.cursor, lr.touch); }
+    this.renderPreview(lr.touch);
+    return true;
+  }
+  /** a finger held still where snaps overlap: step to the next one after a moment, and again while it's held */
+  private armHold(on: boolean) {
+    clearTimeout(this.holdTimer); this.holdTimer = 0;
+    if (!on) return;
+    const tick = (ms: number) => {
+      this.holdTimer = window.setTimeout(() => {
+        if ((this.lastSnap?.overlap ?? 0) >= 2 && this.nextSnap()) tick(1000); else tick(400);
+      }, ms);
+    };
+    tick(1100);
+  }
+  /** on a phone, while a finger places or drags a point: the magnifier above it, centred on where it lands */
+  private showLoupe(touch: boolean, at: V2 | null) {
+    if (!touch || !at || !this.finger || !this.drag || this.tool === "photo" || this.snapCfg.loupe === false) { this.loupe.hide(); return; }
+    this.loupe.show(this.finger.x, this.finger.y, toWorld(this.sk.plane, at[0], at[1]));
+  }
+  /** a finger moved: start the hold-still clock over if it moved more than a little */
+  private fingerMoved(raw: V2, touch: boolean) {
+    if (!touch) return;
+    if (!this.holdAt || Math.hypot(raw[0] - this.holdAt[0], raw[1] - this.holdAt[1]) > 4 * this.host.vp.pixelSize()) { this.holdAt = raw; this.armHold(true); }
+  }
+  private fingerUp() { this.armHold(false); this.holdAt = null; this.finger = null; this._loupe?.hide(); }
   // ---------------------------------------------- snapping to the model under the sketch
   private mSnaps: { key: unknown[]; plane: string; data: ModelSnaps } | null = null;
   /** points and edges of the part that matter to this sketch (worked out once per model and plane) */
@@ -586,6 +651,8 @@ export class Sketcher {
       else this.host.exit();
       return;
     }
+    // Tab: the next of the snaps that overlap here
+    if (e.key === "Tab" && !inField && !this.pill && this.nextSnap()) { e.preventDefault(); return; }
     // Enter confirms: the pending shape, a pending dimension, a line chain — or, when idle, finishes the sketch
     if (e.key === "Enter" && !inField) {
       e.preventDefault();
@@ -661,7 +728,29 @@ export class Sketcher {
       this.showCoord(this.cursor, touch);
     }
     this.renderPreview(touch);
+    this.finger = { x: e.clientX, y: e.clientY }; this.holdAt = null;
+    this.fingerMoved(raw, touch);
+    this.showLoupe(touch, this.cursor.p);
     return true;
+  }
+  /** a point being dragged (Select): to where the pointer is, snapped — showing what it snaps to */
+  private dragPointTo(raw: V2, touch: boolean) {
+    const pid = this.drag?.point; if (!pid) return;
+    const s = this.snap(raw, touch, this.ownGeometry(pid));
+    const want = [{ point: pid, x: s.p[0], y: s.p[1] }];
+    this.solve(want);
+    const stuck = d2(this.pv(pid), s.p) > this.tol(14, touch);
+    // over another point, the middle of a line, or a line or curve: letting go joins it there
+    this.dropAt = !stuck && this.joinable(pid, s) ? s : null;
+    this.dragSnap = stuck ? null : s;
+    this.trackHeld(stuck, want, [pid]);
+    this.showDragTag(raw);
+    this.render();
+    // what it's snapping to, drawn as while drawing
+    this.previewGroup.clear();
+    if (!stuck && s.kind !== "free" && s.kind !== "grid") this.drawSnap(s, s.p, null, touch);
+    this.host.vp.requestRender();
+    this.showLoupe(touch, s.p);
   }
   private photoDrag = false;
   private onMove(e: PointerEvent) {
@@ -673,21 +762,9 @@ export class Sketcher {
     if (this.tool === "select") {
       if (!this.drag.moved) return;
       if (this.drag.point) {
-        const pid = this.drag.point;
-        const s = this.snap(raw, touch, this.ownGeometry(pid));
-        const want = [{ point: pid, x: s.p[0], y: s.p[1] }];
-        this.solve(want);
-        const stuck = d2(this.pv(pid), s.p) > this.tol(14, touch);
-        // over another point, the middle of a line, or a line or curve: letting go joins it there
-        this.dropAt = !stuck && this.joinable(pid, s) ? s : null;
-        this.dragSnap = stuck ? null : s;
-        this.trackHeld(stuck, want, [pid]);
-        this.showDragTag(raw);
-        this.render();
-        // what it's snapping to, drawn as while drawing
-        this.previewGroup.clear();
-        if (!stuck && s.kind !== "free" && s.kind !== "grid") this.drawSnap(s, s.p, null, touch);
-        this.host.vp.requestRender();
+        this.finger = { x: e.clientX, y: e.clientY };
+        this.fingerMoved(raw, touch);
+        this.dragPointTo(raw, touch);
       } else if (this.drag.points) {
         const want = this.drag.points.map((q) => ({ point: q.id, x: raw[0] + q.off[0], y: raw[1] + q.off[1] }));
         this.solve(want);
@@ -705,11 +782,15 @@ export class Sketcher {
       return;
     }
     if (PICK_TOOLS.includes(this.tool)) return;
+    this.finger = { x: e.clientX, y: e.clientY };
+    this.fingerMoved(raw, touch);
     this.cursor = this.snap(raw, touch);
     if (this.firstDrag) this.showCoord(this.cursor, touch);
     this.renderPreview(touch);
+    this.showLoupe(touch, this.cursor.p);
   }
   private onUp(e: PointerEvent) {
+    this.fingerUp();
     if (this.photoDrag) { this.photoDrag = false; this.photo.up(e); this.host.changed(); return; }
     const raw = this.local(e); const d = this.drag; this.drag = null;
     if (!raw || !d) return;
@@ -756,6 +837,7 @@ export class Sketcher {
     this.placeNext(this.cursor, touch);
   }
   private onCancelGesture() {
+    this.fingerUp();
     if (this.photoDrag) { this.photoDrag = false; this.photo.cancelGesture(); }
     this.dropAt = null; this.hideDragTag(); if (this.held?.live) this.clearHeld();
     // a second finger came down (pinch/pan): abandon the point being placed
@@ -777,7 +859,7 @@ export class Sketcher {
     if (this.inSpline(pid)) return false;
     if (s.kind === "point") return !!s.ref && s.ref !== pid && !this.inSpline(s.ref);
     if (s.kind === "mid" || s.kind === "on" || s.kind === "ext" || s.kind === "quad" || s.kind === "int") {
-      const ok = (id?: string) => { const e = id ? this.ent(id) : undefined; return !!e && e.kind !== "spline" && e.kind !== "point"; };
+      const ok = (id?: string) => { const e = id ? this.ent(id) : undefined; return !!e && e.kind !== "point" && !(e.kind === "spline" && e.pts.includes(pid)); };
       if (!ok(s.entity) || (s.kind === "int" && s.entity2 && !ok(s.entity2))) return false;
       return !this.sk.constraints.some((c) => (c.type === "onEntity" || c.type === "midpoint") && c.refs[0] === pid && c.refs[1] === s.entity);
     }

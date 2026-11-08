@@ -50,6 +50,7 @@ export interface SkConstraint {
   label?: V2;              // dimension label offset (sketch units)
   at?: V2;                 // fix constraint position
   neg?: boolean;           // signed constraints (angle) keep their orientation
+  along?: number;          // onEntity on a spline: where along it the point sits (0…1 across the whole spline)
 }
 
 export const DIMENSIONAL: SkConstraintType[] = ["distance", "hdistance", "vdistance", "radius", "diameter", "angle"];

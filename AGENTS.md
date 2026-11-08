@@ -80,6 +80,12 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   constraints; a suggested constraint that would clash is dropped, not forced.
 - **Momentary snap override:** Alt / Ctrl / ⌘ on desktop; on touch, the **hold-to-disable Snap button** (small
   "Snap" with a no-sign over it, lit only while held, back to idle on release). No haptic buzz.
+- **Overlapping snaps:** Tab steps through them on desktop; on touch, holding the finger still steps through them
+  (the tag says "1 of 3 — hold still to switch"). A corner where lines meet is one snap, not an extra "intersection".
+- **Magnifier on touch** (Settings switch, on by default): beside/above the finger while placing or dragging a point,
+  never over the snap tag. The photo tool keeps its own magnifier.
+- **Moving lines things up:** Move's (and placed shapes') arrows line up with other bodies' corners, centres and edge
+  middles, with a dashed guide and a tag under the arrows (`src/view/movesnap.ts`). Alt / Ctrl / ⌘ moves freely.
 - **Photo-tracing underlay** is a top-priority, high-use feature. Treat regressions there as serious.
 
 ### Modeling

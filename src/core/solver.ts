@@ -2,7 +2,8 @@
 import { GcsWrapper, init_planegcs_module, SolveStatus, Algorithm } from "@salusoft89/planegcs";
 import type { SketchPrimitive } from "@salusoft89/planegcs";
 import { evaluate, type EvalCtx } from "./expr";
-import type { SketchFeature, SkConstraint, SkEntity, SkPoint } from "./types";
+import type { SketchFeature, SkConstraint, SkEntity, SkPoint, V2 } from "./types";
+import { splineAt, splineBeziers, splineNearest, type Bez } from "./spline";
 
 let gcs: GcsWrapper | null = null;
 let initPromise: Promise<void> | null = null;
@@ -201,27 +202,55 @@ export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarg
   const pts = new Map(sk.points.map((p) => [p.id, p]));
   const ent = new Map(sk.entities.map((e) => [e.id, e]));
   const prims = buildPrims(sk, ctx);
-  for (const d of drag) {
-    prims.push({ id: "drag#x" + d.point, type: "coordinate_x", p_id: d.point, x: d.x, temporary: true } as any);
-    prims.push({ id: "drag#y" + d.point, type: "coordinate_y", p_id: d.point, y: d.y, temporary: true } as any);
+  const dragPrims = (skip?: Set<string>) => drag.filter((d) => !skip?.has(d.point)).flatMap((d) => [
+    { id: "drag#x" + d.point, type: "coordinate_x", p_id: d.point, x: d.x, temporary: true } as any,
+    { id: "drag#y" + d.point, type: "coordinate_y", p_id: d.point, y: d.y, temporary: true } as any,
+  ]);
+  // points kept on a spline: the solver has no equations for the curve, so they follow it in a second pass
+  const onSpline = sk.constraints.filter((c) => c.type === "onEntity" && ent.get(c.refs[1])?.kind === "spline" && pts.has(c.refs[0]));
+  const first = run([...prims, ...dragPrims()]);
+  if (!onSpline.length || !first.ok) return first;
+  // where each sits on its curve now (moved along it, if it's the one being dragged), then held there
+  const fix: SketchPrimitive[] = [], held = new Set<string>();
+  for (const c of onSpline) {
+    const e = ent.get(c.refs[1]) as Extract<SkEntity, { kind: "spline" }>, pid = c.refs[0];
+    const bs = splineOf(e, pts); if (!bs) continue;
+    const d = drag.find((x) => x.point === pid), p = pts.get(pid)!;
+    const lo = e.range?.[0] ?? 0, hi = e.range?.[1] ?? 1;
+    let t = d || c.along == null ? splineNearest(bs, d ? [d.x, d.y] : [p.x, p.y]).t : c.along;
+    if (!e.closed) t = Math.max(Math.min(lo, hi), Math.min(Math.max(lo, hi), t));
+    c.along = t;
+    const at = splineAt(bs, t);
+    held.add(pid);
+    fix.push({ id: c.id + "#spx", type: "coordinate_x", p_id: pid, x: at[0], temporary: true } as any, { id: c.id + "#spy", type: "coordinate_y", p_id: pid, y: at[1], temporary: true } as any);
   }
-  try {
-    gcs.clear_data();
-    gcs.push_primitives_and_params(prims);
-    const st = gcs.solve(Algorithm.DogLeg);
-    const ok = st === SolveStatus.Success || st === SolveStatus.Converged;
-    const conflicting = gcs.has_gcs_conflicting_constraints() ? gcs.get_gcs_conflicting_constraints().map(baseId) : [];
-    const redundant = gcs.has_gcs_redundant_constraints() ? gcs.get_gcs_redundant_constraints().map(baseId) : [];
-    if (!ok) return { ok: false, conflicting, redundant };
-    gcs.apply_solution();
-    for (const pr of gcs.sketch_index.get_primitives() as any[]) {
-      if (pr.type === "point") { const p = pts.get(pr.id); if (p && !p.fixed) { p.x = pr.x; p.y = pr.y; } }
-      else if (pr.type === "circle" || pr.type === "arc") { const e = ent.get(pr.id) as any; if (e) e.r = pr.radius; }
+  return run([...prims, ...dragPrims(held), ...fix]);
+
+  function run(list: SketchPrimitive[]): SolveResult {
+    const G = gcs!;
+    try {
+      G.clear_data();
+      G.push_primitives_and_params(list);
+      const st = G.solve(Algorithm.DogLeg);
+      const ok = st === SolveStatus.Success || st === SolveStatus.Converged;
+      const conflicting = G.has_gcs_conflicting_constraints() ? G.get_gcs_conflicting_constraints().map(baseId) : [];
+      const redundant = G.has_gcs_redundant_constraints() ? G.get_gcs_redundant_constraints().map(baseId) : [];
+      if (!ok) return { ok: false, conflicting, redundant };
+      G.apply_solution();
+      for (const pr of G.sketch_index.get_primitives() as any[]) {
+        if (pr.type === "point") { const p = pts.get(pr.id); if (p && !p.fixed) { p.x = pr.x; p.y = pr.y; } }
+        else if (pr.type === "circle" || pr.type === "arc") { const e = ent.get(pr.id) as any; if (e) e.r = pr.radius; }
+      }
+      return { ok: true, conflicting, redundant };
+    } catch (err: any) {
+      return { ok: false, conflicting: [], redundant: [], error: String(err?.message ?? err) };
     }
-    return { ok: true, conflicting, redundant };
-  } catch (err: any) {
-    return { ok: false, conflicting: [], redundant: [], error: String(err?.message ?? err) };
   }
+}
+/** a spline's curve (as Bézier spans) through where its points are now */
+function splineOf(e: Extract<SkEntity, { kind: "spline" }>, pts: Map<string, SkPoint>): Bez[] | null {
+  const ps = e.pts.map((id) => pts.get(id)); if (ps.some((p) => !p) || ps.length < 2) return null;
+  return splineBeziers(ps.map((p) => [p!.x, p!.y] as V2), !!e.closed && ps.length >= 3);
 }
 const baseId = (s: string) => s.split("#")[0];
 

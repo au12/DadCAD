@@ -17,6 +17,7 @@
 // What's snapped to stays snapped a little past where it would otherwise let go (no flicker at the edge).
 import type { PlaneDef, V2, Vec3 } from "../core/types";
 import { toLocal } from "../core/vec";
+import { nearestInRange, splineAt, splinePoly, splineSub, type Bez } from "../core/spline";
 
 export interface SnapConfig {
   enabled: boolean;       // master switch
@@ -38,10 +39,14 @@ export interface SnapConfig {
   align: boolean;         // lined up level or upright with points passed over; lines' extensions
   equal: boolean;         // the same length as another line, the same size as another circle; squares
   angleStep: number;      // degrees, for turning handles in the 3D view
+  splines: boolean;       // along splines (kept on the curve)
+  bodies: boolean;        // moving a body or a placed shape lines it up with the other bodies' corners and centres
+  loupe: boolean;         // on a phone, a magnifier above the finger while placing a point
 }
 export const DEFAULT_SNAP: SnapConfig = {
   enabled: true, endpoints: true, centers: true, midpoints: true, intersections: true, quadrants: true, curves: true, origin: true, axes: true,
   model: true, grid: true, gridStep: 0, hv: true, angles: true, parallel: true, tangent: true, align: true, equal: true, angleStep: 5,
+  splines: true, bodies: true, loupe: true,
 };
 
 export type SnapKind = "point" | "model" | "int" | "mid" | "quad" | "tan" | "perp" | "on" | "ext" | "edge" | "dir" | "align" | "grid" | "free";
@@ -84,6 +89,9 @@ export interface Snap {
   edge?: V2[];
   /** identity, so a snap can stay put a little past its reach */
   key?: string;
+  /** snaps to choose between here: how many points are within reach (`overlap`), and which option this is of
+   *  `alts` (the points, then "none of them") */
+  overlap?: number; alt?: number; alts?: number;
 }
 
 export interface SnapPoint { id: string; p: V2; role: "origin" | "center" | "end" | "point" }
@@ -91,7 +99,8 @@ export interface SnapLine { id: string; a: V2; b: V2; axis?: "x" | "y" }
 export interface SnapCircle { id: string; c: V2; r: number; cid: string; arc?: [number, number] }
 export interface ModelPt { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }
 export interface ModelSnaps { pts: ModelPt[]; edges: { pts: V2[]; lo: V2; hi: V2 }[] }
-export interface SnapGeom { points: SnapPoint[]; lines: SnapLine[]; circles: SnapCircle[]; model?: ModelSnaps | null }
+export interface SnapSpline { id: string; bs: Bez[]; range?: [number, number] }
+export interface SnapGeom { points: SnapPoint[]; lines: SnapLine[]; circles: SnapCircle[]; splines?: SnapSpline[]; model?: ModelSnaps | null }
 
 export type SnapTool = "line" | "rect" | "rectCenter" | "circle" | "polygon" | "arc" | "slot" | "spline" | "point" | "drag" | "pick";
 export interface SnapQuery {
@@ -115,6 +124,9 @@ export interface SnapQuery {
   hotLines?: string[];
   /** last time's snap (it stays a little past its reach) */
   sticky?: Snap | null;
+  /** which of the snaps within reach to take: 0 the best, 1 the next… (Tab, or holding still on a phone, steps it);
+   *  one past the last is "none of these points" (what's under them: a line, the grid) */
+  pick?: number;
 }
 
 // ------------------------------------------------------------------ small geometry
@@ -175,10 +187,21 @@ interface TrackTag {
   /** slides along a line of the sketch or an axis: round the position along it to the grid */
   gridAlong?: boolean;
 }
-type Track = ({ t: "line"; o: V2; u: V2; lo?: number; hi?: number } | { t: "circle"; c: V2; r: number; arc?: [number, number] })
+type Track = ({ t: "line"; o: V2; u: V2; lo?: number; hi?: number } | { t: "circle"; c: V2; r: number; arc?: [number, number] }
+  | { t: "poly"; pts: V2[]; lo: V2; hi: V2; exact?: (p: V2) => V2 })
   & { id: string; tol: number; prio: number; tag: TrackTag; d?: number; foot?: V2; group?: string };
 
 function trackDist(tr: Track, p: V2): { d: number; foot: V2 } | null {
+  if (tr.t === "poly") {
+    // (a box check first: most curves are nowhere near)
+    const m = tr.tol * 2 + 1e-9;
+    if (p[0] < tr.lo[0] - m || p[0] > tr.hi[0] + m || p[1] < tr.lo[1] - m || p[1] > tr.hi[1] + m) return null;
+    let bd = Infinity, bf: V2 = p;
+    for (let i = 0; i + 1 < tr.pts.length; i++) { const r = segDist(p, tr.pts[i], tr.pts[i + 1]); if (r.d < bd) { bd = r.d; bf = add(tr.pts[i], sub(tr.pts[i + 1], tr.pts[i]), r.t); } }
+    if (bd > m) return null;
+    const foot = tr.exact ? tr.exact(p) : bf;
+    return { d: dist(p, foot), foot };
+  }
   if (tr.t === "line") {
     let t = dot(sub(p, tr.o), tr.u);
     if (tr.lo != null && t < tr.lo) return null;
@@ -194,6 +217,17 @@ function trackDist(tr: Track, p: V2): { d: number; foot: V2 } | null {
 }
 /** where two tracks cross (within their bounds) */
 function trackCross(a: Track, b: Track): V2[] {
+  // a curve drawn as a polyline: each piece as a short line
+  if (a.t === "poly" || b.t === "poly") {
+    const [P, O] = a.t === "poly" ? [a, b] : [b as Extract<Track, { t: "poly" }>, a];
+    const out: V2[] = [];
+    for (let i = 0; i + 1 < P.pts.length && out.length < 8; i++) {
+      const A = P.pts[i], B = P.pts[i + 1], L = dist(A, B); if (L < 1e-12) continue;
+      const seg: Track = { t: "line", o: A, u: unit(sub(B, A)), lo: 0, hi: L, id: "", tol: 0, prio: 0, tag: {} };
+      for (const p of trackCross(seg, O)) if (!out.some((q) => dist(q, p) < 1e-7)) out.push(P.exact ? P.exact(p) : p);
+    }
+    return out;
+  }
   const okLine = (tr: Track, p: V2) => tr.t !== "line" || ((tr.lo == null || dot(sub(p, tr.o), tr.u) >= tr.lo - 1e-9) && (tr.hi == null || dot(sub(p, tr.o), tr.u) <= tr.hi + 1e-9));
   const okArc = (tr: Track, p: V2) => tr.t !== "circle" || inArc(Math.atan2(p[1] - tr.c[1], p[0] - tr.c[0]), tr.arc);
   let out: V2[] = [];
@@ -211,18 +245,20 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
   const k = q.touch ? 1.7 : 1;
   const tolPt = 12 * k * q.px, tolLn = 9 * k * q.px, tolAl = 7 * k * q.px;
   const tolA = ((q.touch ? 6 : 4) * Math.PI) / 180;
-  const stickyKey = q.sticky?.key;
+  const pick = Math.max(0, q.pick ?? 0);
+  // (stepping through the choices: no lean towards the last one, so the order stays put)
+  const stickyKey = pick ? undefined : q.sticky?.key;
   const anchor = q.anchor ?? null;
   const drawingLine = q.tool === "line" && !!anchor;
   const lines = new Map(g.lines.map((l) => [l.id, l]));
 
   // ---------------------------------------------------------------- 1. points
-  let best: { s: Snap; score: number } | null = null;
+  const cands: { s: Snap; score: number }[] = [];
   const consider = (s: Snap, d: number, tol: number, prio: number) => {
     const sticky = !!stickyKey && s.key === stickyKey;
     if (d > (sticky ? tol * 1.6 : tol)) return;
     const score = d / tol + prio - (sticky ? 0.3 : 0);
-    if (!best || score < best.score) best = { s, score };
+    cands.push({ s, score });
   };
   for (const pt of g.points) {
     const ok = pt.role === "origin" ? cfg.origin : pt.role === "center" ? cfg.centers : cfg.endpoints;
@@ -240,6 +276,10 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
       xs.push({ id: l.id, tr: l.axis ? { t: "line", o: l.a, u, id: l.id, tol: 0, prio: 0, tag: {} } : { t: "line", o: l.a, u, lo: 0, hi: dist(l.a, l.b), id: l.id, tol: 0, prio: 0, tag: {} } });
     }
     for (const c of nearCircles.slice(0, 8)) xs.push({ id: c.id, tr: { t: "circle", c: c.c, r: c.r, arc: c.arc, id: c.id, tol: 0, prio: 0, tag: {} } });
+    if (cfg.splines) for (const sp of g.splines ?? []) {
+      const tr = splineTrack(sp, sp.id, tolPt, 0, {});
+      const r = trackDist(tr, raw); if (r && r.d < tolPt) xs.push({ id: sp.id, tr });
+    }
     if (cfg.model && g.model) for (const e of nearEdges(g.model, raw, tolPt).slice(0, 6)) xs.push({ tr: { t: "line", o: e.a, u: unit(sub(e.b, e.a)), lo: 0, hi: dist(e.a, e.b), id: "edge", tol: 0, prio: 0, tag: {} } });
     for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++) {
       if (!xs[i].id && !xs[j].id) continue; // (two of the part's own edges: those are its corners)
@@ -284,7 +324,22 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
     const foot = add(l.a, sub(l.b, l.a), r.t);
     consider({ p: foot, kind: "perp", entity: l.id, line: { dir: "perp", ref: l.id, from: anchor!, u: unit(sub(foot, anchor!)) }, key: "foot:" + l.id }, dist(raw, foot), tolPt * 0.85, 0.25);
   }
-  if (best) return (best as { s: Snap }).s;
+  // the points within reach, best first (one of each), up to five to step through
+  let choice: { overlap: number; alt: number; alts: number } | null = null;
+  if (cands.length) {
+    cands.sort((a, b) => a.score - b.score);
+    const seen = new Set<string>(), list: Snap[] = [];
+    // (a crossing exactly on a point is that point — lines meeting at a corner — not a choice of its own)
+    const onPoint = (s: Snap) => s.kind === "int" && cands.some((c) => (c.s.kind === "point" || c.s.kind === "model") && dist(c.s.p, s.p) < q.px * 0.5);
+    for (const c of cands) { const k = c.s.key ?? `${c.s.kind}:${c.s.p[0]}:${c.s.p[1]}`; if (!seen.has(k) && !onPoint(c.s)) { seen.add(k); list.push(c.s); } if (list.length >= 5) break; }
+    const alts = list.length + 1, alt = pick % alts;
+    if (alt < list.length) return { ...list[alt], overlap: list.length, alt, alts };
+    choice = { overlap: list.length, alt, alts };
+  }
+  const s = afterPoints();
+  return choice ? { ...s, ...choice } : s;
+
+  function afterPoints(): Snap {
 
   // ---------------------------------------------------------------- 2. tracks
   // (a circle's or polygon's size point isn't kept: past the points, only its size matters)
@@ -298,6 +353,7 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
       tracks.push({ t: "line", o: l.a, u: unit(sub(l.b, l.a)), lo: L * 0.02, hi: L * 0.98, id: "on:" + l.id, tol: tolLn, prio: 0.1, tag: { on: l.id, gridAlong: true } });
     }
     for (const c of g.circles) tracks.push({ t: "circle", c: c.c, r: c.r, arc: c.arc, id: "on:" + c.id, tol: tolLn, prio: 0.1, tag: { on: c.id } });
+    if (cfg.splines) for (const sp of g.splines ?? []) tracks.push(splineTrack(sp, "on:" + sp.id, tolLn, 0.12, { on: sp.id }));
     if (cfg.model && g.model) for (const e of nearEdges(g.model, raw, tolLn).slice(0, 4))
       tracks.push({ t: "line", o: e.a, u: unit(sub(e.b, e.a)), lo: 0, hi: dist(e.a, e.b), id: `edge:${e.a[0].toFixed(3)}:${e.a[1].toFixed(3)}`, tol: tolLn, prio: 0.25, tag: { edge: e.poly } });
   }
@@ -423,6 +479,7 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
     }
   }
   return { p: raw, kind: "free" };
+  }
 }
 
 /** a circle's or polygon's size: the same as another circle's, or a round diameter */
@@ -440,6 +497,16 @@ function sizeSnap(g: SnapGeom, q: SnapQuery, anchor: V2, tolPt: number, tolLn: n
     if (cfg.gridStep > 0 || Math.abs(r - reach) < tolPt) return { p: add(anchor, u, r), kind: "grid", rounded: true };
   }
   return { p: raw, kind: "free" };
+}
+
+/** a spline as a track: a fine polyline to find it, then the exact nearest point on the curve */
+function splineTrack(sp: SnapSpline, id: string, tol: number, prio: number, tag: TrackTag): Track {
+  const lo = sp.range?.[0] ?? 0, hi = sp.range?.[1] ?? 1;
+  const part = lo <= 1e-9 && hi >= 1 - 1e-9 ? sp.bs : splineSub(sp.bs, Math.min(lo, hi), Math.max(lo, hi));
+  const pts = splinePoly(part, 32);
+  let a: V2 = [Infinity, Infinity], b: V2 = [-Infinity, -Infinity];
+  for (const p of pts) { a = [Math.min(a[0], p[0]), Math.min(a[1], p[1])]; b = [Math.max(b[0], p[0]), Math.max(b[1], p[1])]; }
+  return { t: "poly", pts, lo: a, hi: b, exact: (p) => splineAt(sp.bs, nearestInRange(sp.bs, p, sp.range).t), id, tol, prio, tag };
 }
 
 /** the nearest bit of each of the part's edges near a point */
