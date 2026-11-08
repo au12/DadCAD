@@ -11,7 +11,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.15.0 (November 2026: WASMLib's screw sweep and speed patches). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.15.0 (November 2026: WASMLib's screw sweep, and two rounds of speed work on SMLib itself, now carried as source in WASMLib). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -95,7 +95,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
 | Text on cones and spheres | Labels on tapered cups and domes | Cylinders (inside and out) are done; cones need the letters to taper |
 | Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
-| Switch the geometry kernel to SMLib | Apache-licensed (native app stores, selling), 6.9 MB of WASM instead of 23 MB | The engine runs on four backends (`src/kernel/geom`). SMLib built from source ([WASMLib](https://github.com/au12/WASMLib)) passes every engine test. Its own screw sweep took thread builds from 15× slower than OpenCascade to about 2× (a tapped nut is now 11× quicker), and five speed patches to SMLib (November 2026: surface derivatives, booleans skipping faces that can't meet, volume-only integration, point tests on flat faces) brought engraved text 2.1× and knurls 1.8× faster — level with OpenCascade on fillets, text and gears, ahead on meshing (see [docs/kernel.md](docs/kernel.md)). Still slower on shells (3.5×) and knurls (1.2×). Next if the licence matters: SMLib's offset algorithm (shells), batched face deletion in its booleans (knurls), STEP import, and mesh import's reconstruction ported; re-run `node bench/run.mjs` |
+| Switch the geometry kernel to SMLib | Apache-licensed (native app stores, selling), 6.9 MB of WASM instead of 23 MB | The engine runs on four backends (`src/kernel/geom`). SMLib built from source ([WASMLib](https://github.com/au12/WASMLib)) passes every engine test. Its own screw sweep took thread builds from 15× slower than OpenCascade to about 2× (a tapped nut is now 11× quicker), and two rounds of speed work on SMLib's own source, which WASMLib now carries (November 2026: surface derivatives, booleans skipping faces, edges and vertices that can't meet and no longer walking the whole shell for every face they delete or add, volume-only integration, point tests on flat faces) took engraved text 2.2–2.4× and the knurled knob 3.9× faster — now ahead of OpenCascade on knurls, text, gears, nuts and meshing, level on fillets (see [docs/kernel.md](docs/kernel.md)). Still slower on shelling curved faces (3.2×) and one boolean with many tools (2.7×). Next if the licence matters: SMLib's offset algorithm (analytic trim curves and intersections instead of tracing), STEP import, and mesh import's reconstruction ported; re-run `node bench/run.mjs` |
 
 ### Sketching
 

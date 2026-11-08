@@ -2,7 +2,7 @@
   "env": {
     "node": "v22.23.4",
     "runs": 3,
-    "date": "2026-11-08T16:31:28.631Z",
+    "date": "2026-11-08T19:12:58.210Z",
     "kernels": [
       "occt",
       "smlib",
@@ -17,25 +17,25 @@
     },
     "load": {
       "occt": {
-        "ms": 440,
+        "ms": 360,
         "mb": 23,
         "gzipMB": 7.3,
         "brotliMB": 5.7
       },
       "smlib": {
-        "ms": 322,
+        "ms": 216,
         "mb": 9.4,
         "gzipMB": 3.2,
         "brotliMB": 2.6
       },
       "wasmlib": {
-        "ms": 178,
+        "ms": 123,
         "mb": 7,
         "gzipMB": 2.4,
         "brotliMB": 2
       },
       "occtwasm": {
-        "ms": 396,
+        "ms": 344,
         "mb": 21.3,
         "gzipMB": 6.8,
         "brotliMB": 5.3
@@ -50,18 +50,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 71,
-        "evalMs": 107.65379299999768,
-        "meshMs": 20.32035099999848,
+        "buildMs": 68,
+        "evalMs": 127.35259800000131,
+        "meshMs": 24.833026000000245,
         "triangles": 1716,
         "volume": 47109.079391524654,
         "faces": 26,
         "valid": true,
         "closed": true,
         "runs": [
-          348,
-          108,
-          104
+          275,
+          116,
+          127
         ]
       },
       "smlib": {
@@ -69,18 +69,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 140,
-        "evalMs": 284.5415060000014,
-        "meshMs": 67.8442959999993,
+        "buildMs": 142,
+        "evalMs": 248.3780590000024,
+        "meshMs": 45.9872600000017,
         "triangles": 1500,
         "volume": 47109.07939152464,
         "faces": 26,
         "valid": true,
         "closed": true,
         "runs": [
-          657,
-          285,
-          214
+          501,
+          248,
+          223
         ]
       },
       "wasmlib": {
@@ -88,18 +88,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 111,
-        "evalMs": 178.9307059999992,
-        "meshMs": 32.6667039999993,
+        "buildMs": 80,
+        "evalMs": 138.4691789999997,
+        "meshMs": 28.2203499999996,
         "triangles": 1164,
         "volume": 47109.13215265441,
         "faces": 26,
         "valid": true,
         "closed": true,
         "runs": [
-          283,
-          179,
-          70
+          270,
+          138,
+          65
         ]
       },
       "occtwasm": {
@@ -107,18 +107,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 131,
-        "evalMs": 171.5124399999986,
-        "meshMs": 29.617929000000004,
+        "buildMs": 93,
+        "evalMs": 123.9511480000001,
+        "meshMs": 28.32868099999905,
         "triangles": 1716,
         "volume": 47109.079391524654,
         "faces": 26,
         "valid": true,
         "closed": true,
         "runs": [
-          446,
-          172,
-          64
+          230,
+          124,
+          72
         ]
       }
     },
@@ -129,18 +129,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 129,
-        "evalMs": 343.58256200000324,
-        "meshMs": 90.58909900000072,
+        "buildMs": 165,
+        "evalMs": 245.64570900000035,
+        "meshMs": 74.56700100000307,
         "triangles": 11510,
         "volume": 28585.11366311336,
         "faces": 47,
         "valid": true,
         "closed": true,
         "runs": [
-          344,
-          367,
-          224
+          246,
+          208,
+          295
         ]
       },
       "smlib": {
@@ -148,18 +148,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 571,
-        "evalMs": 829.0009739999987,
-        "meshMs": 163.85623900000064,
+        "buildMs": 404,
+        "evalMs": 630.7073759999985,
+        "meshMs": 155.83048500000223,
         "triangles": 5536,
         "volume": 28585.113663113363,
         "faces": 47,
         "valid": true,
         "closed": true,
         "runs": [
-          829,
-          770,
-          983
+          680,
+          606,
+          631
         ]
       },
       "wasmlib": {
@@ -167,18 +167,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 139,
-        "evalMs": 245.9953549999991,
-        "meshMs": 94.95754400000078,
+        "buildMs": 134,
+        "evalMs": 228.42626499999824,
+        "meshMs": 81.59505399999762,
         "triangles": 5536,
         "volume": 28585.529959653042,
         "faces": 47,
         "valid": true,
         "closed": true,
         "runs": [
-          246,
-          225,
-          318
+          236,
+          228,
+          216
         ]
       },
       "occtwasm": {
@@ -186,18 +186,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 78,
-        "evalMs": 213.27534299999752,
-        "meshMs": 96.5623799999994,
+        "buildMs": 127,
+        "evalMs": 215.907776,
+        "meshMs": 70.25661899999977,
         "triangles": 11510,
         "volume": 28585.11366311336,
         "faces": 47,
         "valid": true,
         "closed": true,
         "runs": [
-          296,
-          213,
-          153
+          224,
+          216,
+          130
         ]
       }
     },
@@ -208,18 +208,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 156,
-        "evalMs": 331.55056599999807,
-        "meshMs": 249.26500099999976,
+        "buildMs": 149,
+        "evalMs": 323.4877869999982,
+        "meshMs": 222.33528400000068,
         "triangles": 9996,
         "volume": 92380.88526306435,
         "faces": 54,
         "valid": true,
         "closed": true,
         "runs": [
-          428,
-          332,
-          283
+          331,
+          323,
+          304
         ]
       },
       "smlib": {
@@ -227,18 +227,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 733,
-        "evalMs": 1570.4179460000014,
-        "meshMs": 377.70453099999577,
+        "buildMs": 659,
+        "evalMs": 1543.2863969999999,
+        "meshMs": 359.4616620000015,
         "triangles": 6348,
         "volume": 92380.8852630649,
         "faces": 54,
         "valid": true,
         "closed": true,
         "runs": [
-          1493,
-          1736,
-          1570
+          1543,
+          1468,
+          1668
         ]
       },
       "wasmlib": {
@@ -246,18 +246,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 189,
-        "evalMs": 407.9957680000007,
-        "meshMs": 258.86935000000085,
+        "buildMs": 177,
+        "evalMs": 387.3104889999995,
+        "meshMs": 189.337567999999,
         "triangles": 6348,
         "volume": 92380.87414030358,
         "faces": 54,
         "valid": true,
         "closed": true,
         "runs": [
-          408,
-          530,
-          405
+          462,
+          387,
+          378
         ]
       },
       "occtwasm": {
@@ -265,18 +265,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 159,
-        "evalMs": 339.8053690000015,
-        "meshMs": 251.31383099999948,
+        "buildMs": 123,
+        "evalMs": 285.67733099999896,
+        "meshMs": 218.8255019999997,
         "triangles": 9996,
         "volume": 92380.88526306435,
         "faces": 54,
         "valid": true,
         "closed": true,
         "runs": [
-          424,
-          340,
-          336
+          367,
+          286,
+          264
         ]
       }
     },
@@ -287,18 +287,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 144,
-        "evalMs": 164.25061299999652,
-        "meshMs": 6.59857799999736,
+        "buildMs": 157,
+        "evalMs": 186.40676299999905,
+        "meshMs": 2.9006109999972978,
         "triangles": 56,
         "volume": 11244.799999999997,
         "faces": 22,
         "valid": true,
         "closed": true,
         "runs": [
-          206,
-          155,
-          164
+          186,
+          195,
+          108
         ]
       },
       "smlib": {
@@ -306,18 +306,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 313,
-        "evalMs": 341.1722990000053,
-        "meshMs": 6.426953000001959,
+        "buildMs": 344,
+        "evalMs": 372.80314499999804,
+        "meshMs": 6.407091999994009,
         "triangles": 128,
         "volume": 11186.794073110708,
         "faces": 25,
         "valid": true,
         "closed": true,
         "runs": [
-          546,
-          341,
-          296
+          520,
+          373,
+          313
         ]
       },
       "wasmlib": {
@@ -325,18 +325,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 153,
-        "evalMs": 163.10667799999646,
-        "meshMs": 5.276738000000478,
+        "buildMs": 134,
+        "evalMs": 142.39268900000025,
+        "meshMs": 3.6387270000050194,
         "triangles": 128,
         "volume": 11186.791782381912,
         "faces": 25,
         "valid": true,
         "closed": true,
         "runs": [
-          163,
-          203,
-          157
+          142,
+          175,
+          121
         ]
       },
       "occtwasm": {
@@ -344,17 +344,17 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 102,
-        "evalMs": 112.37319299999945,
-        "meshMs": 2.436371000003419,
+        "buildMs": 200,
+        "evalMs": 206.9233729999978,
+        "meshMs": 2.361022999997658,
         "triangles": 56,
         "volume": 11244.799999999997,
         "faces": 22,
         "valid": true,
         "closed": true,
         "runs": [
-          200,
-          112,
+          207,
+          245,
           88
         ]
       }
@@ -366,18 +366,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 209,
-        "evalMs": 455.27608399999735,
-        "meshMs": 8740.284121999983,
+        "buildMs": 115,
+        "evalMs": 281.86189800000284,
+        "meshMs": 7367.433649999992,
         "triangles": 172410,
         "volume": 1175.41776890202,
         "faces": 3,
         "valid": true,
         "closed": true,
         "runs": [
-          455,
-          476,
-          393
+          407,
+          277,
+          282
         ]
       },
       "smlib": {
@@ -385,18 +385,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 5724,
-        "evalMs": 8158.417533,
-        "meshMs": 2157.9759769999946,
+        "buildMs": 4374,
+        "evalMs": 6271.700123999995,
+        "meshMs": 2096.096569000001,
         "triangles": 33028,
         "volume": 1173.4828718464933,
         "faces": 3,
         "valid": true,
         "closed": true,
         "runs": [
-          8158,
-          8761,
-          7025
+          6272,
+          5982,
+          6373
         ]
       },
       "wasmlib": {
@@ -404,18 +404,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 458,
-        "evalMs": 1266.7150430000038,
-        "meshMs": 1060.0435810000054,
+        "buildMs": 489,
+        "evalMs": 1239.582899000001,
+        "meshMs": 910.14022999999,
         "triangles": 38656,
         "volume": 1175.2787939129985,
         "faces": 3,
         "valid": true,
         "closed": true,
         "runs": [
-          1359,
-          1267,
-          1220
+          1274,
+          1240,
+          1200
         ]
       },
       "occtwasm": {
@@ -423,18 +423,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 95,
-        "evalMs": 216.95737199998985,
-        "meshMs": 14760.171971999982,
+        "buildMs": 75,
+        "evalMs": 177.7519800000009,
+        "meshMs": 13974.49494199999,
         "triangles": 434140,
         "volume": 1172.93690125289,
         "faces": 3,
         "valid": true,
         "closed": true,
         "runs": [
-          309,
-          217,
-          152
+          271,
+          178,
+          146
         ]
       }
     },
@@ -445,18 +445,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 1978,
-        "evalMs": 2046.5265649999492,
-        "meshMs": 1329.2639770000242,
+        "buildMs": 1991,
+        "evalMs": 2062.8596290000132,
+        "meshMs": 1365.954853000003,
         "triangles": 64554,
         "volume": 819.4360621188866,
         "faces": 9,
         "valid": true,
         "closed": true,
         "runs": [
-          2195,
-          1957,
-          2047
+          2063,
+          2125,
+          2025
         ]
       },
       "smlib": {
@@ -464,18 +464,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 10636,
-        "evalMs": 11125.783686999988,
-        "meshMs": 706.5970300000045,
+        "buildMs": 9837,
+        "evalMs": 10299.103155999968,
+        "meshMs": 612.4118610000005,
         "triangles": 11164,
         "volume": 819.8196389981592,
         "faces": 9,
         "valid": true,
         "closed": true,
         "runs": [
-          10725,
-          11221,
-          11126
+          11296,
+          10299,
+          9846
         ]
       },
       "wasmlib": {
@@ -483,18 +483,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 182,
-        "evalMs": 408.2329230000032,
-        "meshMs": 350.0914169999887,
+        "buildMs": 166,
+        "evalMs": 375.1908060000278,
+        "meshMs": 233.37874899996677,
         "triangles": 10586,
         "volume": 819.7520574800018,
         "faces": 9,
         "valid": true,
         "closed": true,
         "runs": [
-          591,
-          408,
-          408
+          388,
+          347,
+          375
         ]
       },
       "occtwasm": {
@@ -502,18 +502,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 1683,
-        "evalMs": 2222.6771200000076,
-        "meshMs": 1804.1844469999778,
+        "buildMs": 1522,
+        "evalMs": 2016.889298999973,
+        "meshMs": 1373.284319999977,
         "triangles": 68534,
         "volume": 819.9819942678478,
         "faces": 9,
         "valid": true,
         "closed": true,
         "runs": [
-          2395,
-          2223,
-          2190
+          2305,
+          1929,
+          2017
         ]
       }
     },
@@ -524,18 +524,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 2184,
-        "evalMs": 3474.0399800000014,
-        "meshMs": 339.4558160000015,
+        "buildMs": 1965,
+        "evalMs": 3413.990501000022,
+        "meshMs": 320.8138990000007,
         "triangles": 3272,
         "volume": 10038.881618647416,
         "faces": 3026,
         "valid": true,
         "closed": true,
         "runs": [
-          3918,
-          3474,
-          3300
+          3151,
+          3414,
+          3541
         ]
       },
       "smlib": {
@@ -543,18 +543,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 9012,
-        "evalMs": 11038.837411999935,
-        "meshMs": 404.8328110000002,
+        "buildMs": 8123,
+        "evalMs": 10311.109257999982,
+        "meshMs": 374.5337050000089,
         "triangles": 3776,
         "volume": 10038.88161864728,
         "faces": 3026,
         "valid": true,
         "closed": true,
         "runs": [
-          11944,
-          10238,
-          11039
+          10791,
+          10311,
+          10233
         ]
       },
       "wasmlib": {
@@ -562,18 +562,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 2606,
-        "evalMs": 3149.5723280000384,
-        "meshMs": 261.2507499999483,
+        "buildMs": 1223,
+        "evalMs": 1714.3961899999995,
+        "meshMs": 242.90290300000925,
         "triangles": 3776,
         "volume": 10038.881618649079,
         "faces": 3026,
         "valid": true,
         "closed": true,
         "runs": [
-          3150,
-          3202,
-          2906
+          1714,
+          1597,
+          1816
         ]
       },
       "occtwasm": {
@@ -581,18 +581,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 1749,
-        "evalMs": 2634.6921560000046,
-        "meshMs": 307.0649599999888,
+        "buildMs": 1598,
+        "evalMs": 2366.301518000022,
+        "meshMs": 327.7947400000412,
         "triangles": 3272,
         "volume": 10038.881618647414,
         "faces": 3026,
         "valid": true,
         "closed": true,
         "runs": [
-          2635,
-          2160,
-          3018
+          2366,
+          2151,
+          2443
         ]
       }
     },
@@ -603,18 +603,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 809,
-        "evalMs": 1324.4853799999692,
-        "meshMs": 133.77767199999653,
+        "buildMs": 699,
+        "evalMs": 1155.6381219999748,
+        "meshMs": 131.0241550000501,
         "triangles": 3104,
         "volume": 13241.634903464996,
         "faces": 796,
         "valid": true,
         "closed": true,
         "runs": [
-          1287,
-          1404,
-          1324
+          1443,
+          1156,
+          1149
         ]
       },
       "smlib": {
@@ -622,18 +622,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 2161,
-        "evalMs": 5149.609886000049,
-        "meshMs": 269.4085839999607,
+        "buildMs": 2039,
+        "evalMs": 4470.886942999961,
+        "meshMs": 191.60678299999563,
         "triangles": 3104,
         "volume": 13241.634903465037,
         "faces": 796,
         "valid": true,
         "closed": true,
         "runs": [
-          5308,
-          5150,
-          4623
+          4471,
+          4098,
+          4604
         ]
       },
       "wasmlib": {
@@ -641,18 +641,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 721,
-        "evalMs": 1033.2972219999647,
-        "meshMs": 115.33829700003844,
+        "buildMs": 622,
+        "evalMs": 901.7774970000028,
+        "meshMs": 115.29536499996902,
         "triangles": 3104,
         "volume": 13241.634903465001,
         "faces": 796,
         "valid": true,
         "closed": true,
         "runs": [
-          1033,
-          985,
-          1051
+          1008,
+          899,
+          902
         ]
       },
       "occtwasm": {
@@ -660,18 +660,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 1264,
-        "evalMs": 2212.839658999932,
-        "meshMs": 149.09879999991972,
+        "buildMs": 1014,
+        "evalMs": 1874.6208450000267,
+        "meshMs": 131.11371599999256,
         "triangles": 3104,
         "volume": 13241.634903464996,
         "faces": 796,
         "valid": true,
         "closed": true,
         "runs": [
-          2213,
-          1998,
-          2234
+          1614,
+          1875,
+          1901
         ]
       }
     },
@@ -682,18 +682,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 942,
-        "evalMs": 1417.664935000008,
-        "meshMs": 211.1122429999523,
+        "buildMs": 944,
+        "evalMs": 1326.93910399999,
+        "meshMs": 201.8957919999957,
         "triangles": 7658,
         "volume": 15081.178068775356,
         "faces": 724,
         "valid": true,
         "closed": true,
         "runs": [
-          1702,
-          1418,
-          1302
+          1645,
+          1215,
+          1327
         ]
       },
       "smlib": {
@@ -701,18 +701,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 2646,
-        "evalMs": 13418.189973999979,
-        "meshMs": 513.6225770000601,
+        "buildMs": 2763,
+        "evalMs": 14491.67944399995,
+        "meshMs": 558.7354339999147,
         "triangles": 7096,
         "volume": 15081.204985615204,
         "faces": 726,
         "valid": true,
         "closed": true,
         "runs": [
-          15523,
-          13418,
-          12810
+          14492,
+          13172,
+          14515
         ]
       },
       "wasmlib": {
@@ -720,18 +720,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 883,
-        "evalMs": 1401.1232949999394,
-        "meshMs": 203.43939699989278,
+        "buildMs": 730,
+        "evalMs": 1516.838604999939,
+        "meshMs": 192.33346300001722,
         "triangles": 7096,
         "volume": 15081.206733087463,
         "faces": 723,
         "valid": true,
         "closed": true,
         "runs": [
-          1401,
-          1353,
-          1615
+          1291,
+          1517,
+          1536
         ]
       },
       "occtwasm": {
@@ -739,18 +739,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 1986,
-        "evalMs": 6850.4564239999745,
-        "meshMs": 212.58296000002883,
+        "buildMs": 1812,
+        "evalMs": 6851.273004999966,
+        "meshMs": 260.20597400004044,
         "triangles": 7676,
         "volume": 15081.178068775263,
         "faces": 724,
         "valid": true,
         "closed": true,
         "runs": [
-          6294,
-          6850,
-          7636
+          6851,
+          6721,
+          6946
         ]
       }
     },
@@ -761,18 +761,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 37,
-        "evalMs": 44.565627999952994,
-        "meshMs": 1.8401960000628605,
+        "buildMs": 35,
+        "evalMs": 45.09121999994386,
+        "meshMs": 1.730597999994643,
         "triangles": 44,
         "volume": 34999.99999999999,
         "faces": 15,
         "valid": true,
         "closed": true,
         "runs": [
-          46,
-          45,
-          43
+          48,
+          43,
+          45
         ]
       },
       "smlib": {
@@ -781,15 +781,15 @@
         "errors": [],
         "warnings": [],
         "buildMs": 13,
-        "evalMs": 23.283575000008568,
-        "meshMs": 1.898464999976568,
+        "evalMs": 23.420172999962233,
+        "meshMs": 1.7611810000380501,
         "triangles": 44,
         "volume": 35000.00000000001,
         "faces": 15,
         "valid": true,
         "closed": true,
         "runs": [
-          24,
+          30,
           23,
           21
         ]
@@ -799,17 +799,17 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 9,
-        "evalMs": 11.552036000066437,
-        "meshMs": 1.20193099998869,
+        "buildMs": 8,
+        "evalMs": 10.392894000047818,
+        "meshMs": 1.4840209999820217,
         "triangles": 44,
         "volume": 35000,
         "faces": 15,
         "valid": true,
         "closed": true,
         "runs": [
-          12,
-          13,
+          11,
+          10,
           10
         ]
       },
@@ -818,18 +818,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 69,
-        "evalMs": 93.31113799999002,
-        "meshMs": 2.014339999994263,
+        "buildMs": 66,
+        "evalMs": 90.65696799999569,
+        "meshMs": 1.9360609999857843,
         "triangles": 44,
         "volume": 34999.99999999999,
         "faces": 15,
         "valid": true,
         "closed": true,
         "runs": [
-          95,
-          84,
-          93
+          92,
+          86,
+          91
         ]
       }
     },
@@ -840,18 +840,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 34,
-        "evalMs": 58.779841999989,
-        "meshMs": 41.661235000006855,
+        "buildMs": 29,
+        "evalMs": 54.26610700006131,
+        "meshMs": 33.062489000032656,
         "triangles": 2852,
         "volume": 17530.087007031038,
         "faces": 27,
         "valid": true,
         "closed": true,
         "runs": [
-          55,
-          59,
-          78
+          56,
+          53,
+          54
         ]
       },
       "smlib": {
@@ -859,18 +859,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 91,
-        "evalMs": 279.3817750000162,
-        "meshMs": 94.57408499997109,
+        "buildMs": 93,
+        "evalMs": 256.68311599991284,
+        "meshMs": 93.4577790000476,
         "triangles": 2044,
         "volume": 17530.087007031096,
         "faces": 27,
         "valid": true,
         "closed": true,
         "runs": [
-          251,
-          295,
-          279
+          276,
+          257,
+          252
         ]
       },
       "wasmlib": {
@@ -878,18 +878,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 39,
-        "evalMs": 93.3306820000289,
-        "meshMs": 55.41339699993841,
+        "buildMs": 36,
+        "evalMs": 88.25885400001425,
+        "meshMs": 54.99433199991472,
         "triangles": 2044,
         "volume": 17530.376710953587,
         "faces": 27,
         "valid": true,
         "closed": true,
         "runs": [
-          93,
-          92,
-          100
+          94,
+          86,
+          88
         ]
       },
       "occtwasm": {
@@ -897,17 +897,17 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 24,
-        "evalMs": 68.77533499989659,
-        "meshMs": 34.19994800002314,
+        "buildMs": 25,
+        "evalMs": 67.96437299996614,
+        "meshMs": 31.612961999955587,
         "triangles": 2852,
         "volume": 17530.087007031038,
         "faces": 27,
         "valid": true,
         "closed": true,
         "runs": [
-          74,
-          67,
+          68,
+          62,
           69
         ]
       }
@@ -919,18 +919,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 9,
-        "evalMs": 12.490029999986291,
-        "meshMs": 0.7394799999892712,
+        "buildMs": 11,
+        "evalMs": 15.416872999980114,
+        "meshMs": 0.7671460000565276,
         "triangles": 12,
         "volume": 44325.51657931177,
         "faces": 6,
         "valid": true,
         "closed": true,
         "runs": [
-          20,
-          12,
-          12
+          22,
+          15,
+          15
         ]
       },
       "smlib": {
@@ -938,9 +938,9 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 14,
-        "evalMs": 17.079208999988623,
-        "meshMs": 0.6376739999977872,
+        "buildMs": 17,
+        "evalMs": 21.32984799996484,
+        "meshMs": 0.6415839999681339,
         "triangles": 12,
         "volume": 44325.51660347873,
         "faces": 6,
@@ -948,8 +948,8 @@
         "closed": true,
         "runs": [
           22,
-          17,
-          16
+          19,
+          21
         ]
       },
       "wasmlib": {
@@ -957,18 +957,18 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 9,
-        "evalMs": 10.001541999983601,
-        "meshMs": 0.45150399999693036,
+        "buildMs": 11,
+        "evalMs": 12.926246999995783,
+        "meshMs": 0.4515489999903366,
         "triangles": 12,
         "volume": 44325.516603478725,
         "faces": 6,
         "valid": true,
         "closed": true,
         "runs": [
-          18,
-          10,
-          10
+          15,
+          12,
+          13
         ]
       },
       "occtwasm": {
@@ -976,64 +976,64 @@
         "ok": true,
         "errors": [],
         "warnings": [],
-        "buildMs": 19,
-        "evalMs": 40.84335500001907,
-        "meshMs": 0.8374939999775961,
+        "buildMs": 22,
+        "evalMs": 46.91682300006505,
+        "meshMs": 0.8323640000307932,
         "triangles": 12,
         "volume": 44325.51657931177,
         "faces": 6,
         "valid": true,
         "closed": true,
         "runs": [
-          48,
-          38,
-          41
+          50,
+          40,
+          47
         ]
       }
     }
   },
   "ops": {
     "fillet 12 box edges r2": {
-      "occt": 33.4130029999651,
-      "smlib": 88.17596799996682,
-      "wasmlib": 32.088914999971166,
-      "occtwasm": 52.92366099997889
+      "occt": 38.130303999991156,
+      "smlib": 110.7356120001059,
+      "wasmlib": 32.548135999939404,
+      "occtwasm": 51.63754000002518
     },
     "48 holes, one boolean": {
-      "occt": 98.23147700005211,
-      "smlib": 617.8473140000133,
-      "wasmlib": 259.22486000007484,
-      "occtwasm": 308.8554830000503
+      "occt": 92.10229900002014,
+      "smlib": 615.8666440000525,
+      "wasmlib": 250.93675600003917,
+      "occtwasm": 339.1269359999569
     },
     "48 holes, one at a time": {
-      "occt": 886.8774149999954,
-      "smlib": 777.9837479999987,
-      "wasmlib": 349.92644599999767,
-      "occtwasm": 1229.7858209999977
+      "occt": 990.931450999924,
+      "smlib": 725.9580509999068,
+      "wasmlib": 383.22952399996575,
+      "occtwasm": 1205.7844279999845
     },
     "twisted extrusion (thread section, 20 turns)": {
-      "occt": 30.44404700002633,
-      "smlib": 17646.03041799995,
-      "wasmlib": 540.2609050000319,
-      "occtwasm": 1758.331143999938
+      "occt": 29.842554999981076,
+      "smlib": 17072.376893000095,
+      "wasmlib": 540.48573700001,
+      "occtwasm": 1747.8616969999857
     },
     "shell a filleted box": {
-      "occt": 65.1606159999501,
-      "smlib": 593.0416040000273,
-      "wasmlib": 228.6996110000182,
-      "occtwasm": 58.222938999999315
+      "occt": 57.77726799994707,
+      "smlib": 576.2992630000226,
+      "wasmlib": 183.2010640000226,
+      "occtwasm": 55.07763099996373
     },
     "STEP export (filleted box)": {
-      "occt": 122.29609399999026,
-      "smlib": 146.79400400002487,
-      "wasmlib": 40.45953900006134,
-      "occtwasm": 100.12026799994055
+      "occt": 97.00892299995758,
+      "smlib": 140.64796899992507,
+      "wasmlib": 61.02253600000404,
+      "occtwasm": 84.60787700000219
     },
     "mesh (filleted box, fine)": {
-      "occt": 71.72281099995598,
-      "smlib": 248.53348400001414,
-      "wasmlib": 140.80255100002978,
-      "occtwasm": 79.68074800004251
+      "occt": 72.60706000006758,
+      "smlib": 210.1125689999899,
+      "wasmlib": 69.53368700004648,
+      "occtwasm": 71.98633300000802
     }
   }
 }

@@ -135,9 +135,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
   it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
   WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`) behind a `DADCAD_WASMLIB_*` switch;
-  what makes SMLib slow is fixed as a patch in WASMLib's `patches/` (speed only: the same shapes, volumes within the
+  what makes SMLib slow is fixed in SMLib's own source, which WASMLib carries in `smlib/` (Adam's call, November
+  2026: commits there, not patch files): each change marked `WASMLib:` in the code and listed with its measurement in
+  `smlib/README.md`, `git diff ae7cce2 -- smlib/` showing them all (speed only: the same shapes, volumes within the
   accuracy asked for; upstream's SM_API suite must still pass 127/127) — find it by replaying the real call natively
-  under callgrind, not by guessing;
+  under callgrind, not by guessing, and check every replayed call's result (faces, edges, shells, volume) is unchanged;
   DadCAD pins WASMLib as a codeload tarball of a pushed commit (`github:` URLs need git, which the Docker build hasn't).
   A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is

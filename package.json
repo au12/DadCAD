@@ -37,7 +37,7 @@
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
     "vite-plugin-pwa": "^2.0.0",
-    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/1e949aae970aed97ac62ee539dbeddaa8a5a82dc"
+    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/d9916c70b478850c277e1709446303660210afcf"
   },
   "type": "module"
 }
