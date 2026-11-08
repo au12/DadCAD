@@ -4168,7 +4168,7 @@ export class App {
         case "about":
           page.append(
             card(null, h("div", { class: "set-about" }, logo(56), h("div", null, h("strong", null, "DadCAD"), h("span", null, "v" + __APP_VERSION__))),
-              note("Parametric CAD for 3D printing, on any screen — OpenCascade geometry kernel, DadCAD's own sketch solver.")),
+              note("Parametric CAD for 3D printing, on any screen — SMLib geometry kernel (WASMLib), DadCAD's own sketch solver. OpenCascade reads STEP files and rebuilds meshes.")),
             card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
               note("Settings are remembered on this device.")));
           break;

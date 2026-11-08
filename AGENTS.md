@@ -109,7 +109,8 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 ```
 browser/PWA: TypeScript UI (no framework) · Three.js viewport · DadCAD's own sketch solver (TypeScript)
              IndexedDB autosave ↔ /api sync
-Web Worker:  geometry engine → replicad → OpenCascade (WASM)
+Web Worker:  geometry engine → WASMLib: SMLib (WASM, Apache-2.0)
+             OpenCascade (WASM, via replicad): loaded only for imports (STEP it can't read, mesh import, old BRep bodies)
              Manifold (WASM, Apache-2.0): quick mesh previews while a size is dragged
 Docker:      zero-dependency Node server — static files (pre-compressed) + /api/projects + /data
 ```
@@ -128,13 +129,21 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   reconstruction (`src/mesh2solid/brep.ts`, `rebuild.ts`), which still builds OpenCascade shapes. New engine code goes
   through `K`; what a backend can't do, it refuses with an error naming it (its `unsupported(...)`), never a silent
   approximation.
-- **Kernel:** OpenCascade 7 via replicad (backend `occt`) is the one the app ships and the default everywhere. The
-  others — `wasmlib` (SMLib built from source, [au12/WASMLib](https://github.com/au12/WASMLib)), `occtwasm`
-  (OpenCascade 8) and `smlib` (smlibwasm) — are dev dependencies for tests and the benchmark only; nothing of theirs
-  is bundled. `DADCAD_KERNEL=wasmlib npm test` runs the suite on one. **The four-way benchmark is the gate:** don't
+- **Kernel:** WASMLib (SMLib built from source, [au12/WASMLib](https://github.com/au12/WASMLib), backend `wasmlib`) is
+  the one the app runs and the default everywhere, tests included (Adam's call, November 2026, v0.16.0). OpenCascade 7
+  via replicad (backend `occt`) stays in the app **for imports only**, loaded the first time one needs it
+  (`setOcctLoader` in the worker): STEP files DadCAD's own reader (`geom/wasmlib/step.ts`) refuses, mesh import's
+  reconstruction (its own worker), and BRep bodies in older projects. Its shapes come across to SMLib as STEP
+  (`fromOcct`, checked by surface area). Nothing else may call it — new modelling goes through SMLib, and what SMLib
+  can't do is refused (`unsupported(...)`, a plain message in the step) and listed under ROADMAP's Kernel
+  improvements, never quietly sent to OpenCascade. Adam wants OpenCascade gone eventually: what that takes is on the
+  ROADMAP. `occtwasm` (OpenCascade 8) and `smlib` (smlibwasm), and OpenCascade 7 as a modeller, are for tests and the
+  benchmark: `DADCAD_KERNEL=occt npm test` runs the suite on it, and both kernels must pass. Volumes on SMLib are
+  integrated to a part in a thousand (`VOL_ACC`): tests compare to that. **The four-way benchmark is the gate:** don't
   switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
   it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
-  WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`) behind a `DADCAD_WASMLIB_*` switch;
+  WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`, `sweepPath`, `brepFromFaces`), an
+  experiment behind a `DADCAD_WASMLIB_*` switch until it's measured;
   what makes SMLib slow is fixed in SMLib's own source, which WASMLib carries in `smlib/` (Adam's call, November
   2026: commits there, not patch files): each change marked `WASMLib:` in the code and listed with its measurement in
   `smlib/README.md`, `git diff ae7cce2 -- smlib/` showing them all (speed only: the same shapes, volumes within the
@@ -142,6 +151,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   under callgrind, not by guessing, and check every replayed call's result (faces, edges, shells, volume) is unchanged;
   DadCAD pins WASMLib as a codeload tarball of a pushed commit (`github:` URLs need git, which the Docker build hasn't).
   A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
+- **Behave like OpenCascade did.** Users built parts on OpenCascade until v0.15: where a backend's answer differs
+  (a fillet on one edge of a smooth chain rounds the whole chain; a sweep keeps the profile where it was drawn and
+  mitres corners), match OpenCascade and test it on both kernels (`tests/sweep.test.ts`, the chain cases in
+  `tests/basics.test.ts`).
 - **Quick previews while dragging** (`src/kernel/fastbool.ts`): mid-drag, a step that adds, cuts or intersects is
   combined on the meshes already drawn, in Manifold; the drag's end asks for the exact build. A preview is only
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).
@@ -154,7 +167,7 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   `SOLVER_COMPARE_N=4 npm test solver-compare` before it's merged. A continuation (homotopy) fallback was tried and
   dropped: it never rescued a solve in ~5,000 test solves and doubled the time to report a clash.
 - **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
-  on one thread. Deferred; see ROADMAP before re-arguing it.
+  on one thread. Deferred, and moot now SMLib is the kernel; see ROADMAP before re-arguing threads for SMLib.
 - **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the
   document model changes, migrate on load rather than breaking older files.
 - Feature references are geometric (points on geometry, re-matched after edits). When a match is lost, **warn
@@ -224,7 +237,8 @@ in the README. Don't remove or let any of them go stale.
 
 | Command | What | When |
 |---|---|---|
-| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, OpenCascade in Node) | Every change; CI runs it |
+| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import's own steps on OpenCascade) | Every change; CI runs it |
+| `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller | Kernel or engine changes |
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |

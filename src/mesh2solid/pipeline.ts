@@ -237,7 +237,7 @@ async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units,
   const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
   try {
     let shape: Shape;
-    try { shape = K.readBrep(brep); } catch { return null; }
+    try { shape = K.readBrep(brep) as Shape; } catch { return null; }   // (OpenCascade here: read at once)
     // (the steps are worked out on OpenCascade's own shape: see rebuild.ts)
     const one = rebuildTree(oc, replicadOf(shape), units, BODY);
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
@@ -474,7 +474,7 @@ function plainSteps(steps: Feature[]): Feature[] {
 function brepVolume(oc: OC, brep: Uint8Array | undefined): number {
   if (!brep) return NaN;
   try {
-    return K.readBrep(brep).volume();
+    return (K.readBrep(brep) as Shape).volume();
   } catch { return NaN; }
 }
 

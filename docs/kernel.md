@@ -6,12 +6,12 @@ not touching the engine.
 
 | Backend | Where | Kernel | Status |
 |---|---|---|---|
-| `occt` | `src/kernel/geom/occt/` | OpenCascade 7 via replicad + opencascade.js (WASM) | **In use** (the app's worker, all tests) |
-| `occtwasm` | `src/kernel/geom/occtwasm/` | OpenCascade 8 via [occt-wasm](https://github.com/andymai/occt-wasm) (WASM) | Candidate: tests and benchmarks only |
-| `wasmlib` | `src/kernel/geom/wasmlib/` | NVIDIA's SMLib built from source as [WASMLib](https://github.com/au12/WASMLib) (WASM) | Candidate: tests and benchmarks only |
+| `wasmlib` | `src/kernel/geom/wasmlib/` | NVIDIA's SMLib built from source as [WASMLib](https://github.com/au12/WASMLib) (WASM) | **In use** since v0.16.0 (the app's worker, all tests by default) |
+| `occt` | `src/kernel/geom/occt/` | OpenCascade 7 via replicad + opencascade.js (WASM) | In the app **for imports only**, loaded when one needs it; a full backend for tests (`DADCAD_KERNEL=occt`) and the benchmark |
+| `occtwasm` | `src/kernel/geom/occtwasm/` | OpenCascade 8 via [occt-wasm](https://github.com/andymai/occt-wasm) (WASM) | Tests and benchmarks only |
 | `smlib` | `src/kernel/geom/smlib/` | NVIDIA's SMLib via [smlibwasm](https://www.npmjs.com/package/@classcad/smlibwasm) (WASM) | Reference: tests and benchmarks only |
 
-The three candidates are dev dependencies: nothing of theirs is bundled into the app.
+OpenCascade 8 and smlibwasm are dev dependencies: nothing of theirs is bundled into the app.
 
 ## The interface
 
@@ -28,17 +28,19 @@ The three candidates are dev dependencies: nothing of theirs is bundled into the
 - **The boundary is enforced**: `tests/kernel.test.ts` fails if anything outside a backend imports replicad.
 
 One deliberate exception: mesh import's B-rep **reconstruction** (`src/mesh2solid/brep.ts`, `rebuild.ts`) still builds
-OpenCascade shapes directly from fitted surfaces. It meets the engine through the interface; porting it is the
-remaining work for a full switch.
+OpenCascade shapes directly from fitted surfaces, in its own worker. Its result comes to the engine as an OpenCascade
+BRep, which the WASMLib backend reads with OpenCascade and brings across as STEP. Porting it is the largest item under
+ROADMAP's [Kernel improvements](../ROADMAP.md#kernel-improvements).
 
 ### Picking a backend
 
-The worker calls `useKernel(occtKernel(oc))` once at start-up. Tests and benchmarks load others by name
+The worker calls `useKernel(await loadWasmlib(url))` once at start-up, and `setOcctLoader(...)` with how to load
+OpenCascade when an import needs it (`src/kernel/worker.ts`). Tests and benchmarks load others by name
 (`tests/kernels.ts`):
 
 ```bash
-npm test                                   # OpenCascade 7 (the app's)
-DADCAD_KERNEL=wasmlib npm test             # the same engine tests on WASMLib (or occtwasm, smlib)
+npm test                                   # WASMLib (the app's)
+DADCAD_KERNEL=occt npm test                # the same engine tests on OpenCascade 7 (or occtwasm, smlib)
 node bench/run.mjs --runs 3                # all four on DadCAD parts → bench/results.json
 node bench/run.mjs --kernels occt,wasmlib  # just some
 ```
@@ -60,8 +62,8 @@ numbers: `bench/results.json` (last run 8 November 2026, after WASMLib gained it
 | Engine tests outside mesh import (220) | 220 | 219 | **220** | 220 |
 | Kernel contract checks (15) | 15 | 15 | 15 | 15 |
 | Benchmark parts built valid and closed (12) | 12 | 12 | 12 | 12 |
-| Mesh import (21; its reconstruction is OpenCascade-built) | 21 | 17 | — | — |
-| STEP export / import | ✓ / ✓ | ✓ / ✓ | ✓ (WASMLib's own writer) / ✗ | ✓ / ✓ |
+| Mesh import (21; its reconstruction is OpenCascade-built) | 21 | 17 | — (21 since v0.16.0: results brought across) | — |
+| STEP export / import | ✓ / ✓ | ✓ / ✓ | ✓ (WASMLib's own writer) / ✗ (✓ since v0.16.0: DadCAD's reader) | ✓ / ✓ |
 
 **Every kernel builds every part, and the volumes agree** — to the last digit on everything but threads (within 0.2%:
 the thread solids are the same, but OCCT 7's volume, replicad's quick integration with no tolerance, reads about 0.16%
@@ -161,17 +163,13 @@ Single operations through the interface:
    twisted-extrusion time) and its thread meshes are slower still. Same licence, a facade that lacks a few calls DadCAD
    relies on (one test fails, continuity is approximated), and only a little smaller.
 
-### Recommendation
+### Recommendation (November 2026, before v0.16.0)
 
-1. **Stay on OpenCascade 7 (opencascade.js).** It has no gaps (STEP import, mesh import's reconstruction), is
-   fastest on shells and one-step booleans, and the app is built and tested on it. WASMLib now matches or beats it on
-   most parts, so this is no longer a speed call but a completeness one.
-2. **Make WASMLib the SMLib backend and keep it tested; drop smlibwasm.** WASMLib supersedes it on every count, runs
-   every engine test, and is the switch to make if the licence ever matters (closed-source or app-store builds) — it
-   would cost speed on shells and one-step booleans, and STEP import. Re-run `node bench/run.mjs` when that question comes up;
-   what's left to attack is listed under [Knurls and shells, second round](#knurls-and-shells-second-round-november-2026).
-3. **Don't move to occt-wasm yet.** Revisit if opencascade.js stops being updated or occt-wasm's facade fills its
-   gaps; the backend is ready (`DADCAD_KERNEL=occtwasm`).
+At the time of these runs the recommendation was to stay on OpenCascade 7 for completeness (STEP import, mesh import's
+reconstruction) while WASMLib matched or beat it on most parts. Adam's call was to switch: see
+[WASMLib as the kernel](#wasmlib-as-the-kernel-v0160) for what that took. OpenCascade 8 through occt-wasm stays a
+benchmark candidate only (revisit if opencascade.js stops being updated or occt-wasm's facade fills its gaps;
+`DADCAD_KERNEL=occtwasm`).
 
 ## Closing WASMLib's gaps (November 2026)
 
@@ -355,3 +353,45 @@ needs OpenCascade); upstream's SM_API suite passes 127/127 natively and in WebAs
 - **Knurls are done**: WASMLib is now the quickest of the four on the knurled knob. Its ring is still made as 3 400
   faces and stitched; gluing them pair by pair was tried and is slower.
 - **A bolt's build (2.2×)**, now the screw sweep's own fitting and gluing.
+
+## WASMLib as the kernel (v0.16.0)
+
+From v0.16.0 the app's worker models on WASMLib. Making it the default meant closing what OpenCascade did that the
+engine tests didn't cover, and keeping OpenCascade for what SMLib can't read:
+
+- **STEP import, read by DadCAD** (`src/kernel/geom/wasmlib/step.ts`): a small ISO 10303-21 parser and a reader for the
+  B-rep entities CAD programs write — planes, cylinders, cones, spheres, tori, surfaces of revolution and linear
+  extrusion, B-spline surfaces and curves (rational or not; OpenCascade's periodic ones made clamped by knot insertion),
+  lines, circles, ellipses, seams, poles, length units, and solids with voids (each hollow made a solid and taken away).
+  Each face becomes NURBS data; WASMLib's `brepFromFaces` makes the faces and stitches them; planes, cylinders, cones,
+  spheres and tori are found again (`withAnalytics`). An OpenCascade-written plate with a hole, a box with every edge
+  rounded, a ball, an ellipsoid, a turned part, a twisted bar and a box with a hollow all come in with the same faces
+  and volume (`tests/step.test.ts`). A file it refuses (an assembly placed by transforms, an unknown surface, faces that
+  don't close) is read by OpenCascade instead and brought across as STEP; if neither can read its solids whole, the
+  import says so, naming what wasn't understood.
+- **OpenCascade only on demand**: the worker loads it (23 MB) the first time an import needs it — such a STEP file, mesh
+  import (its own worker, as before), or a BRep body saved by an older version. Its shapes come across as STEP and are
+  checked by surface area (not volume: SMLib's stitch turns every face outward, so a face OpenCascade held inside out
+  — mesh import's rebuilt solids now and then have one — comes across right).
+- **WASMLib's STEP writer** wrote a hole's wall as a solid of its own (it grouped faces by SMLib's upward faceuse,
+  which on a hole's wall is on the material side), so a plate with a hole went out as a box plus a tube. Faces now go
+  with the shell on their material side, and a hollow is written as a solid with voids; OpenCascade reads both back as
+  one solid of the same volume.
+- **Smooth chains rounded whole**: OpenCascade's fillet and chamfer take every edge running on smoothly from a picked
+  one (the top edge of a block with rounded corners goes all the way round); SMLib's take just the edge. The backend
+  now follows the chain (within ~0.5°) before calling SMLib: the block's volume 35 632 → 35 516 mm³, OpenCascade's.
+- **Sweeps along paths of several edges** were refused (SMLib's curve sweep takes one curve), and even along one edge
+  the profile was moved: SMLib's sweep puts the profile's first point on the path. WASMLib's `sweepPath` keeps the
+  profile where it was drawn — a prism along a line, a revolve round an arc, SMLib's curve sweep (centred profiles)
+  along anything else — carries it on across smooth joins and mitres corners as OpenCascade's "right corner" pipe
+  (each straight pipe cut back to the plane halfway between the directions, and run on to it outside the corner).
+  Volumes and bounding boxes match OpenCascade on straight, bent, cornered, closed and off-centre paths
+  (`tests/sweep.test.ts`, both kernels). An off-centre profile along a spline is refused, saying so.
+
+The tests run on WASMLib by default now: 515 checks pass on it (21 of them mesh import's, its reconstruction on
+OpenCascade and its results built on SMLib), and the same suite passes with `DADCAD_KERNEL=occt`. The benchmark after
+these changes (OpenCascade 7 and WASMLib, one run): every part valid and closed, volumes as in the four-way run (the
+shelled box with a boss −0.52%, as noted above), times within the run-to-run spread of the tables above.
+
+What OpenCascade still does, and what SMLib still refuses, is listed under ROADMAP's
+[Kernel improvements](../ROADMAP.md#kernel-improvements).

@@ -92,3 +92,17 @@ const ext = { id: "e1", name: "Extrude", type: "extrude", profile: { sketch: "s1
   const chamferCut = 0.5 * 1 * 4 * 40, filletCut = (1 - Math.PI / 4) * 40 * (1 + 4 + 16) / 3;
   check("variable fillet removes the expected material", near(vol, full - chamferCut - filletCut, 5e-3), `${vol} vs ${full - chamferCut - filletCut}`);
 }
+// one edge of a smooth chain picked: the whole chain is rounded (as in every CAD program) — the top edge of a block
+// with rounded corners goes all the way round
+{
+  const corners = { id: "v", name: "v", type: "fillet", edges: [[-30, -20, 7], [30, -20, 7], [30, 20, 7], [-30, 20, 7]].map((p) => ({ body: "b", p })), radius: "5" };
+  // the r 2 round along the whole top outline: the straight sides, and the quarter circles at the corners
+  const outline = 2 * (50 + 30) + 2 * Math.PI * 5, ring = (r: number) => (1 - Math.PI / 4) * r * r;
+  const t = await build([box("b", 60, 40, 15), corners, { id: "t", name: "t", type: "fillet", edges: [{ body: "b", p: [0, -20, 15] }], radius: "2" }]);
+  const s = t.shape("b")!;
+  check("fillet one edge of a smooth chain: the whole top outline is rounded", !t.problems.length && s.faces.length === 18, `${t.problems.join("; ")} ${s.faces.length} faces`);
+  const corner = 60 * 40 * 15 - 4 * ring(5) * 15;
+  check("…and takes the material all the way round", t.volume("b") < corner - ring(2) * (outline - 20), `${t.volume("b")} vs below ${corner - ring(2) * (outline - 20)}`);
+  const c = await build([box("b", 60, 40, 15), corners, { id: "t", name: "t", type: "chamfer", edges: [{ body: "b", p: [0, -20, 15] }], distance: "1" }]);
+  check("chamfer one edge of a smooth chain: the whole top outline", !c.problems.length && c.shape("b")!.faces.length === 18, `${c.problems.join("; ")} ${c.shape("b")!.faces.length} faces`);
+}

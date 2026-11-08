@@ -1,6 +1,6 @@
 {
   "name": "dadcad",
-  "version": "0.15.0",
+  "version": "0.16.0",
   "description": "Quick, touch-first parametric CAD for busy tinkerers",
   "scripts": {
     "dev": "vite",
@@ -26,7 +26,8 @@
     "opentype.js": "^2.0.0",
     "replicad": "^1.2.0",
     "replicad-opencascadejs": "^1.1.0",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/a8228a1e605707069c7d73baf0d0609d93381f19"
   },
   "devDependencies": {
     "@classcad/smlibwasm": "^0.6.2",
@@ -36,8 +37,7 @@
     "playwright": "^1.64.1",
     "typescript": "^7.0.2",
     "vite": "^8.3.5",
-    "vite-plugin-pwa": "^2.0.0",
-    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/d9916c70b478850c277e1709446303660210afcf"
+    "vite-plugin-pwa": "^2.0.0"
   },
   "type": "module"
 }

@@ -1,8 +1,9 @@
 // The WASMLib backend: the geometry kernel interface (../api.ts) on WASMLib — NVIDIA's SMLib B-rep kernel (usd-brep),
 // compiled to WebAssembly from source (github.com/au12/wasmlib) and reached through its own SM_API.
 //
-// A candidate, not in the app: the benchmarks (bench/) and the kernel contract tests run DadCAD's engine on it next to
-// OpenCascade. Where SMLib has no counterpart for something OpenCascade does, the method says so.
+// The app's kernel since v0.16.0 (and the tests' default). Where SMLib has no counterpart for something OpenCascade
+// does, the method says so (unsupported); where its answer differs from OpenCascade's (fillets on smooth chains, sweeps),
+// this file makes it OpenCascade's, since parts were built on OpenCascade until v0.15.
 //
 // How SMLib differs, and what this file does about it:
 // - SM_API's operations mostly work in place (a fillet changes its Brep; a boolean keeps the first Brep and deletes
@@ -11,9 +12,13 @@
 // - Faces, edges and vertices are pointers into the Brep that owns them: their handles keep the body alive.
 // - Free curves (lines, circles, a helix…) are SMLib curves; wires are lists of edges kept here; a compound is a list.
 // - Bodies are freed when their last handle is garbage-collected or deleted (a FinalizationRegistry), as with replicad.
-// - SMLib has no STEP or OpenCascade BRep reader/writer, no face draft and no two-distance chamfer: those say so.
-//   (STEP export is WASMLib's own writer.)
+// - SMLib has no STEP reader or writer: STEP is read by ./step.ts and built with WASMLib's brepFromFaces, and written
+//   by WASMLib's own writer. Files the reader doesn't know, and OpenCascade's BRep files, are read by OpenCascade —
+//   loaded only then (setOcctLoader) — and brought across as STEP.
+// - No face draft and no two-distance chamfer: built here from what SMLib has, or refused where they can't be.
+// - Its curve sweep takes one curve and moves the profile: sweeps go through WASMLib's sweepPath.
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
+import { stepSolids, type FaceSpec } from "./step";
 import type {
   Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, EdgeType, Face, FaceType, FilletSize, Frame, GeomKernel,
   MeshOptions, OffsetMode, Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
@@ -21,7 +26,8 @@ import type {
 
 let W: WASMLib;
 
-const unsupported = (what: string): never => { throw new Error(`WASMLib backend: ${what} isn't supported by SMLib`); };
+/** what the kernel can't do (yet): said plainly, as the step's error */
+const unsupported = (what: string): never => { throw new Error(`${what[0].toUpperCase()}${what.slice(1)} isn't supported yet`); };
 const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -236,7 +242,8 @@ class Body extends Base implements Shape {
   intersect(o: Shape): Shape { return boolean("intersect", [this], parts(o)); }
   fillet(edges: Edge[], size: FilletSize): Shape {
     edges = edges.filter(roundable);
-    const sizes = edges.map((e) => (typeof size === "number" ? size : size(e)));
+    let sizes = edges.map((e) => (typeof size === "number" ? size : size(e)));
+    ({ edges, sizes } = withTangentChains(this, edges, sizes));
     const keep = edges.filter((_, i) => sizes[i] != null), ks = sizes.filter((s) => s != null) as (number | [number, number])[];
     if (!keep.length) return this;
     const fixed = keep.filter((_, i) => typeof ks[i] === "number"), radii = ks.filter((s) => typeof s === "number") as number[];
@@ -261,9 +268,10 @@ class Body extends Base implements Shape {
     // r / tan(α/2) for faces meeting at α, so r = d · tan(α/2) gives OpenCascade's equal-distance chamfer d. SMLib has
     // no two-distance chamfer: a straight edge between two flat faces is cut with a wedge instead; others aren't supported.
     const keep: Edge[] = [], radii: number[] = [], wedges: number[] = [];
+    const rs = edges.filter(roundable), chained = withTangentChains(this, rs, rs.map((e) => (typeof size === "number" ? size : size(e))));
     try {
-      for (const e of edges.filter(roundable)) {
-        const d = typeof size === "number" ? size : size(e);
+      for (const [k, e] of chained.edges.entries()) {
+        const d = chained.sizes[k];
         if (d == null) continue;
         if (typeof d === "number") { keep.push(e); radii.push(d * Math.tan(interiorAngle(e as BEdge) / 2)); continue; }
         wedges.push(chamferWedge(e as BEdge, d.distances, d.face as BFace));
@@ -404,6 +412,45 @@ function roundable(e: Edge): boolean {
   if (a.info.kind === "plane" && b.info.kind === "plane") return true;
   const m = e.pointAt(0.5);
   return dot(outwardAt(a, m), outwardAt(b, m)) < 1 - 1e-6;
+}
+/**
+ * The edges with every edge that runs on smoothly from them added: a rounded corner's top edge goes with the straight
+ * edges either side of it, as OpenCascade (and every CAD program) rounds a tangent chain whole when one edge of it is
+ * picked. At each end, the one roundable edge leaving the vertex in line with this one (within ~0.5°) is taken, and
+ * the chain followed on; it gets the size of the edge it was reached from. Edges with a size that changes along them
+ * don't spread.
+ */
+function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: Edge[]; sizes: S[] } {
+  const seeds = edges.map((e, i) => [e, sizes[i]] as const).filter(([e, s]) => e instanceof BEdge && typeof s === "number");
+  if (!seeds.length) return { edges, sizes };
+  const at = new Map<number, BEdge[]>(), ends = new Map<BEdge, [number | null, number | null]>();
+  for (const e of body.edges as BEdge[]) {
+    const vs = W.edgeVertices(e.ep);
+    ends.set(e, vs);
+    for (const v of vs) if (v) at.set(v, [...(at.get(v) ?? []), e]);
+  }
+  /** the direction e leaves vertex v in */
+  const leaving = (e: BEdge, v: number): V3 | null => {
+    const [s, t] = ends.get(e)!;
+    if (s === v && t === v) return null;       // a closed edge: nothing runs on from it
+    const fromStart = s === v, p0 = e.pointAt(fromStart ? 0 : 1), p1 = e.pointAt(fromStart ? 1e-3 : 1 - 1e-3);
+    const d = nrm(fromStart ? e.tangentAt(0) : e.tangentAt(1));
+    return dot(d, sub(p1, p0)) >= 0 ? d : scl(d, -1);
+  };
+  const outE = [...edges], outS = [...sizes], have = new Set(edges.filter((e) => e instanceof BEdge).map((e) => (e as BEdge).ep));
+  const todo = seeds.map(([e, s]) => [e as BEdge, s] as const);
+  while (todo.length) {
+    const [e, sz] = todo.pop()!;
+    for (const v of ends.get(e) ?? []) {
+      if (v == null) continue;
+      const d = leaving(e, v);
+      if (!d) continue;
+      const next = (at.get(v) ?? []).filter((o) => o !== e && roundable(o) && (() => { const q = leaving(o, v); return !!q && dot(q, d) < -(1 - 4e-5); })());
+      if (next.length !== 1 || have.has(next[0].ep)) continue;
+      have.add(next[0].ep); outE.push(next[0]); outS.push(sz); todo.push([next[0], sz]);
+    }
+  }
+  return { edges: outE, sizes: outS };
 }
 /** a face's outward normal near a point (a flat face's without asking the kernel) */
 function outwardAt(f: BFace, m: V3): V3 {
@@ -1097,10 +1144,13 @@ export const wasmlib: GeomKernel = {
     finally { for (const c of cs.flat()) W.destroy(c); }
   },
   sweep(profile, spine) {
-    const path = spine.edges.length === 1 ? (spine.edges[0] as EdgeBase).curve() : unsupported("sweeping along a path of several edges");
-    const prof = curvesOf(profile.edges);
-    try { return new Body(W.SmApiCreateCurveSweep(prof, path, 0, 0, { capEnds: true }).rpResult); }
-    finally { for (const c of [...prof, path]) W.destroy(c); }
+    // WASMLib's path sweep, the profile kept where it lies: along a line a prism, round an arc a revolve, along other
+    // curves SMLib's curve sweep (centred profiles only); smooth joins carried on and corners mitred, as OpenCascade's
+    // "right corner" pipe. (SMLib's curve sweep on its own moves the profile's first point onto the path.)
+    const prof = curvesOf(profile.edges), path = curvesOf(spine.edges);
+    try { return new Body(W.sweepPath(prof, path, 1e-5, 0.5)); }
+    catch (e: any) { if (/isn't centred/.test(e?.message)) unsupported("sweeping a profile that isn't centred on the path along a spline"); throw e; }
+    finally { for (const c of [...prof, ...path]) W.destroy(c); }
   },
   prism: (edge, v) => { const c = (edge as EdgeBase).curve(); try { return new Body(W.SmApiCreateLinearSweep([c], nrm(v), len(v), 0)); } finally { W.destroy(c); } },
   booleanMany(kind, base, tools) {
@@ -1209,10 +1259,29 @@ export const wasmlib: GeomKernel = {
     return out.sort((x, y) => len(sub(x, a)) - len(sub(y, a)));
   },
 
-  importStep: async () => unsupported("STEP import"),
+  // STEP: read here when the file only uses what the reader knows (./step.ts); otherwise OpenCascade reads it and
+  // writes it back out in the entities the reader knows, and that's read here
+  async importStep(bytes) {
+    const text = new TextDecoder().decode(bytes);
+    try { return fromStep(text); } catch (e: any) {
+      if (!occtLoad) throw e;
+      // OpenCascade reads what the reader here doesn't (and heals what didn't close), then hands it over
+      const O = await occt();
+      const s = await O.importStep(bytes);
+      if (!s.solids().length && /MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS/.test(text))
+        throw new Error(`The STEP file's solids couldn't be read whole (${String(e?.message ?? e).replace(/^STEP: /, "")})`);
+      return fromOcct(O, s);
+    }
+  },
   // WASMLib's own STEP writer (SMLib has none)
   exportStep: (items: StepItem[]) => new Blob([W.stepWrite(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
-  readBrep: () => unsupported("reading OpenCascade BRep files"),
+  // OpenCascade's own BRep files (mesh import's rebuilt solids, and bodies imported before v0.16): OpenCascade reads
+  // them and hands them over as STEP
+  async readBrep(bytes) {
+    if (!occtLoad) unsupported("reading OpenCascade BRep files without OpenCascade");
+    const O = await occt();
+    return fromOcct(O, await O.readBrep(bytes));
+  },
   importStl(bytes) {
     const { V, F } = readStl(bytes);
     const s = wasmlib.meshSolid(V, F);
@@ -1226,9 +1295,57 @@ export const wasmlib: GeomKernel = {
   },
 };
 
+// ---------------------------------------------------------------- shapes from elsewhere
+/** each solid in a STEP text, built here: its faces made from their surfaces and edges and stitched together (and
+ *  their planes, cylinders, cones, spheres and tori found again) */
+function fromStep(text: string): Shape {
+  const solids = stepSolids(text);
+  const bodies: Topo[] = [];
+  try {
+    const made = (faces: FaceSpec[], solid: boolean): Body => {
+      const r = W.brepFromFaces(faces, 1e-6);
+      if (r.failed.length) { W.destroy(r.brep); throw new Error(`STEP: ${r.failed.length} of ${faces.length} faces couldn't be made`); }
+      if (solid && !r.solid) { W.destroy(r.brep); throw new Error("STEP: a solid's faces didn't close round it"); }
+      let b = r.brep;
+      try { const a = W.withAnalytics(b); W.destroy(b); b = a; } catch { /* keep the B-splines */ }
+      return new Body(b);
+    };
+    for (const { faces, solid, voids } of solids) {
+      let body: Shape = made(faces, solid);
+      // a hollow inside: its shell made a solid of its own and taken away
+      for (const v of voids) body = body.cut(made(v, true));
+      bodies.push(...parts(body));
+    }
+  } catch (e) { for (const b of bodies) (b as Body).delete?.(); throw e; }
+  if (!bodies.length) throw new Error("STEP: nothing in the file to build");
+  return compound(bodies);
+}
+/**
+ * A shape OpenCascade holds, brought over as STEP — and checked: the same surface area, to within what SMLib's
+ * integrals promise. (Area, not volume: SMLib's stitch turns every face outward, so a face OpenCascade held inside out —
+ * as mesh import's rebuilt solids now and then have one — comes across right, and only its volume would differ. A
+ * missing or extra face changes the area.)
+ */
+async function fromOcct(O: GeomKernel, s: Shape): Promise<Shape> {
+  const text = await O.exportStep([{ shape: s, name: "import" }]).text();
+  const out = fromStep(text);
+  const want = s.area(), got = out.area();
+  if (!(Math.abs(got - want) <= 1e-3 * Math.max(1, Math.abs(want))))
+    throw new Error(`The imported solid didn't come across whole (its surface came to ${got.toFixed(1)} mm² instead of ${want.toFixed(1)} mm²)`);
+  return out;
+}
+
+// OpenCascade, only for what SMLib can't read itself: STEP files the reader here doesn't know, and OpenCascade's
+// own BRep files. Loaded the first time it's needed (the worker, or the tests, say how).
+let occtLoad: (() => Promise<GeomKernel>) | null = null;
+let occtK: Promise<GeomKernel> | null = null;
+/** how to load OpenCascade when a file needs it */
+export function setOcctLoader(load: () => Promise<GeomKernel>) { occtLoad = load; occtK = null; }
+const occt = () => (occtK ??= occtLoad!());
+
 /** load WASMLib (once) and hand back the backend */
-export async function loadWasmlib(): Promise<GeomKernel> {
-  if (!W) { W = await createWASMLib(); W.init(); }
+export async function loadWasmlib(wasmUrl?: string): Promise<GeomKernel> {
+  if (!W) { W = await createWASMLib(wasmUrl ? { locateFile: () => wasmUrl } : undefined); W.init(); }
   return wasmlib;
 }
 /** the WASMLib module behind the backend (for profiling) */

@@ -6,12 +6,14 @@ print as fast as possible, on whatever device is closest.**
 
 How to read it:
 
+- **Kernel improvements** — work on the geometry kernel itself: where it's still slower, and what it takes to drop
+  OpenCascade altogether.
 - **Next up** — likely in the next release or two.
 - **Ideas** — worth doing; not scheduled yet. New ideas land here first.
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.15.0 (November 2026: WASMLib's screw sweep, and two rounds of speed work on SMLib itself, now carried as source in WASMLib). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.16.0 (November 2026: WASMLib — SMLib built from source — is the geometry kernel; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -28,7 +30,45 @@ Things that don't work well enough today, most important first.
 | Mesh import: big storage-unit exports (SolidWorks, 20k+ triangles) | About a minute, and a couple of dozen small faces still come back as facets | Merge slivers into their neighbours before building |
 | Mesh import: very finely cut CAD meshes | They now come back as solids, but slowly (about 2 minutes for 150k triangles, most of it in region merging), their fillets stay part of the solid, and freeform corner blends come in as facets | Decimate flat regions before merging; extract fillets on the coarse base; curved patches for corner blends |
 | Mesh import: big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes still stay meshes (patching them would take too long on a phone) | Patch in a background pass after the import, region by region |
+| Mesh import: STLs cut by SMLib | Since v0.16.0 DadCAD's own STL exports are cut by SMLib's mesher, into different triangles from OpenCascade's (fewer, and watertight). Mesh import, tuned on OpenCascade-style meshes, reads some of them less well: a turned cap came back as a solid rather than a revolve, and a rounded box cut at 0.002 mm (133k triangles) stayed a mesh. Other programs' exports are unaffected | Add SMLib-cut meshes to the mesh import tests and tune recognition on them |
 | Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
+
+## Kernel improvements
+
+[WASMLib](https://github.com/au12/WASMLib) (NVIDIA's SMLib, built from source) has been DadCAD's geometry kernel since
+v0.16.0. OpenCascade is still bundled, but only loaded when an import needs it. Speed work goes into SMLib's own
+source in WASMLib (`smlib/`), measured with `node bench/run.mjs` before and after ([docs/kernel.md](docs/kernel.md)).
+
+### Faster
+
+Where OpenCascade is still quicker, most noticeable first.
+
+| # | What | Where it stands | Direction |
+|---|---|---|---|
+| 1 | **Shells** | Shelling a filleted box takes 183 ms against OpenCascade's 58 (3.2×). Tracing each offset edge onto its face, to get its outline there, is about a third of shell time | Where an offset edge lies on a plane, cylinder or sphere, work out its outline directly instead of tracing it numerically |
+| 2 | **One boolean with many tools** | 48 holes cut in one boolean: 251 ms against 92 (2.7×). Making each cylinder is a good part of it: SMLib finds a new solid's outside by casting rays (`FindInfiniteRegion`, 7 million instructions for a three-face cylinder) | Cheaper creation of each cylinder (make one and copy it, or say which side is out) |
+| 3 | **A bolt's thread build** | An M8 bolt builds in 489 ms against 115 (the tapped nut is already 12× quicker, and a bolt's STL 8×) | The screw sweep's own fitting and joining |
+
+### Dropping OpenCascade
+
+What OpenCascade still does in v0.16.0. All of these go before it can (and its 23 MB with it):
+
+| What | Today | Direction |
+|---|---|---|
+| **Mesh import's rebuilt solids** | Rebuilding a mesh as a solid (fitted planes, cylinders, cones, balls, tori and patches sewn together, then checked surface against surface) builds OpenCascade shapes (`src/mesh2solid/brep.ts`, `rebuild.ts`) in mesh import's own worker; the result comes across to SMLib as STEP | Build the faces with WASMLib's `brepFromFaces` and run the checks on SMLib's shapes. The biggest piece |
+| **Imported bodies in older projects** | A mesh rebuilt as a solid is saved in the project in OpenCascade's own BRep format, so opening such a part loads OpenCascade to read it | Convert it once when the project opens (keep it as STEP in the file), so older parts open without OpenCascade |
+| **STEP files the reader doesn't know** | DadCAD reads the usual STEP faces itself (planes, cylinders, cones, balls, tori, turned and pushed surfaces, B-splines; solids with hollows). Assemblies (parts placed by transforms), other kinds of surface, and solids whose faces don't quite close go through OpenCascade, which heals small gaps | Follow assembly placements; read offset surfaces; stitch with a looser tolerance and fill small gaps before handing over |
+| **The bundle** | Once nothing above needs it, OpenCascade (23 MB of WebAssembly, 5.7 MB compressed) leaves the app and the offline cache | Drop `replicad` and `replicad-opencascadejs` from the app's dependencies (keep them for tests and the benchmark, as OpenCascade 8 and smlibwasm are) |
+
+### What SMLib doesn't do yet
+
+Things OpenCascade did in v0.15 that the kernel refuses in v0.16.0, saying so in the step:
+
+| What | Today | Direction |
+|---|---|---|
+| **Two-distance chamfers on curved edges, and chamfers on inside corners** | SMLib has no two-distance chamfer; DadCAD cuts a wedge, which works on a straight edge between flat faces only | A two-distance chamfer from SMLib's fillet with a straight, lopsided cross-section, or a wedge swept along any edge |
+| **A profile off the path's centre, swept along a spline** | SMLib's curve sweep moves the profile's middle onto the path (along lines and arcs DadCAD keeps it where it was drawn) | Sweep along the curve the profile's middle follows (the path's offset), or a "keep the profile where it lies" option in SMLib's sweep |
+| **Split Face results kept between sessions** | A body with Split Face lines can't be saved to the results cache, so it's rebuilt when the part opens (slower to open, nothing lost) | Save the lines' curves alongside the body |
 
 ## Next up
 
@@ -82,7 +122,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 | Idea | Why it matters | Notes |
 |---|---|---|
 | Quick previews for the remaining steps | Fillet, chamfer, shell, draft, thread and knurl drags still rebuild exactly every step | These change faces rather than combine solids, so a mesh boolean can't stand in; the knurl and thread bands could show the quick-look lines while dragging |
-| Faster drawing of faces with many holes | Turning the exact part into triangles is most of a rebuild: 963 of 1,490 ms on a plate with 192 holes, nearly all of it on the two faces the holes go through | Triangulate flat faces ourselves (as thread flanks already are) instead of OpenCascade's mesher |
+| Faster drawing of faces with many holes | Turning the exact part into triangles is a big part of a rebuild on a plate with many holes, nearly all of it on the two faces the holes go through (measured on OpenCascade: 963 of 1,490 ms with 192 holes; SMLib's mesher is a little quicker) | Triangulate flat faces ourselves (as thread flanks already are) instead of the kernel's mesher |
 | Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
 | Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
 | Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap, so any design becomes a mount |
@@ -95,7 +135,6 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 | Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
 | Text on cones and spheres | Labels on tapered cups and domes | Cylinders (inside and out) are done; cones need the letters to taper |
 | Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
-| Switch the geometry kernel to SMLib | Apache-licensed (native app stores, selling), 6.9 MB of WASM instead of 23 MB | The engine runs on four backends (`src/kernel/geom`). SMLib built from source ([WASMLib](https://github.com/au12/WASMLib)) passes every engine test. Its own screw sweep took thread builds from 15× slower than OpenCascade to about 2× (a tapped nut is now 11× quicker), and two rounds of speed work on SMLib's own source, which WASMLib now carries (November 2026: surface derivatives, booleans skipping faces, edges and vertices that can't meet and no longer walking the whole shell for every face they delete or add, volume-only integration, point tests on flat faces) took engraved text 2.2–2.4× and the knurled knob 3.9× faster — now ahead of OpenCascade on knurls, text, gears, nuts and meshing, level on fillets (see [docs/kernel.md](docs/kernel.md)). Still slower on shelling curved faces (3.2×) and one boolean with many tools (2.7×). Next if the licence matters: SMLib's offset algorithm (analytic trim curves and intersections instead of tracing), STEP import, and mesh import's reconstruction ported; re-run `node bench/run.mjs` |
 
 ### Sketching
 
@@ -134,7 +173,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 | Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
 | Sketch solver: following the answer in small steps from where the sketch is (continuation) when a solve gets stuck | Built and measured on ~5,000 test solves (random sketches, constraints added one at a time, shaken known answers, big dimension edits): it never rescued one that the other fallbacks didn't, and it doubled the time to report a clash. Solves that need part of the sketch flipped over (the mirror-image answer) still fail, and this doesn't reach them either | A real sketch that should solve and doesn't — then try a path that lets a line turn through 180° |
-| Multithreaded OpenCascade (its threaded build, on the phone's other cores) | Measured in November 2026 on DadCAD's 13 benchmark parts: rebuilds were no faster with threads on (192-hole plate 1,069 → 1,071 ms) and some slower (a box with every edge filleted 120 → 182 ms). replicad meshes on one thread whatever OpenCascade could do, and a face with many holes can't be split across cores. Fine STL/3MF exports were 1.1–1.7× faster, but not enough for two server headers, a 22 MB kernel swapped in every offline cache and a fallback for plain-HTTP setups | replicad's mesher can use OpenCascade's parallel mesher, or exports become the slow part people notice |
+| Multithreaded OpenCascade (its threaded build, on the phone's other cores) | Measured in November 2026 on DadCAD's 13 benchmark parts: rebuilds were no faster with threads on (192-hole plate 1,069 → 1,071 ms) and some slower (a box with every edge filleted 120 → 182 ms). replicad meshes on one thread whatever OpenCascade could do, and a face with many holes can't be split across cores. Fine STL/3MF exports were 1.1–1.7× faster, but not enough for two server headers, a 22 MB kernel swapped in every offline cache and a fallback for plain-HTTP setups | Moot since v0.16.0 (SMLib is the kernel; OpenCascade only reads imports). For SMLib: when exports become the slow part people notice |
 | SMLib: several tools in one boolean (WASMLib's `mergeDisjoint`, behind `DADCAD_WASMLIB_MANY=1`) | Built and measured in November 2026: it works, but 48 holes cut in one boolean took 220–290 ms against 161–170 ms one at a time, and batches of 2–16 were no better. SMLib's cost is each intersection (imprinting every circle and dropping it onto its cylinder: ~60%), not each boolean, so batching saves nothing | SMLib's imprinting gets quicker (WASMLib's derivative patch already made each one cheaper — not enough to change the order); re-measure with `DADCAD_WASMLIB_MANY=1 node bench/run.mjs --kernels wasmlib` |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
 
@@ -142,6 +181,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| WASMLib (SMLib built from source, Apache-2.0) as the geometry kernel: a third the size of OpenCascade, ahead on knurls, text, gears, nuts and meshing; STEP read by DadCAD itself; sweeps along paths of lines, arcs and splines with mitred corners; smooth edge chains rounded whole; OpenCascade loaded only for imports | v0.16.0 |
 | Snapping follow-ups: moving bodies (and placed shapes and holes) line up with other bodies' corners, centers and edge middles; points snap along splines and stay on them as they're reshaped; Tab (or holding still on a phone) steps through snaps on one spot; a magnifier beside the finger on phones | v0.15.0 |
 | Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger on the drawn meshes (Manifold), the exact part built when you let go | v0.14.0 |
 | The view stops drawing when nothing moves; an edit sends only the parts that changed (less battery, faster edits) | v0.13.2 |

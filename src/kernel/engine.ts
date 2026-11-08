@@ -1,5 +1,6 @@
-// The DadCAD modeling engine: evaluates a CadDoc feature timeline with the geometry kernel (./geom — OpenCascade
-// today) and produces meshes + metadata. Pure module – runs in a Web Worker in the app and in Node for tests.
+// The DadCAD modeling engine: evaluates a CadDoc feature timeline with the geometry kernel (./geom — SMLib through
+// WASMLib in the app; OpenCascade for imports and comparisons) and produces meshes + metadata. Pure module – runs in
+// a Web Worker in the app and in Node for tests.
 import { K, XY, XZ, type Edge, type Face, type Frame, type OffsetMode, type Profile, type Shape, type Surface, type Topo, type Vertex, type Wire } from "./geom";
 import { arcThrough, type VPrim } from "../io/vector";
 import { evaluate, evaluateRaw, paramCtx, type EvalCtx } from "../core/expr";
@@ -1874,7 +1875,7 @@ export class Engine {
 
   private async importFeature(f: Extract<Feature, { type: "import" }>, state: State): Promise<State> {
     const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-    const shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? K.readBrep(bin) : K.importStl(bin);
+    const shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : K.importStl(bin);
     if (isEmpty(shape)) throw new Error("File contained no solid geometry");
     state.set(f.id, { shape, source: f.id });
     return state;
@@ -2679,7 +2680,7 @@ function toolMeshes(shapes: Shape[], tol: number, ang: number, slid: boolean): F
 }
 
 /** a solid in OpenCascade's binary format (what a mesh is rebuilt into) */
-export const readBrep = (bytes: Uint8Array): Shape => K.readBrep(bytes);
+export const readBrep = async (bytes: Uint8Array): Promise<Shape> => K.readBrep(bytes);
 
 /** generators: turn about local Z, shift by the offset, then put on the chosen plane */
 function placeGen(s: Shape, f: { plane: PlaneDef; offset: [string, string, string]; rotate: string }, E: (x: string) => number, A: (x: string) => number): Shape {

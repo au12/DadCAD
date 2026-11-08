@@ -1,13 +1,14 @@
 /// <reference lib="webworker" />
-// Kernel worker: hosts the geometry kernel (OpenCascade, through the kernel interface in ./geom) off the UI thread
-// (sketches whose sizes follow parameters are re-solved here too, with the same solver the sketcher uses).
-import opencascade from "replicad-opencascadejs";
-import ocWasm from "replicad-opencascadejs/wasm?url";
+// Kernel worker: hosts the geometry kernel (SMLib, built from source as WASMLib, through the kernel interface in ./geom)
+// off the UI thread (sketches whose sizes follow parameters are re-solved here too, with the same solver the
+// sketcher uses). OpenCascade is only loaded when a file needs it: STEP the WASMLib backend can't read itself, and
+// OpenCascade's own BRep files (mesh import's rebuilt solids, bodies imported before v0.16).
+import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { initFast } from "./fastbool";
 import { useKernel } from "./geom";
-import { occtKernel } from "./geom/occt";
+import { loadWasmlib, setOcctLoader } from "./geom/wasmlib";
 import { loadFont } from "./font";
 import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { setTextFont } from "./text";
@@ -53,7 +54,12 @@ function init() {
     ready = (async () => {
       // (Manifold, for quick previews while dragging, loads alongside; if it can't, drags just build exactly)
       const fast = initFast(manifoldWasm).catch((e) => console.warn("quick previews unavailable", e));
-      useKernel(occtKernel(await (opencascade as any)({ locateFile: () => ocWasm })));
+      useKernel(await loadWasmlib(wasmlibWasm));
+      setOcctLoader(async () => {
+        const [{ default: opencascade }, { default: ocWasm }, { occtKernel }] = await Promise.all([
+          import("replicad-opencascadejs"), import("replicad-opencascadejs/wasm?url"), import("./geom/occt")]);
+        return occtKernel(await (opencascade as any)({ locateFile: () => ocWasm }));
+      });
       try { setTextFont(await loadFont(fontUrl)); } catch (e) { console.warn("font load failed", e); }
       await fast;
     })();

@@ -10,7 +10,7 @@ export default defineConfig({
   worker: { format: "es" },
   build: { target: "es2022", chunkSizeWarningLimit: 4000, assetsInlineLimit: 0 },
   server: { host: true, proxy: { "/api": "http://localhost:3000" } },
-  optimizeDeps: { exclude: ["replicad-opencascadejs"] },
+  optimizeDeps: { exclude: ["replicad-opencascadejs", "wasmlib"] },
   plugins: [
     VitePWA({
       registerType: "prompt",
@@ -34,7 +34,8 @@ export default defineConfig({
         file_handlers: [{ action: "./", accept: { "application/json": [".dadcad"] } }],
       } as any,
       workbox: {
-        // the geometry kernel is ~22 MB of WebAssembly: cache it so everything works offline
+        // the geometry kernel (WASMLib, 7 MB of WebAssembly) and OpenCascade (23 MB, loaded only for STEP and mesh
+        // imports): cached so everything works offline
         maximumFileSizeToCacheInBytes: 40 * 1024 * 1024,
         globPatterns: ["**/*.{js,css,html,wasm,woff,woff2,ttf,png,svg,webmanifest}"],
         navigateFallbackDenylist: [/^\/api\//, /\/api\//],

@@ -1,6 +1,9 @@
-import { build, check, near, box, oc } from "./lib";
+import { build, check, near, box, oc, withOcct } from "./lib";
 import { toSTL } from "../src/io/export";
-import { meshToSolid } from "../src/mesh2solid/pipeline";
+import { meshToSolid as onOcct } from "../src/mesh2solid/pipeline";
+
+// mesh import runs on OpenCascade, in its own worker in the app
+const meshToSolid = (...a: Parameters<typeof onOcct>) => withOcct(() => onOcct(...a));
 
 /** a part built with DadCAD, exported as a fine STL, then imported back */
 async function roundTrip(features: any[], id: string) {
@@ -44,9 +47,10 @@ async function roundTrip(features: any[], id: string) {
 }
 
 // a CAD part cut very finely (as FreeCAD exports at its finest): its rounded edges are thousands of near-flat
-// triangles, but it's still CAD — rebuilt as a solid, not given up on as a sculpture
+// triangles, but it's still CAD — rebuilt as a solid, not given up on as a sculpture. (Built and cut by OpenCascade,
+// as FreeCAD's own exports are: SMLib's mesher cuts the same part into different triangles.)
 {
-  const t = await build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]);
+  const t = await withOcct(() => build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]));
   const s = t.shape("b")!;
   const m: any = (s as any).mesh({ tolerance: 0.002, angularTolerance: 0.02 });
   const n = m.triangles.length / 3, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
@@ -84,7 +88,8 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
   const sk = { id: "s", name: "s", type: "sketch", plane: XZ, points: pts.map(([x, y], i) => ({ id: "p" + i, x, y })),
     entities: [["p0", "p1"], ["p1", "p2"], ["p2", "p3"], ["p3", "p4"], ["p5", "p0"]].map(([a, b], i) => ({ id: "l" + i, kind: "line", p1: a, p2: b }))
       .concat([{ id: "a0", kind: "arc", c: "p6", s: "p4", e: "p5", r: 4.5 } as any]), constraints: [] };
-  const t = await build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]);
+  // (built and cut by OpenCascade, like a FreeCAD export)
+  const t = await withOcct(() => build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]));
   check("turned part builds", !t.problems.length && t.volume("rv") > 0, t.problems.join("; "));
   const r: any = await meshToSolid(oc, fineSTL(t.shape("rv"), 0.004, 0.04), "cap.stl", { units: "mm" });
   check("mesh import: a finely cut turned part keeps whole round faces", r.kind === "solid" && r.report.faces <= 8, `${r.kind} ${r.report.faces} faces ${JSON.stringify(r.report.kinds)}`);

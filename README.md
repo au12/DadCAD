@@ -31,7 +31,7 @@ DadCAD is the opposite:
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named variables (`wall = 2.4`, then type `wall*2` into any size).
 - **Made for printing.** Fillets, chamfers, shells, holes for heat-set inserts and nut traps, real threads with print clearance, gears, print-in-place hinges, snap-fits — and a print check that shows overhangs, fixes them and picks the best way up.
 - **Yours.** One Docker container on your own server. Projects live as plain JSON files in a folder you control. No account, no subscription, no telemetry.
-- **Works offline.** After the first visit everything — including the 22 MB OpenCascade geometry kernel — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
+- **Works offline.** After the first visit everything — including the 7 MB geometry kernel (and OpenCascade, for imports) — is cached on the device. Model on a plane, in the garage with no Wi-Fi, or at the in-laws'. Changes sync back to your server when it's reachable again.
 
 What it deliberately leaves out: rendering, simulation/stress analysis, CAM, sheet metal, drawings, cloud collaboration. If you need those, you need Fusion. If you need a quick 3D model in less time than it takes Fusion to boot to a blank document, you need DadCAD.
 
@@ -390,7 +390,8 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 │  Sketcher ── own solver (TypeScript)  IndexedDB autosave ↔ /api sync     │
 │        │ document JSON (feature timeline)                                 │
 │        ▼                                                                  │
-│  Web Worker: geometry engine ── replicad ── OpenCascade (22 MB WASM)      │
+│  Web Worker: geometry engine ── WASMLib: SMLib (7 MB WASM)                │
+│   • OpenCascade (23 MB WASM) loaded only for imports that need it         │
 │   • re-evaluates only what changed (per-feature cache)                    │
 │   • returns meshes + face/edge maps for picking                           │
 │   • mid-drag: quick previews on meshes ── Manifold (0.5 MB WASM)          │
@@ -401,8 +402,8 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Geometry:** [OpenCascade](https://dev.opencascade.org/) via [replicad](https://replicad.xyz/) — the same industrial B-rep kernel behind FreeCAD, so fillets, booleans and STEP export are exact, not mesh approximations. The engine reaches it through one kernel interface (`src/kernel/geom`), so another kernel can be put behind it and compared on the same parts ([docs/kernel.md](docs/kernel.md)).
-- **Quick previews:** [Manifold](https://github.com/elalish/manifold) cuts and joins the meshes already on screen while you drag a size; OpenCascade builds the exact part when you let go. The preview is only drawn — never saved, exported, measured or built on.
+- **Geometry:** NVIDIA's SMLib B-rep kernel (Apache-2.0), built from source to WebAssembly as [WASMLib](https://github.com/au12/WASMLib) — exact fillets, booleans, sweeps and STEP export, not mesh approximations, in a third of OpenCascade's size, and quicker on knurls, text, gears, tapped holes and meshing. DadCAD reads STEP files itself. [OpenCascade](https://dev.opencascade.org/) (via [replicad](https://replicad.xyz/)) is still in the app, loaded only when an import needs it: STEP files DadCAD's reader doesn't know, and rebuilding meshes as solids. The engine reaches the kernel through one interface (`src/kernel/geom`), so kernels can be swapped and compared on the same parts ([docs/kernel.md](docs/kernel.md)).
+- **Quick previews:** [Manifold](https://github.com/elalish/manifold) cuts and joins the meshes already on screen while you drag a size; the kernel builds the exact part when you let go. The preview is only drawn — never saved, exported, measured or built on.
 - **Sketch solver:** DadCAD's own (MIT, plain TypeScript, `src/core/solve`). It merges what's simply equal before iterating, splits the sketch into independent pieces, solves each with sparse Levenberg–Marquardt (with fallbacks for the awkward ones), and works out exactly which constraints repeat or clash. It runs on the UI thread so dragging is instant, and in the worker when parameters change. Against FreeCAD's planegcs, which it replaced, on thousands of random sketches: it solves everything planegcs does and more (started 100 mm off a known answer: 600 of 600 against 441), never by squashing geometry, about 1.6× faster to solve and 11× faster to say what's still free. How it works and how to add to it: [docs/solver.md](docs/solver.md).
 - **Everything runs on your device.** The server just stores files and serves the app; all modeling happens client-side, so a Raspberry Pi can host it.
 - **Feature references** (which edge you filleted, which face you shelled) are stored as points on the geometry and re-matched after upstream edits. If something moves a long way, the feature shows a warning and you re-pick.
@@ -429,8 +430,8 @@ npm run dev          # Vite dev server on :5173 (proxies /api to :3000)
 node server/server.mjs   # in another terminal, for sync
 npm run build        # type-check, bundle, pre-compress into dist/
 npm start            # serve dist/ + API on :3000
-npm test             # engine tests (OpenCascade in Node): modelling, export, mesh import, connectors, paint, supports…
-DADCAD_KERNEL=wasmlib npm test   # the same tests on another geometry kernel (wasmlib, occtwasm or smlib; see docs/kernel.md)
+npm test             # engine tests (WASMLib in Node): modelling, export, STEP, mesh import, connectors, paint, supports…
+DADCAD_KERNEL=occt npm test   # the same tests on another geometry kernel (occt, occtwasm or smlib; see docs/kernel.md)
 node bench/run.mjs   # four kernels build the same everyday parts: speed, validity, volumes → bench/results.json
 npm run test:smoke   # Playwright: sketch → extrude → fillet → export, on a desktop and a phone (needs a running build)
 npm run test:controls  # Playwright, by touch: every tool's controls on the model — each one can be grabbed where it's drawn, none crowd another, and a drag moves its value the way it shows (phone upright and on its side, with Parameters open, and a desktop)
@@ -445,7 +446,8 @@ The screenshots in this README are made by `node scripts/screenshots.mjs`, which
 ```
 src/core/       document model, expressions & units, the sketch solver (solve/) and its bridge, profile detection, thread tables
 src/kernel/     the modelling engine (feature evaluation, threads, queries), part generators + Web Worker + RPC client;
-                geom/ is the kernel interface and its backends (OpenCascade, the app's; SMLib and OpenCascade 8 for comparison)
+                geom/ is the kernel interface and its backends (WASMLib, the app's, with its STEP reader; OpenCascade 7,
+                for imports; OpenCascade 8 and smlibwasm for comparison)
 src/sketcher/   the touch-first sketcher and its editing operations (fillet, offset, mirror, pattern, project)
 src/view/       Three.js viewport, picking, view cube, section caps, print analysis
 src/ui/         feature definitions & forms, icons, DOM helpers
@@ -462,15 +464,16 @@ unraid/         Unraid container template
 ## Honest limitations
 
 - **Edge/face references are geometric, not topological.** Big upstream changes can make a fillet or shell lose its selection; DadCAD warns you and you re-pick.
-- **Threads are heavy geometry.** A thread takes 1–5 s to build on a laptop (longer on a phone) and fine STL export of long threads can be large. They're cached, so it only happens when something upstream changes.
+- **Threads are heavy geometry.** An M8 bolt's thread takes about half a second to build on a laptop (longer on a phone, and long threads more) and fine STL export of long threads can be large. They're cached, so it only happens when something upstream changes.
 - **Linked projections match by position and type.** If an upstream change turns the edge you projected into a different kind of curve (or removes it), the link is marked broken rather than guessed — re-project it.
 - **Sketch offsets and patterns aren't linked to a single driving value.** Offsets stay parallel/concentric/tangent to the original and pattern copies keep their shape, but changing the original's size doesn't resize the copies' spacing.
-- **Diamond knurls and herringbone gears take a few seconds** to compute (they're cached like threads).
+- **Diamond knurls and herringbone gears take a second or so** to compute (they're cached like threads).
+- **A few things the geometry kernel doesn't do yet.** A two-distance chamfer works on a straight edge between flat faces only, chamfers on inside corners are refused, and a profile drawn off the path's centre can't be swept along a spline (along lines and arcs it can) — each says so in its step. Shells take about three times as long as they did on OpenCascade. Volumes are worked out to a part in a thousand. A STEP file the built-in reader doesn't know (an assembly, an unusual surface) loads OpenCascade the first time, which takes a moment on a phone. What's planned is on the [roadmap](ROADMAP.md#kernel-improvements).
 - **Not every drag is quick.** Cuts, joins, holes, patterns, Combine and text show a quick preview while you drag; fillets, chamfers, shells, drafts, threads and knurls still rebuild exactly at every step. Text still has to build its letters (about half the time on a long line), and a plate with hundreds of holes previews in a few tenths of a second rather than instantly.
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
 - **Lining up while moving needs a whole body to move.** Move and a new shape line up by their own corners and centers; a shape joined into (or cut from) a body moves with it, so it lines up only by its middle. Turning doesn't snap to other bodies yet.
 - **No Tangent to a spline yet.** Points stay on a spline (the solver knows the curve and where along it each point sits), but a line can't be kept touching one smoothly.
-- **Imported meshes:** analytic faces (planes, cylinders, cones, balls, tori), ISO-style threads, pockets and slots are recognised; freeform areas become smooth patches when they're modest, but heavily sculpted or scanned meshes stay meshes. Fillets come back as steps only when they're constant-size (a variable fillet made in another CAD isn't recognised yet), holes only when they open onto flat faces. The base comes back as sketches when it's layers pushed one way, a turned part, or a main body plus pieces pushed or turned along other directions; a fillet or corner blend that still won't come off (rounded corners where three rounds meet in a ball, a round that has rounded a face away altogether) keeps it one rebuilt solid with its steps on it. A fillet OpenCascade can't put back on (a large round on a thin tab) stays part of the solid.
+- **Imported meshes:** analytic faces (planes, cylinders, cones, balls, tori), ISO-style threads, pockets and slots are recognised; freeform areas become smooth patches when they're modest, but heavily sculpted or scanned meshes stay meshes. Fillets come back as steps only when they're constant-size (a variable fillet made in another CAD isn't recognised yet), holes only when they open onto flat faces. The base comes back as sketches when it's layers pushed one way, a turned part, or a main body plus pieces pushed or turned along other directions; a fillet or corner blend that still won't come off (rounded corners where three rounds meet in a ball, a round that has rounded a face away altogether) keeps it one rebuilt solid with its steps on it. A fillet that can't be put back on (a large round on a thin tab) stays part of the solid. DadCAD's own STL exports are cut by its kernel into different triangles from other programs', and some of them (a turned part, a very finely cut rounded box) are recognised less well.
 - **OpenSCAD files:** `include` / `use` libraries aren't supported yet, nor `minkowski()` of shapes that are neither round (a sphere, an upright cylinder) nor convex; `text()` always uses DadCAD's font; a 3D `hull()` of round things that aren't upright prisms is faceted (finely); `$fa` / `$fs` are ignored (circles are made truly round), and a shape skewed by its transforms (a non-uniform scale after a rotation) is refused.
 - **Lens correction needs the paper.** The photo underlay measures the lens's bulge from the sheet's straight edges, so a photo with only a ruler in it is straightened for scale but not for lens bulge. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, a couple of minutes for a very finely cut 150k-triangle CAD export, more on a phone); on such very fine meshes fillets stay part of the solid rather than coming back as steps, so for a part from another CAD program a STEP file is always the better import.
 - **The sketch solver finds the nearest answer, not every answer.** When the only way a constraint can hold is the mirror image of part of the sketch (circles touching inside instead of outside, an angle that needs a line flipped over), it stays on the side the sketch is on and says it can't; drag the part over first. Whether circles touch inside or outside is picked from how they sit when you add Tangent. And now and then (about 1 refusal in 30 in testing) it can't tell which constraints are to blame and only says it couldn't solve it.
@@ -486,13 +489,14 @@ What's next, what's been deliberately put off (and why), and what has shipped: s
 
 DadCAD is released under the **MIT License** (see [LICENSE](LICENSE)). It stands on the shoulders of:
 
-- [OpenCascade Technology](https://dev.opencascade.org/) — LGPL-2.1 with exception (via `replicad-opencascadejs`, LGPL-2.1)
+- [SMLib](https://github.com/NVIDIA-Omniverse/usd-brep) (NVIDIA's usd-brep) — Apache-2.0, built to WebAssembly as [WASMLib](https://github.com/au12/WASMLib) — Apache-2.0
+- [OpenCascade Technology](https://dev.opencascade.org/) — LGPL-2.1 with exception (via `replicad-opencascadejs`, LGPL-2.1), for imports
 - [replicad](https://github.com/sgenoud/replicad) — MIT
 - [three.js](https://threejs.org/) — MIT
 - [Manifold](https://github.com/elalish/manifold) — Apache-2.0
 - [idb-keyval](https://github.com/jakearchibald/idb-keyval) — Apache-2.0 · [fflate](https://github.com/101arrowz/fflate) — MIT · [Clipper](https://github.com/junmer/clipper-lib) (Angus Johnson, JS port by Timo) — Boost Software License 1.0
 - [Geist and Geist Mono](https://vercel.com/font) — SIL OFL 1.1 · Roboto (text tool) — OFL/Apache-2.0
 
-OpenCascade, the one LGPL component, is shipped unmodified as a separate WebAssembly module and can be swapped out. (FreeCAD's planegcs, LGPL, is used only by the tests, to check DadCAD's own sketch solver against it; it isn't in the app.)
+SMLib and SM_API: Copyright (c) 2020-2026 NVIDIA CORPORATION & AFFILIATES, Apache-2.0; WASMLib: Copyright (c) 2026 Adam Underkofler and WASMLib contributors, Apache-2.0 — its [NOTICE](https://github.com/au12/WASMLib/blob/main/NOTICE) lists what it changed in SMLib (for speed). OpenCascade, the one LGPL component, is shipped unmodified as a separate WebAssembly module, loaded only for imports, and can be swapped out. (FreeCAD's planegcs, LGPL, is used only by the tests, to check DadCAD's own sketch solver against it; it isn't in the app.)
 
 <p align="center"><i>Built during nap times. Tested by a toddler who presses every button.</i></p>

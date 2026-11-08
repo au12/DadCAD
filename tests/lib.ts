@@ -1,6 +1,6 @@
 // Shared set-up for the engine tests: the geometry kernel and solver loaded in Node, an Engine, and small checks.
 import opencascade from "replicad-opencascadejs";
-import { K, useKernel, type Shape } from "../src/kernel/geom";
+import { K, useKernel, type GeomKernel, type Shape } from "../src/kernel/geom";
 import { occtKernel } from "../src/kernel/geom/occt";
 import { fileURLToPath } from "url";
 import { Engine } from "../src/kernel/engine";
@@ -12,15 +12,27 @@ if (!g.__dadcadOC) {
   g.__dadcadOC = await (opencascade as any)({ locateFile: () => wasm });
   g.__dadcadKernel = occtKernel(g.__dadcadOC);
 }
-// DADCAD_KERNEL=smlib | wasmlib | occtwasm runs the engine tests on another backend (see docs/kernel.md)
-const which = process.env.DADCAD_KERNEL;
-if (which && which !== "occt" && !g.__dadcadAlt) {
+// the engine tests run on WASMLib, the app's kernel; DADCAD_KERNEL=occt | smlib | occtwasm runs them on another
+// backend (see docs/kernel.md)
+const which = process.env.DADCAD_KERNEL ?? "wasmlib";
+const occtK = g.__dadcadKernel as GeomKernel;
+if (which !== "occt" && !g.__dadcadAlt) {
   g.__dadcadAlt = await (await import("./kernels")).loadKernel(which as any, g.__dadcadOC);
   g.__dadcadKernel = g.__dadcadAlt;
+  // WASMLib reads OpenCascade's files (mesh import's rebuilt solids) and STEP it doesn't know with OpenCascade's help
+  if (which === "wasmlib") (await import("../src/kernel/geom/wasmlib")).setOcctLoader(async () => occtK);
 }
 useKernel(g.__dadcadKernel);
 /** the OpenCascade module (mesh import still builds its B-reps on it directly) */
 export const oc = g.__dadcadOC;
+/** the OpenCascade backend (for building shapes to import, and mesh import) */
+export const occt = occtK;
+/** run `f` with OpenCascade as the kernel, as mesh import's own worker does */
+export async function withOcct<T>(f: () => Promise<T>): Promise<T> {
+  const before = K;
+  useKernel(occtK);
+  try { return await f(); } finally { useKernel(before); }
+}
 export { K, STD_PLANES };
 g.__dadcadTests ??= { pass: 0, fail: 0, failures: [] as string[] };
 const T = g.__dadcadTests;

@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.16.0 — 2026-11-08
+
+A new geometry kernel. DadCAD now models with SMLib, built from source as [WASMLib](https://github.com/au12/WASMLib): open source under Apache-2.0, a third the size of OpenCascade, and faster on most everyday parts. OpenCascade stays in the app, but only loads when an import needs it. The sketch solver is DadCAD's own too.
+
+### Changed
+- **WASMLib is the geometry kernel.** Every step you build — sketches pushed and turned, fillets, holes, threads, knurls, text, shells, sweeps, booleans — and every STL, 3MF and STEP you export now comes from SMLib (NVIDIA's B-rep kernel), built to WebAssembly by WASMLib. Against OpenCascade on DadCAD's benchmark parts (the same parts, valid on both):
+  - a tapped M8 nut builds in 166 ms instead of 1,991 (12×), and a bolt's STL comes out in 0.9 s instead of 7.4
+  - a knurled knob 1,223 ms instead of 1,965; engraved text 622 instead of 699; a 30-tooth helical gear 730 instead of 944
+  - 48 holes cut one at a time 383 ms instead of 991; joins of touching faces 8 ms instead of 35
+  - fillets, the bracket and drafts are level
+  - still slower: shelling a curved part (183 ms against 58), many holes cut in one go (251 against 92) and a bolt's thread (489 against 115) — what's planned is in the roadmap's new [Kernel improvements](ROADMAP.md#kernel-improvements)
+- **Parts come out as they did.** One edge of a smooth chain filleted or chamfered rounds the whole chain (the top edge of a block with rounded corners goes all the way round). Sweeps keep the profile exactly where you drew it, follow round bends and mitre sharp corners, along paths of lines, arcs and spline pieces; a path that closes on itself makes a frame. STEP exports of parts with holes or hollows are one solid that other programs read back with the same volume.
+- **Three things the new kernel refuses for now**, each saying so in its step: a two-distance chamfer on a curved edge, a chamfer on an inside corner, and a profile drawn off the path's centre swept along a spline (along lines and arcs it works). A part from an earlier version that uses one of them shows the step as failed. They're on the roadmap.
+- **Shells round the inside of a corner** where a boss stands on the open face, where OpenCascade left it sharp: a shelled box with a boss comes out 0.5% lighter.
+- **A smaller kernel to start.** The modeller starts on 7 MB of WebAssembly instead of 23 MB (2.0 MB compressed instead of 5.7), and loads about three times faster.
+- **OpenCascade only for imports.** It's loaded the first time an import needs it: a STEP file DadCAD's own reader doesn't know, rebuilding a mesh as a solid, or a mesh import saved by an earlier version. What it reads is brought across to the new kernel and checked.
+- **DadCAD's own sketch solver** replaces FreeCAD's planegcs (LGPL). On thousands of random sketches it solves everything planegcs did and more (started 100 mm off a known answer: 600 of 600 against 441), never by squashing a line or a circle to nothing, about 1.6× faster to solve and 11× faster to say what's still free. When it can't, it says why: "That would squash a line to nothing", exactly which constraint a repeated one repeats, or "Couldn't make that work with …". A point on a spline keeps its place along the curve as the spline is reshaped. The app is 484 KB smaller for it.
+- The offline download is about 7 MB bigger for now, since both kernels are cached so imports work offline. It shrinks again when OpenCascade can go.
+
+### Added
+- **STEP files read by DadCAD itself.** Planes, cylinders, cones, balls, tori, turned and pushed surfaces and B-spline surfaces (OpenCascade's closed ones too), lines, circles, ellipses and splines, millimetres, inches or metres, and solids with hollows come in with the same faces and volume. Holes come back as real cylinders, so Hole and Thread tools work on them. Assemblies and anything unusual go through OpenCascade; a file neither can read whole says what wasn't understood.
+
+### Fixed
+- **Mesh import: a rebuilt solid with a face inside out** (a dome, now and then) comes across with every face turned the right way, so its volume and later steps are right.
+
+### Faster
+- **SMLib itself, made quicker** (two rounds of speed work on its own source, carried in WASMLib, against SMLib as NVIDIA ships it): a knurled knob builds 3.9× faster, engraved text 2.2–2.4×, a plate with 48 holes 1.7×, a box with every edge filleted 1.4×, a shell 1.3×, and a fine mesh of a filleted box 2×. Threads use WASMLib's own screw sweep: a tapped nut 2.6 s → 0.15 s, a bolt 1.9 s → 0.46 s. Every benchmark part comes out the same; SMLib's own test suite passes 127 of 127.
+
 ## v0.15.0 — 2026-11-08
 
 Four snapping follow-ups from the roadmap. Moving a body lines it up with the others. Points snap along splines and stay on them. Where several snaps land on one spot you can pick the one you want. And on a phone, a magnifier shows what's under your finger.
