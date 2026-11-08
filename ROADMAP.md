@@ -66,8 +66,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 |---|---|---|
 | Line up a joined shape by its own corners | A box joined onto a part lines up only by its middle while it's moved, because its corners are part of the body by then | Mesh the placed shape on its own for the drag (the quick-preview tool shape is already there) |
 | Snap turning to other bodies | Turning with Move steps by the angle step only; squaring a part up to another means typing | Snap the angle where one of its edges runs parallel to another body's edge |
-| Tangent to a spline | Points stay on splines, but a line can't be kept touching one smoothly | Needs the curve's direction in the second solving pass, like the point's place |
-| Tell the free count about points on splines | A point held on a spline counts as free to slide anywhere | Count it as one way free (along the curve) |
+| Tangent to a spline | Points stay on splines, but a line can't be kept touching one smoothly | A tangent rule in the sketch solver: the curve's direction where the point sits (it already solves where along the curve that is) |
 
 ### Fit, strength and printing tricks
 
@@ -133,6 +132,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
 | Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
+| Sketch solver: following the answer in small steps from where the sketch is (continuation) when a solve gets stuck | Built and measured on ~5,000 test solves (random sketches, constraints added one at a time, shaken known answers, big dimension edits): it never rescued one that the other fallbacks didn't, and it doubled the time to report a clash. Solves that need part of the sketch flipped over (the mirror-image answer) still fail, and this doesn't reach them either | A real sketch that should solve and doesn't — then try a path that lets a line turn through 180° |
 | Multithreaded OpenCascade (its threaded build, on the phone's other cores) | Measured in November 2026 on DadCAD's 13 benchmark parts: rebuilds were no faster with threads on (192-hole plate 1,069 → 1,071 ms) and some slower (a box with every edge filleted 120 → 182 ms). replicad meshes on one thread whatever OpenCascade could do, and a face with many holes can't be split across cores. Fine STL/3MF exports were 1.1–1.7× faster, but not enough for two server headers, a 22 MB kernel swapped in every offline cache and a fallback for plain-HTTP setups | replicad's mesher can use OpenCascade's parallel mesher, or exports become the slow part people notice |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
 

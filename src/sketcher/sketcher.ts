@@ -390,6 +390,18 @@ export class Sketcher {
       const blame = [...new Set(r.conflicting)].filter((id) => had.has(id) && !opts.not?.includes(id));
       const said = list(blame);
       this.restore(before);
+      // it could only be met by squashing a line or circle to nothing
+      if (r.squashed?.length) {
+        const e = this.sk.entities.find((x) => x.id === r.squashed![0]);
+        // (what it clashes with, if anything already there is to blame: the tightest clash the new one is in — a
+        // midpoint at a line's own end squashes it alone)
+        const tight = (r.conflictGroups ?? []).filter((g) => g.some((id) => added.includes(id))).sort((a, b) => a.length - b.length)[0];
+        const others = r.conflicting.length ? (tight ?? r.conflicting).filter((id) => had.has(id) && !opts.not?.includes(id)) : overlapping();
+        const what = !e || e.kind === "line" ? "a line" : `a ${e.kind}`, by = list(others);
+        return { ok: false, why: "squash", blame: others, msg: `That would squash ${what} to nothing${by ? ` — it clashes with ${by}` : ""}` };
+      }
+      // no clash proven, but these pulled against each other where it got stuck
+      if (r.stuck) return { ok: false, why: "clash", blame, msg: said ? `Couldn't make that work with ${said} — try a different value` : "Couldn't solve that — try a different value" };
       return { ok: false, why: "clash", blame, msg: said ? `That clashes with ${said} — both can't be true at once` : r.conflicting.length ? "That would over-constrain the sketch" : "Couldn't solve that — try a different value" };
     }
     // solved — but only by squashing a line or circle to nothing (Horizontal and Vertical on one line, say): no good
@@ -404,7 +416,9 @@ export class Sketcher {
       return { ok: false, why: "squash", blame, msg: `That would squash ${what} to nothing${said ? ` — it clashes with ${said}` : ""}` };
     }
     if (opts.explicit && added.some((id) => r.redundant.includes(id))) {
-      const by = list(r.redundant.filter((id) => had.has(id)).length ? r.redundant.filter((id) => had.has(id)) : overlapping());
+      // what it repeats, exactly (the solver works it out)
+      const rep = added.filter((id) => r.redundant.includes(id)).flatMap((id) => r.redundantBy?.[id] ?? []).filter((id) => had.has(id));
+      const by = list(rep.length ? rep : overlapping());
       this.restore(before);
       return { ok: false, why: "repeat", blame: [], msg: by ? `Already held that way — by ${by}` : "Already held that way by what's there" };
     }

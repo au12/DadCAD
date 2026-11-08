@@ -1,25 +1,37 @@
-// Bridge between DadCAD sketches and FreeCAD's planegcs constraint solver (WASM).
-import { GcsWrapper, init_planegcs_module, SolveStatus, Algorithm } from "@salusoft89/planegcs";
-import type { SketchPrimitive } from "@salusoft89/planegcs";
+// Bridge between DadCAD sketches and DadCAD's own constraint solver (src/core/solve): turns a sketch's points, curves
+// and constraints into parameters and rules, and the solver's answers back into positions, sizes and explanations.
 import { evaluate, type EvalCtx } from "./expr";
-import type { SketchFeature, SkConstraint, SkEntity, SkPoint, V2 } from "./types";
-import { splineAt, splineBeziers, splineNearest, type Bez } from "./spline";
+import type { SketchFeature, SkConstraint, SkEntity, SkPoint } from "./types";
+import { nearestInRange, splineBeziers } from "./spline";
+import { System, type Report } from "./solve/system";
+import {
+  Angle, ArcMidpoint, Distance, EqualLength, LineDistance, Linear, Link, MirrorMid, MirrorSquare, OnCircle, OnSpline,
+  Parallel, Perpendicular, Pin, TangentAt, TangentCircles, TangentLine, type Rule, type TangentDef,
+} from "./solve/rules";
 
-let gcs: GcsWrapper | null = null;
-let initPromise: Promise<void> | null = null;
+/** (kept for older callers: the solver is plain TypeScript now — nothing to load) */
+export function initSolver(_locate?: string): Promise<void> { return Promise.resolve(); }
+export const solverReady = () => true;
 
-export function initSolver(locate: string): Promise<void> {
-  if (!initPromise) {
-    initPromise = (async () => {
-      const mod = await init_planegcs_module({ locateFile: () => locate });
-      gcs = new GcsWrapper(new mod.GcsSystem());
-    })();
-  }
-  return initPromise;
+export interface SolveResult {
+  ok: boolean;
+  /** constraints in sets that can't all hold at once (each set in full: the one just added and those it clashes with) */
+  conflicting: string[];
+  /** constraints that only repeat others: deleting all of them leaves the sketch held exactly the same way */
+  redundant: string[];
+  /** for each redundant constraint, the constraints it repeats */
+  redundantBy?: Record<string, string[]>;
+  /** each set of constraints that can't all hold at once */
+  conflictGroups?: string[][];
+  /**
+   * no contradiction proven, but no solution reached from here either (try another value or position); `conflicting`
+   * then lists the constraints that pull against each other where it got stuck, if it could tell
+   */
+  stuck?: boolean;
+  /** lines and circles (entity ids) that every answer found would have squashed to nothing: refused, not done */
+  squashed?: string[];
+  error?: string;
 }
-export const solverReady = () => gcs != null;
-
-export interface SolveResult { ok: boolean; conflicting: string[]; redundant: string[]; error?: string }
 
 export interface DragTarget { point: string; x: number; y: number }
 
@@ -36,120 +48,260 @@ export function ensureSystemGeometry(sk: SketchFeature) {
 }
 export const isSystem = (id: string) => id === ORIGIN || id === AX_X || id === AX_Y || id === AXP_X || id === AXP_Y;
 
-function constraintPrims(c: SkConstraint, ent: Map<string, SkEntity>, val: number | undefined, pts: Map<string, SkPoint>): SketchPrimitive[] {
-  const id = c.id;
-  const [a, b, d] = c.refs;
+export function evalConstraintValue(c: SkConstraint, ctx: EvalCtx): number | undefined {
+  if (!c.expr) return c.value;
+  try { return evaluate(c.expr, { ...ctx, angle: c.type === "angle" }); } catch { return c.value; }
+}
+
+// ---------------------------------------------------------------------------------------------- sketch → system
+
+type P2 = [number, number];
+interface Built {
+  sys: System;
+  pt: Map<string, P2>;          // point id → its x and y parameters
+  rad: Map<string, number>;     // circle / arc id → its radius parameter
+  /** constraint ids in the order they were added (rule tags are these ids) */
+  ids: Set<string>;
+  /** points kept on a spline: the constraint, and the parameter for where along the curve the point sits */
+  along: { c: SkConstraint; t: number; span: number; range?: [number, number]; closed: boolean }[];
+}
+
+/** the solver's picture of a sketch (`keep`: only these points — loose points don't count towards freedom) */
+function build(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>, holdAlong?: Map<string, number>): Built {
+  const sys = new System();
+  const pts = new Map(sk.points.map((p) => [p.id, p]));
+  const ent = new Map(sk.entities.map((e) => [e.id, e]));
+  // the model's size: tolerances and the length that angle-like rules are measured in
+  let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+  for (const p of sk.points) if (!isSystem(p.id)) { lo = [Math.min(lo[0], p.x), Math.min(lo[1], p.y)]; hi = [Math.max(hi[0], p.x), Math.max(hi[1], p.y)]; }
+  for (const e of sk.entities) if ((e.kind === "circle" || e.kind === "arc") && pts.get(e.c)) { const c = pts.get(e.c)!; lo = [Math.min(lo[0], c.x - e.r), Math.min(lo[1], c.y - e.r)]; hi = [Math.max(hi[0], c.x + e.r), Math.max(hi[1], c.y + e.r)]; }
+  const S = isFinite(hi[0]) ? Math.max(1, Math.hypot(hi[0] - lo[0], hi[1] - lo[1])) : 10;
+  sys.scale = S;
+  const pt = new Map<string, P2>(), rad = new Map<string, number>();
+  for (const p of sk.points) {
+    if (keep && !keep.has(p.id)) continue;
+    const fixed = !!p.fixed || isSystem(p.id);
+    pt.set(p.id, [sys.addParam(p.x, fixed), sys.addParam(p.y, fixed)]);
+  }
+  const P = (id: string): P2 | null => pt.get(id) ?? null;
+  for (const e of sk.entities) {
+    if (e.kind !== "circle" && e.kind !== "arc") continue;
+    // projected circles keep their size
+    rad.set(e.id, sys.addParam(e.r, e.kind === "circle" && !!e.ref));
+  }
+  // an arc's own rules: its ends on its circle
+  for (const e of sk.entities) {
+    if (e.kind !== "arc") continue;
+    const c = P(e.c), s = P(e.s), en = P(e.e), r = rad.get(e.id)!;
+    if (!c || !s || !en) continue;
+    sys.add(new OnCircle(`${e.id}#rules`, s, c, r), true);
+    sys.add(new OnCircle(`${e.id}#rules`, en, c, r), true);
+  }
+  const len = (a: string, b: string) => { const p = pts.get(a), q = pts.get(b); return p && q ? Math.hypot(q.x - p.x, q.y - p.y) : 0; };
+  // a fixed length for angle-like rules: about the size of what they turn, so "how far off" reads as a distance
+  // (the geometric mean of the sizes involved, kept between a thousandth of the sketch and the whole of it)
+  const turnScale = (...ls: number[]) => {
+    const lo = S * 1e-3, g = Math.exp(ls.reduce((a, l) => a + Math.log(Math.max(l, lo)), 0) / Math.max(1, ls.length));
+    return Math.min(S, Math.max(lo, g));
+  };
+  const ids = new Set<string>(), along: Built["along"] = [];
+  for (const c of sk.constraints) {
+    const v = evalConstraintValue(c, ctx);
+    if (v != null) c.value = v;
+    ids.add(c.id);
+    for (const rule of rulesFor(c, v, { ent, pts, P, rad, len, turnScale, sys, along, holdAlong })) sys.add(rule);
+  }
+  // how far a solve may move anything: a thousand times the sketch or its biggest size, whichever is more
+  let biggest = S;
+  for (const c of sk.constraints) if (c.value != null && c.type !== "angle") biggest = Math.max(biggest, Math.abs(c.value));
+  sys.reach = 1e3 * biggest;
+  // guards: no answer that squashes a line to a point or a circle to nothing (unless a size asks for about that)
+  const min = 1e-6 * S, tiny = new Set<string>();
+  for (const c of sk.constraints) {
+    if (c.value == null || Math.abs(c.value) >= 2 * min) continue;
+    if (c.type === "distance") tiny.add(c.refs.length === 1 ? c.refs[0] : [...c.refs].sort().join("|"));
+    if (c.type === "radius" || c.type === "diameter") tiny.add(c.refs[0]);
+  }
+  for (const e of sk.entities) {
+    if (tiny.has(e.id)) continue;
+    if (e.kind === "line") {
+      const a = P(e.p1), b = P(e.p2);
+      if (a && b && !tiny.has([e.p1, e.p2].sort().join("|"))) sys.guard([a[0], a[1], b[0], b[1]], min, e.id);
+    } else if (e.kind === "circle" || e.kind === "arc") sys.guard([rad.get(e.id)!], min, e.id);
+  }
+  return { sys, pt, rad, ids, along };
+}
+
+interface Ctx {
+  ent: Map<string, SkEntity>; pts: Map<string, SkPoint>;
+  P: (id: string) => P2 | null; rad: Map<string, number>;
+  len: (a: string, b: string) => number;
+  turnScale: (...ls: number[]) => number;
+  sys: System;
+  along: Built["along"];
+  /** points on splines held at these places along their curves (by constraint id) */
+  holdAlong?: Map<string, number>;
+}
+
+/** the rules one constraint stands for (none if what it refers to is missing) */
+function rulesFor(c: SkConstraint, val: number | undefined, X: Ctx): Rule[] {
+  const { ent, pts, P, rad, len, turnScale, sys, along, holdAlong } = X;
+  const id = c.id, [a, b, d] = c.refs;
   const ea = ent.get(a), eb = ent.get(b);
-  // splines follow their points; the solver has no equations for the curve itself
-  if (c.refs.some((r) => ent.get(r)?.kind === "spline")) return [];
-  const isPt = (x: string) => pts.has(x);
-  const ends = (e?: SkEntity): [string, string] | null => (e && e.kind === "line" ? [e.p1, e.p2] : null);
-  const center = (e?: SkEntity) => (e && (e.kind === "circle" || e.kind === "arc") ? e.c : null);
-  const P = (t: SketchPrimitive) => t;
+  const isPt = (s?: string) => !!s && pts.has(s);
+  const lineEnds = (e?: SkEntity): [P2, P2] | null => (e?.kind === "line" && P(e.p1) && P(e.p2) ? [P(e.p1)!, P(e.p2)!] : null);
+  const centre = (e?: SkEntity): string | null => (e && (e.kind === "circle" || e.kind === "arc") ? e.c : null);
+  const radius = (e?: SkEntity) => (e && (e.kind === "circle" || e.kind === "arc") ? rad.get(e.id) ?? null : null);
+  const lineLen = (e?: SkEntity) => (e?.kind === "line" ? len(e.p1, e.p2) : 0);
+  const both = (p: P2 | null, q: P2 | null, f: (p: P2, q: P2) => Rule[]) => (p && q ? f(p, q) : []);
+  const ok = (v: number | undefined): v is number => v != null && isFinite(v);
   switch (c.type) {
-    case "coincident":
-      return [P({ id, type: "p2p_coincident", p1_id: a, p2_id: b } as any)];
-    case "concentric": {
-      const c1 = center(ea) ?? a, c2 = center(eb) ?? b;
-      return [P({ id, type: "p2p_coincident", p1_id: c1, p2_id: c2 } as any)];
+    case "coincident": {
+      // a point onto a "point" entity, or two points
+      const pa = P(ea?.kind === "point" ? ea.p : a), pb = P(eb?.kind === "point" ? eb.p : b);
+      return both(pa, pb, (p, q) => [new Link(id, p[0], q[0]), new Link(id, p[1], q[1])]);
     }
-    case "horizontal":
-      if (ea?.kind === "line") return [P({ id, type: "horizontal_l", l_id: a } as any)];
-      return [P({ id, type: "horizontal_pp", p1_id: a, p2_id: b } as any)];
-    case "vertical":
-      if (ea?.kind === "line") return [P({ id, type: "vertical_l", l_id: a } as any)];
-      return [P({ id, type: "vertical_pp", p1_id: a, p2_id: b } as any)];
-    case "parallel":
-      return [P({ id, type: "parallel", l1_id: a, l2_id: b } as any)];
-    case "perpendicular":
-      return [P({ id, type: "perpendicular_ll", l1_id: a, l2_id: b } as any)];
+    case "concentric": {
+      const c1 = P(centre(ea) ?? a), c2 = P(centre(eb) ?? b);
+      return both(c1, c2, (p, q) => [new Link(id, p[0], q[0]), new Link(id, p[1], q[1])]);
+    }
+    case "horizontal": case "vertical": {
+      const k = c.type === "horizontal" ? 1 : 0;
+      const ends = lineEnds(ea) ?? (P(a) && P(b) ? [P(a)!, P(b)!] as [P2, P2] : null);
+      return ends ? [new Link(id, ends[0][k], ends[1][k])] : [];
+    }
+    case "parallel": case "perpendicular": {
+      const l1 = lineEnds(ea), l2 = lineEnds(eb); if (!l1 || !l2) return [];
+      const s = turnScale(lineLen(ea), lineLen(eb));
+      return [c.type === "parallel" ? new Parallel(id, l1[0], l1[1], l2[0], l2[1], s) : new Perpendicular(id, l1[0], l1[1], l2[0], l2[1], s)];
+    }
     case "equal": {
-      if (ea?.kind === "line" && eb?.kind === "line") return [P({ id, type: "equal_length", l1_id: a, l2_id: b } as any)];
-      const k = (e?: SkEntity) => (e?.kind === "arc" ? "a" : "c");
-      const ka = k(ea), kb = k(eb);
-      if (ka === "c" && kb === "c") return [P({ id, type: "equal_radius_cc", c1_id: a, c2_id: b } as any)];
-      if (ka === "a" && kb === "a") return [P({ id, type: "equal_radius_aa", a1_id: a, a2_id: b } as any)];
-      return [P({ id, type: "equal_radius_ca", c1_id: ka === "c" ? a : b, a2_id: ka === "c" ? b : a } as any)];
+      const l1 = lineEnds(ea), l2 = lineEnds(eb);
+      if (l1 && l2) return [new EqualLength(id, l1[0], l1[1], l2[0], l2[1])];
+      const r1 = radius(ea), r2 = radius(eb);
+      return r1 != null && r2 != null ? [new Link(id, r1, r2)] : [];
     }
     case "tangent": {
-      // curves that share an end point: endpoint tangency (FreeCAD style) — no redundant equations
+      // curves that share an end point: tangent there (one equation, the way they meet now: on, or doubling back)
       const shared = sharedEnd(ea, eb);
-      if (shared && ea && eb && ea.kind !== "point" && eb.kind !== "point") {
+      if (shared && ea && eb) {
+        const t1 = tangentDef(ea, shared, P), t2 = tangentDef(eb, shared, P);
         const ang = tangentAngleAt(ea, eb, shared, pts);
-        if (ang != null) return [P({ id, type: "angle_via_point", crv1_id: a, crv2_id: b, p_id: shared, angle: ang } as any)];
+        if (t1 && t2 && ang != null) {
+          const size = (e: SkEntity) => (e.kind === "line" ? lineLen(e) : e.kind === "arc" ? e.r : 0);
+          return [new TangentAt(id, t1, t2, ang, turnScale(size(ea), size(eb)))];
+        }
       }
       let [x, y] = [ea, eb];
       if (y?.kind === "line") [x, y] = [y, x];
       if (!x || !y) return [];
-      if (x.kind === "line" && y.kind === "circle") return [P({ id, type: "tangent_lc", l_id: x.id, c_id: y.id } as any)];
-      if (x.kind === "line" && y.kind === "arc") return [P({ id, type: "tangent_la", l_id: x.id, a_id: y.id } as any)];
-      if (x.kind === "circle" && y.kind === "circle") return [P({ id, type: "tangent_cc", c1_id: x.id, c2_id: y.id } as any)];
-      if (x.kind === "arc" && y.kind === "arc") return [P({ id, type: "tangent_aa", a1_id: x.id, a2_id: y.id } as any)];
-      if (x.kind === "circle" && y.kind === "arc") return [P({ id, type: "tangent_ca", c_id: x.id, a_id: y.id } as any)];
-      if (x.kind === "arc" && y.kind === "circle") return [P({ id, type: "tangent_ca", c_id: y.id, a_id: x.id } as any)];
+      if (x.kind === "line" && (y.kind === "circle" || y.kind === "arc")) {
+        const l = lineEnds(x), cc = P(y.c), r = radius(y);
+        return l && cc && r != null ? [new TangentLine(id, l[0], l[1], cc, r)] : [];
+      }
+      if ((x.kind === "circle" || x.kind === "arc") && (y.kind === "circle" || y.kind === "arc")) {
+        const c1 = P(x.c), c2 = P(y.c), r1 = radius(x), r2 = radius(y);
+        if (!c1 || !c2 || r1 == null || r2 == null) return [];
+        // inside or outside each other: as they are now
+        const p1 = pts.get(x.c)!, p2 = pts.get(y.c)!;
+        const internal = Math.hypot(p1.x - p2.x, p1.y - p2.y) < Math.max(x.r, y.r);
+        return [new TangentCircles(id, c1, r1, c2, r2, internal)];
+      }
       return [];
     }
     case "fix": {
-      const p = pts.get(a); const at = c.at ?? (p ? [p.x, p.y] : [0, 0]);
-      return [
-        P({ id: id + "#x", type: "coordinate_x", p_id: a, x: at[0] } as any),
-        P({ id: id + "#y", type: "coordinate_y", p_id: a, y: at[1] } as any),
-      ];
+      const p = P(a), q = pts.get(a); if (!p || !q) return [];
+      const at = c.at ?? [q.x, q.y];
+      return [new Pin(id, p[0], at[0]), new Pin(id, p[1], at[1])];
     }
-    case "midpoint":
-      return [
-        P({ id: id + "#a", type: "point_on_line_pl", p_id: a, l_id: b } as any),
-        P({ id: id + "#b", type: "point_on_perp_bisector_pl", p_id: a, l_id: b } as any),
-      ];
-    case "onEntity":
-      if (eb?.kind === "line") return [P({ id, type: "point_on_line_pl", p_id: a, l_id: b } as any)];
-      if (eb?.kind === "circle") return [P({ id, type: "point_on_circle", p_id: a, c_id: b } as any)];
-      if (eb?.kind === "arc") return [P({ id, type: "point_on_arc", p_id: a, a_id: b } as any)];
+    case "midpoint": {
+      const p = P(a); if (!p) return [];
+      const l = lineEnds(eb);
+      if (l) return [new Linear(id, [p[0], l[0][0], l[1][0]], [1, -0.5, -0.5]), new Linear(id, [p[1], l[0][1], l[1][1]], [1, -0.5, -0.5])];
+      if (eb?.kind === "arc") {
+        const cc = P(eb.c), s = P(eb.s), e = P(eb.e), r = rad.get(eb.id);
+        return cc && s && e && r != null ? [new ArcMidpoint(id, p, cc, s, e, r)] : [];
+      }
       return [];
-    case "symmetric":
-      if (isPt(d)) return [P({ id, type: "p2p_symmetric_ppp", p1_id: a, p2_id: b, p_id: d } as any)];
-      return [P({ id, type: "p2p_symmetric_ppl", p1_id: a, p2_id: b, l_id: d } as any)];
+    }
+    case "onEntity": {
+      const p = P(a); if (!p || !eb) return [];
+      if (eb.kind === "line") { const l = lineEnds(eb); return l ? [new LineDistance(id, p, l[0], l[1], 0, true)] : []; }
+      if (eb.kind === "circle" || eb.kind === "arc") { const cc = P(eb.c), r = radius(eb); return cc && r != null ? [new OnCircle(id, p, cc, r)] : []; }
+      if (eb.kind === "point") { const q = P(eb.p); return q ? [new Link(id, p[0], q[0]), new Link(id, p[1], q[1])] : []; }
+      if (eb.kind === "spline") {
+        const through = eb.pts.map((s) => P(s));
+        if (through.some((t) => !t) || through.length < 2) return [];
+        // where along the curve it sits: as remembered (so it doesn't hop to another nearest spot), else the nearest
+        const here = pts.get(a)!, closed = !!eb.closed && eb.pts.length >= 3;
+        const bs = splineBeziers(eb.pts.map((s) => [pts.get(s)!.x, pts.get(s)!.y] as [number, number]), closed);
+        const held = holdAlong?.get(id), t0 = held ?? c.along ?? nearestInRange(bs, [here.x, here.y], eb.range).t;
+        // (measured along the curve in about mm: see OnSpline)
+        let span = 0; for (let i = 1; i < eb.pts.length; i++) span += len(eb.pts[i - 1], eb.pts[i]);
+        if (closed) span += len(eb.pts[eb.pts.length - 1], eb.pts[0]);
+        span = Math.max(span, 1e-6);
+        const t = sys.addParam(t0 * span);
+        along.push({ c, t, span, range: eb.range, closed });
+        const rules: Rule[] = [new OnSpline(id, p, t, through as P2[], closed, span)];
+        if (held != null) rules.push(new Pin(`${id}#end`, t, held * span));
+        return rules;
+      }
+      return [];
+    }
+    case "symmetric": {
+      const p1 = P(a), p2 = P(b); if (!p1 || !p2) return [];
+      if (isPt(d)) {
+        const m = P(d)!;
+        return [new Linear(id, [p1[0], p2[0], m[0]], [0.5, 0.5, -1]), new Linear(id, [p1[1], p2[1], m[1]], [0.5, 0.5, -1])];
+      }
+      const l = lineEnds(ent.get(d)); if (!l) return [];
+      // the midpoint on the line, and the two points square to it
+      return [new MirrorMid(id, p1, p2, l[0], l[1]), new MirrorSquare(id, p1, p2, l[0], l[1])];
+    }
     case "distance": {
-      if (val == null) return [];
-      const la = ends(ea);
-      if (la && !b) return [P({ id, type: "p2p_distance", p1_id: la[0], p2_id: la[1], distance: val } as any)];
-      if (isPt(a) && isPt(b)) return [P({ id, type: "p2p_distance", p1_id: a, p2_id: b, distance: val } as any)];
-      if (isPt(a) && eb?.kind === "line") return [P({ id, type: "p2l_distance", p_id: a, l_id: b, distance: val } as any)];
-      if (isPt(b) && ea?.kind === "line") return [P({ id, type: "p2l_distance", p_id: b, l_id: a, distance: val } as any)];
-      if (la && eb?.kind === "line") return [P({ id, type: "p2l_distance", p_id: la[0], l_id: b, distance: val } as any)];
-      if (isPt(a) && (eb?.kind === "circle" || eb?.kind === "arc")) return [P({ id, type: "p2p_distance", p1_id: a, p2_id: eb.c, distance: val } as any)];
-      const ca = center(ea), cb = center(eb);
-      if (ca && cb) return [P({ id, type: "p2p_distance", p1_id: ca, p2_id: cb, distance: val } as any)];
+      if (!ok(val)) return [];
+      const la = lineEnds(ea);
+      if (la && !b) return [new Distance(id, la[0], la[1], val)];
+      if (isPt(a) && isPt(b)) return both(P(a), P(b), (p, q) => [new Distance(id, p, q, val)]);
+      if (isPt(a) && eb?.kind === "line") { const l = lineEnds(eb), p = P(a); return l && p ? [new LineDistance(id, p, l[0], l[1], val, false)] : []; }
+      if (isPt(b) && ea?.kind === "line") { const l = lineEnds(ea), p = P(b); return l && p ? [new LineDistance(id, p, l[0], l[1], val, false)] : []; }
+      if (la && eb?.kind === "line") { const l = lineEnds(eb); return l ? [new LineDistance(id, la[0], l[0], l[1], val, false)] : []; }
+      if (isPt(a) && (eb?.kind === "circle" || eb?.kind === "arc")) return both(P(a), P(eb.c), (p, q) => [new Distance(id, p, q, val)]);
+      const ca = centre(ea), cb = centre(eb);
+      if (ca && cb) return both(P(ca), P(cb), (p, q) => [new Distance(id, p, q, val)]);
       return [];
     }
-    case "hdistance":
-    case "vdistance": {
-      if (val == null) return [];
-      const prop = c.type === "hdistance" ? "x" : "y";
+    case "hdistance": case "vdistance": {
+      if (!ok(val)) return [];
+      const k = c.type === "hdistance" ? 0 : 1;
       let p1 = a, p2 = b;
-      const la = ends(ea);
-      if (la) [p1, p2] = la;
-      if (!isPt(p1) && center(ent.get(p1))) p1 = center(ent.get(p1))!;
-      if (!isPt(p2) && center(ent.get(p2))) p2 = center(ent.get(p2))!;
-      return [P({ id, type: "difference", param1: { o_id: p1, prop }, param2: { o_id: p2, prop }, difference: c.neg ? -val : val } as any)];
+      if (ea?.kind === "line") [p1, p2] = [ea.p1, ea.p2];
+      if (!isPt(p1) && centre(ent.get(p1))) p1 = centre(ent.get(p1))!;
+      if (!isPt(p2) && centre(ent.get(p2))) p2 = centre(ent.get(p2))!;
+      const q1 = P(p1), q2 = P(p2);
+      return q1 && q2 ? [new Link(id, q1[k], q2[k], c.neg ? -val : val)] : [];
     }
-    case "radius":
-      if (ea?.kind === "circle") return [P({ id, type: "circle_radius", c_id: a, radius: val } as any)];
-      if (ea?.kind === "arc") return [P({ id, type: "arc_radius", a_id: a, radius: val } as any)];
-      return [];
-    case "diameter":
-      if (ea?.kind === "circle") return [P({ id, type: "circle_diameter", c_id: a, diameter: val } as any)];
-      if (ea?.kind === "arc") return [P({ id, type: "arc_diameter", a_id: a, diameter: val } as any)];
-      return [];
-    case "angle":
-      if (val == null) return [];
-      return [P({ id, type: "l2l_angle_ll", l1_id: a, l2_id: b, angle: ((c.neg ? -1 : 1) * val * Math.PI) / 180 } as any)];
+    case "radius": case "diameter": {
+      if (!ok(val)) return [];
+      const r = radius(ea); if (r == null) return [];
+      return [new Pin(id, r, c.type === "radius" ? val : val / 2)];
+    }
+    case "angle": {
+      if (!ok(val)) return [];
+      const l1 = lineEnds(ea), l2 = lineEnds(eb); if (!l1 || !l2) return [];
+      return [new Angle(id, l1[0], l1[1], l2[0], l2[1], ((c.neg ? -1 : 1) * val * Math.PI) / 180, turnScale(lineLen(ea), lineLen(eb)))];
+    }
   }
   return [];
 }
 
 function endIds(e?: SkEntity): string[] { return !e ? [] : e.kind === "line" ? [e.p1, e.p2] : e.kind === "arc" ? [e.s, e.e] : []; }
 function sharedEnd(a?: SkEntity, b?: SkEntity): string | null { const eb = endIds(b); return endIds(a).find((p) => eb.includes(p)) ?? null; }
+function tangentDef(e: SkEntity, at: string, P: (id: string) => P2 | null): TangentDef | null {
+  if (e.kind === "line") { const a = P(e.p1), b = P(e.p2); return a && b ? { kind: "line", a, b } : null; }
+  if (e.kind === "arc") { const c = P(e.c), p = P(at); return c && p ? { kind: "arc", c, p } : null; }
+  return null;
+}
 /** 0 or π: whichever matches how the two curves currently meet at the shared point */
 function tangentAngleAt(a: SkEntity, b: SkEntity, pid: string, pts: Map<string, SkPoint>): number | null {
   const dir = (e: SkEntity): [number, number] | null => {
@@ -162,108 +314,77 @@ function tangentAngleAt(a: SkEntity, b: SkEntity, pid: string, pts: Map<string, 
   return u[0] * v[0] + u[1] * v[1] >= 0 ? 0 : Math.PI;
 }
 
-export function evalConstraintValue(c: SkConstraint, ctx: EvalCtx): number | undefined {
-  if (!c.expr) return c.value;
-  try { return evaluate(c.expr, { ...ctx, angle: c.type === "angle" }); } catch { return c.value; }
-}
+// ---------------------------------------------------------------------------------------------- answers
 
-/** the solver's picture of a sketch: its points, curves and constraints (`keep`: only these loose points) */
-function buildPrims(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>): SketchPrimitive[] {
-  const pts = new Map(sk.points.map((p) => [p.id, p]));
-  const ent = new Map(sk.entities.map((e) => [e.id, e]));
-  const prims: SketchPrimitive[] = [];
-  for (const p of sk.points) if (!keep || keep.has(p.id)) prims.push({ id: p.id, type: "point", x: p.x, y: p.y, fixed: !!p.fixed } as any);
-  for (const e of sk.entities) {
-    if (e.kind === "line") prims.push({ id: e.id, type: "line", p1_id: e.p1, p2_id: e.p2 } as any);
-    else if (e.kind === "circle") {
-      prims.push({ id: e.id, type: "circle", c_id: e.c, radius: e.r } as any);
-      if (e.ref) prims.push({ id: e.id + "#ref", type: "circle_radius", c_id: e.id, radius: e.r } as any); // projected circles keep their size
-    }
-    else if (e.kind === "arc") {
-      const c = pts.get(e.c)!, s = pts.get(e.s)!, en = pts.get(e.e)!;
-      let a0 = Math.atan2(s.y - c.y, s.x - c.x), a1 = Math.atan2(en.y - c.y, en.x - c.x);
-      while (a1 <= a0) a1 += 2 * Math.PI;
-      prims.push({ id: e.id, type: "arc", c_id: e.c, radius: e.r, start_angle: a0, end_angle: a1, start_id: e.s, end_id: e.e } as any);
-      prims.push({ id: e.id + "#rules", type: "arc_rules", a_id: e.id } as any);
-    }
-  }
-  for (const c of sk.constraints) {
-    const v = evalConstraintValue(c, ctx);
-    if (v != null) c.value = v;
-    for (const pr of constraintPrims(c, ent, v, pts)) prims.push(pr);
-  }
-  return prims;
-}
+const toResult = (r: Report, ids: Set<string>): SolveResult => {
+  // only the user's constraints are named (an arc's own rules aren't something to delete)
+  const mine = (xs: string[]) => [...new Set(xs.filter((t) => ids.has(t)))];
+  const by: Record<string, string[]> = {};
+  for (const [k, v] of Object.entries(r.redundantBy)) if (ids.has(k)) by[k] = mine(v);
+  return { ok: r.ok, conflicting: mine(r.conflicting), redundant: mine(r.redundant), redundantBy: by, conflictGroups: r.conflictGroups.map(mine).filter((g) => g.length), stuck: r.stuck, ...(r.squashed?.length ? { squashed: r.squashed } : {}) };
+};
 
-/** Solve in place. Returns status; geometry is only updated when the solve succeeds. */
-export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = []): SolveResult {
-  if (!gcs) return { ok: false, conflicting: [], redundant: [], error: "solver not ready" };
-  ensureSystemGeometry(sk);
-  const pts = new Map(sk.points.map((p) => [p.id, p]));
-  const ent = new Map(sk.entities.map((e) => [e.id, e]));
-  const prims = buildPrims(sk, ctx);
-  const dragPrims = (skip?: Set<string>) => drag.filter((d) => !skip?.has(d.point)).flatMap((d) => [
-    { id: "drag#x" + d.point, type: "coordinate_x", p_id: d.point, x: d.x, temporary: true } as any,
-    { id: "drag#y" + d.point, type: "coordinate_y", p_id: d.point, y: d.y, temporary: true } as any,
-  ]);
-  // points kept on a spline: the solver has no equations for the curve, so they follow it in a second pass
-  const onSpline = sk.constraints.filter((c) => c.type === "onEntity" && ent.get(c.refs[1])?.kind === "spline" && pts.has(c.refs[0]));
-  const first = run([...prims, ...dragPrims()]);
-  if (!onSpline.length || !first.ok) return first;
-  // where each sits on its curve now (moved along it, if it's the one being dragged), then held there
-  const fix: SketchPrimitive[] = [], held = new Set<string>();
-  for (const c of onSpline) {
-    const e = ent.get(c.refs[1]) as Extract<SkEntity, { kind: "spline" }>, pid = c.refs[0];
-    const bs = splineOf(e, pts); if (!bs) continue;
-    const d = drag.find((x) => x.point === pid), p = pts.get(pid)!;
-    const lo = e.range?.[0] ?? 0, hi = e.range?.[1] ?? 1;
-    let t = d || c.along == null ? splineNearest(bs, d ? [d.x, d.y] : [p.x, p.y]).t : c.along;
-    if (!e.closed) t = Math.max(Math.min(lo, hi), Math.min(Math.max(lo, hi), t));
-    c.along = t;
-    const at = splineAt(bs, t);
-    held.add(pid);
-    fix.push({ id: c.id + "#spx", type: "coordinate_x", p_id: pid, x: at[0], temporary: true } as any, { id: c.id + "#spy", type: "coordinate_y", p_id: pid, y: at[1], temporary: true } as any);
+/** write the solved parameters back into the sketch */
+function apply(sk: SketchFeature, B: Built) {
+  for (const p of sk.points) {
+    if (p.fixed) continue;
+    const q = B.pt.get(p.id); if (!q) continue;
+    p.x = B.sys.value(q[0]); p.y = B.sys.value(q[1]);
   }
-  return run([...prims, ...dragPrims(held), ...fix]);
-
-  function run(list: SketchPrimitive[]): SolveResult {
-    const G = gcs!;
-    try {
-      G.clear_data();
-      G.push_primitives_and_params(list);
-      const st = G.solve(Algorithm.DogLeg);
-      const ok = st === SolveStatus.Success || st === SolveStatus.Converged;
-      const conflicting = G.has_gcs_conflicting_constraints() ? G.get_gcs_conflicting_constraints().map(baseId) : [];
-      const redundant = G.has_gcs_redundant_constraints() ? G.get_gcs_redundant_constraints().map(baseId) : [];
-      if (!ok) return { ok: false, conflicting, redundant };
-      G.apply_solution();
-      for (const pr of G.sketch_index.get_primitives() as any[]) {
-        if (pr.type === "point") { const p = pts.get(pr.id); if (p && !p.fixed) { p.x = pr.x; p.y = pr.y; } }
-        else if (pr.type === "circle" || pr.type === "arc") { const e = ent.get(pr.id) as any; if (e) e.r = pr.radius; }
-      }
-      return { ok: true, conflicting, redundant };
-    } catch (err: any) {
-      return { ok: false, conflicting: [], redundant: [], error: String(err?.message ?? err) };
-    }
+  for (const e of sk.entities) if (e.kind === "circle" || e.kind === "arc") { const r = B.rad.get(e.id); if (r != null) e.r = B.sys.value(r); }
+  for (const a of B.along) a.c.along = alongOf(a, B.sys.value(a.t) / a.span);
+}
+/** a curve position as kept: 0…1 round a closed spline, and within an open one */
+const alongOf = (a: Built["along"][number], t: number) => (a.closed ? t - Math.floor(t) : Math.min(1, Math.max(0, t)));
+/** points that slid past the end of the part of a spline that's drawn (a trimmed one): where to hold them instead */
+function pastTheEnd(B: Built): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const a of B.along) {
+    if (a.closed || !a.range) continue;
+    const t = alongOf(a, B.sys.value(a.t) / a.span), lo = Math.min(a.range[0], a.range[1]), hi = Math.max(a.range[0], a.range[1]);
+    if (t < lo - 1e-9 || t > hi + 1e-9) out.set(a.c.id, Math.min(hi, Math.max(lo, t)));
   }
+  return out;
 }
-/** a spline's curve (as Bézier spans) through where its points are now */
-function splineOf(e: Extract<SkEntity, { kind: "spline" }>, pts: Map<string, SkPoint>): Bez[] | null {
-  const ps = e.pts.map((id) => pts.get(id)); if (ps.some((p) => !p) || ps.length < 2) return null;
-  return splineBeziers(ps.map((p) => [p!.x, p!.y] as V2), !!e.closed && ps.length >= 3);
-}
-const baseId = (s: string) => s.split("#")[0];
 
 /**
- * How constrained a sketch is. `dof`: how many independent ways it can still move (the solver's count: 0 is fully
- * defined). `free`: which points can still move, and which circles can still change size — found by nudging each
- * one in turn (as a drag would) and seeing what the solver lets move, so it agrees exactly with what dragging does.
- * `redundant`: constraints that repeat what others already say. Leaves the sketch untouched.
+ * Solve in place. Geometry is only updated when the solve succeeds. While dragging (`drag` given) the dragged points
+ * are pulled towards their targets as far as the constraints allow, everything else moving as little as it can.
  */
-export interface Freedom { dof: number; free: Set<string>; redundant: string[] }
-export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, budgetMs = 250): Freedom | null {
-  const t0 = performance.now();
-  if (!gcs) return null;
+export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = []): SolveResult {
+  try {
+    ensureSystemGeometry(sk);
+    const once = (hold?: Map<string, number>) => {
+      const B = build(sk, ctx, undefined, hold);
+      const goals: Rule[] = [];
+      for (const d of drag) {
+        const q = B.pt.get(d.point); if (!q) continue;
+        goals.push(new Pin("drag", q[0], d.x), new Pin("drag", q[1], d.y));
+      }
+      // a point on a spline keeps its place along the curve as the spline is reshaped — a goal, so other constraints
+      // (a line it's also on) can still slide it; dragging it slides it along freely
+      for (const a of B.along) if (a.c.along != null && !hold?.has(a.c.id) && !drag.some((d) => d.point === a.c.refs[0])) goals.push(new Pin("along", a.t, a.c.along * a.span));
+      return { B, r: B.sys.solve({ goals, diagnose: drag.length === 0 }) };
+    };
+    let { B, r } = once();
+    // a point on a trimmed spline that slid past the end of the part that's drawn: held at that end instead
+    const past = r.ok ? pastTheEnd(B) : new Map<string, number>();
+    if (past.size) { const again = once(past); if (again.r.ok) ({ B, r } = again); }
+    if (r.ok) apply(sk, B);
+    return toResult(r, B.ids);
+  } catch (err: any) {
+    return { ok: false, conflicting: [], redundant: [], error: String(err?.message ?? err) };
+  }
+}
+
+/**
+ * How constrained a sketch is. `dof`: how many independent ways it can still move (0 is fully defined). `free`:
+ * which points can still move, and which circles and arcs can still change size. `redundant`: constraints that only
+ * repeat what others already say (deleting all of them leaves it held the same way). Worked out exactly from the
+ * constraints' derivatives at the solved shape, so it's instant even on big sketches. Leaves the sketch untouched.
+ */
+export interface Freedom { dof: number; free: Set<string>; redundant: string[]; redundantBy?: Record<string, string[]>; conflicting?: string[] }
+export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, _budgetMs = 250): Freedom | null {
   ensureSystemGeometry(sk);
   // only points something uses: a spline's trimmed ends follow the curve on their own, so they count only when
   // something is constrained to them
@@ -277,58 +398,16 @@ export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, budgetMs = 
   }
   for (const c of sk.constraints) for (const r of c.refs) used.add(r);
   for (const p of sk.points) if (p.fixed) used.add(p.id);
-  const base = buildPrims(sk, ctx, used);
-  const g = gcs;
-  const read = () => {
-    const m = new Map<string, number[]>();
-    for (const pr of g.sketch_index.get_primitives() as any[]) {
-      if (pr.type === "point") m.set(pr.id, [pr.x, pr.y]);
-      else if (pr.type === "circle" || pr.type === "arc") m.set(pr.id, [pr.radius]);
-    }
-    return m;
-  };
-  const run = (extra: SketchPrimitive[]) => {
-    try {
-      g.clear_data(); g.push_primitives_and_params([...base, ...extra]);
-      const st = g.solve(Algorithm.DogLeg);
-      if (st !== SolveStatus.Success && st !== SolveStatus.Converged) return null;
-      g.apply_solution(); return read();
-    } catch { return null; }
-  };
-  const ref = run([]);
-  if (!ref) return null;
-  const dof = Math.max(0, (g.gcs as any).dof?.() ?? 0);
-  const redundant = g.has_gcs_redundant_constraints() ? [...new Set(g.get_gcs_redundant_constraints().map(baseId))] : [];
-  const free = new Set<string>();
-  if (dof > 0) {
-    let lo = Infinity, hi = -Infinity;
-    for (const p of sk.points) if (used.has(p.id) && !isSystem(p.id)) { lo = Math.min(lo, p.x, p.y); hi = Math.max(hi, p.x, p.y); }
-    const h = Math.max(0.05, (isFinite(hi - lo) ? hi - lo : 10) * 0.01), tol = h * 0.02;
-    const moved = (r: Map<string, number[]> | null) => {
-      if (!r) return;
-      for (const [id, v] of r) { const v0 = ref.get(id); if (v0 && Math.hypot(...v.map((x, i) => x - v0[i])) > tol) free.add(id); }
-    };
-    for (const p of sk.points) {
-      if (!used.has(p.id) || p.fixed || isSystem(p.id) || free.has(p.id)) continue;
-      // a huge sketch (an imported drawing, say): what isn't checked in time counts as free, rather than stall
-      if (performance.now() - t0 > budgetMs) { free.add(p.id); continue; }
-      const p0 = ref.get(p.id); if (!p0) continue;
-      for (const [dx, dy] of [[h, 0], [0, h]]) {
-        moved(run([
-          { id: "probe#x", type: "coordinate_x", p_id: p.id, x: p0[0] + dx, temporary: true } as any,
-          { id: "probe#y", type: "coordinate_y", p_id: p.id, y: p0[1] + dy, temporary: true } as any,
-        ]));
-        if (free.has(p.id)) break;
-      }
-    }
-    for (const e of sk.entities) {
-      if (e.kind !== "circle" || e.ref || free.has(e.id)) continue;
-      if (performance.now() - t0 > budgetMs) { free.add(e.id); continue; }
-      const r0 = ref.get(e.id)?.[0]; if (r0 == null) continue;
-      moved(run([{ id: "probe#r", type: "circle_radius", c_id: e.id, radius: r0 + h, temporary: true } as any]));
-    }
-  }
-  return { dof, free, redundant };
+  try {
+    const B = build(sk, ctx, used);
+    const an = B.sys.analyze();
+    if (!an.ok) return null;
+    const free = new Set<string>();
+    for (const [id, q] of B.pt) if (!isSystem(id) && (!an.pinned[q[0]] || !an.pinned[q[1]])) free.add(id);
+    for (const [id, r] of B.rad) if (!an.pinned[r]) free.add(id);
+    const res = toResult(an, B.ids);
+    return { dof: an.dof, free, redundant: res.redundant, redundantBy: res.redundantBy, conflicting: res.conflicting };
+  } catch { return null; }
 }
 
 /**
@@ -338,7 +417,7 @@ export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, budgetMs = 
  */
 export function dragBlockers(sk: SketchFeature, ctx: EvalCtx, drag: DragTarget[], order: string[], budgetMs = 45): { lag: number; blockers: string[] } {
   const t0 = performance.now();
-  if (!gcs || !drag.length) return { lag: 0, blockers: [] };
+  if (!drag.length) return { lag: 0, blockers: [] };
   const src = JSON.stringify(sk);
   const lagOf = (s: SketchFeature) => {
     let l = 0;

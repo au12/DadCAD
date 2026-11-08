@@ -11,14 +11,12 @@ import "./styles.css";
 import { App } from "./app";
 import { blockPageZoom } from "./ui/nozoom";
 import { registerSW } from "virtual:pwa-register";
-import { initSolver } from "./core/solver";
-import gcsWasm from "@salusoft89/planegcs/dist/planegcs_dist/planegcs.wasm?url";
 
 blockPageZoom();
 const app = new App();
 (window as any).dadcad = app; // handy for debugging from the console
-// the sketch solver also runs on the UI thread so dragging stays instant
-initSolver(gcsWasm).catch((e) => console.error("solver init failed", e)).finally(() => app.start(document.getElementById("app")!));
+// (the sketch solver is plain TypeScript, ready at once: it runs on the UI thread so dragging stays instant)
+app.start(document.getElementById("app")!);
 
 registerSW({
   immediate: true,
