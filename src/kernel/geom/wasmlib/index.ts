@@ -13,12 +13,14 @@
 // - Free curves (lines, circles, a helix…) are SMLib curves; wires are lists of edges kept here; a compound is a list.
 // - Bodies are freed when their last handle is garbage-collected or deleted (a FinalizationRegistry), as with replicad.
 // - SMLib has no STEP reader or writer: STEP is read by ./step.ts and built with WASMLib's brepFromFaces, and written
-//   by WASMLib's own writer. Files the reader doesn't know, and OpenCascade's BRep files, are read by OpenCascade —
-//   loaded only then (setOcctLoader) — and brought across as STEP.
+//   by WASMLib's own writer. OpenCascade's own BRep files (bodies saved by older versions) are turned into STEP by
+//   ../../../io/brep.ts and read the same way.
 // - No face draft and no two-distance chamfer: built here from what SMLib has, or refused where they can't be.
 // - Its curve sweep takes one curve and moves the profile onto it: sweeps go through WASMLib's sweepPath.
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
 import { stepSolids, type FaceSpec } from "./step";
+import { brepToStep } from "../../../io/brep";
+import { type Curve, frameOf, interpolate, lineCurve, planeSurface, room } from "../nurbs";
 import type {
   Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, EdgeType, Face, FaceType, FilletSize, Frame, GeomKernel,
   MeshOptions, OffsetMode, Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
@@ -206,8 +208,26 @@ class Body extends Base implements Shape {
     const n = this.materials().solids;
     if (n === 0) return [];
     if (n === 1) return [this];
-    // one Brep per shell of faces (a solid's skin); SMLib keeps several solids in one Brep
-    return W.brepShellFaces(this.p).map((fs) => {
+    // one Brep per solid; SMLib keeps several solids in one Brep. Each solid's skin is a shell of faces — or, after
+    // some booleans, several shells that only meet at their edges' ends (a rib cut off a plate came back as its round
+    // side and ends in one shell, its floor in another): shells that share a corner are one solid's
+    const shells = W.brepShellFaces(this.p);
+    const key = (q: V3) => q.map((x) => Math.round(x * 1e6)).join(",");
+    const parent = shells.map((_, i) => i);
+    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    if (shells.length > n) {
+      const owner = new Map<string, number>();
+      shells.forEach((fs, i) => {
+        for (const f of fs) for (const e of W.faceEdges(f, false)) for (const v of W.edgeVertices(e)) {
+          if (!v) continue;
+          const k = key(W.vertexPoint(v)), o = owner.get(k);
+          if (o === undefined) owner.set(k, i); else { const a = find(o), b = find(i); if (a !== b) parent[b] = a; }
+        }
+      });
+    }
+    const groups = new Map<number, number[]>();
+    shells.forEach((fs, i) => { const g = find(i); groups.set(g, [...(groups.get(g) ?? []), ...fs]); });
+    return [...groups.values()].map((fs) => {
       const p = W.keepFaces(this.p, fs, true);
       if (!W.SmApiBrepMaterialCensus(p).rlSolidCount) W.SmApiStitchIntoSolid(p);
       return new Body(p);
@@ -1241,6 +1261,19 @@ function readStl(bytes: Uint8Array): { V: number[]; F: number[] } {
   return { V, F };
 }
 
+// ---------------------------------------------------------------- cylinders, made once per size
+/** cylinders on the Z axis from the origin, by radius and height: the last few sizes asked for, kept to copy */
+const cylinders = new Map<string, number>();
+function cylinderOf(r: number, h: number): number {
+  const k = `${r}|${h}`;
+  let c = cylinders.get(k);
+  if (c) { cylinders.delete(k); cylinders.set(k, c); return c; }   // (most recently used last)
+  c = W.SmApiCreateCylinder([0, 0, 0], r, h);
+  cylinders.set(k, c);
+  if (cylinders.size > 24) { const [old, p] = cylinders.entries().next().value!; cylinders.delete(old); W.destroy(p); }
+  return c;
+}
+
 // ---------------------------------------------------------------- the kernel
 export const wasmlib: GeomKernel = {
   name: "wasmlib",
@@ -1249,9 +1282,12 @@ export const wasmlib: GeomKernel = {
   boxBetween: (p0, p1) => new Body(W.SmApiCreateBox([Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.min(p0[2], p1[2])], Math.abs(p1[0] - p0[0]), Math.abs(p1[1] - p0[1]), Math.abs(p1[2] - p0[2]))),
   cylinder: (r, h, base = [0, 0, 0], dir = [0, 0, 1]) => {
     const d = nrm(dir);
-    if (d[2] > 1 - 1e-12) return new Body(W.SmApiCreateCylinder(base, r, h));
-    const b = W.SmApiCreateCylinder([0, 0, 0], r, h);
-    W.SmApiTransform(b, placement({ origin: base, xDir: perp(d), normal: d }));
+    // a copy of one made before, moved into place: SMLib makes a cylinder by stitching its three faces and finding
+    // which side is out by firing a ray at them (1.3 ms natively), and copies one in 0.03 ms — a row of holes is
+    // many cylinders of one size
+    const b = W.SmApiBrepCopy(cylinderOf(r, h));
+    if (d[2] > 1 - 1e-12) { if (base[0] || base[1] || base[2]) W.SmApiTranslate(b, base); }
+    else W.SmApiTransform(b, placement({ origin: base, xDir: perp(d), normal: d }));
     return new Body(b);
   },
   sphere: (r) => new Body(W.SmApiCreateSphere([0, 0, 0], r)).transform(BALL_TURN, [0, 0, 0]),
@@ -1431,28 +1467,16 @@ export const wasmlib: GeomKernel = {
     return out.sort((x, y) => len(sub(x, a)) - len(sub(y, a)));
   },
 
-  // STEP: read here when the file only uses what the reader knows (./step.ts); otherwise OpenCascade reads it and
-  // writes it back out in the entities the reader knows, and that's read here
+  // STEP: read here (./step.ts), each solid's faces made and stitched by WASMLib
   async importStep(bytes) {
-    const text = new TextDecoder().decode(bytes);
-    try { return fromStep(text); } catch (e: any) {
-      if (!occtLoad) throw e;
-      // OpenCascade reads what the reader here doesn't (and heals what didn't close), then hands it over
-      const O = await occt();
-      const s = await O.importStep(bytes);
-      if (!s.solids().length && /MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS/.test(text))
-        throw new Error(`The STEP file's solids couldn't be read whole (${String(e?.message ?? e).replace(/^STEP: /, "")})`);
-      return fromOcct(O, s);
-    }
+    return fromStep(new TextDecoder().decode(bytes));
   },
   // WASMLib's own STEP writer (SMLib has none)
   exportStep: (items: StepItem[]) => new Blob([W.stepWrite(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
-  // OpenCascade's own BRep files (mesh import's rebuilt solids, and bodies imported before v0.16): OpenCascade reads
-  // them and hands them over as STEP
-  async readBrep(bytes) {
-    if (!occtLoad) unsupported("reading OpenCascade BRep files without OpenCascade");
-    const O = await occt();
-    return fromOcct(O, await O.readBrep(bytes));
+  // OpenCascade's own BRep files (bodies rebuilt from meshes before v0.17, which the app turns into STEP as a project
+  // opens): written out as STEP here and read as that
+  readBrep(bytes) {
+    return fromStep(brepToStep(bytes));
   },
   importStl(bytes) {
     const { V, F } = readStl(bytes);
@@ -1474,18 +1498,10 @@ function fromStep(text: string): Shape {
   const solids = stepSolids(text);
   const bodies: Topo[] = [];
   try {
-    const made = (faces: FaceSpec[], solid: boolean): Body => {
-      const r = W.brepFromFaces(faces, 1e-6);
-      if (r.failed.length) { W.destroy(r.brep); throw new Error(`STEP: ${r.failed.length} of ${faces.length} faces couldn't be made`); }
-      if (solid && !r.solid) { W.destroy(r.brep); throw new Error("STEP: a solid's faces didn't close round it"); }
-      let b = r.brep;
-      try { const a = W.withAnalytics(b); W.destroy(b); b = a; } catch { /* keep the B-splines */ }
-      return new Body(b);
-    };
     for (const { faces, solid, voids } of solids) {
-      let body: Shape = made(faces, solid);
+      let body: Shape = madeFromStep(faces, solid);
       // a hollow inside: its shell made a solid of its own and taken away
-      for (const v of voids) body = body.cut(made(v, true));
+      for (const v of voids) body = body.cut(madeFromStep(v, true));
       bodies.push(...parts(body));
     }
   } catch (e) { for (const b of bodies) (b as Body).delete?.(); throw e; }
@@ -1493,27 +1509,100 @@ function fromStep(text: string): Shape {
   return compound(bodies);
 }
 /**
- * A shape OpenCascade holds, brought over as STEP — and checked: the same surface area, to within what SMLib's
- * integrals promise. (Area, not volume: SMLib's stitch turns every face outward, so a face OpenCascade held inside out —
- * as mesh import's rebuilt solids now and then have one — comes across right, and only its volume would differ. A
- * missing or extra face changes the area.)
+ * One solid's (or shell's) faces from a STEP file, made and stitched. Edges a little apart — a file written by a
+ * program that works to a looser tolerance — are stitched again further apart (up to a hundredth of a millimetre),
+ * and a small hole left in the shell where a face is missing is filled with a flat face when its edge is flat.
  */
-async function fromOcct(O: GeomKernel, s: Shape): Promise<Shape> {
-  const text = await O.exportStep([{ shape: s, name: "import" }]).text();
-  const out = fromStep(text);
-  const want = s.area(), got = out.area();
-  if (!(Math.abs(got - want) <= 1e-3 * Math.max(1, Math.abs(want))))
-    throw new Error(`The imported solid didn't come across whole (its surface came to ${got.toFixed(1)} mm² instead of ${want.toFixed(1)} mm²)`);
+function madeFromStep(faces: FaceSpec[], solid: boolean): Body {
+  let last = "";
+  for (const tol of [1e-6, 1e-4, 1e-3, 1e-2]) {
+    const r = W.brepFromFaces(faces, tol, null);
+    if (r.failed.length) { W.destroy(r.brep); throw new Error(`STEP: ${r.failed.length} of ${faces.length} faces couldn't be made`); }
+    if (!solid || r.solid) return analytic(r.brep);
+    if (tol === 1e-2) {
+      const patches = holePatches(r.brep);
+      W.destroy(r.brep);
+      if (patches.length) {
+        const r2 = W.brepFromFaces([...faces, ...patches], tol, null);
+        if (r2.solid && !r2.failed.length) return analytic(r2.brep);
+        W.destroy(r2.brep);
+      }
+      last = patches.length ? ` (${patches.length} small hole${patches.length > 1 ? "s" : ""} filled, still not closed)` : "";
+    } else W.destroy(r.brep);
+  }
+  throw new Error(`STEP: a solid's faces didn't close round it${last}`);
+}
+/** planes, cylinders, cones, spheres and tori found again in the NURBS (what DadCAD's tools look for) */
+function analytic(b: number): Body {
+  try { const a = W.withAnalytics(b); W.destroy(b); b = a; } catch { /* keep the B-splines */ }
+  return new Body(b);
+}
+/**
+ * Flat faces for the holes in a stitched shell that a missing face left: the edges with a face on one side only,
+ * joined end to end into loops, each loop that's flat and small (beside the part) filled with a face on its plane
+ */
+function holePatches(b: number): FaceSpec[] {
+  // (a seam has one face too, on both its sides: it's in that face's boundary twice)
+  const free = W.brepEdges(b).filter((e) => { const fs = W.edgeFaces(e); return fs.length === 1 && W.SmApiFaceGetBoundaryLoops(fs[0]).rEdges.filter((x: number) => x === e).length === 1; });
+  if (!free.length || free.length > 200) return [];
+  const [lo, hi] = W.brepBox(b), size = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  const tol = Math.max(1e-2, 1e-5 * size);
+  // each free edge as points along it, then as a curve
+  const runs = free.map((e) => { const s = W.edgeSample(e, Array.from({ length: 17 }, (_, i) => i / 16), false); const pts: V3[] = []; for (let i = 0; i < s.length; i += 3) pts.push([s[i], s[i + 1], s[i + 2]]); return pts; });
+  const used = new Set<number>(), out: FaceSpec[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    if (used.has(i)) continue;
+    used.add(i);
+    const loop: V3[][] = [runs[i]];
+    const start = runs[i][0];
+    let end = runs[i][runs[i].length - 1];
+    for (let guard = 0; len(sub(end, start)) > tol && guard < runs.length; guard++) {
+      const k = runs.findIndex((r, j) => !used.has(j) && (len(sub(r[0], end)) <= tol || len(sub(r[r.length - 1], end)) <= tol));
+      if (k < 0) break;
+      used.add(k);
+      const r = len(sub(runs[k][0], end)) <= tol ? runs[k] : [...runs[k]].reverse();
+      loop.push(r); end = r[r.length - 1];
+    }
+    if (len(sub(end, start)) > tol) continue;
+    const pts = loop.flat();
+    // its plane (Newell's), and how flat it is
+    let n: V3 = [0, 0, 0], c: V3 = [0, 0, 0];
+    for (let k = 0; k < pts.length; k++) { const a = pts[k], q = pts[(k + 1) % pts.length]; n = add(n, [(a[1] - q[1]) * (a[2] + q[2]), (a[2] - q[2]) * (a[0] + q[0]), (a[0] - q[0]) * (a[1] + q[1])]); c = add(c, scl(a, 1 / pts.length)); }
+    if (len(n) < 1e-12) continue;
+    n = nrm(n);
+    if (pts.some((q) => Math.abs(dot(sub(q, c), n)) > tol)) continue;
+    let reach = 0; for (const q of pts) reach = Math.max(reach, len(sub(q, c)));
+    if (reach > 0.1 * size) continue;
+    const f = frameOf(c, n, sub(pts[0], c));
+    let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const q of pts) { const d = sub(q, c), u = dot(d, f.x), v = dot(d, f.y); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    [u0, u1] = room(u0, u1); [v0, v1] = room(v0, v1);
+    const curves: Curve[] = loop.map((r) => {
+      const a = r[0], z = r[r.length - 1];
+      const straight = r.every((q) => len(sub(sub(q, a), scl(nrm(sub(z, a)), dot(sub(q, a), nrm(sub(z, a)))))) < 1e-9);
+      return straight && len(sub(z, a)) > 1e-12 ? lineCurve(a, z) : interpolate(r);
+    });
+    out.push({ surface: planeSurface(f, u0, u1, v0, v1), reversed: false, loops: [{ curves, senses: curves.map(() => 1) }] });
+  }
   return out;
 }
-
-// OpenCascade, only for what SMLib can't read itself: STEP files the reader here doesn't know, and OpenCascade's
-// own BRep files. Loaded the first time it's needed (the worker, or the tests, say how).
-let occtLoad: (() => Promise<GeomKernel>) | null = null;
-let occtK: Promise<GeomKernel> | null = null;
-/** how to load OpenCascade when a file needs it */
-export function setOcctLoader(load: () => Promise<GeomKernel>) { occtLoad = load; occtK = null; }
-const occt = () => (occtK ??= occtLoad!());
+/**
+ * Faces given as NURBS (see ../nurbs.ts), made and stitched by WASMLib into one body — mesh import's rebuilt solids
+ * (mesh2solid/brep.ts). `tol`: how far apart edges may be and still be stitched. `areasOf`: the faces whose areas to
+ * work out as they're made (indexes into `faces`; NaN for the rest). `analytic`: planes, cylinders, cones, balls and
+ * tori found again in the NURBS (what DadCAD's tools look for). The body is a solid when `solid`, else the sheet
+ * the faces made.
+ */
+export function facesToBody(faces: FaceSpec[], tol: number, areasOf: number[] = [], analytic = true): { body: Shape; solid: boolean; failed: number[]; areas: number[] } {
+  const r = W.brepFromFaces(faces, tol, areasOf.length ? { areas: areasOf } : null);
+  let b = r.brep;
+  if (analytic && r.solid) { try { const a = W.withAnalytics(b); W.destroy(b); b = a; } catch { /* keep the B-splines */ } }
+  return { body: new Body(b), solid: r.solid, failed: r.failed, areas: r.areas ?? [] };
+}
+/** a shape as STEP (WASMLib's writer), at once */
+export function stepBytes(shape: Shape, name = "part"): Uint8Array {
+  return new TextEncoder().encode(W.stepWrite(parts(shape).map((p) => ({ brep: p.p, name, color: null })), name));
+}
 
 /** load WASMLib (once) and hand back the backend */
 export async function loadWasmlib(wasmUrl?: string): Promise<GeomKernel> {

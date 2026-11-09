@@ -1,9 +1,10 @@
 // Reading STEP (ISO 10303-21, AP203/AP214 B-reps) into the face lists WASMLib's brepFromFaces builds solids from.
 // SMLib has no STEP reader. This reads the B-rep entities OpenCascade writes and most CAD exports use: planes,
-// cylinders, cones, spheres, tori, B-spline, extruded and revolved surfaces; lines, circles, ellipses and B-spline
-// curves; faces, loops and edges. Every surface becomes a NURBS surface reaching a little past its face, every edge
-// the NURBS curve between its two vertices; WASMLib makes each face and stitches them (and finds the planes and
-// cylinders again). Anything else is refused with the entity's name — never guessed at.
+// cylinders, cones, spheres, tori, B-spline, extruded, revolved and offset surfaces; lines, circles, ellipses and
+// B-spline curves; faces, loops and edges; and assemblies, each part where its placement puts it. Every surface becomes
+// a NURBS surface reaching a little past its face, every edge the NURBS curve between its two vertices; WASMLib makes
+// each face and stitches them (and finds the planes and cylinders again). Anything else is refused with the entity's
+// name — never guessed at.
 import type { V3 } from "../api";
 
 // ---------------------------------------------------------------- the file's entities
@@ -72,49 +73,35 @@ export function parseStep(text: string): Map<number, Ent> {
   return out;
 }
 
-// ---------------------------------------------------------------- vectors
-const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const mul = (a: V3, k: number): V3 => [a[0] * k, a[1] * k, a[2] * k];
-const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const len = (a: V3) => Math.hypot(a[0], a[1], a[2]);
-const unit = (a: V3): V3 => { const l = len(a); return l > 0 ? mul(a, 1 / l) : [0, 0, 1]; };
-const anyPerp = (z: V3): V3 => unit(cross(z, Math.abs(z[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+import {
+  type Curve, type Surface, type FaceSpec, type Frame, add, sub, mul, dot, cross, len, unit, anyPerp, arc, reverse, isClamped,
+  homogeneous, cartesian, clamp, turned, revolve, seamAngle, turnFrame, tubeAngle, widestGap, room, surfaceAt, fitSurface,
+} from "../nurbs";
+export type { Curve, Surface, FaceSpec };
+/** a point's angle round frame f's z axis, from f.x */
+const ang = (f: Frame, q: V3) => { const d = sub(q, f.o); return Math.atan2(dot(d, f.y), dot(d, f.x)); };
 
-/** a place: origin and three axes (x, y in the plane; z its normal) */
-interface Frame { o: V3; x: V3; y: V3; z: V3 }
-
-// ---------------------------------------------------------------- NURBS (what brepFromFaces takes)
-export interface Curve { p: number; U: number[]; P: number[]; W: number[] | null; from?: V3; to?: V3; along?: boolean }
-export interface Surface { p: number; q: number; U: number[]; V: number[]; nu: number; nv: number; P: number[]; W: number[] | null }
-export interface FaceSpec { surface: Surface; reversed: boolean; loops: { curves: Curve[]; senses: number[] }[] }
-
-/** a circular (or elliptical) arc from angle a0 to a1 (a1 > a0) as a rational quadratic, in frame f, radii rx, ry */
-function arc(f: Frame, rx: number, ry: number, a0: number, a1: number): Curve {
-  const segs = Math.max(1, Math.ceil((a1 - a0) / (Math.PI / 2) - 1e-9));
-  const d = (a1 - a0) / segs, w = Math.cos(d / 2);
-  const at = (a: number, k = 1): V3 => add(f.o, add(mul(f.x, rx * Math.cos(a) * k), mul(f.y, ry * Math.sin(a) * k)));
-  const P: number[] = [], W: number[] = [], U = [0, 0, 0];
-  for (let s = 0; s < segs; s++) {
-    const a = a0 + s * d;
-    if (s === 0) { P.push(...at(a)); W.push(1); }
-    P.push(...at(a + d / 2, 1 / w)); W.push(w);
-    P.push(...at(a + d)); W.push(1);
-    if (s < segs - 1) U.push((s + 1) / segs, (s + 1) / segs);
-  }
-  U.push(1, 1, 1);
-  return { p: 2, U, P, W };
-}
-/** the unit circle's rational control net (9 points, weights) and knots, for surfaces turned about an axis */
-const CIRCLE = (() => {
-  const c = arc({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, 1, 1, 0, 2 * Math.PI);
-  return { U: c.U, xy: Array.from({ length: c.W!.length }, (_, i) => [c.P[3 * i], c.P[3 * i + 1]]), W: c.W! };
-})();
+// ---------------------------------------------------------------- placements
+/** a rigid move: rotation (rows) then shift */
+interface Xf { R: [V3, V3, V3]; t: V3 }
+const ID: Xf = { R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], t: [0, 0, 0] };
+const rot = (m: Xf, v: V3): V3 => [dot(m.R[0], v), dot(m.R[1], v), dot(m.R[2], v)];
+const move = (m: Xf, p: V3): V3 => add(rot(m, p), m.t);
+/** a then b: p → a(b(p)) */
+const then = (a: Xf, b: Xf): Xf => {
+  const col = (j: number): V3 => rot(a, [b.R[0][j], b.R[1][j], b.R[2][j]]);
+  const c = [col(0), col(1), col(2)];
+  return { R: [[c[0][0], c[1][0], c[2][0]], [c[0][1], c[1][1], c[2][1]], [c[0][2], c[1][2], c[2][2]]], t: move(a, b.t) };
+};
+/** from a frame's own coordinates to the world's */
+const ofFrame = (f: Frame): Xf => ({ R: [[f.x[0], f.y[0], f.z[0]], [f.x[1], f.y[1], f.z[1]], [f.x[2], f.y[2], f.z[2]]], t: f.o });
+const inverse = (m: Xf): Xf => { const R: [V3, V3, V3] = [[m.R[0][0], m.R[1][0], m.R[2][0]], [m.R[0][1], m.R[1][1], m.R[2][1]], [m.R[0][2], m.R[1][2], m.R[2][2]]]; return { R, t: mul([dot(R[0], m.t), dot(R[1], m.t), dot(R[2], m.t)], -1) }; };
 
 // ---------------------------------------------------------------- reading geometry
 class Reader {
   scale = 1;   // file length unit → mm
+  /** where the part being read sits (an assembly places each part) */
+  xf: Xf = ID;
   constructor(readonly ents: Map<number, Ent>) {}
 
   ent(a: Arg): Ent {
@@ -132,13 +119,13 @@ class Reader {
     const e = this.ent(a);
     if (e.type !== "CARTESIAN_POINT") refuse(`a point given as ${e.type}`);
     const c = e.args[1] as number[];
-    return [c[0] * this.scale, c[1] * this.scale, (c[2] ?? 0) * this.scale];
+    return move(this.xf, [c[0] * this.scale, c[1] * this.scale, (c[2] ?? 0) * this.scale]);
   }
   dir(a: Arg): V3 {
     const e = this.ent(a);
     if (e.type !== "DIRECTION") refuse(`a direction given as ${e.type}`);
     const c = e.args[1] as number[];
-    return unit([c[0], c[1], c[2] ?? 0]);
+    return rot(this.xf, unit([c[0], c[1], c[2] ?? 0]));
   }
   frame(a: Arg): Frame {
     const e = this.ent(a);
@@ -204,13 +191,23 @@ class Reader {
     }
   }
 
-  /** a face's surface as a NURBS surface covering `pts` (points on the face's edges), with some room round them */
-  surface(a: Arg, pts: V3[]): Surface {
-    const e = this.ent(a);
-    const room = (lo: number, hi: number) => { const m = 0.1 * (hi - lo) + 1; return [lo - m, hi + m]; };
+  /**
+   * A face's surface as a NURBS surface covering `pts` (points on the face's edges), with some room round them. A
+   * closed surface (turned about an axis) has its seam where the face has its own (`seams`: points on the face's seam
+   * edges), or else where the face doesn't reach: SMLib trims a face in its surface's parameters, and a face running
+   * across the seam there can't be trimmed (a face that wraps all the way round comes out a sliver).
+   */
+  surface(a: Arg, pts: V3[], seams: V3[][] = []): Surface { return this.surfaceOf(this.ent(a), pts, seams, 0); }
+  /** `off`: the surface moved that far along its normal (an offset surface) */
+  surfaceOf(e: Ent, pts: V3[], seams: V3[][], off: number): Surface {
+    if (e.type === "OFFSET_SURFACE") return this.surfaceOf(this.ent(e.args[1]), pts, seams, off + (e.args[2] as number) * this.scale);
+    if (off && !["PLANE", "CYLINDRICAL_SURFACE", "CONICAL_SURFACE", "SPHERICAL_SURFACE", "TOROIDAL_SURFACE"].includes(e.type)) return offsetFit(this.surfaceOf(e, pts, seams, 0), off);
+    // a seam running along the axis (a meridian: its points at one angle round it), or round it (at one height)
+    const along = (f: Frame) => seams.find((q) => q.length > 1 && q.every((x) => Math.abs(ang(f, x) - ang(f, q[0])) < 1e-6 || Math.hypot(dot(sub(x, f.o), f.x), dot(sub(x, f.o), f.y)) < 1e-9))?.find((x) => Math.hypot(dot(sub(x, f.o), f.x), dot(sub(x, f.o), f.y)) > 1e-9);
+    const roundAxis = (f: Frame) => turnFrame(f, seamAngle(f, pts, along(f)));
     switch (e.type) {
       case "PLANE": {
-        const f = this.frame(e.args[1]);
+        const f0 = this.frame(e.args[1]), f = { ...f0, o: add(f0.o, mul(f0.z, off)) };
         let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
         for (const q of pts) { const d = sub(q, f.o); const u = dot(d, f.x), v = dot(d, f.y); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
         [u0, u1] = room(u0, u1); [v0, v1] = room(v0, v1);
@@ -218,8 +215,10 @@ class Reader {
         return { p: 1, q: 1, U: [0, 0, 1, 1], V: [0, 0, 1, 1], nu: 2, nv: 2, P: [...at(u0, v0), ...at(u0, v1), ...at(u1, v0), ...at(u1, v1)], W: null };
       }
       case "CYLINDRICAL_SURFACE": case "CONICAL_SURFACE": {
-        const f = this.frame(e.args[1]);
-        const r = (e.args[2] as number) * this.scale, tan = e.type === "CONICAL_SURFACE" ? Math.tan(e.args[3] as number) : 0;
+        const f = roundAxis(this.frame(e.args[1]));
+        // (moved along its normal, a cone keeps its angle: its radius grows by off / cos of it)
+        const half = e.type === "CONICAL_SURFACE" ? (e.args[3] as number) : 0;
+        const r = (e.args[2] as number) * this.scale + off / Math.cos(half), tan = Math.tan(half);
         let [v0, v1] = [Infinity, -Infinity];
         for (const q of pts) { const v = dot(sub(q, f.o), f.z); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
         [v0, v1] = room(v0, v1);
@@ -231,17 +230,20 @@ class Reader {
         return turned(f, [[r + v0 * tan, v0], [r + v1 * tan, v1]], [1, 1], 1, [0, 0, 1, 1]);
       }
       case "SPHERICAL_SURFACE": {
-        const f = this.frame(e.args[1]);
-        const r = (e.args[2] as number) * this.scale;
+        const f = roundAxis(this.frame(e.args[1]));
+        const r = (e.args[2] as number) * this.scale + off;
         const h = arc({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, -Math.PI / 2, Math.PI / 2);
         const prof: [number, number][] = [];
         for (let i = 0; i < h.W!.length; i++) prof.push([h.P[3 * i], h.P[3 * i + 1]]);
         return turned(f, prof, h.W!, 2, h.U);
       }
       case "TOROIDAL_SURFACE": {
-        const f = this.frame(e.args[1]);
-        const R = (e.args[2] as number) * this.scale, r = (e.args[3] as number) * this.scale;
-        const c = arc({ o: [R, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, 0, 2 * Math.PI);
+        const f = roundAxis(this.frame(e.args[1]));
+        const R = (e.args[2] as number) * this.scale, r = (e.args[3] as number) * this.scale + off;
+        // and the seam round the tube: at the face's own (a circle round the axis), or where the face doesn't reach
+        const round = seams.find((q) => q.length > 1 && q.every((x) => Math.abs(tubeAngle(f, R, x) - tubeAngle(f, R, q[0])) < 1e-6));
+        const phi = round ? tubeAngle(f, R, round[0]) : widestGap(pts.map((q) => tubeAngle(f, R, q)));
+        const c = arc({ o: [R, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, phi, phi + 2 * Math.PI);
         const prof: [number, number][] = [];
         for (let i = 0; i < c.W!.length; i++) prof.push([c.P[3 * i], c.P[3 * i + 1]]);
         return turned(f, prof, c.W!, 2, c.U);
@@ -251,7 +253,11 @@ class Reader {
         const ax = this.ent(e.args[2]);
         if (ax.type !== "AXIS1_PLACEMENT") refuse(`a revolution axis given as ${ax.type}`);
         const o = this.point(ax.args[1]), z = ax.args[2] ? this.dir(ax.args[2]) : [0, 0, 1] as V3;
-        return revolve(c, o, z);
+        // angles round the axis measured from where the curve is (its first point off the axis)
+        let x: V3 | null = null;
+        for (let i = 0; i < c.P.length / 3 && !x; i++) { const d = sub([c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]], o), rr = sub(d, mul(z, dot(d, z))); if (len(rr) > 1e-9) x = unit(rr); }
+        const f: Frame = { o, z, x: x ?? anyPerp(z), y: cross(z, x ?? anyPerp(z)) };
+        return revolve(c, o, z, seamAngle(f, pts, along(f)));
       }
       case "SURFACE_OF_LINEAR_EXTRUSION": {
         const c = this.fullCurve(e.args[1]);
@@ -321,93 +327,6 @@ class Reader {
   }
 }
 
-// ---------------------------------------------------------------- unclamped (periodic) B-splines
-// OpenCascade writes a closed B-spline (an ellipsoid's surface, a periodic curve) with knots that don't start and end
-// p + 1 times over. SMLib's NURBS are clamped, so the same shape is made clamped: the knots at the two ends of its
-// domain inserted until they're there p times, and the control points beyond them dropped (The NURBS Book, A5.1).
-
-/** knots that start and end p + 1 times over */
-function isClamped(U: number[], p: number) {
-  const m = U.length - 1;
-  for (let i = 1; i <= p; i++) if (U[i] !== U[0] || U[m - i] !== U[m]) return false;
-  return true;
-}
-const homogeneous = (P: number[], W: number[] | null) =>
-  Array.from({ length: P.length / 3 }, (_, i) => { const w = W ? W[i] : 1; return W ? [P[3 * i] * w, P[3 * i + 1] * w, P[3 * i + 2] * w, w] : [P[3 * i], P[3 * i + 1], P[3 * i + 2]]; });
-const cartesian = (pts: number[][], rational: boolean) => ({
-  P: pts.flatMap((q) => rational ? [q[0] / q[3], q[1] / q[3], q[2] / q[3]] : [q[0], q[1], q[2]]),
-  W: rational ? pts.map((q) => q[3]) : null,
-});
-/** knot u put in once more (Boehm) */
-function insertKnot(p: number, U: number[], pts: number[][], u: number) {
-  let k = p;
-  while (k < U.length - p - 2 && U[k + 1] <= u) k++;
-  const out: number[][] = [];
-  for (let i = 0; i <= pts.length; i++) {
-    if (i <= k - p) out.push(pts[i]);
-    else if (i > k) out.push(pts[i - 1]);
-    else {
-      const a = (u - U[i]) / (U[i + p] - U[i]);
-      out.push(pts[i].map((x, d) => a * x + (1 - a) * pts[i - 1][d]));
-    }
-  }
-  return { U: [...U.slice(0, k + 1), u, ...U.slice(k + 1)], pts: out };
-}
-/** clamped at its start: the domain's first knot p times, then the curve starts at the control point before them */
-function clampStart(p: number, U: number[], pts: number[][]) {
-  const a = U[p];
-  let c = { U, pts };
-  while (c.U.filter((k) => k === a).length < p) c = insertKnot(p, c.U, c.pts, a);
-  const j = c.U.indexOf(a), s = c.U.filter((k) => k === a).length;
-  const from = j + s - p - 1;
-  return { U: [a, ...c.U.slice(from + 1)], pts: c.pts.slice(from) };
-}
-const flipped = (U: number[], pts: number[][]) => { const a = U[0], b = U[U.length - 1]; return { U: U.map((k) => a + b - k).reverse(), pts: pts.slice().reverse() }; };
-/** the same curve with clamped knots */
-function clamp(p: number, U: number[], pts: number[][]) {
-  let c = clampStart(p, U, pts);
-  c = flipped(c.U, c.pts);
-  c = clampStart(p, c.U, c.pts);
-  return flipped(c.U, c.pts);
-}
-
-/** a curve run the other way */
-function reverse(c: Curve): Curve {
-  const n = c.P.length / 3, P: number[] = [];
-  for (let i = n - 1; i >= 0; i--) P.push(c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]);
-  const a = c.U[0], b = c.U[c.U.length - 1];
-  return { ...c, P, W: c.W ? c.W.slice().reverse() : null, U: c.U.map((k) => a + b - k).reverse() };
-}
-/** a surface turned about frame f's z axis: profile points (distance from the axis, height) with weights, degree q
- *  and knots along the profile; u goes round the axis, v along the profile */
-function turned(f: Frame, prof: [number, number][], wv: number[], q: number, V: number[]): Surface {
-  const P: number[] = [], W: number[] = [];
-  for (let i = 0; i < CIRCLE.xy.length; i++) {
-    const [cx, cy] = CIRCLE.xy[i];
-    for (let j = 0; j < prof.length; j++) {
-      const [rho, h] = prof[j];
-      P.push(...add(f.o, add(add(mul(f.x, rho * cx), mul(f.y, rho * cy)), mul(f.z, h))));
-      W.push(CIRCLE.W[i] * wv[j]);
-    }
-  }
-  const rational = W.some((w) => w !== 1);
-  return { p: 2, q, U: CIRCLE.U, V, nu: CIRCLE.xy.length, nv: prof.length, P, W: rational ? W : null };
-}
-/** a curve turned a full turn about the axis through o along z (u round the axis, v along the curve) */
-function revolve(c: Curve, o: V3, z: V3): Surface {
-  const n = c.P.length / 3, P: number[] = [], W: number[] = [];
-  for (let i = 0; i < CIRCLE.xy.length; i++) {
-    const [cx, cy] = CIRCLE.xy[i];
-    for (let j = 0; j < n; j++) {
-      const q: V3 = [c.P[3 * j], c.P[3 * j + 1], c.P[3 * j + 2]];
-      const h = dot(sub(q, o), z), d = sub(sub(q, o), mul(z, h));
-      P.push(...add(add(o, mul(z, h)), add(mul(d, cx), mul(cross(z, d), cy))));
-      W.push(CIRCLE.W[i] * (c.W ? c.W[j] : 1));
-    }
-  }
-  return { p: 2, q: c.p, U: CIRCLE.U, V: c.U, nu: CIRCLE.xy.length, nv: n, P, W };
-}
-
 // ---------------------------------------------------------------- units
 function lengthScale(ents: Map<number, Ent>): number {
   // the B-rep's context names its length unit: SI (with a prefix) or a converted one (inches)
@@ -431,44 +350,157 @@ function lengthScale(ents: Map<number, Ent>): number {
   return 1;
 }
 
+// ---------------------------------------------------------------- offset surfaces
+/**
+ * A free-form surface moved `d` along its normal: points on it moved out, and a bicubic surface fitted through them,
+ * checked against points between the ones it was fitted to (refused when it can't follow them within a micron or so)
+ */
+function offsetFit(S: Surface, d: number): Surface {
+  const [u0, u1, v0, v1] = [S.U[0], S.U[S.U.length - 1], S.V[0], S.V[S.V.length - 1]];
+  const at = (u: number, v: number): V3 | null => {
+    const hu = 1e-6 * (u1 - u0), hv = 1e-6 * (v1 - v0);
+    const ua = Math.max(u0, u - hu), ub = Math.min(u1, u + hu), va = Math.max(v0, v - hv), vb = Math.min(v1, v + hv);
+    const n = cross(sub(surfaceAt(S, ub, v), surfaceAt(S, ua, v)), sub(surfaceAt(S, u, vb), surfaceAt(S, u, va)));
+    if (len(n) < 1e-30) return null;
+    return add(surfaceAt(S, u, v), mul(unit(n), d));
+  };
+  const N = 32, samples: { u: number; v: number; p: V3; w: number }[] = [];
+  for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) {
+    const u = u0 + ((u1 - u0) * i) / N, v = v0 + ((v1 - v0) * j) / N, p = at(u, v);
+    if (p) samples.push({ u, v, p, w: 1 });
+  }
+  const nc = Math.max(8, Math.min(20, Math.max(S.nu, S.nv) + 4));
+  const fitted = fitSurface(samples, u0, u1, v0, v1, nc, 1e-9);
+  let size = 0;
+  for (const q of samples) size = Math.max(size, len(sub(q.p, samples[0].p)));
+  let worst = 0;
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+    const u = u0 + ((u1 - u0) * (i + 0.5)) / N, v = v0 + ((v1 - v0) * (j + 0.5)) / N, p = at(u, v);
+    if (p) worst = Math.max(worst, len(sub(surfaceAt(fitted, u, v), p)));
+  }
+  if (!(worst <= Math.max(1e-3, 1e-5 * size))) refuse(`an offset of a free-form surface this curved (followed to ${worst.toExponential(1)} mm)`);
+  return fitted;
+}
+
 // ---------------------------------------------------------------- the solids
+const SHAPES = new Set(["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "SHELL_BASED_SURFACE_MODEL"]);
+/**
+ * Where each solid in the file goes: an assembly places its parts (and sub-assemblies) by transforms — a mapped item
+ * (a representation placed in another), or a relationship with a transformation between a part's representation and
+ * its assembly's — and a part used twice is two solids. Each B-rep item with the placement it's read at.
+ */
+function placedItems(ents: Map<number, Ent>, R: Reader): { item: Ent; xf: Xf }[] {
+  const ref = (a: Arg) => (a instanceof Ref ? a.id : -1);
+  // representations (their items), and which are one coordinate system (a relationship without a transformation)
+  const items = new Map<number, number[]>();
+  for (const [id, e] of ents) if (/(^|_)REPRESENTATION$/.test(e.type) && Array.isArray(e.args[1])) items.set(id, (e.args[1] as Arg[]).map(ref).filter((x) => x >= 0));
+  const parent = new Map<number, number>();
+  const group = (x: number): number => { let r = x; while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!; return r; };
+  const join = (a: number, b: number) => { const ra = group(a), rb = group(b); if (ra !== rb) parent.set(rb, ra); };
+  const rel = (e: Ent) => (e.type === "SHAPE_REPRESENTATION_RELATIONSHIP" ? e.args : R.part(e, "REPRESENTATION_RELATIONSHIP"));
+  for (const e of ents.values()) {
+    const rr = rel(e);
+    if (!rr || R.part(e, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")) continue;
+    if (e.type === "REPRESENTATION_RELATIONSHIP" || e.type === "SHAPE_REPRESENTATION_RELATIONSHIP" || e.parts) join(ref(rr[2]), ref(rr[3]));
+  }
+  const inGroup = (g: number, item: number) => [...items].some(([rid, its]) => group(rid) === g && its.includes(item));
+  // a placement (an axis) as a move from its own coordinates
+  const place = (a: Arg): Xf => {
+    const keep = R.xf; R.xf = ID;
+    try { return ofFrame(R.frame(a)); } finally { R.xf = keep; }
+  };
+  // which representation a product's shape is (product definition → its shape → the representation)
+  const repOfPd = new Map<number, number>();
+  for (const e of ents.values()) {
+    if (e.type !== "SHAPE_DEFINITION_REPRESENTATION") continue;
+    const pds = ents.get(ref(e.args[0]));
+    if (pds && pds.type === "PRODUCT_DEFINITION_SHAPE") repOfPd.set(ref(pds.args[2]), ref(e.args[1]));
+  }
+  // links: parent group → child group, and the move from the child's coordinates into the parent's
+  const links: { from: number; to: number; xf: Xf }[] = [];
+  for (const [id, e] of ents) {
+    for (const it of items.get(id) ?? []) {
+      const mi = ents.get(it);
+      if (!mi || mi.type !== "MAPPED_ITEM") continue;
+      const map = R.ent(mi.args[1]), target = R.ent(mi.args[2]);
+      if (target.type !== "AXIS2_PLACEMENT_3D") refuse(`a part placed by ${target.type}`);
+      links.push({ from: group(id), to: group(ref(map.args[1])), xf: then(place(mi.args[2]), inverse(place(map.args[0]))) });
+    }
+    const rr = rel(e), wt = R.part(e, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION");
+    if (!rr || !wt) continue;
+    const idt = R.ent(wt[0]);
+    if (idt.type !== "ITEM_DEFINED_TRANSFORMATION") refuse(`a part placed by ${idt.type}`);
+    let child = ref(rr[2]), par = ref(rr[3]);
+    // the assembly says which is the part: the relationship's context names the use of one product in another
+    for (const c of ents.values()) {
+      if (c.type !== "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION" || ref(c.args[0]) !== id) continue;
+      const pds = ents.get(ref(c.args[1])), use = pds && ents.get(ref(pds.args[2]));
+      if (use?.type === "NEXT_ASSEMBLY_USAGE_OCCURRENCE") {
+        const rc = repOfPd.get(ref(use.args[4]));
+        if (rc !== undefined && group(rc) === group(par) && group(rc) !== group(child)) [child, par] = [par, child];
+      }
+    }
+    // each placement belongs to one of the two representations (writers differ in which comes first)
+    let ci = idt.args[2], pi = idt.args[3];
+    if (inGroup(group(child), ref(pi)) && !inGroup(group(child), ref(ci))) [ci, pi] = [pi, ci];
+    links.push({ from: group(par), to: group(child), xf: then(place(pi), inverse(place(ci))) });
+  }
+  // from each top-level representation down: every B-rep item, placed
+  const out: { item: Ent; xf: Xf }[] = [];
+  const reached = new Set<number>();
+  const children = new Set(links.map((l) => l.to));
+  const walk = (g: number, xf: Xf, depth: number) => {
+    if (depth > 32) refuse("an assembly that contains itself");
+    for (const [rid, its] of items) {
+      if (group(rid) !== g) continue;
+      for (const it of its) { const e = ents.get(it); if (e && SHAPES.has(e.type)) { out.push({ item: e, xf }); reached.add(it); } }
+    }
+    for (const l of links) if (l.from === g) walk(l.to, then(xf, l.xf), depth + 1);
+  };
+  const tops = new Set<number>();
+  for (const rid of items.keys()) { const g = group(rid); if (!children.has(g)) tops.add(g); }
+  for (const g of tops) walk(g, ID, 0);
+  // (B-rep items no representation reaches: where they are)
+  for (const [id, e] of ents) if (SHAPES.has(e.type) && !reached.has(id)) out.push({ item: e, xf: ID });
+  return out;
+}
+
 /** each solid (and closed or open shell) in the file as faces for brepFromFaces — `solid`: they must close round it;
  *  `voids`: hollows inside it, each the faces of a solid to take away from it */
 export function stepSolids(text: string): { faces: FaceSpec[]; solid: boolean; voids: FaceSpec[][] }[] {
   const ents = parseStep(text);
-  // an assembly places its parts with transforms (or several representation contexts): left to OpenCascade, which
-  // follows them
-  const PLACED = new Set(["NEXT_ASSEMBLY_USAGE_OCCURRENCE", "ITEM_DEFINED_TRANSFORMATION", "MAPPED_ITEM", "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION"]);
-  for (const e of ents.values()) if (PLACED.has(e.type) || e.parts?.some((x) => PLACED.has(x.type))) refuse("an assembly (parts placed by transforms)");
   const R = new Reader(ents);
   R.scale = lengthScale(ents);
-  const shells: { group: Arg[]; solid: boolean }[] = [];
-  for (const e of ents.values()) {
-    if (e.type === "MANIFOLD_SOLID_BREP") shells.push({ group: [e.args[1]], solid: true });
-    else if (e.type === "BREP_WITH_VOIDS") shells.push({ group: [e.args[1], ...(e.args[2] as Arg[])], solid: true });
-    else if (e.type === "SHELL_BASED_SURFACE_MODEL") for (const s of e.args[1] as Arg[]) shells.push({ group: [s], solid: false });
+  const shells: { group: Arg[]; solid: boolean; xf: Xf }[] = [];
+  for (const { item: e, xf } of placedItems(ents, R)) {
+    if (e.type === "MANIFOLD_SOLID_BREP") shells.push({ group: [e.args[1]], solid: true, xf });
+    else if (e.type === "BREP_WITH_VOIDS") shells.push({ group: [e.args[1], ...(e.args[2] as Arg[])], solid: true, xf });
+    else if (e.type === "SHELL_BASED_SURFACE_MODEL") for (const sh of e.args[1] as Arg[]) shells.push({ group: [sh], solid: false, xf });
   }
   if (!shells.length) {   // shells on their own
-    for (const [id, e] of ents) if (e.type === "CLOSED_SHELL" || e.type === "OPEN_SHELL") shells.push({ group: [new Ref(id)], solid: e.type === "CLOSED_SHELL" });
+    for (const [id, e] of ents) if (e.type === "CLOSED_SHELL" || e.type === "OPEN_SHELL") shells.push({ group: [new Ref(id)], solid: e.type === "CLOSED_SHELL", xf: ID });
   }
   if (!shells.length) throw new StepUnsupported("STEP: no solid or shell in the file");
-  // shells that a solid already holds aren't solids of their own
-  const used = new Set<number>();
   const out: { faces: FaceSpec[]; solid: boolean; voids: FaceSpec[][] }[] = [];
-  const facesOf = (sh: Arg): FaceSpec[] => {
-    if (!(sh instanceof Ref) || used.has(sh.id)) return [];
-    used.add(sh.id);
-    let se = R.ent(sh);
-    // a void's shell is written round the hollow (outward from it) and then turned inside out (.F.): read as the shell
-    // round the hollow, it's the solid to take away
-    if (se.type === "ORIENTED_CLOSED_SHELL") se = R.ent(se.args[2]);
-    return (se.args[1] as Arg[]).map((fa) => face(R, fa));
-  };
-  for (const { group, solid } of shells) {
+  // a shell is read once in each place it's put (one a solid already holds isn't a shell of its own too)
+  const used = new Set<string>();
+  for (const { group, solid, xf } of shells) {
+    R.xf = xf;
+    const at = [...xf.R.flat(), ...xf.t].map((x) => x.toFixed(6)).join();
+    const facesOf = (sh: Arg): FaceSpec[] => {
+      if (!(sh instanceof Ref) || used.has(`${sh.id}@${at}`)) return [];
+      used.add(`${sh.id}@${at}`);
+      let se = R.ent(sh);
+      // a void's shell is written round the hollow (outward from it) and then turned inside out (.F.): read as the
+      // shell round the hollow, it's the solid to take away
+      if (se.type === "ORIENTED_CLOSED_SHELL") se = R.ent(se.args[2]);
+      return (se.args[1] as Arg[]).map((fa) => face(R, fa));
+    };
     const faces = facesOf(group[0]);
     const voids = group.slice(1).map(facesOf).filter((v) => v.length);
     if (faces.length) out.push({ faces, solid, voids });
   }
+  R.xf = ID;
   return out;
 }
 
@@ -478,6 +510,12 @@ function face(R: Reader, a: Arg): FaceSpec {
   const bounds = e.args[1] as Arg[];
   const same = e.args[3] !== false;
   const loops: { curves: Curve[]; senses: number[]; pts: V3[]; outer: boolean }[] = [];
+  // a closed surface's seam: an edge the face uses twice (once each way). Its points say where the seam goes.
+  const uses = new Map<number, number>(), seamPts = new Map<number, V3[]>();
+  for (const b of bounds) {
+    const loop = R.ent(R.ent(b).args[1]);
+    if (loop.type === "EDGE_LOOP") for (const oe of loop.args[1] as Arg[]) { const r = R.ent(oe).args[3]; if (r instanceof Ref) uses.set(r.id, (uses.get(r.id) ?? 0) + 1); }
+  }
   for (const b of bounds) {
     const be = R.ent(b);
     const outer = be.type === "FACE_OUTER_BOUND";
@@ -491,6 +529,7 @@ function face(R: Reader, a: Arg): FaceSpec {
       const ec = R.ent(o.args[3]);
       if (ec.type !== "EDGE_CURVE") refuse(`the edge ${ec.type}`);
       const v0 = R.vertex(ec.args[1]), v1 = R.vertex(ec.args[2]);
+      if (o.args[3] instanceof Ref && (uses.get(o.args[3].id) ?? 0) > 1) seamPts.set(o.args[3].id, [v0, v1]);
       const fwd = o.args[4] !== false;              // this use runs start → end of the edge
       const sameSense = ec.args[4] !== false;       // the edge runs along its curve
       return { from: fwd ? v0 : v1, to: fwd ? v1 : v0, curve: ec.args[3], along: sameSense === fwd, closed: ec.args[1] instanceof Ref && ec.args[2] instanceof Ref && (ec.args[1] as Ref).id === (ec.args[2] as Ref).id };
@@ -508,7 +547,7 @@ function face(R: Reader, a: Arg): FaceSpec {
     loops.push({ curves, senses: curves.map(() => 1), pts, outer });
   }
   const allPts = loops.flatMap((l) => l.pts);
-  const surface = R.surface(e.args[2], allPts);
+  const surface = R.surface(e.args[2], allPts, [...seamPts.values()]);
   // the outer loop first (OpenCascade marks none: then the loop reaching furthest)
   let outerIdx = loops.findIndex((l) => l.outer);
   if (outerIdx < 0) {

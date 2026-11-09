@@ -110,8 +110,8 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 browser/PWA: TypeScript UI (no framework) · Three.js viewport · DadCAD's own sketch solver (TypeScript)
              IndexedDB autosave ↔ /api sync
 Web Worker:  geometry engine → WASMLib: SMLib (WASM, Apache-2.0)
-             OpenCascade (WASM, via replicad): loaded only for imports (STEP it can't read, mesh import, old BRep bodies)
              Manifold (WASM, Apache-2.0): quick mesh previews while a size is dragged
+Mesh import: its own worker, on WASMLib too
 Docker:      zero-dependency Node server — static files (pre-compressed) + /api/projects + /data
 ```
 
@@ -125,20 +125,20 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **MIT licence → no GPL dependencies in the shipped app.** (This is why real OpenSCAD-WASM is deferred.)
 - **Kernel interface** (`src/kernel/geom`, design and results in `docs/kernel.md`): the engine talks only to `K` and
   the opaque `Shape` / `Face` / `Edge` handles in `geom/api.ts`; each kernel is a backend behind it. Nothing outside
-  `src/kernel/geom/<backend>` imports replicad (`tests/kernel.test.ts` fails if it does) — except mesh import's
-  reconstruction (`src/mesh2solid/brep.ts`, `rebuild.ts`), which still builds OpenCascade shapes. New engine code goes
-  through `K`; what a backend can't do, it refuses with an error naming it (its `unsupported(...)`), never a silent
-  approximation.
+  `src/kernel/geom/<backend>` imports a kernel library, and nothing the app runs imports the comparison backends
+  (`occt`, `occtwasm`, `smlib`): `tests/kernel.test.ts` fails if it does. Mesh import's reconstruction goes through `K`
+  too, plus the backend's `facesToBody` for faces given as NURBS (`geom/nurbs.ts`). New engine code goes through `K`;
+  what a backend can't do, it refuses with an error naming it (its `unsupported(...)`), never a silent approximation.
 - **Kernel:** WASMLib (SMLib built from source, [au12/WASMLib](https://github.com/au12/WASMLib), backend `wasmlib`) is
-  the one the app runs and the default everywhere, tests included (Adam's call, November 2026, v0.16.0). OpenCascade 7
-  via replicad (backend `occt`) stays in the app **for imports only**, loaded the first time one needs it
-  (`setOcctLoader` in the worker): STEP files DadCAD's own reader (`geom/wasmlib/step.ts`) refuses, mesh import's
-  reconstruction (its own worker), and BRep bodies in older projects. Its shapes come across to SMLib as STEP
-  (`fromOcct`, checked by surface area). Nothing else may call it — new modelling goes through SMLib, and what SMLib
-  can't do is refused (`unsupported(...)`, a plain message in the step) and listed under ROADMAP's Kernel
-  improvements, never quietly sent to OpenCascade. Adam wants OpenCascade gone eventually: what that takes is on the
-  ROADMAP. `occtwasm` (OpenCascade 8) and `smlib` (smlibwasm), and OpenCascade 7 as a modeller, are for tests and the
-  benchmark: `DADCAD_KERNEL=occt npm test` runs the suite on it, and both kernels must pass. Volumes on SMLib are
+  the one the app runs and the default everywhere, tests included (Adam's call, November 2026, v0.16.0). **OpenCascade
+  left the app in v0.17.0** (Adam wanted it gone; 23 MB of WebAssembly): STEP is read by DadCAD's own reader
+  (`geom/wasmlib/step.ts`: assemblies by their placements, offset surfaces, loose files stitched further apart and
+  small holes filled), mesh import builds its faces with WASMLib's `brepFromFaces`, and the OpenCascade BRep bodies
+  older projects saved are read by `src/io/brep.ts` and turned into STEP as the project opens. Don't bring it back:
+  what SMLib can't do is refused (`unsupported(...)`, a plain message in the step) and listed under ROADMAP's Kernel
+  improvements. `replicad`, `replicad-opencascadejs`, `occt-wasm` and `@classcad/smlibwasm` are devDependencies, for the
+  comparison backends `occt` (OpenCascade 7), `occtwasm` (OpenCascade 8) and `smlib` (smlibwasm) in tests and the
+  benchmark: `DADCAD_KERNEL=occt npm test` runs the suite on OpenCascade, and both kernels must pass. Volumes on SMLib are
   integrated to a part in a thousand (`VOL_ACC`): tests compare to that. **The four-way benchmark is the gate:** don't
   switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
   it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
@@ -190,6 +190,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   used; otherwise fall back. Never ship a reconstruction that skips its check.
 - **A couple of percent error is fine** (e.g. thread volume). **Faster / lighter beats exact** — it has to run on
   a phone.
+- **Rebuilt faces must meet edge to edge.** WASMLib's stitch, unlike OpenCascade's sewing, doesn't split an edge to
+  meet another or drop a sliver: faces get the same edge curve split at the same points (`brep.ts`), and regions
+  thinner than the tolerance are merged into a neighbour before building (`mergeSlivers`) — one sliver face stops
+  the whole shell closing.
 - Test against **real downloads** (FreeCAD, Fusion, SolidWorks exports in `tests/fixtures`) and report
   before → after numbers (seconds, faces, steps recovered) in the CHANGELOG.
 
@@ -243,7 +247,7 @@ in the README. Don't remove or let any of them go stale.
 
 | Command | What | When |
 |---|---|---|
-| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import's own steps on OpenCascade) | Every change; CI runs it |
+| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app) | Every change; CI runs it |
 | `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller | Kernel or engine changes |
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |

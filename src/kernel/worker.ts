@@ -1,14 +1,13 @@
 /// <reference lib="webworker" />
 // Kernel worker: hosts the geometry kernel (SMLib, built from source as WASMLib, through the kernel interface in ./geom)
 // off the UI thread (sketches whose sizes follow parameters are re-solved here too, with the same solver the
-// sketcher uses). OpenCascade is only loaded when a file needs it: STEP the WASMLib backend can't read itself, and
-// OpenCascade's own BRep files (mesh import's rebuilt solids, bodies imported before v0.16).
+// sketcher uses).
 import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { initFast } from "./fastbool";
 import { useKernel } from "./geom";
-import { loadWasmlib, setOcctLoader } from "./geom/wasmlib";
+import { loadWasmlib } from "./geom/wasmlib";
 import { loadFont } from "./font";
 import { adjustThreads, Engine, errMsg, type BodyMesh, type Detail } from "./engine";
 import { setTextFont } from "./text";
@@ -55,11 +54,6 @@ function init() {
       // (Manifold, for quick previews while dragging, loads alongside; if it can't, drags just build exactly)
       const fast = initFast(manifoldWasm).catch((e) => console.warn("quick previews unavailable", e));
       useKernel(await loadWasmlib(wasmlibWasm));
-      setOcctLoader(async () => {
-        const [{ default: opencascade }, { default: ocWasm }, { occtKernel }] = await Promise.all([
-          import("replicad-opencascadejs"), import("replicad-opencascadejs/wasm?url"), import("./geom/occt")]);
-        return occtKernel(await (opencascade as any)({ locateFile: () => ocWasm }));
-      });
       try { setTextFont(await loadFont(fontUrl)); } catch (e) { console.warn("font load failed", e); }
       await fast;
     })();

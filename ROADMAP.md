@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.16.4 (November 2026: WASMLib — SMLib built from source — is the geometry kernel, now with two-distance chamfers on curved edges and in inside corners, sweeps of a profile off the path along a spline, curved edges drawn smooth again, an arc split at a ball's pole picked as one edge, and every edge of a notched ball filleting; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.17.0 (November 2026: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -36,29 +36,28 @@ Things that don't work well enough today, most important first.
 ## Kernel improvements
 
 [WASMLib](https://github.com/au12/WASMLib) (NVIDIA's SMLib, built from source) has been DadCAD's geometry kernel since
-v0.16.0. OpenCascade is still bundled, but only loaded when an import needs it. Speed work goes into SMLib's own
-source in WASMLib (`smlib/`), measured with `node bench/run.mjs` before and after ([docs/kernel.md](docs/kernel.md)).
+v0.16.0, and since v0.17.0 the only one in the app: OpenCascade is gone. Speed work goes into SMLib's own source in
+WASMLib (`smlib/`), measured with `node bench/run.mjs` before and after ([docs/kernel.md](docs/kernel.md)).
 
 ### Faster
 
-Where OpenCascade is still quicker, most noticeable first.
+Where OpenCascade is still quicker, most noticeable first. (v0.17.0 took a bolt's thread from 561 ms to 34 — three
+times quicker than OpenCascade — and the two below part of the way.)
 
 | # | What | Where it stands | Direction |
 |---|---|---|---|
-| 1 | **Shells** | Shelling a filleted box takes 183 ms against OpenCascade's 58 (3.2×). Tracing each offset edge onto its face, to get its outline there, is about a third of shell time | Where an offset edge lies on a plane, cylinder or sphere, work out its outline directly instead of tracing it numerically |
-| 2 | **One boolean with many tools** | 48 holes cut in one boolean: 251 ms against 92 (2.7×). Making each cylinder is a good part of it: SMLib finds a new solid's outside by casting rays (`FindInfiniteRegion`, 7 million instructions for a three-face cylinder) | Cheaper creation of each cylinder (make one and copy it, or say which side is out) |
-| 3 | **A bolt's thread build** | An M8 bolt builds in 489 ms against 115 (the tapped nut is already 12× quicker, and a bolt's STL 8×) | The screw sweep's own fitting and joining |
+| 1 | **Shells** | Shelling a filleted box takes 183 ms against OpenCascade's 53 (3.5×; 220 before v0.17.0 worked out edges on cylinders, cones and balls directly — a box with a boss shells in 88 ms, quicker than OpenCascade). Replayed natively, what's left is merging the offset pieces with a boolean (about 30%), evaluating the fillets' B-spline surfaces (about 28%) and tracing edges onto them | Analytic line/quadric intersections in the merge; trim curves on the offset of a cylinder or ball (still a cylinder or ball) in closed form before they're turned into B-splines |
+| 2 | **One boolean with many tools** | 48 holes cut in one boolean: 149 ms against 86 (1.7×; 217 before each cylinder was made once and copied). What's left is intersecting each cylinder with the plate's faces and tracing the circles onto the flat ones | Drop a circle onto a plane in closed form, as v0.17.0 does onto cylinders |
 
-### Dropping OpenCascade
+### Left over from dropping OpenCascade
 
-What OpenCascade still does in v0.16.0. All of these go before it can (and its 23 MB with it):
+OpenCascade left the app in v0.17.0. What it handled that DadCAD still can't:
 
 | What | Today | Direction |
 |---|---|---|
-| **Mesh import's rebuilt solids** | Rebuilding a mesh as a solid (fitted planes, cylinders, cones, balls, tori and patches sewn together, then checked surface against surface) builds OpenCascade shapes (`src/mesh2solid/brep.ts`, `rebuild.ts`) in mesh import's own worker; the result comes across to SMLib as STEP | Build the faces with WASMLib's `brepFromFaces` and run the checks on SMLib's shapes. The biggest piece |
-| **Imported bodies in older projects** | A mesh rebuilt as a solid is saved in the project in OpenCascade's own BRep format, so opening such a part loads OpenCascade to read it | Convert it once when the project opens (keep it as STEP in the file), so older parts open without OpenCascade |
-| **STEP files the reader doesn't know** | DadCAD reads the usual STEP faces itself (planes, cylinders, cones, balls, tori, turned and pushed surfaces, B-splines; solids with hollows). Assemblies (parts placed by transforms), other kinds of surface, and solids whose faces don't quite close go through OpenCascade, which heals small gaps | Follow assembly placements; read offset surfaces; stitch with a looser tolerance and fill small gaps before handing over |
-| **The bundle** | Once nothing above needs it, OpenCascade (23 MB of WebAssembly, 5.7 MB compressed) leaves the app and the offline cache | Drop `replicad` and `replicad-opencascadejs` from the app's dependencies (keep them for tests and the benchmark, as OpenCascade 8 and smlibwasm are) |
+| **Old free-form bodies** | A part rebuilt from an organic mesh before v0.17 (smooth fitted patches sewn to flat facets) was held together by OpenCascade with edges up to a tenth of a millimetre apart; SMLib won't close it, so that step says it can't be opened (v0.16 couldn't open it either). Re-importing the mesh rebuilds it | Read each patch's own trim curves (the BRep keeps them) and make the face from those, or refit the patch to its edges |
+| **Tori from STEP files** | A torus comes back as the same surface turned about its axis: the same shape, but face info calls it a turned surface, and tools that look for a torus don't see one | Have WASMLib's `withAnalytics` recognise a torus |
+| **STEP files with unusual entities** | A file using a surface or curve type the reader doesn't know is refused, naming it (OpenCascade read a few more) | Add each one when a real file needs it |
 
 ### What SMLib doesn't do yet
 
@@ -182,6 +181,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| OpenCascade out of the app (23 MB less to download and cache): mesh import rebuilds solids on WASMLib; older projects' rebuilt bodies read without it and kept as STEP; STEP assemblies, offset surfaces, and files that don't quite close read by DadCAD; a bolt's thread, many holes in one boolean and shells faster | v0.17.0 |
 | Every edge of a notch cut in a ball rounds: balls made turned, and two fillet bugs fixed in WASMLib's SMLib (a fillet surface not run on past an edge's start; a seam at a fillet's end) | v0.16.4 |
 | An arc the kernel split at a ball's pole picks, lights up and measures as one edge | v0.16.3 |
 | Curved edges drawn and exported to the chord height again (the new kernel split them by angle alone: a selected arc lit up as a polygon) | v0.16.2 |

@@ -7,11 +7,11 @@ not touching the engine.
 | Backend | Where | Kernel | Status |
 |---|---|---|---|
 | `wasmlib` | `src/kernel/geom/wasmlib/` | NVIDIA's SMLib built from source as [WASMLib](https://github.com/au12/WASMLib) (WASM) | **In use** since v0.16.0 (the app's worker, all tests by default) |
-| `occt` | `src/kernel/geom/occt/` | OpenCascade 7 via replicad + opencascade.js (WASM) | In the app **for imports only**, loaded when one needs it; a full backend for tests (`DADCAD_KERNEL=occt`) and the benchmark |
+| `occt` | `src/kernel/geom/occt/` | OpenCascade 7 via replicad + opencascade.js (WASM) | Tests (`DADCAD_KERNEL=occt`) and benchmarks only. The app's kernel until v0.15, and loaded for imports until v0.16.4 |
 | `occtwasm` | `src/kernel/geom/occtwasm/` | OpenCascade 8 via [occt-wasm](https://github.com/andymai/occt-wasm) (WASM) | Tests and benchmarks only |
 | `smlib` | `src/kernel/geom/smlib/` | NVIDIA's SMLib via [smlibwasm](https://www.npmjs.com/package/@classcad/smlibwasm) (WASM) | Reference: tests and benchmarks only |
 
-OpenCascade 8 and smlibwasm are dev dependencies: nothing of theirs is bundled into the app.
+OpenCascade 7 and 8 and smlibwasm are dev dependencies: nothing of theirs is bundled into the app.
 
 ## The interface
 
@@ -25,18 +25,19 @@ OpenCascade 8 and smlibwasm are dev dependencies: nothing of theirs is bundled i
 - **Contract** (checked for every backend by `tests/kernel.test.ts`): booleans and queries leave inputs alone;
   transforms may use up the shape they're called on (`clone()` first); face and edge order is stable; type names are
   OpenCascade's spellings (`"CYLINDRE"`, `"BSPLINE_SURFACE"`, `"LINE"`…) because documents store them.
-- **The boundary is enforced**: `tests/kernel.test.ts` fails if anything outside a backend imports replicad.
+- **The boundary is enforced**: `tests/kernel.test.ts` fails if anything outside a backend imports a kernel library,
+  or if anything the app runs reaches one of the comparison backends.
 
-One deliberate exception: mesh import's B-rep **reconstruction** (`src/mesh2solid/brep.ts`, `rebuild.ts`) still builds
-OpenCascade shapes directly from fitted surfaces, in its own worker. Its result comes to the engine as an OpenCascade
-BRep, which the WASMLib backend reads with OpenCascade and brings across as STEP. Porting it is the largest item under
-ROADMAP's [Kernel improvements](../ROADMAP.md#kernel-improvements).
+Mesh import's B-rep **reconstruction** (`src/mesh2solid/brep.ts`) gives each face as NURBS data — a fitted plane,
+cylinder, cone, ball or torus, or a fitted patch, bounded by curves through the mesh's edges (`geom/nurbs.ts`) — and
+the WASMLib backend's `facesToBody` makes and stitches them (WASMLib's `brepFromFaces`, the same call the STEP reader
+uses). Working out the steps that made a part (`rebuild.ts`: cross-sections, layers, pockets, turned profiles) goes
+through `K` like the engine.
 
 ### Picking a backend
 
-The worker calls `useKernel(await loadWasmlib(url))` once at start-up, and `setOcctLoader(...)` with how to load
-OpenCascade when an import needs it (`src/kernel/worker.ts`). Tests and benchmarks load others by name
-(`tests/kernels.ts`):
+The worker calls `useKernel(await loadWasmlib(url))` once at start-up (`src/kernel/worker.ts`), and so does mesh
+import's worker. Tests and benchmarks load others by name (`tests/kernels.ts`):
 
 ```bash
 npm test                                   # WASMLib (the app's)
@@ -409,3 +410,86 @@ shelled box with a boss −0.52%, as noted above), times within the run-to-run s
 
 What OpenCascade still does, and what SMLib still refuses, is listed under ROADMAP's
 [Kernel improvements](../ROADMAP.md#kernel-improvements).
+
+## OpenCascade gone, and the three slow spots (v0.17.0)
+
+v0.17.0 takes OpenCascade out of the app and works on the three places WASMLib was furthest behind it (ROADMAP's
+*Faster* list).
+
+### What OpenCascade still did, now on WASMLib
+
+- **Mesh import's rebuilt solids** (`src/mesh2solid/brep.ts`). Each face is given as NURBS data (`geom/nurbs.ts`): the
+  fitted plane, cylinder, cone, ball or torus as its surface, with its seam (where a closed surface meets itself) put
+  where the face doesn't reach; its edges as lines, arcs or curves through the mesh's edge points, the same curve for
+  both faces that share it; a free-form region as a bicubic patch fitted to its points and held hard to its edges
+  (in place of OpenCascade's `BRepOffsetAPI_MakeFilling`), and a face that goes all the way round as a band between its
+  rims. WASMLib's `brepFromFaces` makes and stitches them (`facesToBody` in the backend) and returns the areas asked
+  for, so each analytic face is still checked against the mesh's area. Three things SMLib needed that OpenCascade's
+  sewing hid: a sliver region thinner than the tolerance (a fine mesh leaves them at a cone's tip) stops SMLib's
+  stitch closing anything, so slivers are handed to the neighbour they run along first; a face whose edges
+  stray off its fitted surface is made from trim curves worked out on the surface (`uv_trim` in WASMLib); and WASMLib's
+  STEP writer, which asked SMLib for a point inside each face, takes the middle of a sliver's corners when SMLib finds
+  none (a facet a tenth of a millimetre long at an egg's tip failed the whole export).
+- **Working out the steps that made a part** (`rebuild.ts`) goes through `K`. A cross-section is the solid cut by a
+  half-space box (its faces lying on the cutting plane); two sections are the same region when they have the same area
+  and the same boundary curves (no 2D booleans); the holes in a section are its faces' inner boundaries, less any
+  face standing inside them. On the way, the backend's `solids()` was fixed for a boolean that leaves one solid's skin
+  in two shells meeting only at their corners (a rib cut off a plate came back as two zero-volume pieces).
+- **Old projects' rebuilt bodies** (`src/io/brep.ts`): OpenCascade's binary BRep (BinTools, V1–V4) read in
+  TypeScript — locations, curves, surfaces, the topology — and written out as STEP, which the project keeps from then
+  on. Five bodies saved by v0.16 (`tests/fixtures/legacy`): four come back with OpenCascade's volume and area; v0.16.4
+  itself opened one of them, because full round faces came across as slivers when their seam wasn't at the surface's
+  own start (fixed in the STEP reader: the NURBS surface's seam now goes where the face has its seam edge, or in the
+  widest gap). The fifth, an organic mesh's smooth patches sewn to facets with OpenCascade edges up to 0.12 mm apart,
+  doesn't close on SMLib at any tolerance (v0.16.4 couldn't open it either): it says so.
+- **STEP files the reader didn't know**: assemblies are followed (mapped items, and relationships with a
+  transformation, told apart by which representation holds each placement, as OpenCascade does), so a part used twice
+  comes in twice; offset surfaces are read (planes, cylinders, cones, balls and tori moved exactly; a free-form
+  surface fitted and checked to a micron); and a solid that doesn't close is stitched again with looser tolerances (up
+  to 0.01 mm), then small flat holes where a face is missing are filled.
+
+### Faster
+
+The three items on ROADMAP's *Faster* list, each found by replaying the real call natively under callgrind
+(`tools/native` in WASMLib) and fixed in WASMLib (commit `ce9c35e`) or the backend:
+
+- **A bolt's thread** (WASMLib's screw sweep): once its faces were glued, SMLib looked for the solid's outside by
+  firing a ray at the whole long thread face and sorting the faces round every edge. Which side is out is known from
+  the way the profile moves, so the edges are glued without region tracking and the inside made a region from the
+  start face's inner side (the general way runs if that doesn't give a closed solid). Natively 350 → 15 ms.
+- **One boolean with many tools**: each cylinder of a size is now made once and copied into place (an SMLib cylinder
+  costs a ray-cast to find its outside: 48 made 65 ms natively, 48 copies 1.6 ms).
+- **Shells**: SMLib traces every edge onto each face it bounds to get its trim curve. On a cylinder, cone or ball the
+  parameters of a point are known in closed form, so `wl_DropOnRevolution` (`SmSurfaceDropLib.cpp`) works the trim
+  curve out directly — a straight line in the parameters first, else a cubic through more points until it's within
+  the tolerance asked for — and SMLib's trace only runs when that fails. Natively a shell of a filleted box
+  1 049 → 1 003 million instructions, a box's 12 fillets 182 → 145 million, 48 cylinders 523 → 458 million and their
+  cuts 904 → 837 million; the same faces, edges and shells, volumes the same to the 7th figure. The rest of a shell is
+  the merge of the offset pieces (~30%) and evaluating the fillets' B-spline surfaces (~28%): still on the ROADMAP.
+
+Before → after on WASMLib (`node bench/run.mjs --kernels wasmlib --runs 3`, v0.16.4 and v0.17.0 each run alone on the
+same machine, median of 3; OpenCascade 7 from a paired run the same day). Every part valid and closed, with the same
+faces and volumes as before (to the third decimal):
+
+| | v0.16.4 | v0.17.0 | OpenCascade 7 |
+|---|---:|---:|---:|
+| M8 bolt, real thread (build) | 561 ms | **34 ms** | 108 ms |
+| Twisted extrusion (thread section, 20 turns) | 378 ms | **27 ms** | 81 ms |
+| M8 nut, tapped hole | 152 ms | **93 ms** | 2 540 ms |
+| 48 holes, one boolean | 217 ms | 149 ms | **86 ms** |
+| 48 holes, one at a time | 270 ms | **184 ms** | 1 038 ms |
+| Shell a filleted box | 220 ms | 183 ms | **53 ms** |
+| Box with boss, shelled 2 mm | 135 ms | **88 ms** | 152 ms |
+| Fillet 12 box edges, then the volume | 30 ms | **24 ms** | 37 ms |
+| Helical gear | 661 ms | **546 ms** | 851 ms |
+| Knurled knob, engraved text, bracket, plate of holes | level | level | |
+
+Upstream's SM_API suite passes 127/127 with the changes, in WebAssembly (43 s) and natively (48 s).
+
+### The bundle
+
+The app's offline cache (what the service worker keeps) goes from 71 files and 34.4 MB to 67 files and 11.3 MB:
+OpenCascade's WebAssembly (23 MB, 7.3 MB gzipped) and its loader are gone, and mesh import's worker loads WASMLib
+(the same 7.1 MB file the modeller uses, cached once). `replicad`, `replicad-opencascadejs`, `occt-wasm` and
+`@classcad/smlibwasm` are devDependencies, for the comparison backends in the tests and the benchmark;
+`tests/kernel.test.ts` fails if anything the app runs imports them.

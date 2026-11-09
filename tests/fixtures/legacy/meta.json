@@ -1,0 +1,63 @@
+{
+  "pocket-slot": {
+    "volume": 52886.93807667941,
+    "area": 10708.530964963662,
+    "faces": 16,
+    "solids": 1,
+    "types": {
+      "PLANE": 14,
+      "CYLINDRE": 2
+    },
+    "bytes": 9248
+  },
+  "turned-cap": {
+    "volume": 1026.3609320510318,
+    "area": 793.9545060488356,
+    "faces": 5,
+    "solids": 1,
+    "types": {
+      "PLANE": 2,
+      "CYLINDRE": 2,
+      "SPHERE": 1
+    },
+    "bytes": 6593
+  },
+  "rounded-box": {
+    "volume": 17767.504095018456,
+    "area": 4488.459980938829,
+    "faces": 27,
+    "solids": 1,
+    "types": {
+      "PLANE": 6,
+      "CYLINDRE": 13,
+      "SPHERE": 8
+    },
+    "bytes": 31107
+  },
+  "knob": {
+    "volume": 3059.698074011044,
+    "area": 1162.8150828140833,
+    "faces": 5,
+    "solids": 1,
+    "types": {
+      "CYLINDRE": 1,
+      "CONE": 1,
+      "TORUS": 1,
+      "PLANE": 2
+    },
+    "bytes": 6081
+  },
+  "loft": {
+    "volume": 5363.822245986953,
+    "area": 1861.7718210856904,
+    "faces": 153,
+    "solids": 1,
+    "types": {
+      "PLANE": 119,
+      "BSPLINE_SURFACE": 20,
+      "CYLINDRE": 10,
+      "SPHERE": 4
+    },
+    "bytes": 538069
+  }
+}

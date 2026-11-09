@@ -16,21 +16,28 @@ if (!g.__dadcadOC) {
 // backend (see docs/kernel.md)
 const which = process.env.DADCAD_KERNEL ?? "wasmlib";
 const occtK = g.__dadcadKernel as GeomKernel;
+if (!g.__dadcadWasmlib) g.__dadcadWasmlib = await (await import("./kernels")).loadKernel("wasmlib");
 if (which !== "occt" && !g.__dadcadAlt) {
-  g.__dadcadAlt = await (await import("./kernels")).loadKernel(which as any, g.__dadcadOC);
+  g.__dadcadAlt = which === "wasmlib" ? g.__dadcadWasmlib : await (await import("./kernels")).loadKernel(which as any, g.__dadcadOC);
   g.__dadcadKernel = g.__dadcadAlt;
-  // WASMLib reads OpenCascade's files (mesh import's rebuilt solids) and STEP it doesn't know with OpenCascade's help
-  if (which === "wasmlib") (await import("../src/kernel/geom/wasmlib")).setOcctLoader(async () => occtK);
 }
 useKernel(g.__dadcadKernel);
-/** the OpenCascade module (mesh import still builds its B-reps on it directly) */
+/** the OpenCascade module (for tests that compare with it) */
 export const oc = g.__dadcadOC;
-/** the OpenCascade backend (for building shapes to import, and mesh import) */
+/** the OpenCascade backend (for building shapes to import, and comparing) */
 export const occt = occtK;
-/** run `f` with OpenCascade as the kernel, as mesh import's own worker does */
+/** WASMLib's backend, whatever kernel the tests run on (mesh import always runs on it, as in the app) */
+export const wasmlibK = g.__dadcadWasmlib as GeomKernel;
+/** run `f` with OpenCascade as the kernel */
 export async function withOcct<T>(f: () => Promise<T>): Promise<T> {
   const before = K;
   useKernel(occtK);
+  try { return await f(); } finally { useKernel(before); }
+}
+/** run `f` with WASMLib as the kernel, as mesh import's own worker does */
+export async function withWasmlib<T>(f: () => Promise<T>): Promise<T> {
+  const before = K;
+  useKernel(wasmlibK);
   try { return await f(); } finally { useKernel(before); }
 }
 export { K, STD_PLANES };

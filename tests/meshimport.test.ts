@@ -1,15 +1,15 @@
-import { build, check, near, box, oc, withOcct } from "./lib";
+import { build, check, near, box, withOcct, withWasmlib } from "./lib";
 import { toSTL } from "../src/io/export";
-import { meshToSolid as onOcct } from "../src/mesh2solid/pipeline";
+import { meshToSolid as convert } from "../src/mesh2solid/pipeline";
 
-// mesh import runs on OpenCascade, in its own worker in the app
-const meshToSolid = (...a: Parameters<typeof onOcct>) => withOcct(() => onOcct(...a));
+// mesh import runs on WASMLib, in its own worker in the app (whatever kernel the tests run on)
+const meshToSolid = (...a: Parameters<typeof convert>) => withWasmlib(() => convert(...a));
 
 /** a part built with DadCAD, exported as a fine STL, then imported back */
 async function roundTrip(features: any[], id: string) {
   const t = await build(features);
   const stl = new Uint8Array(toSTL(t.eng.exportMesh([id], "fine")));
-  return { t, r: await meshToSolid(oc, stl, "part.stl", { units: "mm" }) };
+  return { t, r: await meshToSolid(stl, "part.stl", { units: "mm" }) };
 }
 {
   const { r } = await roundTrip([box("b", 40, 20, 10),
@@ -41,7 +41,7 @@ async function roundTrip(features: any[], id: string) {
     const ids = new Map(r.steps.map((s: any, i: number) => [s.id, "x" + i]));
     const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
     const b64 = (u8: Uint8Array) => Buffer.from(u8).toString("base64");
-    const t2 = await b2([{ id: "imp", name: "imp", type: "import", format: "brep", fileName: "x", data: b64(r.brep) }, ...r.steps.map((s: any) => ({ ...fix(s), id: ids.get(s.id) }))]);
+    const t2 = await b2([{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: b64(r.step) }, ...r.steps.map((s: any) => ({ ...fix(s), id: ids.get(s.id) }))]);
     check("mesh import: rebuilt volume matches", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 3e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
   }
 }
@@ -57,7 +57,7 @@ async function roundTrip(features: any[], id: string) {
   dv.setUint32(80, n, true);
   for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) for (let a = 0; a < 3; a++) dv.setFloat32(84 + 50 * i + 12 + 12 * k + 4 * a, m.vertices[3 * m.triangles[3 * i + k] + a], true);
   const t0 = Date.now();
-  const r = await meshToSolid(oc, new Uint8Array(buf), "fine.stl", { units: "mm" });
+  const r = await meshToSolid(new Uint8Array(buf), "fine.stl", { units: "mm" });
   check("mesh import: a very finely cut CAD part is rebuilt, not left as a mesh", r.kind === "solid" && r.report.recognised > 0.95,
     `${n} triangles → ${r.kind} ${(r as any).reason ?? ""} recognised ${r.report.recognised.toFixed(3)} in ${Date.now() - t0} ms`);
 }
@@ -68,7 +68,7 @@ async function rebuildOf(r: any) {
   const ids = new Map<string, string>([...(r.tree ?? []), ...r.steps].filter((s: any) => s.id !== "__mesh_import__").map((s: any, i: number) => [s.id, "x" + i]));
   const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
   const fresh = (s: any) => ({ ...fix(s), id: s.id === "__mesh_import__" ? "imp" : ids.get(s.id) });
-  const base = r.tree ? r.tree.map(fresh) : [{ id: "imp", name: "imp", type: "import", format: "brep", fileName: "x", data: Buffer.from(r.brep).toString("base64") }];
+  const base = r.tree ? r.tree.map(fresh) : [{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64") }];
   return b2([...base, ...r.steps.map(fresh)]);
 }
 /** a body meshed as finely as CAD programs export at their finest (long sliver facets round every curve) */
@@ -91,7 +91,7 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
   // (built and cut by OpenCascade, like a FreeCAD export)
   const t = await withOcct(() => build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]));
   check("turned part builds", !t.problems.length && t.volume("rv") > 0, t.problems.join("; "));
-  const r: any = await meshToSolid(oc, fineSTL(t.shape("rv"), 0.004, 0.04), "cap.stl", { units: "mm" });
+  const r: any = await meshToSolid(fineSTL(t.shape("rv"), 0.004, 0.04), "cap.stl", { units: "mm" });
   check("mesh import: a finely cut turned part keeps whole round faces", r.kind === "solid" && r.report.faces <= 8, `${r.kind} ${r.report.faces} faces ${JSON.stringify(r.report.kinds)}`);
   check("mesh import: …and comes back as a profile sketch, revolved", r.tree?.length === 2 && r.tree[1].type === "revolve" && r.report.tree?.kind === "revolve", JSON.stringify(r.tree?.map((f: any) => f.type)));
   if (r.kind === "solid") {
@@ -129,7 +129,7 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
   const t = await build([box("b", 60, 40, 5),
     circ("s1", YZ, -12, 5), { id: "r1", name: "r1", type: "extrude", profile: { sketch: "s1", seeds: [[-12, 7]] }, mode: "one", distance: "28", distance2: "0", taper: "0", op: "join", targets: ["b"] },
     circ("s2", XZ, 15, 5), { id: "r2", name: "r2", type: "extrude", profile: { sketch: "s2", seeds: [[15, 7]] }, mode: "one", distance: "18", distance2: "0", taper: "0", flip: true, op: "join", targets: ["b"] }]);
-  const r: any = await meshToSolid(oc, fineSTL(t.shape("b"), 0.01, 0.1), "ribs.stl", { units: "mm" });
+  const r: any = await meshToSolid(fineSTL(t.shape("b"), 0.01, 0.1), "ribs.stl", { units: "mm" });
   const ex = (r.tree ?? []).filter((f: any) => f.type === "extrude");
   const dirs = new Set((r.tree ?? []).filter((f: any) => f.type === "sketch").map((f: any) => f.plane.normal.map((x: number) => Math.round(Math.abs(x))).join("")));
   check("mesh import: a plate with ribs two ways comes back as three sketches pushed three ways", r.kind === "solid" && ex.length === 3 && dirs.size === 3 && ex.every((f: any) => f.op === "new" || f.op === "join"), `${r.kind} ${JSON.stringify(r.tree?.map((f: any) => f.name))}`);
@@ -157,4 +157,17 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
     const t2 = await rebuildOf(r);
     check("mesh import: the rebuilt block matches the original", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
   }
+}
+
+// a free-form face beside flat ones (an egg standing on a block): the egg comes back as smooth patches fitted to the
+// mesh and sewn to the block, a solid of the same volume (v0.16 gave 2,172 faces, mostly flat facets)
+{
+  const { K } = await import("./lib");
+  const part = K.box(40, 30, 8).fuse(K.ellipsoid(10, 7, 12).translate([0, 0, 10]));
+  const r: any = await meshToSolid(fineSTL(part, 0.02, 0.15), "egg.stl", { units: "mm" });
+  const s = r.kind === "solid" ? await K.importStep(r.step) : null;
+  const kinds: Record<string, number> = {};
+  for (const f of s?.faces ?? []) kinds[f.geomType] = (kinds[f.geomType] ?? 0) + 1;
+  check("mesh import: a free-form face comes back as smooth patches on a solid of the same volume", !!s && s.solids().length === 1 && (kinds.BSPLINE_SURFACE ?? 0) > 0 && (kinds.PLANE ?? 0) >= 5 && s.faces.length < 100 && near(s.volume(), part.volume(), 2e-3),
+    `${r.kind} ${JSON.stringify(kinds)} ${s?.volume()} vs ${part.volume()}`);
 }

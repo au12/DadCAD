@@ -1,4 +1,4 @@
-// Main-thread side of the mesh import. One worker, kept warm: it's started while you pick a file (so OpenCascade is
+// Main-thread side of the mesh import. One worker, kept warm: it's started while you pick a file (so its kernel is
 // loaded by the time the file arrives), reused for the next file, and ended after a while with nothing to do — or at
 // once to cancel a conversion.
 import type { ConvertResult } from "./pipeline";
@@ -24,7 +24,7 @@ function getWorker(): Worker {
   return warm;
 }
 
-/** start loading the mesh import's OpenCascade now (say, while a file is being picked) */
+/** start loading the mesh import's kernel now (say, while a file is being picked) */
 export function warmMeshImport() {
   try { getWorker(); idleLater(); } catch { /* it'll start when it's needed */ }
 }

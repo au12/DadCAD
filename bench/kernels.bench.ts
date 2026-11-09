@@ -3,7 +3,7 @@
 //
 //   node bench/run.mjs [--runs N] [--kernels occt,occtwasm,wasmlib,smlib] [filter]
 //
-// Backends (tests/kernels.ts): occt — OpenCascade 7 via replicad + opencascade.js (the app's); occtwasm — OpenCascade 8
+// Backends (tests/kernels.ts): occt — OpenCascade 7 via replicad + opencascade.js (the app's until v0.15); occtwasm — OpenCascade 8
 // via occt-wasm; wasmlib — NVIDIA's SMLib built from source (github.com/au12/wasmlib); smlib — SMLib via smlibwasm.
 //
 // For each part: does it build (errors / warnings), how long the build takes (the steps alone, and with the view's

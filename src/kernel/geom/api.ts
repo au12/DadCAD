@@ -331,8 +331,8 @@ export interface GeomKernel {
   // ------------------------------------------------------------ files
   importStep(bytes: Uint8Array): Promise<Shape>;
   exportStep(items: StepItem[]): Blob;
-  /** OpenCascade's binary BRep (what a rebuilt mesh comes back as); a promise where the backend has to load
-   *  OpenCascade to read it */
+  /** OpenCascade's binary BRep (how versions before v0.17 saved a mesh rebuilt as a solid; projects convert them to
+   *  STEP as they open) */
   readBrep(bytes: Uint8Array): Shape | Promise<Shape>;
   /** an STL as a solid: sewn, closed and its flat facets merged (throws with a message for the person) */
   importStl(bytes: Uint8Array): Shape;

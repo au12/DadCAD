@@ -35,6 +35,7 @@ import { importMeshes, type MeshPart } from "./ui/meshimport";
 import { runScad, scadParams } from "./core/scad";
 import { ScadUnsupported } from "./core/scadcsg";
 import { warmMeshImport } from "./mesh2solid/client";
+import { brepImportsToStep } from "./io/brep";
 import type { HandleGeom } from "./kernel/handles";
 
 type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports" | "thin";
@@ -201,12 +202,16 @@ export class App {
   loadDoc(doc: CadDoc) {
     if (this.mode !== "model") this.exitMode(false);
     this.failing = null; // (what fails in a part as it's opened isn't news)
+    // bodies rebuilt from meshes before v0.17 were saved in OpenCascade's own format: kept as STEP from now on
+    const converted = brepImportsToStep(doc.features);
+    if (converted) doc.modified = Date.now();
     this.doc = doc;
     this.lastSnapshot = this.snap(doc);
     this.undoStack = []; this.redoStack = [];
     this.selection = [];
     this.renderTop();
     this.rebuild(true);
+    if (converted) this.scheduleSave();
   }
   activeFeatures() { return activeFeatures(this.doc); }
   feature(id: string) { return this.doc.features.find((f) => f.id === id); }

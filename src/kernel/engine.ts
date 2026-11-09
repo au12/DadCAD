@@ -321,6 +321,17 @@ function hash2(s: string, h = 0x9e3779b9): string {
   return (h >>> 0).toString(36);
 }
 
+/**
+ * Files read lately, by their data: a project opened again, or mesh import checking its solid (it builds the solid
+ * itself and says so here), doesn't read the same file twice. A few only: a solid can be big.
+ */
+const imported = new Map<string, { shape: Shape; kernel: string }>();
+export function rememberImport(data: string, shape: Shape) {
+  imported.delete(data);
+  imported.set(data, { shape: shape.clone(), kernel: K.name });
+  while (imported.size > 4) { const [k, v] = imported.entries().next().value!; v.shape.delete(); imported.delete(k); }
+}
+
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
   private recent = new Map<string, CacheEntry>();
@@ -1876,9 +1887,15 @@ export class Engine {
   }
 
   private async importFeature(f: Extract<Feature, { type: "import" }>, state: State): Promise<State> {
-    const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-    const shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : K.importStl(bin);
-    if (isEmpty(shape)) throw new Error("File contained no solid geometry");
+    const known = imported.get(f.data);
+    let shape: Shape;
+    if (known && known.kernel === K.name) shape = known.shape.clone();
+    else {
+      const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
+      shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : K.importStl(bin);
+      if (isEmpty(shape)) throw new Error("File contained no solid geometry");
+      rememberImport(f.data, shape);
+    }
     state.set(f.id, { shape, source: f.id });
     return state;
   }

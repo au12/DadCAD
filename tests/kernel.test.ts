@@ -10,14 +10,16 @@ import { KERNEL_NAMES, loadKernel } from "./kernels";
 // ---------------------------------------------------------------- nothing outside a backend imports a kernel library
 {
   const root = fileURLToPath(new URL("../src", import.meta.url));
-  // the backend itself; the workers that load OpenCascade's WebAssembly and hand it to the backend; and mesh import's
-  // B-rep reconstruction, which builds OpenCascade shapes from fitted surfaces directly (it ports with the backend)
-  const allowed = [/^kernel\/geom\/occt\//, /^kernel\/worker\.ts$/, /^mesh2solid\/worker\.ts$/, /^mesh2solid\/rebuild\.ts$/];
   const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : /\.tsx?$/.test(f) ? [p] : []; });
-  const bad = walk(root).map((p) => relative(root, p).replace(/\\/g, "/"))
-    .filter((p) => !allowed.some((re) => re.test(p)))
-    .filter((p) => /from\s+["'](replicad|replicad-opencascadejs)["'/]/.test(readFileSync(join(root, p), "utf8")));
-  check("only the OpenCascade backend imports replicad", !bad.length, bad.join(", "));
+  const files = walk(root).map((p) => relative(root, p).replace(/\\/g, "/"));
+  const src = (p: string) => readFileSync(join(root, p), "utf8");
+  // the backends the tests and the benchmark compare against (OpenCascade 7 and 8, smlibwasm) import their libraries;
+  // nothing else does — and nothing the app runs reaches those backends: OpenCascade left the app in v0.17
+  const tests = /^kernel\/geom\/(occt|occtwasm|smlib)\//;
+  const bad = files.filter((p) => !tests.test(p) && /from\s+["'](replicad|replicad-opencascadejs|occt-wasm|@classcad\/smlibwasm)["'/]/.test(src(p)));
+  check("only the backends kept for comparison import OpenCascade or smlibwasm", !bad.length, bad.join(", "));
+  const reach = files.filter((p) => !tests.test(p) && /(from\s+|import\(\s*)["'][./]*((kernel\/)?geom\/)?(occt|occtwasm|smlib)["'/]/.test(src(p)));
+  check("nothing in the app reaches those backends", !reach.length, reach.join(", "));
 }
 
 // ---------------------------------------------------------------- what the engine counts on, from every backend
@@ -38,6 +40,13 @@ for (const K of kernels) {
   const hole = K.cylinder(2, 20, [0, 0, -5]);
   const cut = b.cut(hole);
   ok("a cut leaves both inputs as they were", near(b.volume(), 1000) && near(hole.volume(), Math.PI * 4 * 20, 1e-3) && near(cut.volume(), 1000 - Math.PI * 4 * 5, 1e-3));
+  // cylinders of one size are made once and copied (WASMLib): each copy is its own, wherever it's put and moved
+  {
+    const c1 = K.cylinder(2, 20, [7, 0, -5]), c2 = K.cylinder(2, 20, [0, 7, -5], [0, 1, 0]);
+    c1.translate([0, 0, 30]);
+    const bb = c2.exactBbox(), again = K.cylinder(2, 20, [0, 0, -5]).exactBbox();
+    ok("cylinders of one size come out where each is asked for", near(bb[0][1], 7, 1e-6) && near(bb[1][1], 27, 1e-6) && near(bb[0][2], -7, 1e-6) && near(again[0][2], -5, 1e-6) && near(again[1][0], 2, 1e-6), JSON.stringify([bb, again]));
+  }
   // the round wall of the hole: a cylinder, internal, running the part's height
   const wall = cut.faces.find((f) => f.geomType === "CYLINDRE")!;
   const s = wall.surface();

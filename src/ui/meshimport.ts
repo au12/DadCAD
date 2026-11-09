@@ -41,7 +41,7 @@ function featuresFor(p: MeshPart, r: ConvertResult): Feature[] {
   if (r.kind === "mesh") return [meshImport(p)];
   const id = uid("f");
   const imp: ImportFeature = {
-    id, name: `${stem(p.name)}`, type: "import", format: "brep", fileName: p.name, data: b64(r.brep),
+    id, name: `${stem(p.name)}`, type: "import", format: "step", fileName: p.name, data: b64(r.step),
     rebuilt: { triangles: r.report.triangles, faces: r.report.faces, recognised: r.report.recognised, steps: r.steps.length, kept: r.report.kept },
   };
   // fresh ids, and anything that points at another step (a pocket's cut at its sketch) follows

@@ -1,5 +1,5 @@
 // The backends the tests and benchmarks can run DadCAD's engine on, by name (DADCAD_KERNEL=…). Each is loaded only
-// when asked for: the app itself only ever loads OpenCascade (src/kernel/worker.ts).
+// when asked for: the app itself only ever loads WASMLib (src/kernel/worker.ts).
 import type { GeomKernel } from "../src/kernel/geom";
 
 export const KERNEL_NAMES = ["occt", "smlib", "wasmlib", "occtwasm"] as const;

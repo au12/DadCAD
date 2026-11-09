@@ -1,12 +1,17 @@
-// Rebuild a B-rep solid from a segmented mesh (ported from Unfacet's brep.py, using the OpenCascade classes DadCAD's
-// build has). Analytic regions become faces on true planes / cylinders / cones / spheres / tori, trimmed by edges on the
-// intersection of neighbouring surfaces; freeform (and failed) regions become flat facets sharing their edges, so every
-// body closes into a solid. Faces are joined into shells, sewn where a fix-up re-cut an edge, and closed into solids.
+// Rebuild a B-rep solid from a segmented mesh (ported from Unfacet's brep.py). Analytic regions become faces on true
+// planes / cylinders / cones / spheres / tori, trimmed by edges on the intersection of neighbouring surfaces; freeform
+// regions become smooth patches (a surface fitted to the region, held to its edges) or, failing that, flat facets
+// sharing their edges, so every body closes into a solid. Each face is NURBS data (../kernel/geom/nurbs.ts); WASMLib
+// makes the faces and stitches them into shells (facesToBody), and the shells into solids.
 import * as fit from "./fit";
 import type { Model } from "./fit";
 import { type V3, add, dist, dot, fitCircle2d, perpBasis, scale, sub, unit } from "./la";
-
-type OC = any;
+import {
+  type Curve, type FaceSpec, type Frame, arc3, coneSurface, curveAt, fitSurface, frameOf, interpolate, lineCurve, planeSurface,
+  reverse, room, seamAngle, sphereSurface, surfaceAt, torusSurface, tubeAngle, turnFrame, widestGap,
+} from "../kernel/geom/nurbs";
+import type { Shape } from "../kernel/geom";
+import { facesToBody, wasmlib, wasmlibModule } from "../kernel/geom/wasmlib";
 
 export interface BuildInput {
   V: Float64Array; F: Int32Array;
@@ -38,7 +43,8 @@ export interface BuildInput {
   discarded?: Iterable<number>;
 }
 export interface BuildResult {
-  shape: any | null;
+  /** the rebuilt body (WASMLib's) */
+  shape: Shape | null;
   solids: number;
   /** pieces that wouldn't close into a solid (kept as shells) */
   open: number;
@@ -51,8 +57,12 @@ export interface BuildResult {
 
 const ANALYTIC = new Set(["plane", "cylinder", "cone", "sphere", "torus", "thread"]);
 const K21 = 0x200000;
+/** an edge of the rebuilt solid: its curve, running from its first mesh vertex's corner to its last */
+type Edge = { c: Curve };
+/** a face, and the region it was made for (and what kind of face it is: analytic faces are checked by area) */
+interface Made { spec: FaceSpec; region: number; kind: "analytic" | "patch" | "facet"; meshArea?: number; thread?: boolean; beside?: boolean }
 
-export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): BuildResult {
+export function build(inp: BuildInput, progress?: (f: number) => void): BuildResult {
   // (faces already known not to build — from an earlier build of the same part — are facets from the start)
   const discarded = new Set<number>(inp.discarded ?? []);
   let res: ReturnType<typeof buildOnce> | null = null;
@@ -61,6 +71,9 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
   let L = inp.L;
   const models = new Map(inp.models);
   let nextLabel = Math.max(0, ...inp.models.keys()) + 1;
+  // slivers (a region thinner than the tolerance, as a fine mesh leaves at a cone's tip) go to the neighbour they
+  // run along: built as faces of their own they'd be next to nothing, and the solid wouldn't close round them
+  L = mergeSlivers(inp.F, inp.V, L, inp.tol);
   // neighbouring freeform regions are one surface: start from the biggest pieces and cut them only where needed
   if (inp.patches !== false) { L = mergeFreeform(inp.F, L, models); }
   const cache = new Map<string, any>();
@@ -75,7 +88,7 @@ export function build(oc: OC, inp: BuildInput, progress?: (f: number) => void): 
   }
   for (let attempt = 0; attempt < 14; attempt++) {
     const tA = Date.now();
-    res = buildOnce(oc, { ...inp, L, models, curveFree }, discarded, cache, splits < 7);
+    res = buildOnce({ ...inp, L, models, curveFree }, discarded, cache, splits < 7);
     if ((globalThis as any).BREPDBG) console.log("  brep: attempt", attempt, Date.now() - tA, "ms; failed", res.failed.size, "split", res.split.length, "curveFailed", res.curveFailed.length, "patched", res.patched, "facets", res.facets);
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if (res.curveFailed.length) {
@@ -151,7 +164,42 @@ function splitRegion(F: Int32Array, L: Int32Array, r: number, next: number, mode
   return next;
 }
 
-interface Chain { verts: number[]; key: [number, number]; pts: V3[]; edge: any | null; collapsed: boolean; poly: boolean }
+interface Chain { verts: number[]; key: [number, number]; pts: V3[]; edge: Curve | null; collapsed: boolean; poly: boolean }
+
+/** regions thinner than the tolerance (on average: twice their area over their boundary's length) relabelled as
+ *  the neighbour they share the most boundary with */
+function mergeSlivers(F: Int32Array, V: Float64Array, L0: Int32Array, tol: number): Int32Array {
+  const nt = L0.length;
+  const P = (v: number): V3 => [V[3 * v], V[3 * v + 1], V[3 * v + 2]];
+  const area = new Map<number, number>(), edge = new Map<number, number>();
+  const shared = new Map<number, Map<number, number>>();
+  for (let t = 0; t < nt; t++) {
+    const a = P(F[3 * t]), b = P(F[3 * t + 1]), c = P(F[3 * t + 2]);
+    const x = sub(b, a), y = sub(c, a);
+    area.set(L0[t], (area.get(L0[t]) ?? 0) + Math.hypot(x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]) / 2);
+    for (let k = 0; k < 3; k++) {
+      const u = F[3 * t + k], w = F[3 * t + ((k + 1) % 3)], key = u < w ? u * K21 + w : w * K21 + u;
+      const o = edge.get(key);
+      if (o === undefined) { edge.set(key, t); continue; }
+      if (L0[o] === L0[t]) continue;
+      const l = dist(P(u), P(w));
+      for (const [r, n] of [[L0[t], L0[o]], [L0[o], L0[t]]]) { let m = shared.get(r); if (!m) shared.set(r, (m = new Map())); m.set(n, (m.get(n) ?? 0) + l); }
+    }
+  }
+  const sliver = new Set<number>();
+  for (const [r, m] of shared) { let per = 0; for (const l of m.values()) per += l; if ((area.get(r) ?? 0) < per * tol) sliver.add(r); }
+  if (!sliver.size) return L0;
+  const to = new Map<number, number>();
+  for (const r of sliver) {
+    let best = -1, bl = 0;
+    for (const [n, l] of shared.get(r)!) if (!sliver.has(n) && l > bl) { bl = l; best = n; }
+    if (best >= 0) to.set(r, best);
+  }
+  if (!to.size) return L0;
+  const L = Int32Array.from(L0);
+  for (let t = 0; t < nt; t++) { const n = to.get(L[t]); if (n !== undefined) L[t] = n; }
+  return L;
+}
 
 /** join every run of touching freeform (unfitted) regions into one label */
 function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model | null>): Int32Array {
@@ -176,7 +224,7 @@ const patchesMade = new Map<string, any>();
 /** a new part: the patches made for the last one are no use */
 export function forgetPatches() { patchesMade.clear(); }
 
-function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<string, any> = new Map(), canSplit = false) {
+function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, any> = new Map(), canSplit = false) {
   const TT = (globalThis as any).BREPDBG ? (() => { let t = Date.now(); return (l: string) => { const n = Date.now(); console.log("   time", l, n - t); t = n; }; })() : () => {};
   const { V, F, L, tol } = inp;
   const nt = F.length / 3;
@@ -335,24 +383,19 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   for (const ch of chains) ch.pts = ch.verts.map((v, i) => (i === 0 || i === ch.verts.length - 1 ? P(root(v)) : P(v)));
 
   TT("collapse");
-  // ---- topological vertices and edges
-  const gp = (p: ArrayLike<number>) => new oc.gp_Pnt(p[0], p[1], p[2]);
-  const tvert = new Map<number, any>();
-  const tv = (v: number) => {
-    const r = root(v);
-    let x = tvert.get(r);
-    if (!x) { x = new oc.BRepBuilderAPI_MakeVertex(gp(P(r))).Vertex(); tvert.set(r, x); }
-    return x;
-  };
-  const segEdge = new Map<number, any>();
+  // ---- edges: each chain of mesh edges between two corners becomes one curve (a line, an arc or a smooth curve
+  // through its points) where it can, and mesh segments where it can't; the same edge for every face using it
+  const P2 = (v: number) => P(root(v));
+  const segEdge = new Map<number, Edge | null>();
   /** the straight edge between two mesh vertices, shared by every face that uses it; null when they're one vertex */
-  const segmentEdge = (a: number, b: number) => {
+  const segmentEdge = (a: number, b: number): Edge | null | "SKIP" => {
     const ra = root(a), rb = root(b);
     if (ra === rb) return "SKIP";
     const k = ukey(ra, rb);
     let e = segEdge.get(k);
     if (e === undefined) {
-      try { const mk = new oc.BRepBuilderAPI_MakeEdge(tv(Math.min(ra, rb)), tv(Math.max(ra, rb))); e = mk.IsDone() ? mk.Edge() : null; } catch { e = null; }
+      const pa = P2(Math.min(ra, rb)), pb = P2(Math.max(ra, rb));
+      e = dist(pa, pb) > 1e-9 ? { c: lineCurve(pa, pb) } : null;
       segEdge.set(k, e);
     }
     return e;
@@ -361,8 +404,8 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   const tolE = Math.max(tol * 0.25, 1e-4);
   for (const ch of chains) {
     if (ch.collapsed || ch.poly || ch.pts.length === 2) continue;
-    const e = curveEdge(oc, ch.pts, tv(ch.verts[0]), tv(ch.verts[ch.verts.length - 1]), tolE);
-    if (!e) ch.poly = true; else ch.edge = e;
+    const c = curveEdge(ch.pts, tolE);
+    if (!c) ch.poly = true; else ch.edge = c;
   }
 
   TT("topo-edges");
@@ -389,39 +432,39 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
   // ---- faces
   const regionTris = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
-  const facesBy = new Map<number, Map<number, any[]>>(); // solid → shell piece → faces
+  const facesBy = new Map<number, Map<number, Made[]>>(); // solid → shell piece → faces
   let patched = 0, facets = 0;
   const split: number[] = [], curveFailed: number[] = [];
-  const addFace = (t: number, f: any) => {
+  const addFace = (t: number, f: Made) => {
     const s = inp.solidOf[t], c = inp.shellOf[t];
     let m = facesBy.get(s); if (!m) { m = new Map(); facesBy.set(s, m); }
     (m.get(c) ?? m.set(c, []).get(c)!).push(f);
   };
+  const cv = { chains, edgeChain, corners, edgeForward };
   for (const [r, tris] of regionTris) {
     if (isAn(r)) {
-      const face = analyticFace(oc, analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol, P);
-      if (!face) { if ((globalThis as any).BREPDBG) console.log("   face", r, inp.models.get(r)!.type, "failed at", lastWhy); failed.add(r); continue; }
-      addFace(tris[0], face);
+      const made = analyticFace(analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol, P);
+      if (!made) { if ((globalThis as any).BREPDBG) console.log("   face", r, inp.models.get(r)!.type, "failed at", lastWhy); failed.add(r); continue; }
+      addFace(tris[0], { ...made, region: r });
     } else {
       // freeform: one smooth patch through the region's points, bounded by its edges — when it follows the mesh
       // closely; else (or with holes in it) flat facets, as before
-      let patch: { face: any } | { why: "loops" | "fit" | "fail" } | null = null;
+      let patch: { face: FaceSpec } | { why: "loops" | "fit" | "fail" } | null = null;
       if (inp.patches !== false && tris.length >= 12) {
         // the same region (same triangles) as last round: the same answer
         const curved = inp.curveFree?.has(r) ?? false;
         const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}:${curved ? "c" : "s"}`;
-        // a patch that took is used again while its boundary is where it was (the shell is sewn, so it needn't share
-        // this round's edges): building it again is the slow part of a round
+        // a patch that took is used again while its boundary is where it was: building it again is the slow part
         let at = "";
         for (const lp of loops.get(r) ?? []) for (const j of lp) { const q = P(heA[j]); at += `${q[0].toFixed(5)},${q[1].toFixed(5)},${q[2].toFixed(5)};`; }
         const okKey = `${key}|${hashStr(at)}`;
         // (and from an earlier build of this part: the same face, with the same boundary, takes the same patch)
         const anyKey = `${r}:${tris.length}:${curved ? "c" : "s"}|${hashStr(at)}`;
-        patch = cache.get(okKey) ?? cache.get(key) ?? patchesMade.get(anyKey) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(oc, loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, { chains, edgeChain, corners, edgeForward }));
+        patch = cache.get(okKey) ?? cache.get(key) ?? patchesMade.get(anyKey) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, curved ? cv : undefined));
         if (patch && "why" in patch) cache.set(key, patch);
         else if (patch) { cache.set(okKey, patch); patchesMade.set(anyKey, patch); }
       }
-      if (patch && "face" in patch) { patched++; addFace(tris[0], patch.face); continue; }
+      if (patch && "face" in patch) { patched++; addFace(tris[0], { spec: patch.face, region: r, kind: "patch" }); continue; }
       // curved sides but no patch: its sides can't be facets' edges — build it again with mesh-segment sides
       if (inp.curveFree?.has(r)) { curveFailed.push(r); continue; }
       // not one simple, close-fitting patch: cut it in two and try the pieces (no point building facets for it now)
@@ -431,67 +474,107 @@ function buildOnce(oc: OC, inp: BuildInput, discarded: Set<number>, cache: Map<s
         const a = F[3 * t], b = F[3 * t + 1], c = F[3 * t + 2];
         const es = [segmentEdge(a, b), segmentEdge(b, c), segmentEdge(c, a)];
         if (es.some((e) => !e || e === "SKIP")) continue;
-        try {
-          const mw = new oc.BRepBuilderAPI_MakeWire();
-          [[a, b], [b, c], [c, a]].forEach(([u, w], k) => mw.Add(edgeForward(u, w) ? es[k] : oc.TopoDS.Edge(es[k].Reversed())));
-          const f = facet(oc, mw.Wire(), P(a), P(b), P(c));
-          if (f) addFace(t, f);
-        } catch { /* a degenerate sliver */ }
+        const cs = ([[a, b], [b, c], [c, a]] as const).map(([u, w], k) => (edgeForward(u, w) ? (es[k] as Edge).c : reverse((es[k] as Edge).c)));
+        const f = facet(cs, P2(a), P2(b), P2(c));
+        if (f) addFace(t, { spec: f, region: r, kind: "facet" });
       }
     }
   }
   if ([...failed].some((r) => !discarded.has(r)) || split.length || curveFailed.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed };
 
   TT("faces");
-  // ---- shells and solids
-  const builder = new oc.TopoDS_Builder();
-  const comp = new oc.TopoDS_Compound(); builder.MakeCompound(comp);
-  let solids = 0, open = 0;
-  for (const pieces of facesBy.values()) {
-    const shells: any[] = [];
-    for (const faces of pieces.values()) { const sh = closeShell(oc, faces, tol); if (sh) shells.push(sh); }
-    if (!shells.length) continue;
-    shells.sort((a, b) => bboxVolume(oc, b) - bboxVolume(oc, a));
-    const sol = trySolid(oc, shells) ?? (shells.length > 1 ? trySolid(oc, shells.slice(0, 1)) : null);
-    if (sol) { builder.Add(comp, sol); solids++; }
-    else { for (const sh of shells) builder.Add(comp, sh); open++; }
-  }
+  // ---- shells and solids: each piece's faces made and stitched by WASMLib (and checked: an analytic face that
+  // wouldn't make, or came out the wrong size, fails its region as before); a solid's biggest shell is its outside,
+  // the others hollows taken out of it
+  const stitch = Math.max(tol * 2, 1e-3);
+  const solidsOut: Shape[] = [], shellsOut: Shape[] = [];
+  let open = 0;
+  const made: Shape[] = [];
+  const free = () => { for (const s of made) s.delete(); };
+  try {
+    for (const pieces of facesBy.values()) {
+      const bodies: Shape[] = [];
+      for (const faces of pieces.values()) {
+        const want = faces.flatMap((f, i) => (f.kind === "analytic" && !f.thread ? [i] : []));
+        const r = facesToBody(faces.map((f) => f.spec), stitch, want);
+        made.push(r.body);
+        for (const i of r.failed) {
+          const f = faces[i];
+          if (f.kind === "analytic") failed.add(f.region);
+          else if (f.kind === "patch") { if (inp.curveFree?.has(f.region)) curveFailed.push(f.region); else failed.add(f.region); }
+        }
+        // a mis-trimmed face (the rest of a ball instead of its cap, say) gives itself away by its area
+        for (const i of want) {
+          const f = faces[i], a = r.areas[i];
+          if (!f.meshArea || !Number.isFinite(a)) continue;
+          const ratio = Math.abs(a) / f.meshArea;
+          // (beside a thread the face loses the part that ran down into its grooves, or gains the part its crest covers)
+          if (f.beside ? !(ratio > 0.05 && ratio < 2) : !(ratio > 0.7 && ratio < 1.3)) {
+            if ((globalThis as any).BREPDBG) console.log("   face", f.region, "area ratio", ratio.toFixed(3));
+            failed.add(f.region);
+          }
+        }
+        if (r.solid) bodies.push(r.body);
+        else {
+          if ((globalThis as any).BREPDBG) {
+            // (where it's open: the edges with a face on one side only)
+            const W = wasmlibModule() as any, p = (r.body as any).p;
+            const free = W.brepEdges(p).filter((e: number) => W.edgeFaces(e).length === 1);
+            console.log("   open shell:", free.length, "free edges", faces.length, "faces", r.failed.length, "failed");
+            for (const e of free.slice(0, 12)) { const q = W.edgeSample(e, [0, 0.5, 1], false); console.log("     free edge", Array.from(q as Float64Array).map((x: number) => x.toFixed(3)).join(" ")); }
+          }
+          shellsOut.push(r.body); open++;
+        }
+      }
+      if ([...failed].some((x) => !discarded.has(x)) || curveFailed.length) { free(); return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed }; }
+      if (!bodies.length) continue;
+      bodies.sort((a, b) => boxSize(b) - boxSize(a));
+      let sol = bodies[0];
+      for (const hollow of bodies.slice(1)) { const next = sol.cut(hollow); made.push(next); sol = next; }
+      solidsOut.push(sol);
+    }
+  } catch (e) { free(); throw e; }
+  const all = [...solidsOut, ...shellsOut];
+  const keep = (s: Shape) => { for (const x of made) if (x !== s) x.delete(); return s; };
+  if (!all.length) { free(); return { shape: null, failed, solids: 0, open, valid: false, patched, facets, split, curveFailed }; }
+  // (a compound copies what goes in it: everything made on the way goes)
+  const shape = all.length === 1 ? keep(all[0]) : keep(wasmlib.compound(all));
   let valid = false;
-  try { valid = new oc.BRepCheck_Analyzer(comp, true, false).IsValid(); } catch { /* */ }
-  return { shape: comp, failed, solids, open, valid, patched, facets, split, curveFailed };
+  try { valid = shape.isValid(); } catch { /* */ }
+  return { shape, failed, solids: solidsOut.length, open, valid, patched, facets, split, curveFailed };
 }
 
+/** how big a body is: the diagonal of its box */
+function boxSize(s: Shape): number { const b = s.bbox(); return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); }
+
 /**
- * A smooth surface for a freeform region (one boundary loop): OpenCascade's plate filling, held to the region's
- * boundary edges and passing near its inner mesh points. Only kept if it stays within a small distance of every
- * mesh point it was given, and meets its boundary — otherwise null (the region is rebuilt as facets).
+ * A smooth surface for a freeform region (one boundary loop): a bicubic B-spline fitted, as a height above the
+ * region's own plane, to its inner mesh points and to points along its boundary edges (held to those much harder),
+ * kept smooth by a small penalty on how its control net bends. Only kept if it stays within a small distance of every
+ * mesh point and every edge point it was given — otherwise the region is rebuilt as facets. A region that folds back
+ * over its own plane (a band round a part) can't be a height above it: that's a fit failure too.
  */
-function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => any, P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number,
-  cv?: { chains: Chain[]; edgeChain: Map<number, [number, number]>; corners: Set<number>; edgeForward: (a: number, b: number) => boolean }): { face: any } | { why: "loops" | "fit" | "fail" } {
+function patchFace(loops: number[][], heA: Int32Array, heB: Int32Array, segmentEdge: (a: number, b: number) => Edge | null | "SKIP", P: (v: number) => V3, tris: number[], F: Int32Array, tol: number, size: number, moved: number,
+  cv?: { chains: Chain[]; edgeChain: Map<number, [number, number]>; corners: Set<number>; edgeForward: (a: number, b: number) => boolean }): { face: FaceSpec } | { why: "loops" | "fit" | "fail" } {
   const dbg = ((globalThis as any).DBG || (globalThis as any).BREPDBG);
   const why = (w: "loops" | "fit" | "fail", m: string) => { if (dbg) console.log(`  patch (${tris.length} tris): ${m}`); return { why: w }; };
   if (loops.length !== 1) return why("loops", `${loops.length} loops`);
   const loop = loops[0];
   if (loop.length < 3) return why("fail", "tiny loop");
-  // (what matters is how many curves bound it, not how finely the mesh cut them: a FreeCAD export at its finest
-  // has hundreds of mesh edges round a small corner blend that's still three curves)
   if (tris.length > 60000) return why("loops", "too big for one patch");
   // its boundary: the curves the analytic faces round it use (one edge per curve), mesh segments where there's none
-  let edges: any[] | null = cv ? chainEdges(oc, loop, heA, heB, cv.chains, cv.edgeChain, cv.corners, segmentEdge, cv.edgeForward) : null;
-  if (!edges) {
-    edges = [];
-    for (const i of loop) { const e = segmentEdge(heA[i], heB[i]); if (e === "SKIP") continue; if (!e) return why("fail", "no edge"); edges.push(e); }
-  }
-  if (edges.length < 3 && !(edges.length >= 1 && cv)) return why("fail", "few edges");
-  if (edges.length > 48) {
-    if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && cv) {
-      const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
-      const cs = new Map<number, number>(); let nochain = 0;
-      for (const i of loop) { const ec = cv.edgeChain.get(ukey(heA[i], heB[i])); if (!ec) nochain++; else cs.set(ec[0], (cs.get(ec[0]) ?? 0) + 1); }
-      console.log("   loop", loop.length, "corners on loop", loop.filter((j) => cv.corners.has(heA[j])).length, "nochain", nochain, "chains", [...cs].map(([c, n]) => `${n}${cv.chains[c].edge ? "E" : cv.chains[c].poly ? "P" : cv.chains[c].collapsed ? "C" : "?"}`).join(" "));
+  let curves: Curve[] | null = cv ? chainCurves(loop, heA, heB, cv.chains, cv.edgeChain, cv.corners, segmentEdge, cv.edgeForward) : null;
+  if (!curves) {
+    curves = [];
+    for (const i of loop) {
+      const e = segmentEdge(heA[i], heB[i]);
+      if (e === "SKIP") continue;
+      if (!e) return why("fail", "no edge");
+      curves.push(heA[i] === heB[i] ? e.c : (rootOrder(heA[i], heB[i], cv?.edgeForward) ? e.c : reverse(e.c)));
     }
-    return why("loops", "too many edges for one patch");
   }
+  if (curves.length < 3 && !(curves.length >= 1 && cv)) return why("fail", "few edges");
+  if (curves.length > 48) return why("loops", "too many edges for one patch");
   const onEdge = new Set<number>(); for (const i of loop) { onEdge.add(heA[i]); onEdge.add(heB[i]); }
   const inner: number[] = [];
   const seen = new Set<number>();
@@ -500,38 +583,57 @@ function patchFace(oc: OC, loops: number[][], heA: Int32Array, heB: Int32Array, 
   // close to the mesh: within what its edges may already have moved (onto the surfaces round it), a little more on
   // big sculpted parts
   const allow = Math.max(10 * tol, 1.6 * moved, size * 0.0015);
-  const gp = (p: V3) => new oc.gp_Pnt(p[0], p[1], p[2]);
-  try {
-    // (curved sides — one edge per side — need more points along each to hold the surface to them)
-    const mf = cv ? new oc.BRepOffsetAPI_MakeFilling(3, 30, 2, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 8, 9) : new oc.BRepOffsetAPI_MakeFilling(3, 10, 1, false, 1e-5, Math.max(tol, 1e-4), 0.05, 0.1, 6, 6);
-    for (const e of edges) mf.Add(e, oc.GeomAbs_Shape.GeomAbs_C0, true);
-    const step = Math.max(1, Math.ceil(inner.length / (cv ? 160 : 60)));
-    for (let k = 0; k < inner.length; k += step) mf.Add(gp(P(inner[k])));
-    mf.Build(new oc.Message_ProgressRange());
-    if (!mf.IsDone()) return why("fit", "filling failed");
-    if (mf.G0Error() > allow) return why("fit", `edge error ${mf.G0Error()}`);
-    const face = oc.TopoDS.Face(mf.Shape());
-    // does it follow the mesh? every inner point (up to a few hundred) within `allow` of the patch
-    const dss = new oc.BRepExtrema_DistShapeShape();
-    dss.LoadS1(face);
-    const check = Math.max(1, Math.ceil(inner.length / 300));
-    for (let k = Math.floor(check / 2); k < inner.length; k += check) {
-      const vtx = new oc.BRepBuilderAPI_MakeVertex(gp(P(inner[k]))).Vertex();
-      dss.LoadS2(vtx); dss.Perform();
-      if (!dss.IsDone() || dss.Value() > allow) return why("fit", `off the mesh by ${dss.Value()}`);
-    }
-    return { face };
-  } catch (e) { return why("fit", "threw " + e); }
+  // the region's plane, and its points as heights above it
+  const pts: V3[] = [];
+  for (const v of seen) pts.push(P(v));
+  let c: V3 = [0, 0, 0]; for (const q of pts) c = add(c, scale(q, 1 / pts.length));
+  let nrm: V3 = [0, 0, 0];
+  const triN = (t: number) => { const a = P(F[3 * t]), b = P(F[3 * t + 1]), d = P(F[3 * t + 2]); const x = sub(b, a), y = sub(d, a); return [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]] as V3; };
+  for (const t of tris) nrm = add(nrm, triN(t));
+  if (Math.hypot(...nrm) < 1e-12) return why("fit", "no direction");
+  nrm = unit(nrm);
+  // (a height field only if every facet faces the same way as the whole: a region that folds over can't be one)
+  for (const t of tris) { const n = triN(t), l = Math.hypot(...n); if (l > 1e-12 && dot(n, nrm) / l < 0.08) return why("fit", "folds over its plane"); }
+  const f = frameOf(c, nrm);
+  const uvOf = (q: V3) => { const d = sub(q, f.o); return [dot(d, f.x), dot(d, f.y)] as [number, number]; };
+  // the boundary, sampled along each edge curve
+  const edgePts: V3[] = [];
+  for (const cc of curves) { const n = cc.p === 1 && cc.P.length === 6 ? 4 : 10; for (let k = 0; k < n; k++) edgePts.push(curveAt(cc, cc.U[0] + ((cc.U[cc.U.length - 1] - cc.U[0]) * k) / n)); }
+  const step = Math.max(1, Math.ceil(inner.length / 400));
+  const innerPts = inner.filter((_, k) => k % step === 0).map((v) => P(v));
+  const samples = [
+    ...innerPts.map((p) => { const [u, v] = uvOf(p); return { u, v, p, w: 1 }; }),
+    ...edgePts.map((p) => { const [u, v] = uvOf(p); return { u, v, p, w: 30 }; }),
+  ];
+  let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+  for (const s of samples) { u0 = Math.min(u0, s.u); u1 = Math.max(u1, s.u); v0 = Math.min(v0, s.v); v1 = Math.max(v1, s.v); }
+  const mu = 0.05 * (u1 - u0) + 1e-3, mv = 0.05 * (v1 - v0) + 1e-3;
+  u0 -= mu; u1 += mu; v0 -= mv; v1 += mv;
+  const nc = Math.max(4, Math.min(cv ? 16 : 12, Math.round(Math.sqrt(samples.length) / 2)));
+  let srf;
+  try { srf = fitSurface(samples, u0, u1, v0, v1, nc, 1e-6 * samples.length); } catch (e) { return why("fit", "fit failed: " + e); }
+  // does it follow the mesh, and meet its edges?
+  let worst = 0, worstEdge = 0;
+  for (const s of samples) {
+    const d = dist(surfaceAt(srf, s.u, s.v), s.p);
+    if (s.w > 1) worstEdge = Math.max(worstEdge, d); else worst = Math.max(worst, d);
+  }
+  if (worstEdge > allow) return why("fit", `edge error ${worstEdge}`);
+  if (worst > allow) return why("fit", `off the mesh by ${worst}`);
+  // the surface's normal (u × v, the frame's normal) faces the way the mesh does: the material is behind it
+  return { face: { surface: srf, reversed: false, loops: [{ curves, senses: curves.map(() => 1) }] } };
 }
+/** which way a mesh segment runs along its shared edge (the edge runs from the lower-numbered corner) */
+const rootOrder = (a: number, b: number, edgeForward?: (a: number, b: number) => boolean) => (edgeForward ? edgeForward(a, b) : a < b);
 
-/** a boundary loop as edges, one per curve where the curve was built (as analytic faces take them); null if not */
-function chainEdges(oc: OC, loop0: number[], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>, corners: Set<number>,
-  segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean): any[] | null {
+/** a boundary loop as curves, one per chain where the chain's curve was made (as analytic faces take them); null if not */
+function chainCurves(loop0: number[], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>, corners: Set<number>,
+  segmentEdge: (a: number, b: number) => Edge | null | "SKIP", edgeForward: (a: number, b: number) => boolean): Curve[] | null {
   const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
   const starts = loop0.findIndex((j) => corners.has(heA[j]));
   if (starts < 0) return null;
   const loop = loop0.slice(starts).concat(loop0.slice(0, starts));
-  const edges: any[] = [];
+  const out: Curve[] = [];
   let k = 0;
   while (k < loop.length) {
     const a = heA[loop[k]], b = heB[loop[k]];
@@ -545,34 +647,37 @@ function chainEdges(oc: OC, loop0: number[], heA: Int32Array, heB: Int32Array, c
         const a2 = heA[loop[k]], b2 = heB[loop[k]];
         const e = segmentEdge(a2, b2);
         if (!e) return null;
-        if (e !== "SKIP") edges.push(edgeForward(a2, b2) ? e : oc.TopoDS.Edge(e.Reversed()));
+        if (e !== "SKIP") out.push(edgeForward(a2, b2) ? e.c : reverse(e.c));
         k++;
       }
-    } else { edges.push(fwd ? ch.edge : oc.TopoDS.Edge(ch.edge.Reversed())); k += n; }
+    } else { out.push(fwd ? ch.edge : reverse(ch.edge)); k += n; }
   }
-  return edges;
+  return out;
 }
 
-function facet(oc: OC, wire: any, p0: V3, p1: V3, p2: V3) {
-  const n = cross3(sub(p1, p0), sub(p2, p0));
-  const l = Math.hypot(n[0], n[1], n[2]);
-  if (l < 1e-14) { const mf = new oc.BRepBuilderAPI_MakeFace(wire, true); return mf.IsDone() ? mf.Face() : null; }
-  const pl = new oc.gp_Pln(new oc.gp_Pnt(p0[0], p0[1], p0[2]), new oc.gp_Dir(n[0] / l, n[1] / l, n[2] / l));
-  const mf = new oc.BRepBuilderAPI_MakeFace(pl, wire, false);
-  return mf.IsDone() ? mf.Face() : null;
+/** a flat triangle: its plane (round the right way: the mesh's triangles run anticlockwise seen from outside) */
+function facet(curves: Curve[], p0: V3, p1: V3, p2: V3): FaceSpec | null {
+  const x = sub(p1, p0), y = sub(p2, p0);
+  const n: V3 = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+  if (Math.hypot(...n) < 1e-14) return null;
+  const f = frameOf(p0, n, x);
+  const uv = [p0, p1, p2].map((q) => { const d = sub(q, f.o); return [dot(d, f.x), dot(d, f.y)]; });
+  const [u0, u1] = room(Math.min(...uv.map((q) => q[0])), Math.max(...uv.map((q) => q[0])));
+  const [v0, v1] = room(Math.min(...uv.map((q) => q[1])), Math.max(...uv.map((q) => q[1])));
+  return { surface: planeSurface(f, u0, u1, v0, v1), reversed: false, loops: [{ curves, senses: [1, 1, 1] }] };
 }
-const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
-/** a line, circular arc or B-spline through the chain points, between the given vertices */
-function curveEdge(oc: OC, P: V3[], v1: any, v2: any, tolE: number): any | null {
+/** a line, circular arc or smooth curve through the chain points, from its first to its last */
+function curveEdge(P: V3[], tolE: number): Curve | null {
   const p0 = P[0], p1 = P[P.length - 1];
   const d = sub(p1, p0), Lc = Math.hypot(d[0], d[1], d[2]);
+  const dbg = (globalThis as any).DBG || (globalThis as any).BREPDBG;
   try {
     if (Lc > 1e-9) {
       const u = scale(d, 1 / Lc);
       let dev = 0;
       for (const p of P) { const o = sub(p, p0); const t = dot(o, u); dev = Math.max(dev, Math.hypot(o[0] - u[0] * t, o[1] - u[1] * t, o[2] - u[2] * t)); }
-      if (dev < tolE) { const mk = new oc.BRepBuilderAPI_MakeEdge(v1, v2); return mk.IsDone() ? mk.Edge() : null; }
+      if (dev < tolE) return lineCurve(p0, p1);
     }
     if (P.length >= 3) {
       const flat = new Float64Array(P.length * 3); P.forEach((p, i) => flat.set(p, 3 * i));
@@ -584,49 +689,43 @@ function curveEdge(oc: OC, P: V3[], v1: any, v2: any, tolE: number): any | null 
         const c = fitCircle2d(X);
         if (c && c.r < 1e5) {
           let dev = 0; for (let i = 0; i < P.length; i++) dev = Math.max(dev, Math.abs(Math.hypot(X[2 * i] - c.c[0], X[2 * i + 1] - c.c[1]) - c.r));
-          if (dev < tolE) {
-            const mid = P[Math.floor(P.length / 2)];
-            const arc = new oc.GC_MakeArcOfCircle(new oc.gp_Pnt(...p0), new oc.gp_Pnt(...mid), new oc.gp_Pnt(...p1));
-            if (arc.IsDone()) { const mk = new oc.BRepBuilderAPI_MakeEdge(arc.Value(), v1, v2); if (mk.IsDone()) return mk.Edge(); }
+          // (a closed chain is never one: chains run between two corners)
+          if (dev < tolE && dist(p0, p1) > 1e-9) {
+            // (and it runs by the chain: three points nearly in a line make a huge circle, easily the wrong way round)
+            const arcC = arc3(p0, P[Math.floor(P.length / 2)], p1);
+            if (arcC && Array.from({ length: 17 }, (_, i) => curveAt(arcC, arcC.U[0] + ((arcC.U[arcC.U.length - 1] - arcC.U[0]) * i) / 16)).every((q) => distToPolyline(q, P) <= Math.max(4 * tolE, 1e-3))) return arcC;
           }
         }
       }
     }
     // (repeated points — a fine mesh's chain projected onto its surfaces can bunch up — wreck the spline's spacing)
     // a boundary that zig-zags over a fine mesh's triangles (along a tangent seam, say) steps back and forth along
-    // the curve; a spline made to pass through every one of those points loops. Keep points a decent step apart
-    let len = 0; for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]);
+    // the curve; a spline made to pass through every one of those points loops. Keep points a decent step apart,
     // and evenly: a long straight run then a tight turn, spaced as the mesh had them, makes the spline overshoot
+    let len = 0; for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]);
     const N = Math.max(8, Math.min(64, Math.ceil(len / Math.max(4 * tolE, 0.02))));
-    let pts: V3[] = [P[0]];
-    { let acc = 0, seg = 0, segL = 0; const target = (k: number) => (len * k) / N;
-      const cum: number[] = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
+    const pts: V3[] = [P[0]];
+    { let seg = 0; const cum: number[] = [0]; for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
       for (let k = 1; k < N; k++) {
-        const t = target(k); while (seg + 1 < P.length - 1 && cum[seg + 1] < t) seg++;
-        segL = cum[seg + 1] - cum[seg]; acc = segL > 0 ? (t - cum[seg]) / segL : 0;
+        const t = (len * k) / N; while (seg + 1 < P.length - 1 && cum[seg + 1] < t) seg++;
+        const segL = cum[seg + 1] - cum[seg], acc = segL > 0 ? (t - cum[seg]) / segL : 0;
         const a = P[seg], b = P[seg + 1]; pts.push([a[0] + (b[0] - a[0]) * acc, a[1] + (b[1] - a[1]) * acc, a[2] + (b[2] - a[2]) * acc]);
       }
       pts.push(P[P.length - 1]); }
-    if (pts.length > 200) { const idx = new Set<number>(); for (let i = 0; i < 200; i++) idx.add(Math.round((i * (pts.length - 1)) / 199)); pts = [...idx].sort((a, b) => a - b).map((i) => pts[i]); }
-    const arr = new oc.NCollection_Array1_gp_Pnt(1, pts.length);
-    pts.forEach((q, i) => arr.SetValue(i + 1, new oc.gp_Pnt(q[0], q[1], q[2])));
-    const api = new oc.GeomAPI_PointsToBSpline(arr, 2, 8, oc.GeomAbs_Shape.GeomAbs_C2, tolE * 0.5);
-    if (!api.IsDone()) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("   spline not done pts", P.length, "kept", pts.length); return null; }
-    // a spline can pass through every point and still swing wildly between them: check it stays by the chain
-    const crv = api.Curve();
-    const c = typeof crv.get === "function" ? crv.get() : crv;
-    const u0 = c.FirstParameter(), u1 = c.LastParameter();
+    // (a closed chain — it starts where it ends — would be a curve of no length)
+    if (dist(pts[0], pts[pts.length - 1]) < 1e-9) return null;
+    const c = interpolate(pts);
+    // a curve can pass through every point and still swing wildly between them: check it stays by the chain
     // (measured against the chain's straight segments, so a true curve's sag between points is allowed for)
     let maxStep = 0; for (let i = 1; i < P.length; i++) maxStep = Math.max(maxStep, Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1], P[i][2] - P[i - 1][2]));
     const lim = Math.max(10 * tolE, 0.02, 0.2 * maxStep);
     for (let i = 0; i <= 64; i++) {
-      const q = c.Value(u0 + ((u1 - u0) * i) / 64);
-      const dd = distToPolyline([q.X(), q.Y(), q.Z()], P);
-      if (dd > lim) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) { const sp = P.slice(1).map((q, i) => Math.hypot(q[0] - P[i][0], q[1] - P[i][1], q[2] - P[i][2])); console.log("   spline off its chain by", dd.toFixed(4), "pts", P.length, "len", len.toFixed(3), "steps", sp.map((x) => x.toFixed(3)).join(" ")); } return null; }
+      const q = curveAt(c, i / 64);
+      const dd = distToPolyline(q, P);
+      if (dd > lim) { if (dbg) console.log("   spline off its chain by", dd.toFixed(4), "pts", P.length, "len", len.toFixed(3)); return null; }
     }
-    const mk = new oc.BRepBuilderAPI_MakeEdge(crv, v1, v2);
-    return mk.IsDone() ? mk.Edge() : null;
-  } catch (e) { if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
+    return c;
+  } catch (e) { if (dbg) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
 }
 
 /** how far a point is from a polyline */
@@ -641,90 +740,110 @@ function distToPolyline(p: V3, P: V3[]): number {
   return P.length === 1 ? Math.hypot(...sub(p, P[0])) : best;
 }
 
-/** x direction of a surface frame that puts the parametric seam away from the region */
-function seamDir(axis: V3, center: V3, pts: V3[]): V3 | null {
-  let m: V3 = [0, 0, 0]; let n = 0;
-  for (const p of pts) {
-    const v = sub(p, center); const h = dot(v, axis);
-    const r = sub(v, scale(axis, h)); const l = Math.hypot(r[0], r[1], r[2]);
-    if (l > 1e-12) { m = add(m, scale(r, 1 / l)); n++; }
-  }
-  if (!n) return null;
-  m = scale(m, 1 / n);
-  if (Math.hypot(m[0], m[1], m[2]) < 0.05) return null; // full revolution: a seam is unavoidable
-  const x = scale(unit(m), -1);
-  return unit(sub(x, scale(axis, dot(x, axis))));
-}
-function ax3(oc: OC, o: V3, a: V3, x: V3 | null) {
-  const P = new oc.gp_Pnt(o[0], o[1], o[2]), A = new oc.gp_Dir(a[0], a[1], a[2]);
-  if (!x || Math.hypot(...x) < 1e-9) return new oc.gp_Ax3(P, A);
-  return new oc.gp_Ax3(P, A, new oc.gp_Dir(x[0], x[1], x[2]));
-}
 
-function makeSurface(oc: OC, m: Model, pts: V3[]): { surf: any; pln?: any; vOf?: (p: V3) => number } {
-  if (m.type === "plane") return { surf: null, pln: new oc.gp_Pln(new oc.gp_Pnt(...m.origin), new oc.gp_Dir(...m.normal)) };
-  if (m.type === "cylinder") {
-    const x = seamDir(m.axis, m.origin, pts);
-    return { surf: new oc.Geom_CylindricalSurface(ax3(oc, m.origin, m.axis, x), m.radius), vOf: (p) => dot(sub(p, m.origin), m.axis) };
+/** an analytic face's surface: its model as NURBS, covering the face's points with room to spare, any seam (where a
+ *  closed surface meets itself) where the face doesn't reach */
+function surfaceFor(m: Model, pts: V3[]) {
+  if (m.type === "plane") {
+    const f = frameOf(m.origin, m.normal);
+    let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const q of pts) { const d = sub(q, f.o); const u = dot(d, f.x), v = dot(d, f.y); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    [u0, u1] = room(u0, u1); [v0, v1] = room(v0, v1);
+    return planeSurface(f, u0, u1, v0, v1);
+  }
+  if (m.type === "cylinder" || m.type === "cone") {
+    const o = m.type === "cone" ? m.apex : m.origin;
+    let f = frameOf(o, m.axis);
+    f = turnFrame(f, seamAngle(f, pts));
+    const tan = m.type === "cone" ? Math.tan(m.angle) : 0, r = m.type === "cone" ? 0 : m.radius;
+    let [v0, v1] = [Infinity, -Infinity];
+    for (const q of pts) { const v = dot(sub(q, f.o), f.z); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    [v0, v1] = room(v0, v1);
+    if (tan) v0 = Math.max(v0, Math.min(1e-6, v1 / 2));   // (not past the apex)
+    return coneSurface(f, r, tan, v0, v1);
   }
   if (m.type === "sphere") {
+    // poles off the face: square to the way it faces; the seam behind it
     let d: V3 = [0, 0, 0]; for (const p of pts) d = add(d, scale(sub(p, m.center), 1 / pts.length));
-    if (Math.hypot(...d) > 0.05 * m.radius) {
-      d = unit(d);
-      const z = unit(cross3(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
-      return { surf: new oc.Geom_SphericalSurface(ax3(oc, m.center, z, scale(d, -1)), m.radius) };
-    }
-    return { surf: new oc.Geom_SphericalSurface(ax3(oc, m.center, [0, 0, 1], null), m.radius) };
+    let f: Frame;
+    if (Math.hypot(...d) > 0.05 * m.radius) { d = unit(d); f = frameOf(m.center, unit(crossV(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])), scale(d, -1)); }
+    else f = frameOf(m.center, [0, 0, 1]);
+    f = turnFrame(f, seamAngle(f, pts));
+    return sphereSurface(f, m.radius);
   }
   if (m.type === "torus") {
-    const x = seamDir(m.axis, m.center, pts) ?? perpBasis(m.axis)[0];
-    const prim = new oc.BRepPrimAPI_MakeTorus(new oc.gp_Ax2(new oc.gp_Pnt(...m.center), new oc.gp_Dir(...m.axis), new oc.gp_Dir(...x)), m.major, m.minor).Shape();
-    const ex = new oc.TopExp_Explorer(prim, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
-    return { surf: oc.BRep_Tool.Surface(oc.TopoDS.Face(ex.Current())) };
-  }
-  if (m.type === "cone") {
-    const hs = pts.map((p) => dot(sub(p, m.apex), m.axis)).sort((a, b) => a - b);
-    const h = Math.max(hs[Math.floor(hs.length / 2)], 1e-3);
-    const loc = add(m.apex, scale(m.axis, h));
-    const x = seamDir(m.axis, m.apex, pts);
-    const surf = new oc.Geom_ConicalSurface(ax3(oc, loc, m.axis, x), m.angle, h * Math.tan(m.angle));
-    return { surf, vOf: (p) => (dot(sub(p, m.apex), m.axis) - h) / Math.cos(m.angle) };
+    let f = frameOf(m.center, m.axis);
+    f = turnFrame(f, seamAngle(f, pts));
+    const phi = widestGap(pts.map((q) => tubeAngle(f, m.major, q)));
+    return torusSurface(f, m.major, m.minor, phi, phi + 2 * Math.PI);
   }
   throw new Error("surface " + (m as any).type);
 }
+const crossV = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+/**
+ * How many times a loop of points goes round the axis through o along a (0 when it doesn't). Points on or near the
+ * axis are left out: a cone's tip, where a face's edges meet on the axis, has no angle round it (and, moved a hair off
+ * the axis onto the faces round it, any angle at all).
+ */
+function winding(ps: V3[], o: V3, a: V3): number {
+  const f = frameOf(o, a);
+  const polar = ps.map((p) => { const d = sub(p, o), x = dot(d, f.x), y = dot(d, f.y); return { r: Math.hypot(x, y), ang: Math.atan2(y, x) }; });
+  const far = Math.max(0, ...polar.map((q) => q.r));
+  const off = polar.filter((q) => q.r > 0.05 * far);
+  if (off.length < 3) return 0;
+  let total = 0;
+  for (let i = 0; i < off.length; i++) {
+    let da = off[(i + 1) % off.length].ang - off[i].ang;
+    while (da > Math.PI) da -= 2 * Math.PI; while (da < -Math.PI) da += 2 * Math.PI;
+    total += da;
+  }
+  return Math.round(total / (2 * Math.PI));
+}
 
 export let lastWhy = "";
-function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
-  segmentEdge: (a: number, b: number) => any, edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number,
-  at?: (v: number) => V3): any | null {
+function analyticFace(m: Model, isThread: boolean, besideThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
+  segmentEdge: (a: number, b: number) => Edge | null | "SKIP", edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number,
+  at?: (v: number) => V3): Omit<Made, "region"> | null {
   const vset = new Set<number>(); for (const t of tris) for (let k = 0; k < 3; k++) vset.add(F[3 * t + k]);
   const regionPts: V3[] = [...vset].map((v) => [V[3 * v], V[3 * v + 1], V[3 * v + 2]]);
-  let S: ReturnType<typeof makeSurface>;
-  try { S = makeSurface(oc, m, regionPts); } catch { return (lastWhy = "L668", null); }
   // does the surface normal agree with the mesh's outward normal?
   let agreeSum = 0, meshArea = 0;
   for (const t of tris) {
     const a = [V[3 * F[3 * t]], V[3 * F[3 * t] + 1], V[3 * F[3 * t] + 2]] as V3;
     const b = [V[3 * F[3 * t + 1]], V[3 * F[3 * t + 1] + 1], V[3 * F[3 * t + 1] + 2]] as V3;
     const c = [V[3 * F[3 * t + 2]], V[3 * F[3 * t + 2] + 1], V[3 * F[3 * t + 2] + 2]] as V3;
-    const n = cross3(sub(b, a), sub(c, a));
+    const n = crossV(sub(b, a), sub(c, a));
     meshArea += Math.hypot(...n) / 2;
     const cen: V3 = [(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3];
     agreeSum += dot(fit.normalAt(m, cen), n);
   }
   const agree = agreeSum >= 0;
+  const base = { kind: "analytic" as const, meshArea, thread: isThread, beside: besideThread };
+  const loopPts = (loop: number[]) => loop.map((j) => (at ? at(heA[j]) : [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3));
+  // a closed surface with no boundary (a whole ball or torus)
+  if (!loops.length) {
+    if (m.type !== "sphere" && m.type !== "torus") return (lastWhy = "no loops", null);
+    try { return { ...base, spec: { surface: surfaceFor(m, regionPts), reversed: !agree, loops: [] } }; } catch { return (lastWhy = "whole surface", null); }
+  }
+  // a face that goes all the way round its axis (a band between two rims, a dome on one) is made from its parameters:
+  // its own seam, where its surface meets itself, couldn't be trimmed
+  const axisOf = m.type === "cylinder" ? [m.origin, m.axis] : m.type === "cone" ? [m.apex, m.axis] : m.type === "torus" ? [m.center, m.axis] : null;
+  const wraps = axisOf ? loops.some((lp) => winding(loopPts(lp), axisOf[0] as V3, axisOf[1] as V3) !== 0) : false;
+  if (wraps || loops.some((lp) => !lp.some((j) => corners.has(heA[j])))) {
+    const f = bandFace(m, loops.map(loopPts), agree, tol, regionPts);
+    if (!f) return (lastWhy = "band", null);
+    return { ...base, spec: f };
+  }
   const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
-  const wires: any[] = [];
+  const out: { curves: Curve[]; senses: number[]; pts: V3[] }[] = [];
   for (let loop of loops) {
     const starts = loop.findIndex((j) => corners.has(heA[j]));
-    // (a boundary with no corner on it at all: a plain band between two rims is made from its parameters)
-    if (starts < 0) return bandFace(oc, m, S, loops, heA, V, agree, tol, at, regionPts) ?? (lastWhy = "L685", null);
     loop = loop.slice(starts).concat(loop.slice(0, starts));
-    const edges: any[] = [];
+    const curves: Curve[] = [];
     let k = 0;
     while (k < loop.length) {
       const a = heA[loop[k]], b = heB[loop[k]];
-      const ec = edgeChain.get(ukey(a, b)); if (!ec) return (lastWhy = "L691", null);
+      const ec = edgeChain.get(ukey(a, b)); if (!ec) return (lastWhy = "no chain", null);
       const [ci, idx] = ec; const ch = chains[ci];
       const fwd = ch.verts[idx] === a;
       const n = ch.verts.length - 1;
@@ -733,164 +852,82 @@ function analyticFace(oc: OC, m: Model, isThread: boolean, besideThread: boolean
         for (let s = 0; s < n && k < loop.length; s++) {
           const a2 = heA[loop[k]], b2 = heB[loop[k]];
           const e = segmentEdge(a2, b2);
-          if (!e) return (lastWhy = "L700", null);
-          if (e !== "SKIP") edges.push(edgeForward(a2, b2) ? e : oc.TopoDS.Edge(e.Reversed()));
+          if (!e) return (lastWhy = "no segment", null);
+          if (e !== "SKIP") curves.push(edgeForward(a2, b2) ? e.c : reverse(e.c));
           k++;
         }
-      } else { edges.push(fwd ? ch.edge : oc.TopoDS.Edge(ch.edge.Reversed())); k += n; }
+      } else { curves.push(fwd ? ch.edge : reverse(ch.edge)); k += n; }
     }
-    if (!edges.length) continue;
-    try {
-      const mw = new oc.BRepBuilderAPI_MakeWire();
-      for (const e of edges) mw.Add(e);
-      if (!mw.IsDone()) return (lastWhy = "L710", null);
-      const w = mw.Wire();
-      wires.push(agree ? w : oc.TopoDS.Wire(w.Reversed()));
-    } catch { return (lastWhy = "L713", null); }
+    if (!curves.length) continue;
+    const pts: V3[] = [];
+    for (const c of curves) for (let i = 0; i < c.P.length / 3; i++) pts.push([c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]]);
+    out.push({ curves, senses: curves.map(() => 1), pts });
   }
-  let face: any;
-  try {
-    if (!wires.length) {
-      // a closed surface with no boundary (a whole ball or torus)
-      const mf = S.pln ? new oc.BRepBuilderAPI_MakeFace(S.pln) : new oc.BRepBuilderAPI_MakeFace(S.surf, tol * 0.1);
-      if (!mf.IsDone()) return (lastWhy = "L720", null);
-      face = mf.Face();
-    } else {
-      const mf = S.pln ? new oc.BRepBuilderAPI_MakeFace(S.pln, wires[0], false) : new oc.BRepBuilderAPI_MakeFace(S.surf, wires[0], false);
-      for (let i = 1; i < wires.length; i++) mf.Add(wires[i]);
-      if (!mf.IsDone()) return (lastWhy = "L725", null);
-      face = mf.Face();
-      const sf = new oc.ShapeFix_Face(face);
-      sf.SetPrecision(tol * 0.1); sf.SetMaxTolerance(Math.max(tol * 5, 0.1));
-      sf.Perform();
-      face = sf.Face();
-      if (!new oc.BRepCheck_Analyzer(face, true, false).IsValid()) {
-        const sf2 = new oc.ShapeFix_Face(face);
-        sf2.SetPrecision(tol * 0.1); sf2.SetMaxTolerance(Math.max(tol * 5, 0.1));
-        sf2.FixMissingSeam(); sf2.FixOrientation();
-        face = sf2.Face();
-      }
-    }
-    if (!agree) face = oc.TopoDS.Face(face.Reversed());
-  } catch { return (lastWhy = "L739", null); }
-  if (face.IsNull() || !new oc.BRepCheck_Analyzer(face, true, false).IsValid()) {
-    face = bandFace(oc, m, S, loops, heA, V, agree, tol, at, regionPts);
-    if (!face) return (lastWhy = "L742", null);
-  }
-  // a mis-trimmed face (the rest of a ball instead of its cap, say) gives itself away by its area
-  if (!isThread && meshArea > 0) {
-    const props = new oc.GProp_GProps();
-    oc.BRepGProp.SurfaceProperties(face, props, false, false);
-    const ratio = Math.abs(props.Mass()) / meshArea;
-    // (beside a thread the face loses the part that ran down into its grooves, or gains the part its crest covers)
-    if (besideThread ? !(ratio > 0.05 && ratio < 2) : !(ratio > 0.7 && ratio < 1.3)) return (lastWhy = "L750", null);
-  }
-  return face;
-}
-
-/** a full band of a cylinder or cone between two circles square to its axis, built from parameters */
-/** (`at`: where the boundary's vertices went — a thread's edge goes out to its crest — else where the mesh has them) */
-function bandFace(oc: OC, m: Model, S: ReturnType<typeof makeSurface>, loops: number[][], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at?: (v: number) => V3, regionPts?: V3[]) {
-  const B = (...x: any[]) => { if ((globalThis as any).BREPDBG) console.log("   band:", ...x); };
-  if (m.type === "sphere" && loops.length === 1 && regionPts?.length) return capFace(oc, m, loops[0], heA, V, agree, tol, at, regionPts);
-  if ((m.type !== "cylinder" && m.type !== "cone") || loops.length !== 2 || !S.vOf) { B("type/loops", m.type, loops.length); return null; }
-  const vs: number[] = [];
-  for (const loop of loops) {
-    const ps = loop.map((j) => (at ? at(heA[j]) : [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3));
-    const hs = ps.map((p) => dot(p, m.axis));
-    if (Math.max(...hs) - Math.min(...hs) > Math.max(tol * 2, 1e-3)) { B("loop not level", Math.min(...hs), Math.max(...hs), "n", hs.length); return null; }
-    vs.push(S.vOf(ps[0]));
-  }
-  vs.sort((a, b) => a - b);
-  if (vs[1] - vs[0] < 1e-6) return null;
-  try {
-    const mf = new oc.BRepBuilderAPI_MakeFace(S.surf, 0, 2 * Math.PI, vs[0], vs[1], tol * 0.1);
-    if (!mf.IsDone()) return null;
-    let face = mf.Face();
-    if (!agree) face = oc.TopoDS.Face(face.Reversed());
-    return new oc.BRepCheck_Analyzer(face, true, false).IsValid() ? face : null;
-  } catch { return null; }
+  if (!out.length) return (lastWhy = "no curves", null);
+  // the outer loop first: the one reaching furthest
+  const reach = (l: { pts: V3[] }) => { const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity]; for (const q of l.pts) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], q[i]); hi[i] = Math.max(hi[i], q[i]); } return Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); };
+  out.sort((a, b) => reach(b) - reach(a));
+  let surface;
+  try { surface = surfaceFor(m, [...regionPts, ...out.flatMap((l) => l.pts)]); } catch { return (lastWhy = "surface", null); }
+  return { ...base, spec: { surface, reversed: !agree, loops: out.map((l) => ({ curves: l.curves, senses: l.senses })) } };
 }
 
 /**
- * A ball's cap — a dome on a face, a dimple in it — bounded by one flat circle, made from its parameters: the
- * boundary fitted from facets can stray off the ball enough to spoil a trimmed face.
+ * A face that goes all the way round its axis, made from its parameters: a band of a cylinder, cone, ball or torus
+ * between two rims square to its axis, or a dome (of a ball, or a cone's tip) inside one. `rims`: each boundary loop's
+ * points (where its corners went: a thread's edge goes out to its crest).
  */
-function capFace(oc: OC, m: Extract<Model, { type: "sphere" }>, loop: number[], heA: Int32Array, V: Float64Array, agree: boolean, tol: number, at: ((v: number) => V3) | undefined, regionPts: V3[]) {
-  const ps = loop.map((j) => (at ? at(heA[j]) : [V[3 * heA[j]], V[3 * heA[j] + 1], V[3 * heA[j] + 2]] as V3));
-  if (ps.length < 6) return null;
-  let c0: V3 = [0, 0, 0]; for (const p of ps) c0 = add(c0, scale(p, 1 / ps.length));
-  // the loop's plane (Newell), turned towards the cap
-  let n: V3 = [0, 0, 0];
-  for (let i = 0; i < ps.length; i++) { const a = ps[i], b = ps[(i + 1) % ps.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); }
-  if (Math.hypot(...n) < 1e-12) return null;
-  n = unit(n);
-  if (ps.some((p) => Math.abs(dot(sub(p, c0), n)) > Math.max(tol * 3, 2e-3))) return null;
-  let side: V3 = [0, 0, 0]; for (const p of regionPts) side = add(side, sub(p, c0));
-  if (dot(side, n) < 0) n = scale(n, -1);
-  const lat = Math.asin(Math.max(-1, Math.min(1, dot(sub(c0, m.center), n) / m.radius)));
-  if (!(lat < Math.PI / 2 - 1e-6)) return null;
-  try {
-    // (a right-handed frame: its normal points out of the ball, as the ball's surface above does)
-    const x = unit(cross3(n, Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
-    const surf = new oc.Geom_SphericalSurface(ax3(oc, m.center, n, x), m.radius);
-    const mf = new oc.BRepBuilderAPI_MakeFace(surf, 0, 2 * Math.PI, lat, Math.PI / 2, tol * 0.1);
-    if (!mf.IsDone()) return null;
-    let face = mf.Face();
-    if (!agree) face = oc.TopoDS.Face(face.Reversed());
-    return new oc.BRepCheck_Analyzer(face, true, false).IsValid() ? face : null;
-  } catch { return null; }
-}
-
-/** faces → one closed shell: as built when their edges are shared, otherwise sewn */
-function closeShell(oc: OC, faces: any[], tol: number): any | null {
-  const sew = new oc.BRepBuilderAPI_Sewing(Math.max(tol * 2, 1e-3), true, true, true, false);
-  for (const f of faces) sew.Add(f);
-  sew.Perform(new oc.Message_ProgressRange());
-  const sewed = sew.SewedShape();
-  // keep the biggest shell
-  let best: any = null, nb = -1;
-  const ex = new oc.TopExp_Explorer(sewed, oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
-  for (; ex.More(); ex.Next()) {
-    let c = 0; const ef = new oc.TopExp_Explorer(ex.Current(), oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
-    for (; ef.More(); ef.Next()) c++;
-    if (c > nb) { nb = c; best = ex.Current(); }
+function bandFace(m: Model, rims: V3[][], agree: boolean, tol: number, regionPts: V3[]): FaceSpec | null {
+  const B = (...x: any[]) => { if ((globalThis as any).BREPDBG) console.log("   band:", ...x); };
+  const whole = (surface: ReturnType<typeof coneSurface>): FaceSpec => ({ surface, reversed: !agree, loops: [] });
+  const level = (ps: V3[], h: (q: V3) => number, eps: number) => { const hs = ps.map(h); return Math.max(...hs) - Math.min(...hs) <= eps ? hs.reduce((a, b) => a + b, 0) / hs.length : null; };
+  const eps = Math.max(tol * 2, 1e-3);
+  if (m.type === "cylinder" || m.type === "cone") {
+    const o = m.type === "cone" ? m.apex : m.origin, f = frameOf(o, m.axis);
+    const vOf = (q: V3) => dot(sub(q, o), m.axis);
+    const vs: number[] = [];
+    for (const r of rims) { const v = level(r, vOf, eps); if (v === null) { B("rim not level"); return null; } vs.push(v); }
+    vs.sort((a, b) => a - b);
+    const tan = m.type === "cone" ? Math.tan(m.angle) : 0, r0 = m.type === "cone" ? 0 : m.radius;
+    if (rims.length === 2) { if (vs[1] - vs[0] < 1e-6) return null; return whole(coneSurface(f, r0, tan, vs[0], vs[1])); }
+    // a cone's tip: from the apex to the rim (the region on the apex's side of it)
+    if (rims.length === 1 && m.type === "cone") {
+      const side = regionPts.reduce((s, q) => s + vOf(q), 0) / regionPts.length;
+      if (!(side < vs[0])) return null;
+      return whole(coneSurface(f, 0, tan, 0, vs[0]));
+    }
+    return null;
   }
-  return best ? oc.TopoDS.Shell(best) : null;
-}
-
-function trySolid(oc: OC, shells: any[]): any | null {
-  try {
-    const B = new oc.TopoDS_Builder();
-    const sol = new oc.TopoDS_Solid(); B.MakeSolid(sol);
-    for (const sh of shells) B.Add(sol, sh);
-    if (oc.BRepLib.OrientClosedSolid(sol)) {
-      const props = new oc.GProp_GProps();
-      oc.BRepGProp.VolumeProperties(sol, props, false, false, false);
-      if (props.Mass() > 0) return sol;
-    }
-  } catch { /* fall through */ }
-  try {
-    const ms = new oc.BRepBuilderAPI_MakeSolid(shells[0]);
-    for (const sh of shells.slice(1)) ms.Add(sh);
-    if (!ms.IsDone()) return null;
-    const sf = new oc.ShapeFix_Solid(ms.Solid());
-    sf.Perform(new oc.Message_ProgressRange());
-    const sol = sf.Solid();
-    if (new oc.BRepCheck_Analyzer(sol, true, false).IsValid()) {
-      const props = new oc.GProp_GProps();
-      oc.BRepGProp.VolumeProperties(sol, props, false, false, false);
-      if (props.Mass() > 0) return sol;
-    }
-  } catch { /* */ }
+  if (m.type === "torus") {
+    if (rims.length !== 2) return null;
+    const f = frameOf(m.center, m.axis);
+    const phis: number[] = [];
+    for (const r of rims) { const p = level(r, (q) => tubeAngle(f, m.major, q), eps / Math.max(m.minor, 1e-9)); if (p === null) { B("torus rim not level"); return null; } phis.push(p); }
+    // round the tube from one rim to the other, the way the face goes
+    const mid = regionPts.map((q) => tubeAngle(f, m.major, q));
+    const norm = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    const inside = (a: number, b: number) => mid.filter((x) => norm(x - a) < norm(b - a)).length;
+    let [a, b] = phis;
+    if (inside(b, a) > inside(a, b)) [a, b] = [b, a];
+    let span = norm(b - a); if (span < 1e-6) span = 2 * Math.PI;
+    return whole(torusSurface(f, m.major, m.minor, a, a + span));
+  }
+  if (m.type === "sphere") {
+    // the rims' plane (Newell's, from the first), turned towards the face
+    const ps = rims[0];
+    if (ps.length < 6) return null;
+    let c0: V3 = [0, 0, 0]; for (const p of ps) c0 = add(c0, scale(p, 1 / ps.length));
+    let n: V3 = [0, 0, 0];
+    for (let i = 0; i < ps.length; i++) { const a = ps[i], b = ps[(i + 1) % ps.length]; n = add(n, [(a[1] - b[1]) * (a[2] + b[2]), (a[2] - b[2]) * (a[0] + b[0]), (a[0] - b[0]) * (a[1] + b[1])]); }
+    if (Math.hypot(...n) < 1e-12) return null;
+    n = unit(n);
+    const f = frameOf(m.center, n);
+    const lat = (q: V3) => Math.asin(Math.max(-1, Math.min(1, dot(sub(q, m.center), n) / m.radius)));
+    const lats: number[] = [];
+    for (const r of rims) { const l = level(r, lat, eps / m.radius); if (l === null) { B("ball rim not level"); return null; } lats.push(l); }
+    const side = regionPts.reduce((s, q) => s + lat(q), 0) / regionPts.length;
+    if (rims.length === 1) return side > lats[0] ? whole(sphereSurface(f, m.radius, lats[0], Math.PI / 2)) : whole(sphereSurface(f, m.radius, -Math.PI / 2, lats[0]));
+    if (rims.length === 2) { lats.sort((a, b) => a - b); return whole(sphereSurface(f, m.radius, lats[0], lats[1])); }
+  }
   return null;
-}
-
-function bboxVolume(oc: OC, s: any): number {
-  try {
-    const b = new oc.Bnd_Box(); oc.BRepBndLib.Add(s, b, true);
-    if (b.IsVoid()) return 0;
-    const p0 = b.CornerMin(), p1 = b.CornerMax();
-    return (p1.X() - p0.X()) * (p1.Y() - p0.Y()) * (p1.Z() - p0.Z());
-  } catch { return 0; }
 }

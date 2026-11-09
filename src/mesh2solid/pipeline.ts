@@ -16,9 +16,8 @@ import { mark } from "./prof";
 import { TripleMap } from "./la";
 import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
 import { K, type Edge, type Shape } from "../kernel/geom";
-import { replicadOf } from "../kernel/geom/occt";
-
-type OC = any;
+import { stepBytes } from "../kernel/geom/wasmlib";
+import { rememberImport } from "../kernel/engine";
 export const BODY = "__mesh_import__";
 
 export interface ConvertReport {
@@ -34,13 +33,14 @@ export interface ConvertReport {
   tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number };
 }
 export type ConvertResult =
-  /** `tree`: the steps that make the base (sketches, extrusions…), used instead of the imported `brep` when given */
-  | { kind: "solid"; brep: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport }
+  /** `step`: the rebuilt solid as a STEP file. `tree`: the steps that make it (sketches, extrusions…), used instead
+   *  of importing it when given */
+  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport }
   | { kind: "mesh"; reason: string; report: ConvertReport };
 
 export type Progress = (stage: string, f: number) => void;
 
-export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean }, progress?: Progress): Promise<ConvertResult> {
+export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean }, progress?: Progress): Promise<ConvertResult> {
   const T0 = Date.now();
   forgetPatches();
   const L = (globalThis as any).DBG || (globalThis as any).PIPEDBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
@@ -67,10 +67,10 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     const reason = p.recognised < 0.4 ? "organic" : "detailed";
     if (p.topo.nf > 30000) return { kind: "mesh", reason, report: report(0, [], 0) };
     progress?.("Fitting smooth surfaces", 0.6);
-    const b = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 6000);
+    const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 6000);
     if (!b || b.faces > 800) return { kind: "mesh", reason, report: report(0, [], 0) };
     warnings.push("The freeform areas came back as smooth surfaces, close to the mesh but not exact");
-    return { kind: "solid", brep: b.brep, steps: [], report: report(b.faces, [], 0) };
+    return { kind: "solid", step: stepOf(b), steps: [], report: report(b.faces, [], 0) };
   }
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
@@ -99,13 +99,13 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
   const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
   for (let round = 0; round < 8; round++) {
     const culprits = new Set<number>();
-    const base = buildBase(oc, p, rec, undefined, undefined, knownBad, culprits);
+    const base = buildBase(p, rec, undefined, undefined, knownBad, culprits);
     // faces that failed with nothing taken out beside them fail every time: don't find that out again next round
     if (base) for (const r of base.discarded) {
       const removedNear = [...(adj().get(r)?.keys() ?? [])].some((n) => rec.blends.some((b) => b.rid === n) || rec.holes.some((h) => h.remove.includes(n)) || rec.pockets.some((pk) => pk.remove.includes(n)));
       if (!removedNear) knownBad.add(r);
     }
-    if (base && (globalThis as any).SAVEBASE) (globalThis as any).SAVEBASE(base.brep, round);
+    if (base && (globalThis as any).SAVEBASE) (globalThis as any).SAVEBASE(stepOf(base), round);
     L(`built base: ${base ? base.faces + " faces" : "failed"}`);
     if (!base) {
       if (!rec.blends.length && !rec.holes.length && !rec.pockets.length) break;
@@ -140,12 +140,12 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     if (hasThreads) {
       // the solid with every face as found (its thread too, as its crest) is what the steps have to give back; an
       // estimate of the crest's volume from the facets when that can't be built
-      plainVolume ??= brepVolume(oc, buildBase(oc, p, { ...none, threads: [] })?.brep);
+      plainVolume ??= buildBase(p, { ...none, threads: [] })?.shape.volume() ?? NaN;
       if (Number.isFinite(plainVolume)) expected = plainVolume;
       else for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
     }
     mark("steps");
-    const check = await validate(base.brep, steps.map((s) => s.feature), opts.units, name, expected);
+    const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected);
     mark("validate");
     L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}`);
     // only small fillets and chamfers that wouldn't go back on: leave their edges sharp rather than build the whole
@@ -198,7 +198,7 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     let feats = steps.map((s) => s.feature);
     let kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
     progress?.("Working out how it was drawn", 0.97);
-    let tree = await treeFor(oc, base.brep, feats, opts.units, check.volume, p.tol);
+    let tree = await treeFor(base.shape, feats, opts.units, check.volume, p.tol);
     mark("tree");
     L(`tree: ${tree ? tree.kind + ", " + tree.sketches + " sketches" : "none"}`);
     // fillets still in the solid (ones that weren't found, or wouldn't go back on, with the rest there) block the
@@ -206,7 +206,7 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
     let cur = base, curP = p, curVolume = check.volume;
     for (let level = 0; !tree && opts.features !== false && level < 3 && Date.now() - T0 < STRIP_MS; level++) {
-      const s = await stripLeftovers(oc, curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad);
+      const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad);
       mark("strip");
       if (!s) break;
       L(`level ${level + 2}: ${s.rec.blends.length} more blends off, ${s.base.faces} faces, tree ${s.tree ? s.tree.kind : "none"}`);
@@ -217,15 +217,15 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
     }
     const rep = report(cur.faces, feats, kept);
     if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
-    return { kind: "solid", brep: cur.brep, steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
+    return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
   }
   // last resort: the plain rebuilt solid
-  const plain = buildBase(oc, p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
+  const plain = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
   if (!plain) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
-  const tree = await treeFor(oc, plain.brep, [], opts.units, NaN, p.tol);
+  const tree = await treeFor(plain.shape, [], opts.units, NaN, p.tol);
   const rep = report(plain.faces, [], found);
   if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
-  return { kind: "solid", brep: plain.brep, steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
+  return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
 
 /**
@@ -233,15 +233,12 @@ export async function meshToSolid(oc: OC, bytes: Uint8Array, name: string, opts:
  * DadCAD's own engine, alone and then with the fillets, holes and threads on top (`withSteps`: the volume those gave
  * on the imported solid).
  */
-async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units, withSteps: number, tol: number) {
+async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: number, tol: number) {
   const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
   try {
-    let shape: Shape;
-    try { shape = K.readBrep(brep) as Shape; } catch { return null; }   // (OpenCascade here: read at once)
-    // (the steps are worked out on OpenCascade's own shape: see rebuild.ts)
-    const one = rebuildTree(oc, replicadOf(shape), units, BODY);
+    const one = rebuildTree(shape, units, BODY);
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
-    const candidates = one ? [one] : mixedTrees(oc, replicadOf(shape), units, BODY);
+    const candidates = one ? [one] : mixedTrees(shape, units, BODY);
     if (!candidates.length) { D("no decomposition"); return null; }
     for (const tree of candidates) if (await treeHolds(tree)) return tree;
     return null;
@@ -280,7 +277,7 @@ async function treeFor(oc: OC, brep: Uint8Array, steps: Feature[], units: Units,
   } catch (e: any) { D("threw", e?.message ?? e); return null; }
 }
 
-interface Base { brep: Uint8Array; faces: number; discarded: number[]; mesh: { V: Float64Array; F: Int32Array; L: Int32Array; solidOf: Int32Array } }
+interface Base { shape: Shape; step?: Uint8Array; faces: number; discarded: number[]; mesh: { V: Float64Array; F: Int32Array; L: Int32Array; solidOf: Int32Array } }
 /** how long into a conversion stripping leftover fillets off the rebuilt solid is still worth starting */
 const STRIP_MS = 60000;
 
@@ -305,7 +302,7 @@ function fromBase(p: Prepared, b: Base): Prepared {
  * exactly), taken out, the solid built again without them, and put back as steps ahead of `after`. Only if all of
  * that gives back the very same part (`volume`: what the solid and `after` made); null otherwise.
  */
-async function stripLeftovers(oc: OC, p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>) {
+async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>) {
   const p2 = fromBase(p, base);
   // (faces that came back as facets then would again)
   const bad0 = new Set([...knownBad, ...base.discarded]);
@@ -317,12 +314,12 @@ async function stripLeftovers(oc: OC, p: Prepared, base: Base, after: Feature[],
   const solo = new Set<number>();
   let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
   const adj = () => (adjMemo ??= regionAdjacency(p2.topo, triLabels(p2.topo, p2.regions)));
-  const v1 = brepVolume(oc, base.brep);
+  const v1 = base.shape.volume();
   for (let round = 0; round < 4; round++) {
     const rec: Recognised = { ...recognise(p2.topo, p2.regions, p2.tol, ex), holes: [], threads: [], pockets: [] };
     if (!rec.blends.length) { L("strip: nothing more found"); return null; }
     const culprits = new Set<number>();
-    const b2 = buildBase(oc, p2, rec, undefined, undefined, bad0, culprits);
+    const b2 = buildBase(p2, rec, undefined, undefined, bad0, culprits);
     if (!b2 && culprits.size && culprits.size < rec.blends.length) { culprits.forEach((b) => ex.blends.add(b)); continue; }
     if (!b2) { L("strip: base failed"); return null; }
     const fresh = b2.discarded.filter((r) => !bad0.has(r));
@@ -340,7 +337,7 @@ async function stripLeftovers(oc: OC, p: Prepared, base: Base, after: Feature[],
     const feats = steps.map((s) => s.feature);
     // first just these fillets on the new solid, which has to give back the old one (quick: a few steps), then
     // every step after them too
-    const quick = await validate(b2.brep, feats, units, name, v1);
+    const quick = await validate(b2, feats, units, name, v1);
     L(`strip: ${rec.blends.length} blends, ${quick.failed.size} failed, volume ${quick.volume.toFixed(2)} vs ${v1.toFixed(2)}`);
     if (quick.failed.size) {
       for (const s of steps) {
@@ -351,15 +348,15 @@ async function stripLeftovers(oc: OC, p: Prepared, base: Base, after: Feature[],
       continue;
     }
     if (!(Math.abs(quick.volume - v1) <= Math.max(1e-3 * v1, 0.5))) return null;
-    const check = after.length ? await validate(b2.brep, [...feats, ...after], units, name, volume) : quick;
+    const check = after.length ? await validate(b2, [...feats, ...after], units, name, volume) : quick;
     if (check.failed.size || !(Math.abs(check.volume - volume) <= Math.max(1e-3 * volume, 0.5))) { L("strip: the steps after them won't go on"); return null; }
-    const tree = await treeFor(oc, b2.brep, [...feats, ...after], units, check.volume, p2.tol);
+    const tree = await treeFor(b2.shape, [...feats, ...after], units, check.volume, p2.tol);
     return { base: b2, p: p2, steps: feats, rec, tree, volume: check.volume };
   }
   return null;
 }
 
-function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
+function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
@@ -394,25 +391,13 @@ function buildBase(oc: OC, p: Prepared, rec: Recognised, maxFacets?: number, pat
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
   mark("base-prep");
-  const res = build(oc, { V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
+  const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
   mark("brep");
-  if (!res.shape || !res.solids) return null;
-  let faces = 0;
-  const ex = new oc.TopExp_Explorer(res.shape, oc.TopAbs_ShapeEnum.TopAbs_FACE, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
-  for (; ex.More(); ex.Next()) faces++;
-  // a single solid is stored as itself, not wrapped in a compound
-  let shape = res.shape;
-  if (res.solids === 1 && !res.open) {
-    const es = new oc.TopExp_Explorer(res.shape, oc.TopAbs_ShapeEnum.TopAbs_SOLID, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
-    if (es.More()) shape = es.Current();
-  }
-  const file = `/m2s_${Date.now()}_${Math.random().toString(36).slice(2)}.brep`;
-  oc.BinTools.Write(shape, file, new oc.Message_ProgressRange());
-  const brep = oc.FS.readFile(file) as Uint8Array;
-  try { oc.FS.unlink(file); } catch { /* */ }
-  mark("brep-write");
-  return { brep: new Uint8Array(brep), faces, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
+  if (!res.shape || !res.solids) { res.shape?.delete(); return null; }
+  return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
 }
+/** the rebuilt solid as a STEP file (written once) */
+function stepOf(b: Base): Uint8Array { return (b.step ??= stepBytes(b.shape, "import")); }
 
 /** how far the farthest of a few hundred points spread over a's surface lies from b's */
 function farthest(a: Shape, b: Shape): number {
@@ -471,13 +456,6 @@ function plainSteps(steps: Feature[]): Feature[] {
   return steps.filter((s) => s.type !== "thread").map((s) => (s.type === "hole" && s.tapped ? { ...s, tapped: false } : s));
 }
 
-function brepVolume(oc: OC, brep: Uint8Array | undefined): number {
-  if (!brep) return NaN;
-  try {
-    return (K.readBrep(brep) as Shape).volume();
-  } catch { return NaN; }
-}
-
 export function b64(u8: Uint8Array): string {
   let s = "";
   for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000));
@@ -485,10 +463,12 @@ export function b64(u8: Uint8Array): string {
 }
 
 /** put the steps on the rebuilt solid with DadCAD's own engine: which fail, and does the result match the mesh? */
-async function validate(brep: Uint8Array, steps: Feature[], units: Units, name: string, meshVolume: number): Promise<{ failed: Set<string>; volumeOk: boolean; volume: number }> {
+async function validate(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number): Promise<{ failed: Set<string>; volumeOk: boolean; volume: number }> {
   const eng = new Engine("preview");
   const doc = newDoc("check", units);
-  const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "brep", fileName: name, data: b64(brep) };
+  const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)) };
+  // (the engine takes the solid as it is, rather than reading it back from the file)
+  rememberImport(imp.data, base.shape);
   // threads are drawn on plain cylinders in the quick engine: check the shape without them, then that they go on
   const solidSteps = plainSteps(steps);
   doc.features = [imp, ...solidSteps];

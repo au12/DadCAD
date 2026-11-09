@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.17.0 — 2026-11-09
+
+OpenCascade is gone from the app. DadCAD now reads STEP files (assemblies too), rebuilds meshes as solids and opens older projects on its own kernel, so the offline download is 23 MB lighter. Bolts, holes cut all at once and shells build faster too.
+
+### Removed
+- **OpenCascade isn't downloaded or cached any more.** Everything it still did in v0.16 now runs on WASMLib, the app's kernel: the app's offline cache drops from 34 MB to 11 MB, and the first STEP or mesh import no longer waits for a second kernel to load (a moment on a phone).
+
+### Changed
+- **Rebuilding a mesh as a solid runs on WASMLib.** The fitted flat, round, conical, ball and doughnut faces and the smooth patches are made and sewn together by WASMLib, and the sketches and extrusions that made the part are worked out on its shapes, checked the same way as before. A very finely cut CAD part (a box with every edge rounded, 118,000 triangles) comes back as a 26-face solid in 11 s; v0.16 took 43 s and gave 11,600 faces, most of them flat facets round the bottom corners, where slivers of the mesh thinner than its tolerance are now joined to the face beside them. Free-form areas are fitted as smooth patches over their own plane (OpenCascade's filling surface is gone); one that curls over, like a band round a part, is cut into pieces that don't. An egg standing on a block (3,500 triangles) comes back as 6 flat faces and 19 smooth patches in 3.4 s, its volume within 0.02%; v0.16 took 28 s, gave 2,172 faces, and the result wouldn't open.
+- **The rebuilt solid is kept in the project as a STEP file**, which any CAD program reads, instead of OpenCascade's own format.
+- **Older projects open without OpenCascade.** A mesh import saved before v0.17 kept its solid in OpenCascade's format: DadCAD reads that format itself now and turns it into STEP the first time the project opens.
+
+### Added
+- **STEP assemblies.** Parts placed by an assembly (a part used twice, sub-assemblies) come in where the assembly puts them, each its own body. Before, the file went to OpenCascade.
+- **Offset surfaces in STEP files** (a face defined as another surface moved out by a distance): exact for flat, round, conical, ball and doughnut faces, and fitted to within a thousandth of a millimetre for free-form ones.
+- **STEP files that don't quite close.** Faces a little apart (from a program that works to a looser tolerance) are sewn together up to a hundredth of a millimetre apart, and a small flat hole where a face is missing is filled. A file that still can't be read says what's wrong.
+
+### Fixed
+- **Round faces that go all the way round** (a turned cap's sides, a rounded box's corners, a knob) came in from STEP files and older projects as slivers when their seam wasn't where the reader expected, so v0.16 refused most solids rebuilt from meshes ("The imported solid didn't come across whole"). They come in whole: four of five such bodies saved by v0.16 open with OpenCascade's volume and area (v0.16.4 opened one).
+- **STEP export of a part with a sliver of a face** (a triangle a tenth of a millimetre long, as a rebuilt mesh can have at a sharp tip) failed outright. It writes now.
+- **Pieces that came out empty.** When a cut left a piece whose skin the kernel kept in two parts (a rib cut off a plate), splitting the result into separate bodies gave empty pieces. They're whole now.
+
+### Faster
+- **A bolt's thread**: the M8 bolt builds in 34 ms instead of 561, three times quicker than OpenCascade (108). WASMLib knows which side of the swept thread is outside, so it no longer searches for it.
+- **Many holes in one go**: 48 holes cut in one boolean take 149 ms instead of 217 (OpenCascade: 86), and one at a time 184 instead of 270. Each cylinder of a size is made once and copied.
+- **Shells**: shelling a filleted box takes 183 ms instead of 220 (OpenCascade: 53, so still well behind), and the box with a boss 88 instead of 135. Where an edge lies on a cylinder, cone or ball, its outline on the face is worked out directly instead of traced; filleting a box's 12 edges takes 24 ms instead of 30 for it too.
+
 ## v0.16.4 — 2026-11-08
 
 Every edge of a notch cut in a ball takes a fillet or a chamfer now. Three of its four arcs used to fail.

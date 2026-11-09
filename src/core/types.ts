@@ -349,7 +349,8 @@ export interface TextFeature extends FeatureBase {
 
 export interface ImportFeature extends FeatureBase {
   type: "import";
-  /** brep: a solid DadCAD rebuilt from a mesh (OpenCascade's binary format) */
+  /** step: a STEP file (or, since v0.17, a solid DadCAD rebuilt from a mesh); brep: a rebuilt solid saved by an older
+   *  version in OpenCascade's binary format (turned into STEP as the project opens) */
   format: "step" | "stl" | "brep";
   fileName: string;
   data: string; // base64
