@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.17.1 — 2026-11-09
+
+Threads look like threads again: smooth flanks, no dark stripes and no line down the crest, and they appear several times sooner.
+
+### Fixed
+- **Threads drew with dark stripes and jagged flanks** since v0.16, inside and out, along with a dark line down the crest. The kernel's general mesher laid a thread's surface out in a way that folded up to a third of its triangles back on themselves. The view now samples the thread's surface on an even grid with its normals worked out from the surface itself, as OpenCascade's view did, so threads are smooth again. They're crisper than on OpenCascade, whose grid shaded as fine hatching. The seam (where the thread's surface meets itself) isn't drawn as an edge any more. Long twisted extrusions and lofts with big smooth faces are sampled the same way.
+
+### Faster
+- **Threaded parts show up sooner.** An M8 × 30 bolt's thread is ready to draw in 31 ms instead of 700 (OpenCascade took 131), an M20 thread in 15 ms instead of 267, and an M8 nut in 52 ms instead of 241. Other parts are unchanged.
+
 ## v0.17.0 — 2026-11-09
 
 OpenCascade is gone from the app. DadCAD now reads STEP files (assemblies too), rebuilds meshes as solids and opens older projects on its own kernel, so the offline download is 23 MB lighter. Bolts, holes cut all at once and shells build faster too.

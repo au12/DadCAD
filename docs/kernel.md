@@ -493,3 +493,39 @@ OpenCascade's WebAssembly (23 MB, 7.3 MB gzipped) and its loader are gone, and m
 (the same 7.1 MB file the modeller uses, cached once). `replicad`, `replicad-opencascadejs`, `occt-wasm` and
 `@classcad/smlibwasm` are devDependencies, for the comparison backends in the tests and the benchmark;
 `tests/kernel.test.ts` fails if anything the app runs imports them.
+
+## Threads drawn smoothly again (v0.17.1)
+
+From v0.16.0 every thread drew with dark stripes running along it and a line down its crest. OpenCascade's backend
+had sampled big spline faces on a grid for the view (`geom/occt/display.ts`); on WASMLib the view used SMLib's general
+tessellator, which works in the parameter plane. A thread's flank is one B-spline face, a twisted extrusion of the
+thread's cross-section: one parameter goes round the cross-section, the other along the turns, so both run round the
+axis, 2° apart in space. Triangles laid out in that plane fold in space: 35% of an M20 thread's at the view's
+tolerance, 9% at export quality, still 1.3% at 750 000 triangles (2.6 s). No setting of the tessellator fixed it
+(angle, aspect ratio, edge length, chord height). The flank itself is smooth: sampled 1 600 times along, neighbouring
+normals turn at most 1.8°.
+
+WASMLib's `displayMesh` (`bind/objects.cpp`) samples such faces on a grid instead: a B-spline face with 3 000+ control
+points, or whose parameter lines meet at under 15°, that is all of a rectangle of its parameters (SMLib's
+`FindIfRectangularTrim`, or a loop whose edges lie on the box's sides to within the tolerance: a thread cut to a nut's
+height, trimmed by its top and bottom). The steps each way come from the surface's curvature along a few lines (what
+an adaptive split would take, up to double where it's uneven, at least one per knot span), normals from its
+derivatives, each cell split along its shorter diagonal; the other faces are copied out and tessellated without it.
+The grid keeps to the tolerance an unthreaded body gets (a threaded body's coarser one is for the tessellator).
+The view's edges now say which are seams (SMLib lists a seam's face once), so the line down the flank is gone.
+
+View mesh, WASMLib before → after (OpenCascade 7's grid alongside); "folded": sampled flank triangles facing into the
+part:
+
+| | Before | After | OpenCascade 7 |
+|---|---:|---:|---:|
+| M8 × 30 thread | 700 ms, 30 k triangles, 25% folded | **31 ms**, 169 k, 0.8%* | 131 ms, 108 k |
+| M20 × 20 thread | 267 ms, 16 k, 35% folded | **15 ms**, 87 k, 0 | 44–81 ms, 35 k |
+| M8 nut (tapped) | 241 ms, 9 k, 21% folded | **52 ms**, 56 k, 0 | |
+| Helical gear (723 small faces) | 170–180 ms | 177–185 ms (none gridded) | |
+
+\* slivers in a sheared grid whose facet tips past the surface's normal; every triangle is wound the way the normals
+drawn at its corners face (OpenCascade's grid, normals from neighbouring samples, isn't: a third of an M20's). Within
+0.02–0.05 mm of the surface. Exports still use the tessellator (the grid doesn't share points with the faces beside it):
+its folds there are small (0.03 mm at export quality) but are on the roadmap. `tests/threadview.test.ts` checks the
+three threads; WASMLib's own tests check a thread-like screw sweep.

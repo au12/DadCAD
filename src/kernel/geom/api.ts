@@ -61,7 +61,11 @@ export interface TriMesh {
  * which edges are seams of a round face (a backend that works this out while meshing says so, to save asking again).
  */
 export interface EdgeMesh { lines: ArrayLike<number>; edgeGroups: { start: number; count: number }[]; seams?: boolean[] | null }
-export interface MeshOptions { tolerance: number; angularTolerance: number }
+/**
+ * `grid` (the view only): the tolerance and turn for faces a backend samples on a grid instead of meshing (a thread's
+ * flank) — cheap, so it can be finer than `tolerance`, which a threaded body raises to keep the general mesher quick
+ */
+export interface MeshOptions { tolerance: number; angularTolerance: number; grid?: { tolerance: number; angularTolerance: number } }
 
 /** what every handle can do */
 export interface Topo {

@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.17.0 (November 2026: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.17.1 (November 2026: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -57,6 +57,7 @@ OpenCascade left the app in v0.17.0. What it handled that DadCAD still can't:
 |---|---|---|
 | **Old free-form bodies** | A part rebuilt from an organic mesh before v0.17 (smooth fitted patches sewn to flat facets) was held together by OpenCascade with edges up to a tenth of a millimetre apart; SMLib won't close it, so that step says it can't be opened (v0.16 couldn't open it either). Re-importing the mesh rebuilds it | Read each patch's own trim curves (the BRep keeps them) and make the face from those, or refit the patch to its edges |
 | **Tori from STEP files** | A torus comes back as the same surface turned about its axis: the same shape, but face info calls it a turned surface, and tools that look for a torus don't see one | Have WASMLib's `withAnalytics` recognise a torus |
+| **Folded triangles in exported threads** | The view samples a thread on a grid (v0.17.1), but STL and 3MF exports still use the kernel's mesher, which folds a few percent of a thread's triangles back on themselves at export quality, by up to 0.03 mm. Slicers usually cope, but the file isn't clean | Grid-sample the flank for exports too, and mesh the faces beside it to the grid's edge so the file stays watertight |
 | **STEP files with unusual entities** | A file using a surface or curve type the reader doesn't know is refused, naming it (OpenCascade read a few more) | Add each one when a real file needs it |
 
 ### What SMLib doesn't do yet
@@ -181,6 +182,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| Threads drawn smoothly (no stripes, no line down the crest) and several times sooner: big twisted faces sampled on a grid for the view, in WASMLib | v0.17.1 |
 | OpenCascade out of the app (23 MB less to download and cache): mesh import rebuilds solids on WASMLib; older projects' rebuilt bodies read without it and kept as STEP; STEP assemblies, offset surfaces, and files that don't quite close read by DadCAD; a bolt's thread, many holes in one boolean and shells faster | v0.17.0 |
 | Every edge of a notch cut in a ball rounds: balls made turned, and two fillet bugs fixed in WASMLib's SMLib (a fillet surface not run on past an edge's start; a seam at a fillet's end) | v0.16.4 |
 | An arc the kernel split at a ball's pole picks, lights up and measures as one edge | v0.16.3 |

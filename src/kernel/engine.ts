@@ -3053,8 +3053,10 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
   const bb = bboxOf(b.shape);
   const { tol, ang } = meshTol(bb, quality, !!b.threaded);
   // for the view, big untrimmed spline faces (a thread's flank) are sampled on a grid instead: the general mesher
-  // takes seconds on them; exports keep the mesher's watertight result
-  const m = withEdges ? b.shape.displayMesh({ tolerance: tol, angularTolerance: ang }) : b.shape.mesh({ tolerance: tol, angularTolerance: ang });
+  // takes seconds on them, and on SMLib folds them; exports keep the mesher's watertight result. The grid is cheap, so
+  // it keeps to the tolerance an unthreaded body gets (a threaded body's coarser one is for the mesher)
+  const fine = meshTol(bb, quality, false);
+  const m = withEdges ? b.shape.displayMesh({ tolerance: tol, angularTolerance: ang, grid: { tolerance: fine.tol, angularTolerance: fine.ang } }) : b.shape.mesh({ tolerance: tol, angularTolerance: ang });
   const faceGroups = new Int32Array(m.faceGroups.length * 2);
   m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
   let edges = new Float32Array(0), edgeGroups = new Int32Array(0);

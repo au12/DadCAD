@@ -166,6 +166,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   ever drawn — never cached, saved, exported, picked or built on (the worker rebuilds exactly before any query).
   Covers `applyOp` booleans, patterns, Combine and text; fillet/shell/draft/thread/knurl rebuild exactly. Don't
   use Manifold's `getMesh(normalIdx)`: it corrupts Manifold's memory on big cuts.
+- **The view's mesh isn't the export's** (`Shape.displayMesh` vs `mesh`): on WASMLib, big twisted B-spline faces (a
+  thread's flank, long twisted extrusions, lofts) are sampled on a grid by WASMLib's `displayMesh`, because SMLib's
+  tessellator folds up to a third of a thread's triangles (dark stripes along every thread, v0.16–v0.17.0). Don't send
+  them back through the tessellator for the view; exports keep `mesh` (watertight). Seams aren't drawn as edges
+  (`displayEdges` says which they are). `tests/threadview.test.ts` checks threads draw unfolded and on their surface.
 - **Sketch solver:** DadCAD's own, MIT (`src/core/solve`, bridged by `src/core/solver.ts`; design and how to add a
   constraint in `docs/solver.md`). It replaced planegcs (LGPL), which stays only as a devDependency for
   `tests/solver-compare`. Its promises are tested and must hold: every answer checked independently, never solved by

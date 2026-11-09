@@ -365,7 +365,22 @@ class Body extends Base implements Shape {
     for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
   }
-  displayMesh(o: MeshOptions): TriMesh { return this.mesh(o); }
+  /**
+   * For the view: big B-spline faces that are all of a rectangle of their parameters (a thread's flank, a twisted
+   * extrusion's side, a loft) sampled on a grid, normals from the surface itself, and the rest meshed as for export.
+   * SMLib's mesher folds a third of a thread's triangles (the flank's two parameter directions both run round the
+   * axis, 2° apart, and it triangulates in the parameter plane), which drew as dark stripes along the thread, and
+   * took 700 ms over an M8 × 30 bolt; the grid takes a few.
+   */
+  displayMesh(o: MeshOptions): TriMesh {
+    if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
+    const g = o.grid ?? o;
+    const m = W.displayMesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: this.curveDeg(o), surfaceAngleTolDeg: o.angularTolerance * DEG },
+      { tol: g.tolerance, angleDeg: Math.max(1, g.angularTolerance * DEG), maxPoints: 250_000 });
+    const faceGroups: { start: number; count: number }[] = [];
+    for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
+    return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
+  }
   /**
    * The turn per segment along a curved edge. SMLib splits edges by angle alone (the chord height only reaches into
    * the faces), and the faces either side share the edge's points as their boundary, so a big arc was the coarsest
@@ -404,7 +419,27 @@ class Body extends Base implements Shape {
     for (let i = 0; i < m.groups.length; i += 2) edgeGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { lines: m.lines, edgeGroups };
   }
-  displayEdges(o: MeshOptions): EdgeMesh { return this.meshEdges(o); }
+  /** as meshEdges, saying which are seams (an edge a face meets itself along: the line down a thread's flank) */
+  displayEdges(o: MeshOptions): EdgeMesh {
+    const m = this.meshEdges(o);
+    if (this.isEmpty) return m;
+    // (SMLib lists a seam's face once: it's a seam when that face's boundary runs along it twice)
+    const twice = new Map<number, Set<number>>();
+    const usesTwice = (f: number, e: number) => {
+      let s = twice.get(f);
+      if (!s) {
+        s = new Set();
+        const seen = new Set<number>();
+        for (const x of W.SmApiFaceGetBoundaryLoops(f).rEdges as number[]) { if (seen.has(x)) s.add(x); seen.add(x); }
+        twice.set(f, s);
+      }
+      return s.has(e);
+    };
+    return { ...m, seams: (this.edges as BEdge[]).map((e) => {
+      const fs = W.edgeFaces(e.ep);
+      return (fs.length === 2 && fs[0] === fs[1]) || (fs.length === 1 && usesTwice(fs[0], e.ep));
+    }) };
+  }
   encodeRegularity() { /* continuity is answered from the faces directly */ }
   serialize(): string { return this.isEmpty ? "E" : b64(W.writeBrep(this.p, false)); }
 }
@@ -833,8 +868,11 @@ class Compound extends Base implements Shape {
   shell(f: Face[], th: number): Shape { return one(this).shell(f, th); }
   split(pl: Frame) { return one(this).split(pl); }
   mesh(o: MeshOptions): TriMesh { return concatMeshes(this.bodies().map((i) => i.mesh(o))); }
-  displayMesh(o: MeshOptions): TriMesh { return this.mesh(o); }
-  displayEdges(o: MeshOptions): EdgeMesh { return this.meshEdges(o); }
+  displayMesh(o: MeshOptions): TriMesh { return concatMeshes(this.bodies().map((i) => i.displayMesh(o))); }
+  displayEdges(o: MeshOptions): EdgeMesh {
+    const ms = this.items.map((i) => (i instanceof Body || i instanceof Compound ? i.displayEdges(o) : i.meshEdges(o)));
+    return { ...concatEdges(ms), seams: ms.flatMap((m) => m.seams ?? m.edgeGroups.map(() => false)) };
+  }
   encodeRegularity() { /* */ }
 }
 /** the Breps behind a handle (a compound's members) */
