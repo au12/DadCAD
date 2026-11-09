@@ -2084,7 +2084,7 @@ export class App {
         if (d < bd) { bd = d; best = gi; }
       }
     }
-    return best >= 0 && bd < 2 ? { kind: "edge", body: r.body, index: best, point: r.p } : null;
+    return best >= 0 && bd < 2 ? { kind: "edge", body: r.body, index: m.edgeJoin?.[best] ?? best, point: r.p } : null;
   }
   private nearestFacePick(r: FaceRef): Pick | null {
     const m = this.vp.getBodyMesh(r.body); if (!m) return null;

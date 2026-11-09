@@ -732,11 +732,21 @@ export class Viewport {
     m.raycast = () => {};
     return m;
   }
+  /** the edges drawn as the same curve as edge `index` (a circle the kernel cut in two at a ball's pole: both halves) */
+  private edgesWith(m: BodyMesh, index: number): number[] {
+    const j = m.edgeJoin;
+    if (!j || index < 0 || index >= j.length) return [index];
+    const out: number[] = [];
+    for (let i = 0; i < j.length; i++) if (j[i] === j[index]) out.push(i);
+    return out;
+  }
   private edgeObj(b: BodyObj, index: number, color: THREE.Color, width = 4): THREE.Object3D {
-    const eg = b.mesh.edgeGroups;
-    const start = eg[index * 2], count = eg[index * 2 + 1];
-    const pos = b.mesh.edges.subarray(start * 3, (start + count) * 3);
-    const g = new LineSegmentsGeometry().setPositions(Array.from(pos));
+    const eg = b.mesh.edgeGroups, pos: number[] = [];
+    for (const i of this.edgesWith(b.mesh, index)) {
+      const start = eg[i * 2], count = eg[i * 2 + 1];
+      for (let k = start * 3; k < (start + count) * 3; k++) pos.push(b.mesh.edges[k]);
+    }
+    const g = new LineSegmentsGeometry().setPositions(pos);
     // depth-tested so a highlighted edge never shows through the part
     const mat = new LineMaterial({ color: color.getHex(), linewidth: width, depthTest: true, transparent: true });
     mat.resolution.set(this.el.clientWidth, this.el.clientHeight);
@@ -1050,17 +1060,17 @@ export class Viewport {
   }
   edgeInfo(body: string, index: number): { box: THREE.Box3; normal: THREE.Vector3; pts: THREE.Vector3[] } | null {
     const m = this.bodies.get(body)?.mesh; if (!m || index < 0 || index * 2 >= m.edgeGroups.length) return null;
-    const s = m.edgeGroups[index * 2], n = m.edgeGroups[index * 2 + 1];
+    const runs = this.edgesWith(m, index).map((i) => [m.edgeGroups[i * 2], m.edgeGroups[i * 2 + 1]] as const);
     const box = new THREE.Box3();
-    for (let k = s; k < s + n; k++) box.expandByPoint(new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]));
+    for (const [s, n] of runs) for (let k = s; k < s + n; k++) box.expandByPoint(new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]));
     // the faces either side face roughly this way: the normals of the mesh points along the edge
     const nrm = new THREE.Vector3(), tol = Math.max(1e-3, box.getSize(new THREE.Vector3()).length() * 1e-3) + 1e-3;
     const v = m.vertices, q = new THREE.Vector3();
-    const near = (p: THREE.Vector3) => { for (let k = s; k + 1 < s + n; k += 2) { const a = new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]), b = new THREE.Vector3(m.edges[k * 3 + 3], m.edges[k * 3 + 4], m.edges[k * 3 + 5]); if (new THREE.Line3(a, b).closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < tol) return true; } return false; };
+    const near = (p: THREE.Vector3) => { for (const [s, n] of runs) for (let k = s; k + 1 < s + n; k += 2) { const a = new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]), b = new THREE.Vector3(m.edges[k * 3 + 3], m.edges[k * 3 + 4], m.edges[k * 3 + 5]); if (new THREE.Line3(a, b).closestPointToPoint(p, true, new THREE.Vector3()).distanceTo(p) < tol) return true; } return false; };
     const bx = box.clone().expandByScalar(tol);
     for (let i = 0; i < v.length; i += 3) { q.fromArray(v, i); if (bx.containsPoint(q) && near(q)) nrm.add(new THREE.Vector3(m.normals[i], m.normals[i + 1], m.normals[i + 2])); }
-    const pts: THREE.Vector3[] = [], every = Math.max(1, Math.ceil(n / 200));
-    for (let k = s; k < s + n; k += every) pts.push(new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]));
+    const pts: THREE.Vector3[] = [], every = Math.max(1, Math.ceil(runs.reduce((a, [, n]) => a + n, 0) / 200));
+    for (const [s, n] of runs) for (let k = s; k < s + n; k += every) pts.push(new THREE.Vector3(m.edges[k * 3], m.edges[k * 3 + 1], m.edges[k * 3 + 2]));
     return { box, normal: nrm.lengthSq() > 1e-12 ? nrm.normalize() : nrm, pts };
   }
   bodyBox(body: string): THREE.Box3 | null {
@@ -1391,7 +1401,8 @@ export class Viewport {
     }
     // closest on screen first — but only edges you can actually see
     cands.sort((p, q) => p.d - q.d);
-    for (const c of cands) if (this.isVisible(c.point)) return { kind: "edge", body: c.body, index: c.index, point: c.point.toArray() as Vec3 };
+    // (either half of a curve the kernel cut in two picks the same edge, so it lights up whole and counts once)
+    for (const c of cands) if (this.isVisible(c.point)) return { kind: "edge", body: c.body, index: this.bodies.get(c.body)!.mesh.edgeJoin?.[c.index] ?? c.index, point: c.point.toArray() as Vec3 };
     return null;
   }
   /** is a world point on a visible surface/edge (not hidden behind any body)? */

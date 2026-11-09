@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.3 — 2026-11-08
+
+An arc the kernel cut in two is one edge again when you pick it.
+
+### Fixed
+- **Half an arc lit up.** Notch a ball from the front plane and the back wall's top arc runs over the ball's top, where the ball has a point the kernel has to keep: it split the arc in two there, so tapping it lit up half, tapping the other half counted as a second edge, and Measure gave half the length. Pieces of the same circle or straight line that meet end to end, with no other edge ending where they meet, now pick, light up and measure as one edge (8.78 mm for the 8.5 mm notch in a 20 mm ball, not 4.39). A circle cut by a line drawn across it stays two edges. Fillets and chamfers already treated a smooth chain as one, so nothing changes for them. (That arc still won't take a fillet: a separate kernel gap, on the ROADMAP.)
+
 ## v0.16.2 — 2026-11-08
 
 Curved edges are smooth again: a selected arc lights up as a curve instead of a polygon, and big circles come out rounder in the STL.

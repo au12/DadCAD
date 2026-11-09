@@ -69,14 +69,14 @@ function init() {
 
 function transferables(bodies: BodyMesh[]): Transferable[] {
   const out: Transferable[] = [];
-  for (const b of bodies) { out.push(b.vertices.buffer, b.normals.buffer, b.triangles.buffer, b.faceGroups.buffer, b.edges.buffer, b.edgeGroups.buffer); if (b.cosmetic) out.push(b.cosmetic.buffer); }
+  for (const b of bodies) { out.push(b.vertices.buffer, b.normals.buffer, b.triangles.buffer, b.faceGroups.buffer, b.edges.buffer, b.edgeGroups.buffer); if (b.cosmetic) out.push(b.cosmetic.buffer); if (b.edgeJoin) out.push(b.edgeJoin.buffer); }
   return out;
 }
 function cloneBodies(bodies: BodyMesh[]): BodyMesh[] {
   // meshes are cached in the engine – send copies so the cache stays intact after transfer
   return bodies.map((b) => ({
     ...b, vertices: b.vertices.slice(), normals: b.normals.slice(), triangles: b.triangles.slice(),
-    faceGroups: b.faceGroups.slice(), edges: b.edges.slice(), edgeGroups: b.edgeGroups.slice(), cosmetic: b.cosmetic?.slice(),
+    faceGroups: b.faceGroups.slice(), edges: b.edges.slice(), edgeGroups: b.edgeGroups.slice(), cosmetic: b.cosmetic?.slice(), edgeJoin: b.edgeJoin?.slice(),
   }));
 }
 

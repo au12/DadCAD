@@ -68,6 +68,8 @@ export interface BodyMesh {
   vertices: Float32Array; normals: Float32Array; triangles: Uint32Array;
   faceGroups: Int32Array;  // [start,count] pairs (triangle-index ranges)
   edges: Float32Array; edgeGroups: Int32Array; // [start,count] pairs (vertex ranges in lines)
+  /** each edge → the first edge of the curve it's drawn as (a circle the kernel cut in two at a ball's pole is one) */
+  edgeJoin?: Int32Array;
   faceTypes: string[];
   bbox: [Vec3, Vec3];
   /** quick-look thread / knurl lines (segment pairs), drawn on the body */
@@ -1922,7 +1924,11 @@ export class Engine {
     if (e.geomType === "CIRCLE") {
       try { const c = e.circle(); if (c) { radius = c.radius; center = c.center; } } catch { /* */ }
     }
-    return { type: e.geomType, mid, start, end, length: e.length, radius, center };
+    // a curve the kernel cut in two (at a ball's pole) is one edge to the eye: measure all of it
+    const join = meshCache.get(b.shape)?.edgeJoin;
+    let length = e.length;
+    if (join && index < join.length) { length = 0; join.forEach((r, i) => { if (r === join[index]) length += b.shape.edges[i].length; }); }
+    return { type: e.geomType, mid, start, end, length, radius, center };
   }
 
   /** model edges (or a face's whole outline) flattened onto a sketch plane, as sketch-ready primitives */
@@ -2966,6 +2972,66 @@ function quietEdges(shape: Shape): boolean[] {
   });
 }
 
+/**
+ * Which edges are one curve to the eye. A kernel cuts a curve in two wherever a vertex has to sit on it: a ball's
+ * pole (a ball cut down through its top has the rim of the cut in two halves meeting there) or the seam of a round
+ * face. Picked, one half lit up and the other didn't. Two drawn edges are one where they're pieces of the same
+ * circle or the same straight line, end to end, and no other drawn edge ends where they meet (a circle cut by a
+ * line drawn across it stays two). Each edge → the lowest-numbered edge of its curve; null when none join.
+ */
+function drawnAs(shape: Shape, groups: Int32Array, size: number): Int32Array | null {
+  const edges = shape.edges, n = edges.length;
+  if (n < 2 || n > 20000) return null;
+  const tol = Math.max(1e-6, size * 1e-7), drawn = (i: number) => groups[i * 2 + 1] > 0;
+  const key = (p: Vec3) => p.map((x) => Math.round(x / (tol * 10))).join(",");
+  // where each drawn edge ends
+  const ends: [string, string][] = [], at = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) {
+    if (!drawn(i)) { ends.push(["", ""]); continue; }
+    let a: string, b: string;
+    try { const e = edges[i]; if (e.degenerated) { ends.push(["", ""]); continue; } a = key(e.startPoint); b = key(e.endPoint); } catch { ends.push(["", ""]); continue; }
+    ends.push([a, b]);
+    for (const k of a === b ? [a] : [a, b]) at.set(k, [...(at.get(k) ?? []), i]);
+  }
+  // the curve each edge lies on, to within the tolerance
+  const curve = (i: number): string | null => {
+    try {
+      const e = edges[i];
+      const r = (x: number) => Math.round(x / (tol * 1e3));
+      if (e.geomType === "CIRCLE") {
+        const c = e.circle(); if (!c) return null;
+        return `c${c.center.map(r)}|${dirKey(c.axis)}|${r(c.radius)}`;
+      }
+      if (e.geomType === "LINE") {
+        const p = e.startPoint, q = e.endPoint, l = Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]); if (!(l > 0)) return null;
+        const d = [(q[0] - p[0]) / l, (q[1] - p[1]) / l, (q[2] - p[2]) / l];
+        // the line through p along d: its point nearest the origin
+        const t = -(p[0] * d[0] + p[1] * d[1] + p[2] * d[2]), o = [p[0] + t * d[0], p[1] + t * d[1], p[2] + t * d[2]];
+        return `l${o.map(r)}|${dirKey(d)}`;
+      }
+    } catch { /* */ }
+    return null;
+  };
+  // a direction either way round, as text (its first clear component made positive)
+  function dirKey(v: number[]): string {
+    const l = Math.hypot(...v), u = v.map((x) => x / l), k = u.findIndex((x) => Math.abs(x) > 1e-6);
+    return u.map((x) => Math.round((u[k] < 0 ? -x : x) * 1e5) + 0).join(",");
+  }
+  const up = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  let any = false;
+  for (const [, list] of at) {
+    if (list.length !== 2 || list[0] === list[1]) continue;
+    const [i, j] = list, ci = curve(i);
+    if (!ci || ci !== curve(j)) continue;
+    const a = find(i), b = find(j);
+    if (a !== b) { up[Math.max(a, b)] = Math.min(a, b); any = true; }
+  }
+  if (!any) return null;
+  for (let i = 0; i < n; i++) up[i] = find(i);
+  return up;
+}
+
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
   const bb = bboxOf(b.shape);
   const { tol, ang } = meshTol(bb, quality, !!b.threaded);
@@ -2991,9 +3057,10 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
     edges = new Float32Array(keep);
   }
   const faceTypes = withEdges ? b.shape.faces.map((f) => f.geomType) : [];
+  const edgeJoin = withEdges ? drawnAs(b.shape, edgeGroups, diag(bb)) : undefined;
   return {
     id, vertices: new Float32Array(m.vertices), normals: new Float32Array(m.normals), triangles: new Uint32Array(m.triangles),
-    faceGroups, edges, edgeGroups, faceTypes, bbox: bb,
+    faceGroups, edges, edgeGroups, faceTypes, bbox: bb, ...(edgeJoin ? { edgeJoin } : {}),
   };
 }
 
