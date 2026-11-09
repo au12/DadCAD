@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.16.2 — 2026-11-08
+
+Curved edges are smooth again: a selected arc lights up as a curve instead of a polygon, and big circles come out rounder in the STL.
+
+### Fixed
+- **A selected curved edge lit up as a polygon.** Since v0.16.0 the new kernel cut every curved edge into pieces by angle alone, whatever its size: 16 straight pieces to each half of a ball's rim, 32 round any circle. The faces either side share those points, so a big arc showed corners, the highlight traced them, and on part of the arc it sank behind the curved face beside it and showed as a thin outline. Curved edges are now held to the same accuracy as the surfaces, as they were before v0.16.0: the rim of a 100 mm ball cut in half is drawn in 32 pieces to each half instead of 16, 0.07 mm off the true curve instead of 0.27.
+- **Big circles in exported STLs are rounder.** The same split went into exports: a 200 mm disc's rim was 0.12 mm off the circle in a fine STL (64 flats). It's now within 0.034 mm, 128 pieces round.
+- **The cost:** SMLib takes one split for a whole body, so a body with one big curve splits its small ones finer too. A 60 mm disc with 12 pins on it draws in 100 ms instead of 65; a plate full of small holes, a ball or a filleted box draw no slower. Splitting each edge to its own size needs a change in WASMLib itself (on the ROADMAP under Kernel improvements).
+
 ## v0.16.1 — 2026-11-08
 
 The three things v0.16.0's new kernel couldn't do now work: two-distance chamfers on curved edges, two-distance chamfers in inside corners, and a profile drawn off the path swept along a spline.

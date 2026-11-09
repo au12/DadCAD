@@ -339,15 +339,46 @@ class Body extends Base implements Shape {
   mesh(o: MeshOptions): TriMesh {
     if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
     const deg = o.angularTolerance * DEG;
-    const m = W.mesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: deg, surfaceAngleTolDeg: deg });
+    const m = W.mesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: this.curveDeg(o), surfaceAngleTolDeg: deg });
     const faceGroups: { start: number; count: number }[] = [];
     for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
   }
   displayMesh(o: MeshOptions): TriMesh { return this.mesh(o); }
+  /**
+   * The turn per segment along a curved edge. SMLib splits edges by angle alone (the chord height only reaches into
+   * the faces), and the faces either side share the edge's points as their boundary, so a big arc was the coarsest
+   * line in the mesh: 32 straight pieces round any circle, 0.5 mm off a 200 mm disc's rim, and a selected curved
+   * edge lit up as a polygon. This also holds the body's biggest curve to the chord height. The faces and the edge
+   * lines must use the same: a finer edge alone sinks behind the faces round an inside curve (a hole's rim) and
+   * shows as dashes. It's one turn for the whole body (SMLib takes no other), so small curves on a body with a big
+   * one are split finer than they need: a disc with 12 pins draws in 100 ms instead of 65.
+   */
+  private curveDeg(o: MeshOptions): number {
+    const deg = Math.max(1, o.angularTolerance * DEG);
+    const r = this.biggestCurve();
+    if (!(o.tolerance > 0) || !(r > o.tolerance)) return deg;
+    return Math.max(1, Math.min(deg, 2 * Math.acos(1 - o.tolerance / r) * DEG));
+  }
+  private bend?: number;
+  /** the biggest radius any curved edge of the body turns on (half the body's size, for a curve that isn't an arc) */
+  private biggestCurve(): number {
+    if (this.bend !== undefined) return this.bend;
+    const [lo, hi] = this.bbox();
+    const whole = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+    let r = 0;
+    for (const e of this.edges as BEdge[]) {
+      const i = e.info;
+      if (i.kind === "line" || i.kind === "none") continue;
+      if ((i.kind === "circle" || i.kind === "ellipse") && i.radius) { r = Math.max(r, i.radius, i.radius2 ?? 0); continue; }
+      r = whole;
+      break;
+    }
+    return (this.bend = Math.min(r, whole));
+  }
   meshEdges(o: MeshOptions): EdgeMesh {
     if (this.isEmpty) return { lines: [], edgeGroups: [] };
-    const m = W.edgeLines(this.p, Math.max(1, o.angularTolerance * DEG));
+    const m = W.edgeLines(this.p, this.curveDeg(o));
     const edgeGroups: { start: number; count: number }[] = [];
     for (let i = 0; i < m.groups.length; i += 2) edgeGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { lines: m.lines, edgeGroups };
@@ -661,6 +692,7 @@ class BEdge extends EdgeBase {
   constructor(public body: Body, public ep: number) { super(); }
   get hashCode() { return this.ep; }
   protected get einfo() { return (this.inf ??= W.edgeInfo(this.ep)); }
+  get info(): EdgeInfo { return this.einfo; }
   protected sample(fr: number[], t: boolean) { return W.edgeSample(this.ep, fr, t); }
   get length() { return (this.len ??= W.SmApiEdgeComputeLength(this.ep, ACC)); }
   isSeamOf(f: Face): boolean {
