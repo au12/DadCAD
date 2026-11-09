@@ -23,6 +23,7 @@ import type {
   Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, EdgeType, Face, FaceType, FilletSize, Frame, GeomKernel,
   MeshOptions, OffsetMode, Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
 } from "../api";
+import { BALL_TURN } from "../api";
 
 let W: WASMLib;
 
@@ -1253,7 +1254,7 @@ export const wasmlib: GeomKernel = {
     W.SmApiTransform(b, placement({ origin: base, xDir: perp(d), normal: d }));
     return new Body(b);
   },
-  sphere: (r) => new Body(W.SmApiCreateSphere([0, 0, 0], r)),
+  sphere: (r) => new Body(W.SmApiCreateSphere([0, 0, 0], r)).transform(BALL_TURN, [0, 0, 0]),
   ellipsoid: (a, b, c) => { const s = W.SmApiCreateSphere([0, 0, 0], 1); W.SmApiScale(s, [a, b, c]); return new Body(s); },
 
   vertex: (p) => new SVertex(p),

@@ -5,6 +5,7 @@ import type {
   Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, Face, FilletSize, Frame, GeomKernel, MeshOptions, OffsetMode,
   Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
 } from "../api";
+import { BALL_TURN } from "../api";
 import { fixWinding, readTriangles, weld } from "../../../mesh2solid/mesh";
 import { gridMesh, fastEdges } from "./display";
 
@@ -298,7 +299,7 @@ export const occt: GeomKernel = {
   box: (w, d, h) => wrap(R.makeBaseBox(w, d, h)),
   boxBetween: (p0, p1) => wrap(R.makeBox(p0, p1)),
   cylinder: (r, h, base, dir) => wrap(base || dir ? R.makeCylinder(r, h, base ?? [0, 0, 0], dir ?? [0, 0, 1]) : R.makeCylinder(r, h)),
-  sphere: (r) => wrap(R.makeSphere(r)),
+  sphere: (r) => wrap(R.makeSphere(r)).transform(BALL_TURN, [0, 0, 0]),
   ellipsoid: (a, b, c) => wrap(R.makeEllipsoid(a, b, c)),
 
   vertex: (p) => wrap(R.makeVertex(p)),

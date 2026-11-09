@@ -144,11 +144,14 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
   WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`, `sweepPath`, `brepFromFaces`), an
   experiment behind a `DADCAD_WASMLIB_*` switch until it's measured;
-  what makes SMLib slow is fixed in SMLib's own source, which WASMLib carries in `smlib/` (Adam's call, November
-  2026: commits there, not patch files): each change marked `WASMLib:` in the code and listed with its measurement in
-  `smlib/README.md`, `git diff ae7cce2 -- smlib/` showing them all (speed only: the same shapes, volumes within the
-  accuracy asked for; upstream's SM_API suite must still pass 127/127) — find it by replaying the real call natively
-  under callgrind, not by guessing, and check every replayed call's result (faces, edges, shells, volume) is unchanged;
+  what makes SMLib slow, or wrong, is fixed in SMLib's own source, which WASMLib carries in `smlib/` (Adam's call,
+  November 2026: commits there, not patch files): each change marked `WASMLib:` in the code and listed with its
+  measurement in `smlib/README.md`, `git diff ae7cce2 -- smlib/` showing them all (speed changes: the same shapes,
+  volumes within the accuracy asked for; bug fixes: what failed now works and what worked gives the same result, with
+  a DadCAD test for the case; upstream's SM_API suite must still pass 127/127). Find a slow call by replaying the real
+  call natively under callgrind, not by guessing, and check every replayed call's result (faces, edges, shells,
+  volume) is unchanged; find a failing one by replaying it natively built with `-DSM_DEBUG_CODE=1` (SMLib's error
+  trace then names each file and line on the way out);
   DadCAD pins WASMLib as a codeload tarball of a pushed commit (`github:` URLs need git, which the Docker build hasn't).
   A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
 - **Behave like OpenCascade did.** Users built parts on OpenCascade until v0.15: where a backend's answer differs

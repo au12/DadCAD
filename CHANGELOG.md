@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.16.4 — 2026-11-08
+
+Every edge of a notch cut in a ball takes a fillet or a chamfer now. Three of its four arcs used to fail.
+
+### Fixed
+- **Fillets on a notched ball.** Cut an 8.5 mm square out of a 20 mm ball's top from the front plane and only the floor's arc took a fillet: the side arcs and the arc over the top said "Fillet failed", even at 0.5 mm. There were three causes:
+  - **The arc over the top** ran over the ball's pole and along its seam (the line where its surface's angles wrap round). A ball was made with its poles on the up axis and its seam in the front plane, so a cut on the front plane landed right on them, and no fillet could round there (OpenCascade's couldn't either). Balls are now made turned, with their poles and seam off the three standard planes and the planes halfway between them. The same ball, the same size.
+  - **One side arc, the mirror image of the other**, was a bug in SMLib, the kernel's own code. Near an edge's end, a fillet's surface is run on past the edge so the end can be cut cleanly. Past the edge's start it never was, so an arc whose start sat at the notch's floor failed, while the same arc running the other way rounded. Fixed in WASMLib: the two arcs now take the same amount off (8.296 mm³ at 1 mm).
+  - **An arc ending where a ball's seam meets it.** A ball turned from a sketch has its seam in the sketch's plane. Cut it along that plane and the corner took the seam for an edge, then tried to cut the fillet's end against the ball itself. Also fixed in WASMLib's SMLib.
+- **Chamfers on the same arcs**, which went the same way as the fillets.
+
 ## v0.16.3 — 2026-11-08
 
 An arc the kernel cut in two is one edge again when you pick it.

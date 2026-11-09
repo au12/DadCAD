@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.16.3 (November 2026: WASMLib — SMLib built from source — is the geometry kernel, now with two-distance chamfers on curved edges and in inside corners, sweeps of a profile off the path along a spline, curved edges drawn smooth again, and an arc split at a ball's pole picked as one edge; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.16.4 (November 2026: WASMLib — SMLib built from source — is the geometry kernel, now with two-distance chamfers on curved edges and in inside corners, sweeps of a profile off the path along a spline, curved edges drawn smooth again, an arc split at a ball's pole picked as one edge, and every edge of a notched ball filleting; OpenCascade is loaded only for imports. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -69,7 +69,7 @@ here):
 |---|---|---|
 | **Split Face results kept between sessions** | A body with Split Face lines can't be saved to the results cache, so it's rebuilt when the part opens (slower to open, nothing lost) | Save the lines' curves alongside the body |
 | **Each curved edge split to its own size** | SMLib splits a body's edges by one angle (it ignores the chord height on edges), so since v0.16.2 DadCAD picks the angle that keeps the body's biggest curve as accurate as its surfaces, and small curves on the same body get split finer than they need: a 60 mm disc with 12 pins draws in 100 ms instead of 65 | Pass the chord height to the edge split in SMLib's own source (`ConvertToPolyBrep`, `TessellateBoundaries`), so each edge is split by its own radius; then go back to the plain angle in `curveDeg` |
-| **Fillets where a flat cut meets a ball** | Notch a ball from the front plane: the arcs where the notch's walls meet the ball won't take a fillet ("Fillet failed", even at 0.5 mm); the floor's arc does. OpenCascade fails on the top arc too, and its side-arc fillet comes out wrong (200+ mm³ off) | Find which step of SMLib's rolling-ball fillet gives up where a fillet runs into the ball's pole or the notch's corners (replay natively), and fix it in WASMLib's `smlib/` |
+| **A fillet over a ball's pole** | SMLib can't round an edge that runs over the point at a ball's top or bottom where its surface's angles meet. DadCAD's balls are made turned so the planes people cut on miss their poles (v0.16.4), but a cut through a pole on purpose (a plane tilted to hit it), or a ball from a STEP file, still fails there | Find where SMLib's fillet tracing gives up at the pole (replay natively) and fix it in WASMLib's `smlib/` |
 
 ## Next up
 
@@ -182,6 +182,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| Every edge of a notch cut in a ball rounds: balls made turned, and two fillet bugs fixed in WASMLib's SMLib (a fillet surface not run on past an edge's start; a seam at a fillet's end) | v0.16.4 |
 | An arc the kernel split at a ball's pole picks, lights up and measures as one edge | v0.16.3 |
 | Curved edges drawn and exported to the chord height again (the new kernel split them by angle alone: a selected arc lit up as a polygon) | v0.16.2 |
 | The new kernel's gaps closed: two-distance chamfers on curved edges and in inside corners (built as a solid swept or lofted along the edge, then cut off or added on), and a profile drawn off the path swept along a spline | v0.16.1 |

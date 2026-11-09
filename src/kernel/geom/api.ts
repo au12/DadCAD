@@ -225,6 +225,22 @@ export interface Closest { d: number; p1: V3; p2: V3 }
  */
 export type OffsetMode = "arc" | "intersection" | "simple" | "ball";
 
+/**
+ * The turn a ball is made with (row-major, for Topo.transform): its poles and its seam (where its surface's angles
+ * wrap round) off every plane through its middle people cut along — the three standard planes and the ones halfway
+ * between them (its poles 6° to 66° off them, its seam's half-plane 33° to 90°). A ball made straight has its poles
+ * on Z and its seam in the front plane, and a ball notched from the front plane then had edges lying along the seam
+ * and running over a pole, which no fillet could round (SMLib's or OpenCascade's). Made turned, the same cut crosses
+ * the seam somewhere along an edge, which rounds like any other.
+ */
+export const BALL_TURN: [V3, V3, V3] = (() => {
+  const n = (v: V3): V3 => { const l = Math.hypot(...v); return [v[0] / l, v[1] / l, v[2] / l]; };
+  const z = n([0.37, 0.52, 0.77]), a: V3 = [0.83, -0.31, 0.46], d = a[0] * z[0] + a[1] * z[1] + a[2] * z[2];
+  const x = n([a[0] - d * z[0], a[1] - d * z[1], a[2] - d * z[2]]);
+  const y: V3 = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+  return [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
+})();
+
 export interface GeomKernel {
   /** "occt", "smlib"… */
   readonly name: string;
