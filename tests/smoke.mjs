@@ -73,6 +73,20 @@ async function run(label, phone) {
       const f = await page.evaluate(() => { const a = window.dadcad, f = a.doc.features.find((x) => x.type === "fillet"); return f ? { err: a.status.get(f.id)?.error ?? null } : null; });
       if (!f) throw new Error("no fillet step"); if (f.err) throw new Error("fillet failed: " + f.err);
     });
+    // the body's menu: "Round all edges" / "Bevel all edges" open the tool with the body picked, and Confirm takes it
+    // (it said "Tap edges first": the empty edges list counted as missing — v0.17.3)
+    for (const [item, type] of [["Round All Edges", "fillet"], ["Bevel All Edges", "chamfer"]]) {
+      await step(`${item.toLowerCase()} from the body's menu`, async () => {
+        const before = await page.evaluate((t) => window.dadcad.doc.features.filter((x) => x.type === t).length, type);
+        await page.evaluate(() => { const a = window.dadcad; a.bodyMenu(a.bodyIds()[0], new DOMRect(innerWidth / 2, innerHeight / 2, 0, 0)); });
+        await tap(`.menu-item:has-text('${item}')`); await idle();
+        await tap(".btn.primary.confirm"); await idle();
+        const f = await page.evaluate(([t, n]) => { const a = window.dadcad, fs = a.doc.features.filter((x) => x.type === t); return fs.length > n ? { bodies: fs.at(-1).bodies, err: a.status.get(fs.at(-1).id)?.error ?? null, mode: a.mode } : { mode: a.mode, banner: document.querySelector(".banner")?.textContent }; }, [type, before]);
+        if (!f.bodies) throw new Error(`no ${type} step went in (still ${f.mode}: ${f.banner ?? ""})`);
+        if (!f.bodies.length || f.err) throw new Error(`${type}: ${f.err ?? "no body in it"}`);
+        await page.evaluate(() => window.dadcad.undo()); await idle();
+      });
+    }
     await step("export a 3MF", async () => {
       await page.evaluate(() => window.dadcad.exportDialog()); await page.waitForTimeout(300);
       const dl = page.waitForEvent("download", { timeout: 120000 });

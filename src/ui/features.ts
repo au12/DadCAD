@@ -32,7 +32,8 @@ export type Field =
   | { kind: "toggle"; key: string; label: string; show?: (f: any) => boolean; onChange?: (f: any, app: App) => void }
   | { kind: "text"; key: string; label: string; multiline?: boolean; show?: (f: any) => boolean }
   | { kind: "vec"; key: string; label: string; n: 2 | 3; unit?: "len"; show?: (f: any) => boolean }
-  | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean }
+  /** `anyOf`: other pick fields that do for this one (a fillet's edges, faces or whole bodies: any one of them is enough) */
+  | { kind: "pick"; key: string; label: string; filter: PickFilter; multi: boolean; what: string; show?: (f: any) => boolean; anyOf?: string[] }
   /** `picture`: its major Ø, pitch and clearance drawn on a few turns of the thread (the Thread tool) */
   | { kind: "thread"; key: string; show?: (f: any) => boolean; picture?: boolean }
   | { kind: "holePoints"; key: string }
@@ -889,13 +890,15 @@ function edgeSetFeature(app: App, type: "fillet" | "chamfer", size: Record<strin
   const pickMode = bodies.length ? "bodies" : faces.length ? "faces" : "edges";
   return { id: uid("f"), name: "", type, edges, faces, bodies, pickMode, ...size } as Feature;
 }
+/** a fillet's or chamfer's picks: edges, faces (all their edges) or whole bodies — any one is enough */
+const EDGE_SET = ["edges", "faces", "bodies"];
 function edgeSetFields(sizeKey: string, sizeLabel: string): Field[] {
   return [
     { kind: "segment", key: "pickMode", label: "Pick", options: [{ value: "edges", label: "Edges" }, { value: "faces", label: "Faces" }, { value: "bodies", label: "Whole body" }],
       onChange: (f, app) => app.setActivePick(f.pickMode ?? "edges") },
-    { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges" },
-    { kind: "pick", key: "faces", label: "Faces (all their edges)", filter: "face", multi: true, what: "faces to go round", show: (f) => f.pickMode === "faces" || !!f.faces?.length },
-    { kind: "pick", key: "bodies", label: "Whole bodies", filter: "body", multi: true, what: "bodies to go all round", show: (f) => f.pickMode === "bodies" || !!f.bodies?.length },
+    { kind: "pick", key: "edges", label: "Edges", filter: "edge", multi: true, what: "edges", anyOf: EDGE_SET },
+    { kind: "pick", key: "faces", label: "Faces (all their edges)", filter: "face", multi: true, what: "faces to go round", show: (f) => f.pickMode === "faces" || !!f.faces?.length, anyOf: EDGE_SET },
+    { kind: "pick", key: "bodies", label: "Whole bodies", filter: "body", multi: true, what: "bodies to go all round", show: (f) => f.pickMode === "bodies" || !!f.bodies?.length, anyOf: EDGE_SET },
     { kind: "expr", key: sizeKey, label: sizeLabel, unit: "len" },
     { kind: "note", text: () => "Faces and whole bodies take every edge they can: an edge too short for this size is left as it is, and the tool says how many.", show: (f) => !!(f.faces?.length || f.bodies?.length) },
   ];

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.3 — 2026-11-09
+
+"Round all edges" and "Bevel all edges" from a body's menu work again.
+
+### Fixed
+- **"Round all edges" and "Bevel all edges" said "Tap edges first".** A body picked from its menu (or with Whole body in the Fillet or Chamfer tool), or faces picked with Faces, wouldn't go in: Confirm only counted the Edges list, which was empty. Edges, faces and whole bodies now each count, so any one of them is enough. The smoke test now rounds and bevels a whole body from its menu, on a desktop and a phone.
+
 ## v0.17.2 — 2026-11-09
 
 Revolving a shape round a line through its middle works: a circle turned round its own diameter makes a ball, about either axis.

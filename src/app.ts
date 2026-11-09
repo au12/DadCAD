@@ -1990,9 +1990,7 @@ export class App {
     if (this.draftIsNew) {
       const missing = this.pickFields().find((x: any) => {
         if (x.kind === "holePoints") return !(f as any).points?.length;
-        if (/ \(optional\)$/.test(x.what)) return false;
-        const v = getPath(f, x.key);
-        return v == null || v === "" || (Array.isArray(v) && !v.length) || (x.key === "profile" && v.seeds !== "all" && !v.seeds.length);
+        return this.pickStillNeeded(f, x);
       }) as any;
       const why = missing ? (missing.kind === "holePoints" ? "Tap a flat face to place a hole first" : `Tap ${String(missing.what).replace(/ \(optional\)$/, "")} first`)
         : st?.error && this.kernel.busy === 0 ? st.error : null;
@@ -2174,7 +2172,7 @@ export class App {
       this.togglePickValue(f, fld, id);
       // one body picked: on to the next pick that's still empty (Combine: the target, then the tools)
       if (!fld.multi && getPath(f, fld.key)) {
-        const next = this.pickFields().find((x: any) => x.key !== fld.key && x.kind === "pick" && !/ \(optional\)$/.test(x.what) && (() => { const v = getPath(f, x.key); return v == null || v === "" || (Array.isArray(v) && !v.length); })());
+        const next = this.pickFields().find((x: any) => x.key !== fld.key && x.kind === "pick" && this.pickStillNeeded(f, x));
         if (next) { this.setActivePick(next.key, false); this.renderTool(); }
       }
       return;
@@ -2398,6 +2396,19 @@ export class App {
     const f = this.draft as any; if (!f) return [];
     return FEATURES[f.type].fields(f, this).filter((x: any) => (x.kind === "pick" || x.kind === "holePoints") && (!x.show || x.show(f)));
   }
+  /**
+   * A pick the step can't go in without: not optional, empty, and none of the picks that do for it (`anyOf`: a
+   * fillet's edges, faces or whole bodies) filled either — a body picked from its menu's "Round all edges" was
+   * refused with "Tap edges first", as the empty edges list counted as missing.
+   */
+  private pickStillNeeded(f: any, x: any): boolean {
+    if (x.kind !== "pick" || / \(optional\)$/.test(x.what)) return false;
+    const empty = (key: string) => {
+      const v = getPath(f, key);
+      return v == null || v === "" || (Array.isArray(v) && !v.length) || (key === "profile" && v.seeds !== "all" && !v.seeds.length);
+    };
+    return empty(x.key) && !(x.anyOf ?? []).some((k: string) => !empty(k));
+  }
   private pickCount(fld: any): number {
     const v = getPath(this.draft, fld.key);
     if (fld.kind === "holePoints") return v.length;
@@ -2463,11 +2474,7 @@ export class App {
     const st = this.status.get(f.id);
     const picks = this.pickFields();
     // a new tool still waiting for its first picks isn't wrong yet: say what to tap instead
-    const waiting = this.draftIsNew && !!st?.error && picks.some((x) => {
-      if (x.kind !== "pick" || / \(optional\)$/.test(x.what)) return false;
-      const v = getPath(f, x.key);
-      return v == null || (Array.isArray(v) && !v.length);
-    });
+    const waiting = this.draftIsNew && !!st?.error && picks.some((x) => x.kind === "pick" && this.pickStillNeeded(f, x));
     if (st?.error && !waiting) {
       const f = this.draft;
       this.setBanner(st.error, "err", f && this.hasBrokenRefs(f) ? [{ label: "Restore", run: () => this.restoreDraftRefs() }] : undefined);
