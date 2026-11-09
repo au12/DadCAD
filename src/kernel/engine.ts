@@ -130,11 +130,92 @@ function regionDrawing(r: Region): Profile {
   return d;
 }
 function profileDrawing(sk: SketchFeature, seeds: [number, number][] | "all"): Profile {
-  const regions = regionsForSeeds(findRegions(sk), seeds);
+  return regionsDrawing(regionsForSeeds(findRegions(sk), seeds));
+}
+function regionsDrawing(regions: Region[]): Profile {
   if (!regions.length) throw new Error("No closed profile selected");
   let d = regionDrawing(regions[0]);
   for (const r of regions.slice(1)) d = d.fuse(regionDrawing(r));
   return d;
+}
+/** a sketch region reflected across the line through `o` along `d` (unit) */
+function mirrorRegion(r: Region, o: [number, number], d: [number, number]): Region {
+  const f = (p: readonly number[]): [number, number] => {
+    const x = p[0] - o[0], y = p[1] - o[1], t = x * d[0] + y * d[1];
+    return [o[0] + 2 * t * d[0] - x, o[1] + 2 * t * d[1] - y];
+  };
+  const seg = (s: Loop["segs"][number]): Loop["segs"][number] => {
+    switch (s.kind) {
+      case "line": return { kind: "line", a: f(s.a), b: f(s.b) };
+      case "arc": return { ...s, a: f(s.a), b: f(s.b), c: f(s.c), m: f(s.m), ccw: !s.ccw };
+      case "circle": return { kind: "circle", c: f(s.c), r: s.r };
+      case "bez": return { ...s, a: f(s.a), b: f(s.b), m: f(s.m), ctrl: s.ctrl.map((b) => b.map(f) as typeof b) };
+    }
+  };
+  const loop = (l: Loop): Loop => ({ segs: l.segs.map(seg), poly: l.poly.map(f), area: l.area });
+  return { ...r, outer: loop(r.outer), holes: r.holes.map(loop), seed: f(r.seed), poly: r.poly.map((p) => p.map(f)) };
+}
+/**
+ * A sketch's regions turned round a line in their plane (through `o` along `d`), `angle` degrees. A kernel can only
+ * sweep what lies on one side of the axis — given a circle across it, SMLib makes a broken one-face "solid" (volume 0,
+ * or 1 mm³, or 40% too much), so a circle turned round its diameter made nothing. What crosses is cut at the axis:
+ * all the way round, the far side is folded onto the near one (it sweeps the same space) and turned once — a circle
+ * gives a ball; part of the way round, each side is turned on its own (they sweep opposite ways) and joined.
+ */
+function revolveRegions(regions: Region[], pl: Frame, o: [number, number], d0: [number, number], angle: number,
+  origin: Vec3, dir: Vec3): Shape {
+  const L = Math.hypot(d0[0], d0[1]), d: [number, number] = [d0[0] / L, d0[1] / L];
+  // which side of the axis the outlines reach (their polygons: arcs within a hair of their curve)
+  let lo = 0, hi = 0, size = 0;
+  for (const r of regions) for (const p of r.poly) for (const q of p) {
+    const s = (q[0] - o[0]) * -d[1] + (q[1] - o[1]) * d[0];
+    lo = Math.min(lo, s); hi = Math.max(hi, s);
+    size = Math.max(size, Math.abs(q[0] - o[0]), Math.abs(q[1] - o[1]));
+  }
+  const eps = 1e-6 * Math.max(1, size);
+  const all = () => regionsDrawing(regions);
+  if (!(lo < -eps && hi > eps)) return all().revolve(pl, dir, { origin, angle });
+  // the half plane on the left of the axis (+) or the right (−), a square well past the outlines
+  const S = 4 * (size + 1);
+  const half = (side: 1 | -1): Profile => {
+    const n: [number, number] = [-d[1] * side, d[0] * side];
+    const at = (u: number, v: number): [number, number] => [o[0] + d[0] * u + n[0] * v, o[1] + d[1] * u + n[1] * v];
+    const pts = side > 0 ? [at(-S, 0), at(S, 0), at(S, S), at(-S, S)] : [at(-S, 0), at(-S, S), at(S, S), at(S, 0)];
+    let pen = K.pen(pts[0]);
+    for (const q of pts.slice(1)) pen = pen.lineTo(q) as any;
+    return pen.close();
+  };
+  // the side with more of the outline is the near one
+  const near: 1 | -1 = hi >= -lo ? 1 : -1;
+  const mirrored = regions.map((r) => mirrorRegion(r, o, d));
+  // the same on both sides (a circle round its diameter): from half a turn on, the two sides sweep every angle
+  // between them, so it's the near half all the way round — one sweep, no join
+  const symmetric = mirrored.every((m) => regions.some((r) => sameOutline(m, r, eps * 100)));
+  if (angle >= 360 - 1e-9 || (symmetric && angle >= 180 - 1e-9)) {
+    const folded = symmetric ? all() : all().fuse(regionsDrawing(mirrored));
+    return folded.intersect(half(near)).revolve(pl, dir, { origin, angle: 360 });
+  }
+  const a = all().intersect(half(1)).revolve(pl, dir, { origin, angle });
+  const b = all().intersect(half(-1)).revolve(pl, dir, { origin, angle });
+  const both = a.fuse(b) as Shape;
+  // (the kernel's join can drop a piece where the two only touch: never less than either side alone)
+  const va = a.volume(), vb = b.volume(), v = both.volume();
+  if (!(v > Math.max(va, vb) * (1 - 2e-3)) || !(v < (va + vb) * (1 + 2e-3)))
+    throw new Error("The two sides of the axis wouldn't join — move the shape to one side of the axis, or turn it all the way round");
+  return both;
+}
+/** two regions with the same outline and holes, to within `tol` (each one's polygon points on the other's) */
+function sameOutline(a: Region, b: Region, tol: number): boolean {
+  if (a.poly.length !== b.poly.length || Math.abs(a.area - b.area) > 1e-3 * Math.max(a.area, b.area)) return false;
+  const near = (q: readonly number[], ps: readonly (readonly (readonly number[])[])[]) => {
+    for (const p of ps) for (let i = 0; i < p.length; i++) {
+      const s = p[i], e = p[(i + 1) % p.length], dx = e[0] - s[0], dy = e[1] - s[1], L2 = dx * dx + dy * dy;
+      const t = L2 > 0 ? Math.max(0, Math.min(1, ((q[0] - s[0]) * dx + (q[1] - s[1]) * dy) / L2)) : 0;
+      if (Math.hypot(q[0] - s[0] - t * dx, q[1] - s[1] - t * dy) <= tol) return true;
+    }
+    return false;
+  };
+  return a.poly.every((p) => p.every((q) => near(q, b.poly))) && b.poly.every((p) => p.every((q) => near(q, a.poly)));
 }
 
 const bbCache = new WeakMap<object, [Vec3, Vec3]>();
@@ -804,7 +885,8 @@ export class Engine {
       case "revolve": {
         const sk = sketches.get(f.profile.sketch);
         if (!sk) throw new Error("Sketch missing");
-        const drawing = profileDrawing(sk, f.profile.seeds);
+        const regions = regionsForSeeds(findRegions(sk), f.profile.seeds);
+        if (!regions.length) throw new Error("No closed profile selected");
         let o2: [number, number] = [0, 0], d2: [number, number] = [1, 0];
         let origin: Vec3, dir: Vec3;
         if (isConstructId(f.axis)) {
@@ -827,18 +909,7 @@ export class Engine {
         const ang = A(f.angle);
         if (!(Math.abs(ang) > 0.01)) throw new Error("The angle has to be more than 0°");
         if (!(Math.hypot(d2[0], d2[1]) > 1e-9)) throw new Error("That axis line has no length — pick another axis");
-        let solid: Shape;
-        try { solid = drawing.revolve(frame(sk.plane), dir, { origin, angle: Math.min(360, Math.abs(ang)) }); }
-        catch (e) {
-          // the usual reason: the shape lies across the axis it spins round
-          try {
-            const [[x0, y0], [x1, y1]] = drawing.bounds();
-            const side = (x: number, y: number) => (x - o2[0]) * d2[1] - (y - o2[1]) * d2[0];
-            const s4 = [side(x0, y0), side(x1, y0), side(x0, y1), side(x1, y1)], L = Math.hypot(d2[0], d2[1]) || 1;
-            if (Math.min(...s4) / L < -1e-3 && Math.max(...s4) / L > 1e-3) throw new Error("The shape crosses the axis — move it to one side of the axis, or pick another axis");
-          } catch (e2) { if (e2 instanceof Error && /crosses the axis/.test(e2.message)) throw e2; }
-          throw e;
-        }
+        const solid = revolveRegions(regions, frame(sk.plane), o2, d2, Math.min(360, Math.abs(ang)), origin, dir);
         return this.applyOp(state, f.id, ang < 0 ? (solid.rotate(ang, origin, dir) as Shape) : solid, f.op, f.targets);
       }
       case "primitive": {

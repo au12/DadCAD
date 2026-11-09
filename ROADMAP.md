@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.17.1 (November 2026: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.17.2 (November 2026: a shape revolved round a line through its middle works — a circle round its diameter makes a ball. v0.17.1: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -182,6 +182,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| Revolve across the axis: the shape is cut at the axis and folded (all the way round) or each side swept and joined (part way); a ring's hollow cut out | v0.17.2 |
 | Threads drawn smoothly (no stripes, no line down the crest) and several times sooner: big twisted faces sampled on a grid for the view, in WASMLib | v0.17.1 |
 | OpenCascade out of the app (23 MB less to download and cache): mesh import rebuilds solids on WASMLib; older projects' rebuilt bodies read without it and kept as STEP; STEP assemblies, offset surfaces, and files that don't quite close read by DadCAD; a bolt's thread, many holes in one boolean and shells faster | v0.17.0 |
 | Every edge of a notch cut in a ball rounds: balls made turned, and two fillet bugs fixed in WASMLib's SMLib (a fillet surface not run on past an edge's start; a seam at a fillet's end) | v0.16.4 |

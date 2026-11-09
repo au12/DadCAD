@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.17.2 — 2026-11-09
+
+Revolving a shape round a line through its middle works: a circle turned round its own diameter makes a ball, about either axis.
+
+### Fixed
+- **A circle revolved round its diameter made nothing.** Round the sketch's X axis it said "That makes nothing solid"; round its Y axis it seemed to finish but no ball appeared. The kernel can only sweep what lies on one side of the axis, and given a shape across it, it quietly made a broken part with almost no volume (or, for a circle off-centre, 40% too much). DadCAD now cuts the shape at the axis first. All the way round, the far side is folded onto the near side and the shape is swept once. A shape that's the same on both sides (a circle round its diameter) is swept once from half a turn on too, since the two sides then cover every angle between them. Part of the way round, each side is swept on its own and the two are joined. Before, anything less than a full turn across the axis was refused ("The shape crosses the axis"). A circle across the axis now comes out within 0.1% of its true volume at 90°, 180°, 270° and 360°, in about 40 ms.
+- **A ring revolved into a hollow ball came out solid.** Half a ring meets the axis in two places, and the kernel made the ball and its hollow as two separate solids, the hollow filled in (5,094 mm³ instead of 3,284). The hollow is cut out now.
+- If the two sides of a lopsided shape can't be joined part of the way round, the step says so instead of making half a part.
+
 ## v0.17.1 — 2026-11-09
 
 Threads look like threads again: smooth flanks, no dark stripes and no line down the crest, and they appear several times sooner.

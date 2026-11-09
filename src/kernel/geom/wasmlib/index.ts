@@ -1169,7 +1169,7 @@ class Prof implements Profile {
   }
   revolve(pl: Frame, axis: V3, opts: { origin?: V3; angle?: number } = {}): Shape {
     const cs = this.placed(pl);
-    try { return new Body(W.SmApiCreateRotationalSweep(cs, opts.origin ?? pl.origin, axis, opts.angle ?? 360, 1)); }
+    try { return hollowed(new Body(W.SmApiCreateRotationalSweep(cs, opts.origin ?? pl.origin, axis, opts.angle ?? 360, 1))); }
     finally { for (const c of cs) W.destroy(c); }
   }
   wire(pl: Frame): Wire {
@@ -1179,6 +1179,28 @@ class Prof implements Profile {
     return new SWire(cs.map((c) => new CEdge(c)));
   }
   faces(pl: Frame): Face[] { return this.b.clone().transform(frameRows(pl), pl.origin).faces; }
+}
+/**
+ * SMLib sweeps a profile that meets the axis in two places (half a ring, turned all the way round) as two solids:
+ * the ball and its hollow, the hollow filled in. A solid lying wholly inside another's material is its hollow, and is
+ * cut out of it; solids side by side (two rings) stay as they are.
+ */
+function hollowed(b: Body): Shape {
+  const ss = b.solids();
+  if (ss.length < 2) return b;
+  const vs = new Map(ss.map((x) => [x, x.volume()]));
+  ss.sort((x, y) => vs.get(y)! - vs.get(x)!);
+  const inBox = (i: Box3, o: Box3) => [0, 1, 2].every((k) => i[0][k] >= o[0][k] - 1e-9 && i[1][k] <= o[1][k] + 1e-9);
+  const kept: Shape[] = [];
+  let changed = false;
+  for (const x of ss) {
+    const vx = vs.get(x)!;
+    const k = kept.findIndex((o) => inBox(x.bbox(), o.bbox()) && Math.abs(o.intersect(x).volume() - vx) <= 1e-3 * vx);
+    if (k < 0) { kept.push(x); continue; }
+    kept[k] = kept[k].cut(x) as Shape;
+    changed = true;
+  }
+  return !changed ? b : kept.length === 1 ? kept[0] : new Compound(kept);
 }
 /** the rotation rows taking local XY to a frame */
 function frameRows(pl: Frame): [V3, V3, V3] {

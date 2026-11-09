@@ -132,7 +132,7 @@ The tools, roughly in the order you'll reach for them:
 - **Push/Pull** a flat face in or out; **Shell** a solid open; **Add shape**: box, cylinder, tube, sphere, cone, torus, prism or wedge.
 - **Text:** emboss or engrave, multi-line, on any flat face or **wrapped round a cylinder**.
 - **Move / rotate / copy**, **Pattern** (row, grid or circle) and **Mirror** bodies. Dragging Move's arrows lines the bodies up with the others as they go (see snapping above).
-- **Revolve** around a sketch line or axis; **Sweep** a profile along a path or edges; **Loft** between sketches.
+- **Revolve** around a sketch line or axis — even through the middle of a shape: a circle turned round its own diameter makes a ball; **Sweep** a profile along a path or edges; **Loft** between sketches.
 - **Combine** bodies (join, cut, intersect), **Split Body** by a plane to print big parts in pieces — with **pegs, dowel holes, dovetail keys** (bowtie keys you print separately and tap in) or **screws into heat-set inserts** (with bosses grown for them in a hollow part) placed across the cut for you — or **Fit to bed**, which cuts a part too big for your printer into equal pieces that each fit, joined the same way. **Split Face** along a sketch to push/pull just part of it.
 - **Scale** bodies by a factor (×25.4 turns a part modelled in inches into millimetres), about their base or the origin.
 - **Paint** faces or whole bodies for multi-colour prints: the colours travel with the body through moves, patterns and joins, and the 3MF carries them (below).

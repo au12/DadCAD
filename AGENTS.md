@@ -171,6 +171,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   tessellator folds up to a third of a thread's triangles (dark stripes along every thread, v0.16–v0.17.0). Don't send
   them back through the tessellator for the view; exports keep `mesh` (watertight). Seams aren't drawn as edges
   (`displayEdges` says which they are). `tests/threadview.test.ts` checks threads draw unfolded and on their surface.
+- **Revolve across the axis** (`revolveRegions` in `engine.ts`): kernels only sweep what lies on one side of the axis
+  (SMLib quietly makes a broken one-face part otherwise), so the engine cuts the profile at the axis — folded and swept
+  once all the way round (or from half a turn for a shape the same on both sides), each side swept and joined part of
+  the way. SMLib also sweeps a ring's hollow as a second, filled solid; the backend cuts it out (`hollowed`).
+  `tests/revolve.test.ts` checks volumes against the exact ones.
 - **Sketch solver:** DadCAD's own, MIT (`src/core/solve`, bridged by `src/core/solver.ts`; design and how to add a
   constraint in `docs/solver.md`). It replaced planegcs (LGPL), which stays only as a devDependency for
   `tests/solver-compare`. Its promises are tested and must hold: every answer checked independently, never solved by
