@@ -256,6 +256,12 @@ class Body extends Base implements Shape {
     catch { const b = this.bbox(); return scl(add(b[0], b[1]), 0.5); }
   }
   isValid(): boolean { if (this.isEmpty) return false; try { return this.materials().solids === 0 || !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; } }
+  /** a closed solid region, manifold (its topology says so: no integration over its faces) */
+  hasMaterial(): boolean {
+    if (this.vol != null) return this.vol > 0;
+    if (this.isEmpty || !this.faces.length) return false;
+    try { return this.materials().solids > 0 && !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; }
+  }
   hasOpenShell(): boolean { return !this.isEmpty && this.faces.length > 0 && this.materials().solids === 0; }
 
   // ---- operations (on copies: SM_API's work in place)
@@ -860,6 +866,7 @@ class Compound extends Base implements Shape {
     return v ? scl(c, 1 / v) : c;
   }
   isValid(): boolean { return this.bodies().every((i) => i.isValid()); }
+  hasMaterial(): boolean { const b = this.bodies(); return b.length > 0 && b.every((i) => i.hasMaterial()); }
   hasOpenShell(): boolean { return this.bodies().some((i) => i.hasOpenShell()); }
   fuse(o: Shape): Shape { const [a, ...rest] = parts(this); return boolean("union", [a, ...rest], parts(o)); }
   cut(o: Shape): Shape { return boolean("cut", parts(this), parts(o)); }

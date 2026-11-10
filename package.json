@@ -1,6 +1,6 @@
 {
   "name": "dadcad",
-  "version": "0.17.6",
+  "version": "0.17.7",
   "description": "Quick, touch-first parametric CAD for busy tinkerers",
   "scripts": {
     "dev": "vite",

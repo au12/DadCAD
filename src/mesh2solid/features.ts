@@ -123,7 +123,17 @@ function edgeMid(c: Ctx, verts: number[], ms: Model[], size: number): V3 | null 
 function onAll(models: Model[], p: V3, tol: number, maxMove: number): V3 | null {
   const q = fit.projectMulti(models, p);
   if (!q.every(Number.isFinite) || dist(q, p) > maxMove) return null;
-  for (const m of models) if (Math.abs(fit.distanceP(m, q)) > Math.max(tol, 1e-6)) return null;
+  // (a surface running tangentially into another — a round's flat wall carrying on from its curve — only touches it
+  // along a line, and parts from it quadratically: a fit's last hundredth of a millimetre moves that line a lot, so
+  // there it's held to the size of the move instead)
+  const n = models.map((m) => fit.normalAt(m, q));
+  for (let i = 0; i < models.length; i++) {
+    const d = Math.abs(fit.distanceP(models[i], q));
+    if (d <= Math.max(tol, 1e-6)) continue;
+    // (two flat faces facing the same way aren't tangent: they're apart)
+    const tangentToAnother = n.some((x, j) => j !== i && (models[i].type !== "plane" || models[j].type !== "plane") && Math.abs(dot(x, n[i])) > Math.cos(8 * DEG));
+    if (!tangentToAnother || d > Math.max(4 * tol, Math.min(0.1, 0.05 * Math.min(maxMove, dist(q, p) + tol)))) return null;
+  }
   return q;
 }
 
@@ -150,6 +160,9 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
     if (F.model.type === "cylinder" || F.model.type === "torus") {
       // ---- fillet: rolls tangentially off exactly two faces that meet at a real edge
       const r = sizeOf(F);
+      // (a scrap where rounds meet — a bit of torus no longer than it is round — isn't a fillet of its own: it goes
+      // with the fillets round it, as a corner)
+      if (c.topo.area(F.tris) < r * r) continue;
       const tang = nb.filter((n) => tangent(c, F, n));
       const same = (x: number) => Math.abs(x - r) < Math.max(c.tol * 4, r * 0.01);
       // a neighbour that is another piece of the same rounded edge (a fillet running on round a corner) isn't a support
@@ -161,7 +174,10 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       const ends = rest.slice(2);
       if ((globalThis as any).DBG) console.log("fillet?", F.id, F.model.type, r.toFixed(3), "nb", nb.map((n) => n.id + ":" + (n.model?.type ?? "free")).join(" "), "tang", tang.map((n) => n.id).join(","), "chain", chain.map((n) => n.id).join(","), "sup", sup.map((n) => n.id).join(","), "ends", ends.map((n) => n.id).join(","));
       if (sup.length !== 2 || !analytic(sup[0]) || !analytic(sup[1])) continue;
-      if (!ends.every((n) => (n.model?.type === "sphere" && same((n.model as any).radius)) || (n.model?.type === "torus" && same((n.model as any).minor)))) continue;
+      // its ends: a ball or a torus of its own radius where it meets other rounds, or the scraps a CAD program leaves
+      // there instead (see findCorners)
+      const scrap = (n: Region) => c.topo.area(n.tris) <= 4 * r * r && n.model?.type !== "plane";
+      if (!ends.every((n) => (n.model?.type === "sphere" && same((n.model as any).radius)) || (n.model?.type === "torus" && same((n.model as any).minor)) || scrap(n))) continue;
       if (sup.some((s) => isRoundish(s) && Math.abs(sizeOf(s) - r) < Math.max(c.tol * 4, r * 0.01))) continue;
       const [A, B] = sup as [Region & { model: any }, Region & { model: any }];
       // where the two faces meet: every vertex of the fillet slides onto that edge, not far
@@ -251,15 +267,54 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       } else out.push({ rid: F.id, kind: "chamfer", size: d, supports: [A.id, B.id], edgePoint: mid });
     }
   }
-  // a support can't itself be taken away: where two candidates lean on each other, the narrower one is the blend
+  // where two candidates lean on each other, the narrower one is the blend. A round that runs along another blend
+  // (the round on a wall's top edge carrying on round the fillet down its inside corner) is a blend on a blend: both
+  // come out, and the steps put the one it leans on back first (see `blendLevels`)
   out.sort((a, b) => a.size - b.size);
   const keep: Blend[] = [];
   const kept = new Set<number>(), leaned = new Set<number>();
   for (const b of out) {
-    if (leaned.has(b.rid) || b.supports.some((s) => kept.has(s))) continue;
+    // (a flat strip something leans on is a face, not a chamfer)
+    if (b.supports.some((s) => kept.has(s)) || (leaned.has(b.rid) && b.kind !== "fillet")) continue;
     keep.push(b); kept.add(b.rid); b.supports.forEach((s) => leaned.add(s));
   }
   return keep;
+}
+
+/**
+ * How deep each blend sits: 0 for one rounding off two faces, one more than the deepest blend it leans on otherwise.
+ * Steps go back on shallowest first.
+ */
+export function blendLevels(blends: Blend[]): Map<number, number> {
+  const byRid = new Map(blends.map((b) => [b.rid, b]));
+  const lv = new Map<number, number>();
+  const at = (b: Blend, depth = 0): number => {
+    const k = lv.get(b.rid);
+    if (k !== undefined) return k;
+    if (depth > 8) return 0;
+    let l = 0;
+    for (const s of b.supports) { const o = byRid.get(s); if (o) l = Math.max(l, at(o, depth + 1) + 1); }
+    lv.set(b.rid, l);
+    return l;
+  };
+  for (const b of blends) at(b);
+  return lv;
+}
+
+/** the faces a blend really rounds off: a support that's another blend (taken out too) stands for that one's own */
+function baseSupports(blends: Blend[]): Map<number, Set<number>> {
+  const byRid = new Map(blends.map((b) => [b.rid, b]));
+  const out = new Map<number, Set<number>>();
+  const of = (b: Blend, depth = 0): Set<number> => {
+    let s = out.get(b.rid);
+    if (s) return s;
+    s = new Set();
+    for (const x of b.supports) { const o = byRid.get(x); if (o && depth < 8) of(o, depth + 1).forEach((y) => s!.add(y)); else s.add(x); }
+    out.set(b.rid, s);
+    return s;
+  };
+  for (const b of blends) of(b);
+  return out;
 }
 
 /** a cone chamfer between a flat end square to its axis and a cylinder round it: pushed to `out` if it is one */
@@ -298,14 +353,16 @@ function coneChamfer(c: Ctx, F: Region, nb: Region[], out: Blend[]): boolean {
  */
 function blendTargets(c: Ctx, blends: Blend[], corners: number[]): { pos: Map<number, V3>; bad: Set<number> } {
   const removed = new Set([...blends.map((b) => b.rid), ...corners]);
+  const base = baseSupports(blends);
   const sup = new Map<number, Set<number>>();
-  for (const b of blends) sup.set(b.rid, new Set(b.supports));
+  for (const b of blends) sup.set(b.rid, new Set(base.get(b.rid)));
   const sizeOf = new Map<number, number>(blends.map((b) => [b.rid, b.size]));
-  for (const k of corners) {
+  // (a corner patch leans on what every blend round its cluster leans on)
+  for (const cl of cornerClusters(c, corners, new Set(blends.map((b) => b.rid)))) {
     const s = new Set<number>();
     let sz = 0;
-    for (const n of c.nbrs.get(k) ?? []) { const b = blends.find((x) => x.rid === n); if (b) { b.supports.forEach((x) => s.add(x)); sz = Math.max(sz, b.size); } }
-    sup.set(k, s); sizeOf.set(k, sz);
+    for (const rid of cl.blends) { const b = blends.find((x) => x.rid === rid)!; base.get(rid)!.forEach((x) => s.add(x)); sz = Math.max(sz, b.size, b.size2 ?? 0); }
+    for (const k of cl.members) { sup.set(k, s); sizeOf.set(k, sz); }
   }
   // regions around each vertex
   const vregs = new Map<number, Set<number>>();
@@ -324,21 +381,17 @@ function blendTargets(c: Ctx, blends: Blend[], corners: number[]): { pos: Map<nu
   };
   const sizeAt = (regs: Set<number>) => Math.max(...[...regs].map((r) => sizeOf.get(r) ?? 0), c.tol);
   for (const [v, regs] of vregs) {
+    // (a point with nothing but taken-out faces round it goes with them: only the edges of the faces left matter)
+    if ([...regs].every((r) => removed.has(r))) continue;
     const S = supportsAt(regs);
     const models = [...S].map((r) => c.byId.get(r)).filter(analytic).map((r) => r.model);
-    if (models.length < [...S].length) { if ((globalThis as any).DBG) console.log("  bad: freeform around", v, [...S]); regs.forEach((r) => removed.has(r) && bad.add(r)); continue; }
+    if (models.length < S.size) { if ((globalThis as any).DBG) console.log("  bad: freeform around", v, [...S]); regs.forEach((r) => removed.has(r) && bad.add(r)); continue; }
     const q = onAll(models, c.topo.vertex(v), c.tol, 6 * sizeAt(regs) + 4 * c.tol);
     if (!q) { missed.push(v); continue; }
     pos.set(v, q);
   }
-  // where two blends meet along a seam of their own (a fillet running into the round of a wall's end), their faces
-  // don't all meet at one place: the seam folds into the edge between its two ends, which go to the corner of the
-  // most faces there (the seam's ends where it reaches a third face)
-  const seamPairs = new Map<string, number[]>();
-  for (const v of missed) {
-    const regs = vregs.get(v)!;
-    if (regs.size === 2 && [...regs].every((r) => removed.has(r))) { const k = [...regs].sort((a, b) => a - b).join(","); (seamPairs.get(k) ?? seamPairs.set(k, []).get(k)!).push(v); }
-  }
+  // where faces taken out together meet a face that stays (a fillet running into the round of a wall's end, a cluster
+  // of corner scraps), more faces lean in than meet at one place: the point goes to the corner of the most faces there
   const corner = (v: number): V3 | null => {
     if (pos.has(v)) return pos.get(v)!;
     const regs = vregs.get(v);
@@ -363,56 +416,102 @@ function blendTargets(c: Ctx, blends: Blend[], corners: number[]): { pos: Map<nu
     }
     return null;
   };
-  for (const [k, vs] of seamPairs) {
-    const [r1, r2] = k.split(",").map(Number);
-    const inSeam = new Set(vs);
-    // the seam's mesh edges, and where it ends (a vertex beside a third face)
-    const next = new Map<number, number[]>();
-    for (let i = 0; i < c.topo.adjA.length; i++) {
-      const la = c.L[c.topo.adjA[i]], lb = c.L[c.topo.adjB[i]];
-      if (!((la === r1 && lb === r2) || (la === r2 && lb === r1))) continue;
-      const a = c.topo.adjE0[i], b = c.topo.adjE1[i];
-      (next.get(a) ?? next.set(a, []).get(a)!).push(b);
-      (next.get(b) ?? next.set(b, []).get(b)!).push(a);
-    }
-    const ends = [...next.keys()].filter((v) => !inSeam.has(v));
-    if (ends.length !== 2 || [...next.values()].some((n) => n.length > 2)) continue;
-    const chain = [ends[0]];
-    for (let prev = -1, cur = ends[0]; cur !== ends[1];) {
-      const nx = next.get(cur)!.find((x) => x !== prev);
-      if (nx === undefined || chain.length > next.size) break;
-      prev = cur; cur = nx; chain.push(cur);
-    }
-    if (chain[chain.length - 1] !== ends[1] || chain.length !== vs.length + 2) continue;
-    const qa = corner(ends[0]), qb = corner(ends[1]);
-    if (!qa || !qb) continue;
-    const len = [0];
-    for (let i = 1; i < chain.length; i++) len.push(len[i - 1] + dist(c.topo.vertex(chain[i]), c.topo.vertex(chain[i - 1])));
-    const total = len[len.length - 1] || 1;
-    for (let i = 1; i < chain.length - 1; i++) { const t = len[i] / total; pos.set(chain[i], add(scale(qa, 1 - t), scale(qb, t))); }
-    for (const e of [ends[0], ends[1]]) if (!pos.has(e)) pos.set(e, e === ends[0] ? qa : qb);
-  }
+  const cornerSet = new Set(corners);
   for (const v of missed) {
     if (pos.has(v)) continue;
     const regs = vregs.get(v)!;
+    // in a cluster of corner scraps between several rounds, more faces lean in than meet at one place: each point goes
+    // to the nearest place where most of them do (the cluster folds into the corners and the edge between them)
+    // (and where two taken-out faces' seam reaches a face that stays, the same)
+    if ([...regs].some((r) => cornerSet.has(r)) || [...regs].filter((r) => removed.has(r)).length >= 2) { const q = corner(v); if (q) { pos.set(v, q); continue; } }
     if ((globalThis as any).DBG) console.log("  bad: no meet", v, [...regs], [...supportsAt(regs)], c.topo.vertex(v));
     regs.forEach((r) => removed.has(r) && bad.add(r));
+  }
+  // a face left beside them mustn't fold over: a point sent to the wrong place where several faces meet (a corner a
+  // few millimetres along the edge from where it belongs) turns its facets inside out. Whatever sent it there stays
+  // (on the faces the blends round off: a scrap beside them may crumple, and comes back as facets if it must)
+  const leanedOn = new Set<number>(); for (const s of sup.values()) s.forEach((x) => leanedOn.add(x));
+  for (let t = 0; t < c.topo.nf; t++) {
+    if (removed.has(c.L[t]) || !leanedOn.has(c.L[t])) continue;
+    const f = [c.topo.F[3 * t], c.topo.F[3 * t + 1], c.topo.F[3 * t + 2]];
+    if (!f.some((v) => pos.has(v))) continue;
+    const P = f.map((v) => pos.get(v) ?? c.topo.vertex(v));
+    const n1 = cross(sub(P[1], P[0]), sub(P[2], P[0]));
+    if (dot(n1, n1) < 1e-24) continue;
+    const n0: V3 = [c.topo.TN[3 * t], c.topo.TN[3 * t + 1], c.topo.TN[3 * t + 2]];
+    if (dot(n1, n0) >= 0) continue;
+    if ((globalThis as any).DBG) console.log("  bad: folds", t, c.L[t], f.map((v) => [...(vregs.get(v) ?? [])].join("/")).join(" "));
+    // (blame the point that went furthest: the others only slid into their edges)
+    let far = -1, fd = -1;
+    for (const v of f) { const q = pos.get(v); if (q) { const dd = dist(q, c.topo.vertex(v)); if (dd > fd) { fd = dd; far = v; } } }
+    for (const r of vregs.get(far) ?? []) if (removed.has(r)) bad.add(r);
+  }
+  if ((globalThis as any).DBG) for (const [v, q] of pos) {
+    const regs = vregs.get(v); if (!regs) continue;
+    for (const r of regs) { if (removed.has(r)) continue; const m = c.byId.get(r)?.model; if (m && Math.abs(fit.distanceP(m, q)) > 10 * c.tol) console.log("  defeature: off", v, r, m.type, [...regs].join(","), q.map((x) => x.toFixed(3)).join(","), "from", c.topo.vertex(v).map((x) => x.toFixed(3)).join(",")); }
   }
   return { pos, bad };
 }
 
-/** small patches where several blends meet (the ball at a rounded box's corner): they go with the blends */
+/**
+ * Small patches where several blends meet: they go with the blends. The ball at a rounded box's corner touches
+ * nothing but the fillets that meet there; where a round along a wall's top runs into the fillet down an inside
+ * corner, CAD programs leave a cluster of scraps instead (bits of tori, cones, even facets — SolidWorks' corner
+ * blends), shut in by the blends and the faces they round off. Either way the fillets make them again when they go
+ * back on.
+ */
 function findCorners(c: Ctx, blends: Blend[]): number[] {
   const ids = new Set(blends.map((b) => b.rid));
   const sups = new Set(blends.flatMap((b) => b.supports));
-  const out: number[] = [];
-  for (const r of c.regions) {
-    if (ids.has(r.id) || sups.has(r.id) || !r.model) continue;
-    const nb = [...(c.nbrs.get(r.id) ?? [])];
-    // the ball at a rounded box's corner touches nothing but the fillets that meet there
-    const touching = nb.filter((n) => ids.has(n));
-    if (touching.length < 2 || touching.length !== nb.length) continue;
-    out.push(r.id);
+  const base = baseSupports(blends);
+  const bsize = new Map(blends.map((b) => [b.rid, Math.max(b.size, b.size2 ?? 0)]));
+  const rmax = Math.max(0, ...bsize.values());
+  const area = new Map<number, number>();
+  const areaOf = (id: number) => { let a = area.get(id); if (a === undefined) { a = c.topo.area(c.byId.get(id)!.tris); area.set(id, a); } return a; };
+  const cand = new Set<number>();
+  for (const r of c.regions) if (!ids.has(r.id) && !sups.has(r.id) && r.model?.type !== "thread" && areaOf(r.id) <= 4 * rmax * rmax) cand.add(r.id);
+  const out: number[] = [], seen = new Set<number>();
+  for (const s of cand) {
+    if (seen.has(s)) continue;
+    const comp: number[] = [s]; seen.add(s);
+    for (let i = 0; i < comp.length; i++) for (const n of c.nbrs.get(comp[i]) ?? []) if (cand.has(n) && !seen.has(n)) { seen.add(n); comp.push(n); }
+    const inComp = new Set(comp);
+    const touching = new Set<number>(), others = new Set<number>();
+    for (const k of comp) for (const n of c.nbrs.get(k) ?? []) { if (ids.has(n)) touching.add(n); else if (!inComp.has(n)) others.add(n); }
+    const dbgc = (why: string) => { if ((globalThis as any).DBG) console.log("corner?", comp.join(","), "blends", [...touching].join(","), "others", [...others].join(","), "->", why); };
+    if (touching.size < 2) { dbgc("touches " + touching.size); continue; }
+    // shut in by the blends it joins and the faces they round off
+    const near = new Set<number>();
+    for (const b of blends) if (touching.has(b.rid)) { b.supports.forEach((x) => near.add(x)); base.get(b.rid)!.forEach((x) => near.add(x)); }
+    if ([...others].some((n) => !near.has(n))) { dbgc("open to " + [...others].filter((n) => !near.has(n)).join(",")); continue; }
+    // small beside the rounds that meet there (a ball corner is an eighth of a ball: 1.6 r²)
+    let sz2 = 0; for (const b of touching) sz2 += bsize.get(b)! ** 2;
+    // …and compact: a corner, not a run of small faces along an edge (a lip, a notch) that happens to touch two rounds
+    {
+      const sizes = [...touching].map((b) => bsize.get(b)!).sort((a, b) => b - a);
+      const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
+      for (const k of comp) for (const v of regionVerts(c, c.byId.get(k)!)) { const p = c.topo.vertex(v); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); } }
+      if (dist(lo, hi) > 2.5 * (sizes[0] + sizes[1]) + 10 * c.tol) { dbgc("spread " + dist(lo, hi).toFixed(2)); continue; }
+    }
+    if (comp.reduce((s, k) => s + areaOf(k), 0) > 3 * sz2) { dbgc("big " + comp.reduce((s, k) => s + areaOf(k), 0).toFixed(2) + " vs " + (3 * sz2).toFixed(2)); continue; }
+    dbgc("OK");
+    out.push(...comp);
+  }
+  return out;
+}
+
+/** the corner patches in clusters, each with the blends it touches (`findCorners` makes them) */
+function cornerClusters(c: Ctx, corners: number[], blendIds: Set<number>): { members: number[]; blends: number[] }[] {
+  const cs = new Set(corners), seen = new Set<number>(), out: { members: number[]; blends: number[] }[] = [];
+  for (const s of corners) {
+    if (seen.has(s)) continue;
+    const comp = [s]; seen.add(s);
+    const bl = new Set<number>();
+    for (let i = 0; i < comp.length; i++) for (const n of c.nbrs.get(comp[i]) ?? []) {
+      if (cs.has(n) && !seen.has(n)) { seen.add(n); comp.push(n); }
+      else if (blendIds.has(n)) bl.add(n);
+    }
+    out.push({ members: comp, blends: [...bl] });
   }
   return out;
 }
@@ -669,8 +768,9 @@ export function recognise(topo: Topo, regions: Region[], tol: number, exclude?: 
   let blends = findBlends(cb, holeRegions).filter((b) => !exclude?.blends.has(b.rid));
   let corners = findCorners(cb, blends);
   // drop blends whose vertices won't slide into their edge (and the corners that went with them)
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 8; i++) {
     const { bad } = blendTargets(cb, blends, corners);
+    if ((globalThis as any).DBG) console.log("bad: round", i, "blends", blends.length, "corners", corners.length, "bad", [...bad].join(","));
     if (!bad.size) break;
     blends = blends.filter((b) => !bad.has(b.rid));
     corners = findCorners(cb, blends).filter((k) => !bad.has(k));
@@ -711,12 +811,15 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
   let labels: Int32Array = Int32Array.from(lab);
   if (removed.size) {
     ({ mesh, labels } = weldSame(mesh, labels, topo.scale * 1e-8));
-    ({ mesh, labels } = zip(mesh, labels, topo.scale));
+    ({ mesh, labels } = zip(mesh, labels, topo.scale, (lab, q) => { const m = c.byId.get(lab)?.model; return !m || Math.abs(fit.distanceP(m, q)) <= 4 * tol; }));
     ({ mesh, labels } = dropDegenerate(mesh, labels, topo.scale));
     // a fine mesh can leave a pinhole or two where three zipped seams meet: close those with a fan
     {
       const bl = boundaryLoops(mesh.F);
-      if (bl.length && bl.every((l) => l.length <= 8)) {
+      // (a pinhole is tiny: a gap any wider means the faces round it didn't come out right, and filling it would hide
+      // that behind a wrong face)
+      const span = (l: number[]) => { let d = 0; for (const a of l) for (const b of l) d = Math.max(d, hyp(mesh.V[3 * a] - mesh.V[3 * b], mesh.V[3 * a + 1] - mesh.V[3 * b + 1], mesh.V[3 * a + 2] - mesh.V[3 * b + 2])); return d; };
+      if (bl.length && bl.every((l) => l.length <= 8 && span(l) <= 50 * tol)) {
         const owner = new Map<number, number>();
         for (let t = 0; t < mesh.F.length / 3; t++) for (let k = 0; k < 3; k++) owner.set(mesh.F[3 * t + k] * 0x200000 + mesh.F[3 * t + ((k + 1) % 3)], labels[t]);
         const Fl = Array.from(mesh.F), Ll = Array.from(labels);
@@ -737,7 +840,8 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
         for (const loop of left) {
           let bi = 0, bd = Infinity;
           for (let i = 0; i < loop.length; i++) { const dd = d(loop[i], loop[(i + 1) % loop.length]); if (dd < bd) { bd = dd; bi = i; } }
-          remap.set(loop[(bi + 1) % loop.length], loop[bi]);
+          // (only a short hop: merging two points far apart would drag a face out of shape to hide a gap)
+          if (bd <= 50 * tol) remap.set(loop[(bi + 1) % loop.length], loop[bi]);
         }
         for (let i = 0; i < Fm.length; i++) Fm[i] = remap.get(Fm[i]) ?? Fm[i];
         mesh = { V: Vm, F: Fm };
@@ -752,6 +856,7 @@ export function defeature(topo: Topo, regions: Region[], tol: number, blends: Bl
         for (const l of boundaryLoops(mesh.F)) for (const v of l) at.add(key(mesh.V, v));
         for (const b of blends) for (const t of c.byId.get(b.rid)!.tris) for (let k = 0; k < 3; k++) if (at.has(key(V, topo.F[3 * t + k]))) culprits.add(b.rid);
       }
+      (globalThis as any).M2S_FAILMESH?.(mesh, labels);
       if ((globalThis as any).DBG) { const bl = boundaryLoops(mesh.F); console.log("  defeature: blends left", bl.length, "open loops, sizes", bl.slice(0, 12).map((l) => l.length).join(","), "blends", blends.length, "corners", corners.length, bl.slice(0, 4).map((l) => l.map((v) => [0, 1, 2].map((k) => mesh.V[3 * v + k].toFixed(2)).join(",")).join(" ")).join(" | ")); }
       return null;
     }
@@ -827,9 +932,18 @@ function dropDegenerate(m: RawMesh, labels: Int32Array, scl: number): { mesh: Ra
     const cr = cross(sub(pb, pa), sub(pc, pa));
     if (dot(cr, cr) <= minA) continue;
     const lo = Math.min(a, b, c), hi = Math.max(a, b, c);
-    if (seen.getOrSet(lo, a + b + c - lo - hi, hi, 1) >= 0) continue;
+    const at = seen.getOrSet(lo, a + b + c - lo - hi, hi, F.length / 3);
+    if (at >= 0) {
+      // the same three corners again: facing the same way it's a copy; facing the other way the two are a fold
+      // (a face pulled back over itself), and both go
+      const x = F[3 * at], y = F[3 * at + 1], z = F[3 * at + 2];
+      const same = (x === a && y === b) || (x === b && y === c) || (x === c && y === a);
+      if (!same && x >= 0) F[3 * at] = F[3 * at + 1] = F[3 * at + 2] = -1;
+      continue;
+    }
     F.push(a, b, c); L.push(labels[t]);
   }
+  for (let t = F.length / 3 - 1; t >= 0; t--) if (F[3 * t] < 0) { F.splice(3 * t, 3); L.splice(t, 1); }
   const out = compactWithLabels({ V: m.V, F: Int32Array.from(F) });
   return { mesh: out, labels: Int32Array.from(L) };
 }
@@ -839,7 +953,7 @@ function compactWithLabels(m: RawMesh): RawMesh { return compact(m); }
  * Close the seams left where a blend was taken out: both faces now end on the same sharp edge, but with their own
  * vertices along it. Split each open edge at the other side's vertices lying on it (T-junctions) until they pair up.
  */
-function zip(m: RawMesh, labels: Int32Array, scl: number): { mesh: RawMesh; labels: Int32Array } {
+function zip(m: RawMesh, labels: Int32Array, scl: number, onFace: (label: number, p: V3) => boolean): { mesh: RawMesh; labels: Int32Array } {
   let F = Array.from(m.F), L = Array.from(labels);
   const V = m.V;
   const P = (v: number): V3 => [V[3 * v], V[3 * v + 1], V[3 * v + 2]];
@@ -876,9 +990,11 @@ function zip(m: RawMesh, labels: Int32Array, scl: number): { mesh: RawMesh; labe
               if (w === a || w === b) continue;
               const pw = P(w), s = dot(sub(pw, pa), d) / l2;
               if (s <= 1e-6 || s >= 1 - 1e-6) continue;
-              // on the edge (a seam along a curve allows the chord's own sag)
+              // on the edge (a seam along a curve allows the chord's own sag) — and on the face the edge belongs to: a
+              // long straight edge across a flat face isn't a curve's chord, and a point off that face isn't on it
               const off = len(sub(sub(pw, pa), scale(d, s)));
               if (off > Math.max(0.12 * l, scl * 1e-7)) continue;
+              if (off > scl * 1e-7 && !onFace(L[t], pw)) continue;
               found.push([s, w]);
             }
       if (found.length) split.set(t, { k, pts: found.sort((x, y) => x[0] - y[0]).map((x) => x[1]) });

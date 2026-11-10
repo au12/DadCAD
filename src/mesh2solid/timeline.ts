@@ -3,7 +3,7 @@ import type { Feature, HoleFeature, PlaneDef, SketchFeature, ThreadFeature, Thre
 import type { Units } from "../core/expr";
 import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
-import { type PocketRec, type Recognised, niceSize } from "./features";
+import { type PocketRec, type Recognised, blendLevels, niceSize } from "./features";
 
 let seq = 0;
 const fid = () => `m2s${Date.now().toString(36)}${(++seq).toString(36)}`;
@@ -20,28 +20,34 @@ export interface StepInfo { feature: Feature; /** the recognised blends (region 
 /** `solo`: blends (region ids) that get a step each — one of their group's step failed, and this finds which */
 export function toSteps(body: string, rec: Recognised, units: Units, tol: number, solo?: Set<number>): StepInfo[] {
   const out: StepInfo[] = [];
-  // ---- chamfers and fillets, one step per size
+  // ---- chamfers and fillets, one step per size. A blend that leans on another (a round along a wall's top running
+  // on round the fillet down its corner) goes on after it: the steps go by how deep their blends sit, then chamfers
+  // before fillets, biggest first
+  const level = blendLevels(rec.blends);
+  const groups: { kind: "chamfer" | "fillet"; size: number; size2?: number; idx: number[]; level: number }[] = [];
   for (const kind of ["chamfer", "fillet"] as const) {
-    // one step per size (a variable fillet is a step of its own; two-distance chamfers group by both sizes and the
-    // way the first faces)
-    const groups = new Map<string, { size: number; size2?: number; idx: number[] }>();
+    // (a variable fillet is a step of its own; two-distance chamfers group by both sizes and the way the first faces)
+    const byKey = new Map<string, (typeof groups)[number]>();
     rec.blends.forEach((b, i) => {
       if (b.kind !== kind) return;
       const s = niceSize(b.size, tol), s2 = b.size2 != null ? niceSize(b.size2, tol) : undefined;
       const k = b.from || solo?.has(b.rid) ? `v${i}` : s2 != null ? `${s}|${s2}|${b.along?.n.map((x) => x.toFixed(3)).join(",")}` : `${s}`;
-      (groups.get(k) ?? groups.set(k, { size: s, size2: s2, idx: [] }).get(k)!).idx.push(i);
+      let g = byKey.get(k);
+      if (!g) { g = { kind, size: s, size2: s2, idx: [], level: 0 }; byKey.set(k, g); groups.push(g); }
+      g.idx.push(i); g.level = Math.max(g.level, level.get(b.rid) ?? 0);
     });
-    for (const { size, size2, idx } of [...groups.values()].sort((a, b) => b.size - a.size)) {
-      const edges = idx.map((i) => ({ body, p: rec.blends[i].edgePoint as Vec3 }));
-      const b0 = rec.blends[idx[0]];
-      const name = `${kind === "fillet" ? "Fillet" : "Chamfer"} ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`;
-      const f = kind === "fillet"
-        ? { id: fid(), name, type: "fillet", edges, faces: [], bodies: [], pickMode: "edges", radius: lenExpr(size, units),
-            ...(size2 != null && b0.from ? { variable: true, radius2: lenExpr(size2, units), from: b0.from as Vec3 } : {}) }
-        : { id: fid(), name, type: "chamfer", edges, faces: [], bodies: [], pickMode: "edges", distance: lenExpr(size, units),
-            ...(size2 != null && b0.along ? { unequal: true, distance2: lenExpr(size2, units), face: { body, p: b0.along.p as Vec3, n: b0.along.n as Vec3 } } : {}) };
-      out.push({ feature: f as Feature, blends: idx.map((i) => rec.blends[i].rid), holes: [], threads: [] });
-    }
+  }
+  groups.sort((a, b) => a.level - b.level || (a.kind === b.kind ? 0 : a.kind === "chamfer" ? -1 : 1) || b.size - a.size);
+  for (const { kind, size, size2, idx } of groups) {
+    const edges = idx.map((i) => ({ body, p: rec.blends[i].edgePoint as Vec3 }));
+    const b0 = rec.blends[idx[0]];
+    const name = `${kind === "fillet" ? "Fillet" : "Chamfer"} ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`;
+    const f = kind === "fillet"
+      ? { id: fid(), name, type: "fillet", edges, faces: [], bodies: [], pickMode: "edges", radius: lenExpr(size, units),
+          ...(size2 != null && b0.from ? { variable: true, radius2: lenExpr(size2, units), from: b0.from as Vec3 } : {}) }
+      : { id: fid(), name, type: "chamfer", edges, faces: [], bodies: [], pickMode: "edges", distance: lenExpr(size, units),
+          ...(size2 != null && b0.along ? { unequal: true, distance2: lenExpr(size2, units), face: { body, p: b0.along.p as Vec3, n: b0.along.n as Vec3 } } : {}) };
+    out.push({ feature: f as Feature, blends: idx.map((i) => rec.blends[i].rid), holes: [], threads: [] });
   }
   // ---- holes: one step per kind of hole on one face
   const tapSpec = (h: Recognised["holes"][number]): ThreadSpec | null => {
@@ -79,16 +85,16 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
   }
   // ---- pockets and slots: a sketch of the outlines on the face, cut down into the part — one sketch and one cut for
   // every pocket on the same face and as deep (a row of label recesses, say)
-  const groups: PocketRec[][] = [];
+  const pocketGroups: PocketRec[][] = [];
   for (const pk of rec.pockets) {
-    const g = solo?.has(pk.floor) ? undefined : groups.find((q) => {
+    const g = solo?.has(pk.floor) ? undefined : pocketGroups.find((q) => {
       const a = q[0];
       return !solo?.has(a.floor) && a.slot === pk.slot && dot(a.normal, pk.normal) > 1 - 1e-6 && Math.abs(dot(sub(pk.origin, a.origin), a.normal)) < Math.max(tol * 5, 1e-3) &&
         niceSize(a.depth, tol) === niceSize(pk.depth, tol);
     });
-    if (g) g.push(pk); else groups.push([pk]);
+    if (g) g.push(pk); else pocketGroups.push([pk]);
   }
-  for (const g of groups) {
+  for (const g of pocketGroups) {
     const pk0 = g[0];
     const into = unit([-pk0.normal[0], -pk0.normal[1], -pk0.normal[2]]) as V3;
     const t: V3 = Math.abs(into[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];

@@ -365,6 +365,7 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("leftovers+mergeSame");
   if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
   regions = absorbIntoThreads(topo, regions);
+  regions = absorbSlivers(topo, regions, o.tol);
   T("threads");
   return renumber(regions);
 }
@@ -403,6 +404,15 @@ export function renumber(regions: Region[]): Region[] {
 const isAnalytic = (k: RegionKind) => k === "plane" || k === "cylinder" || k === "cone" || k === "sphere" || k === "torus";
 const isCurved = (k: RegionKind) => k === "cylinder" || k === "cone" || k === "sphere" || k === "torus";
 
+/** do these triangles make a long thin strip (a row of facets along a curved face), rather than a face that spreads? */
+function stripTris(topo: Topo, tris: number[]): boolean {
+  const V = topo.pts(topo.verts(tris));
+  const n = V.length / 3, c = [0, 0, 0];
+  for (let i = 0; i < V.length; i += 3) { c[0] += V[i] / n; c[1] += V[i + 1] / n; c[2] += V[i + 2] / n; }
+  const w = eigh3(scatter(V, c)).w;
+  return Math.sqrt(Math.max(w[1], 0)) < 0.15 * Math.sqrt(Math.max(w[2], 0));
+}
+
 function postprocess(topo: Topo, regions: Region[], tol: number, smooth: number, maxAngle: number, types: fit.Analytic[]): Region[] {
   let L = triLabels(topo, regions);
   let adj = regionAdjacency(topo, L);
@@ -417,7 +427,9 @@ function postprocess(topo: Topo, regions: Region[], tol: number, smooth: number,
     const nb = adj.get(r.id);
     const allSmooth = !!nb && nb.size > 0 && [...nb.values()].every((v) => v[0] < smooth);
     if (!r.model) weak.add(r.id);
-    else if (r.kind === "plane" && r.groups === 1 && allSmooth && area < 0.01 * barea) weak.add(r.id);
+    // (one flat facet strip between curved ones is a cylinder's facet, not a face — but a flat face spreading both
+    // ways is real however gently its edges are rounded off: the top of a box's walls, rounded both sides)
+    else if (r.kind === "plane" && r.groups === 1 && allSmooth && area < 0.01 * barea && (r.tris.length <= 2 || stripTris(topo, r.tris))) weak.add(r.id);
     else if (r.kind !== "plane" && r.groups < 3) weak.add(r.id);
   }
   // absorb weak regions into a neighbouring primitive that already explains them
@@ -909,4 +921,58 @@ function detectThreads(topo: Topo, regions: Region[], tol: number): Region[] {
   }
   if (!threads.length) return regions;
   return [...regions.filter((r) => !used.has(r.id)), ...threads];
+}
+
+/**
+ * Regions narrower than the tolerance (a fan of needle-thin facets where a mesher closed in on a ball's pole — SMLib's
+ * own exports leave hundreds of them at a rounded box's corners) aren't faces: each goes to the neighbour it shares the
+ * most edge with, which already explains everything there is of it to the tolerance. Left alone, their made-up
+ * surfaces stand between the rounds round them and the corner they meet at.
+ */
+function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
+  const thin = (r: Region) => {
+    if (r.kind === "thread") return false;
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of topo.verts(r.tris)) { const p = topo.vertex(v); for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); } }
+    const ext = hyp(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+    return topo.area(r.tris) < tol * ext;
+  };
+  // …and specks: a little fan of needle-thin facets (its facets' normals point anywhere, so no surface "fits" it the
+  // usual way) whose corners all lie on a much bigger neighbour's surface
+  const area = new Map(regions.map((r) => [r.id, topo.area(r.tris)]));
+  const L0 = triLabels(topo, regions);
+  const byId0 = new Map(regions.map((r) => [r.id, r]));
+  const speck = (r: Region) => {
+    if (r.kind === "thread" || r.tris.length < 2) return false;
+    const a = area.get(r.id)!;
+    const V = topo.pts(topo.verts(r.tris));
+    const seen = new Set<number>();
+    for (const t of r.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) {
+      const o = L0[topo.nbrList[k]];
+      if (o === r.id || seen.has(o)) continue;
+      seen.add(o);
+      const h = byId0.get(o);
+      if (h?.model && h.kind !== "thread" && area.get(o)! > 100 * a && fit.maxDist(h.model, V) <= tol) return true;
+    }
+    return false;
+  };
+  const slivers = regions.filter((r) => r.tris.length >= 2 && (thin(r) || speck(r)));
+  if (!slivers.length) return regions;
+  const L = triLabels(topo, regions);
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const gone = new Set<number>();
+  // (smallest first, into neighbours that aren't slivers themselves)
+  const sl = new Set(slivers.map((r) => r.id));
+  for (const r of slivers.sort((a, b) => topo.area(a.tris) - topo.area(b.tris))) {
+    const share = new Map<number, number>();
+    for (const t of r.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) { const o = L[topo.nbrList[k]]; if (o !== r.id && !sl.has(o)) share.set(o, (share.get(o) ?? 0) + 1); }
+    let host = -1, best = 0;
+    for (const [o, n] of share) { const h = byId.get(o); if (h?.model && h.kind !== "thread" && n > best) { best = n; host = o; } }
+    if (host < 0) continue;
+    const h = byId.get(host)!;
+    h.tris = h.tris.concat(r.tris);
+    for (const t of r.tris) L[t] = host;
+    gone.add(r.id);
+  }
+  return gone.size ? regions.filter((r) => !gone.has(r.id)) : regions;
 }

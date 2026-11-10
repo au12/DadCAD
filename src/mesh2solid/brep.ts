@@ -530,7 +530,14 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
       if (!bodies.length) continue;
       bodies.sort((a, b) => boxSize(b) - boxSize(a));
       let sol = bodies[0];
-      for (const hollow of bodies.slice(1)) { const next = sol.cut(hollow); made.push(next); sol = next; }
+      for (const hollow of bodies.slice(1)) {
+        // (a crumb a taken-out corner folded into is nothing to hollow out; a cavity the kernel won't cut fails the
+        // build, as a face that won't make one does)
+        if (Math.abs(hollow.volume()) < Math.max(1e-9, (inp.scale ?? 1) ** 3 * 1e-9)) continue;
+        let next: Shape;
+        try { next = sol.cut(hollow); } catch { free(); return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed }; }
+        made.push(next); sol = next;
+      }
       solidsOut.push(sol);
     }
   } catch (e) { free(); throw e; }

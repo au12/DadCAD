@@ -178,7 +178,8 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
       residuals(code, xn, P, rn);
       let cn = 0; for (let i = 0; i < n; i++) cn += rn[i] * rn[i];
       if (Number.isFinite(cn) && cn < cost) {
-        done = cost - cn < 1e-14 * (1 + cost);
+        // (settled: the step bought next to nothing — a fit that won't pass stops here too, instead of creeping on)
+        done = cost - cn < 1e-8 * cost + 1e-16;
         x = xn; const t = r; r = rn; rn = t; cost = cn;
         lam = Math.max(lam / 5, 1e-12); improved = true; break;
       }
@@ -190,7 +191,7 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
 }
 
 // ---------------------------------------------------------------- fitting
-function subsample(P: Pts, n = 700): Pts {
+function subsample(P: Pts, n = 400): Pts {
   const k = P.length / 3; if (k <= n) return P;
   const idx = new Int32Array(n); for (let i = 0; i < n; i++) idx[i] = Math.floor((i * (k - 1)) / (n - 1));
   return gather(P, idx);
@@ -256,7 +257,7 @@ export function fitCylinder(C: Pts, N: Pts, Pv?: Pts): Model | null {
   const P = Pv ?? C;
   const g = cylFromAxis(P, a); if (!g) return null;
   if (P.length / 3 < 12) return { type: "cylinder", origin: g.o, axis: a, radius: g.r };
-  const x = lm(CYLINDER, [...g.o, ...a, g.r], P);
+  const x = lm(CYLINDER, [...g.o, ...a, g.r], subsample(P));
   const ax = unit([x[3], x[4], x[5]]);
   let o: V3 = [x[0], x[1], x[2]];
   o = addScaled(o, ax, meanAlong(P, o, ax));
@@ -292,7 +293,7 @@ export function fitCone(P: Pts, N: Pts): Model | null {
     if (!(0.5 * DEG < al && al < 89.5 * DEG)) return null;
     return { type: "cone", apex, axis: a, angle: al };
   }
-  const x = lm(CONE, [...apex, ...a, al], P);
+  const x = lm(CONE, [...apex, ...a, al], subsample(P));
   let ax = unit([x[3], x[4], x[5]]); al = x[6];
   apex = [x[0], x[1], x[2]];
   if (meanAlong(P, apex, ax) < 0) { ax = scale(ax, -1); al = -al; }
@@ -332,8 +333,12 @@ function torusSpine(P: Pts, N: Pts, r: number): { score: number; c: V3; a: V3; R
 let spindle = false;
 export function allowSpindle<T>(f: () => T): T { const was = spindle; spindle = true; try { return f(); } finally { spindle = was; } }
 
-export function fitTorus(P: Pts, N: Pts, ext: number): Model | null {
-  const n = P.length / 3; if (n < 4) return null;
+export function fitTorus(P0: Pts, N0: Pts, ext: number): Model | null {
+  const n = P0.length / 3; if (n < 4) return null;
+  // the tube's radius is searched for on a spread of the points (each try fits a circle through all it's given); the
+  // fit that follows uses them all
+  let P = P0, N = N0;
+  if (n > 160) { const k = n, idx = new Int32Array(160); for (let i = 0; i < 160; i++) idx[i] = Math.floor((i * (k - 1)) / 159); P = gather(P0, idx); N = gather(N0, idx); }
   let best: [number, number] | null = null;
   for (const sgn of [1, -1]) for (let i = 0; i < 14; i++) {
     const r = sgn * ext * 1e-3 * Math.pow(2000, i / 13);
@@ -346,7 +351,7 @@ export function fitTorus(P: Pts, N: Pts, ext: number): Model | null {
   const g = (Math.sqrt(5) - 1) / 2;
   let x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
   let f1 = torusSpine(P, N, x1).score, f2 = torusSpine(P, N, x2).score;
-  for (let it = 0; it < 40 && hi - lo > Math.abs(r0) * 1e-5; it++) {
+  for (let it = 0; it < 40 && hi - lo > Math.abs(r0) * 1e-3; it++) {
     if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - g * (hi - lo); f1 = torusSpine(P, N, x1).score; }
     else { lo = x1; x1 = x2; f1 = f2; x2 = lo + g * (hi - lo); f2 = torusSpine(P, N, x2).score; }
   }
@@ -357,7 +362,7 @@ export function fitTorus(P: Pts, N: Pts, ext: number): Model | null {
     if (sp.R <= minor * (spindle ? 0.15 : 1.0001)) return null;
     return { type: "torus", center: sp.c, axis: sp.a, major: sp.R, minor };
   }
-  const x = lm(TORUS, [...sp.c, ...sp.a, sp.R, minor], P);
+  const x = lm(TORUS, [...sp.c, ...sp.a, sp.R, minor], subsample(P0));
   const R = Math.abs(x[6]), mi = Math.abs(x[7]);
   // (a "spindle" torus, its ring smaller than its tube, is real too: a fillet bigger than the round post it runs
   // round — only its outer part is ever used)
@@ -437,7 +442,8 @@ export function bestFit(V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number, t
     else if (t === "cylinder") {
       if (Cs.length / 3 < 2) continue;
       const m0 = fitCylinder(Cs, Ns, Vs); if (!m0) continue;
-      m = refine(m0, Vs);
+      // (fitCylinder has fitted it to these very points already)
+      m = m0;
     } else if (t === "cone" || t === "torus") {
       if (Cs.length / 3 < 3) continue;
       const m0 = fitType(t, Cs, Ns, ext); if (!m0) continue;

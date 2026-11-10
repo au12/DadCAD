@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.17.7 — 2026-11-10
+
+Mesh import gets more of a real CAD download back as steps, and gets there quicker: a SolidWorks storage unit comes in in 27 seconds instead of 46, as 268 faces instead of 442, with its inside-corner fillets and the rounds along its top as fillet steps. Fillets and chamfers on any big part build several times faster too.
+
+### Fixed
+- **Rounds that meet at a corner come out together.** Where a wall's top edge is rounded and the round runs on round the fillet down an inside corner (every storage box and drawer), and where three rounds meet in a ball, the import used to give up on all of them, so they stayed part of the solid and blocked everything next to them. Now the fillet down the corner and the round along the top both come off, with the ball or the scraps of torus and cone a CAD program leaves where they meet, and they go back on as steps in the order they were made: the corner fillet first, then the round that runs round it. On the storage unit that's 26 rounded and bevelled edges as steps instead of 12 (its 2 mm inside corners and 0.75 mm top edges were all stuck before).
+- **The flat top of a wall rounded on both sides came back as facets.** One flat face whose edges are all rounded off was mistaken for a facet of a curved face and merged with the scraps round it into 159 flat facets. It's a face again.
+- **Faces beside a taken-out round could be pulled out of shape.** Closing the seam where a round came out, a point a millimetre off a long, flat face could be stitched into its edge, folding the face (the storage unit's top and side came back as facets for it). Seams now only take points that lie on the face, and a face that would fold says which point went wrong, so only that round stays.
+- **Imported meshes DadCAD exported itself read better.** Since v0.16 DadCAD's STL exports are cut by its own kernel, which leaves fans of needle-thin facets where a rounded box's corner balls close in, and coarser turned parts. A rounded box cut at 0.002 mm (133k triangles) now comes back as a solid instead of staying a mesh, and a turned cap as its profile sketch revolved instead of a plain solid.
+- **Big threads find their size.** An internal thread measured at 22 × 2 mm is now M22 × 2 (fine) instead of a custom 22.17 × 2.001; M18 × 2, M20 × 2, M24 × 1.5 and M30 × 1.5 were added to the fine pitches too.
+
+### Faster
+- **Fillets and chamfers on big parts.** Every fillet or chamfer checked its result by working out its volume, which the kernel does slowly — 2 s on a 250-face imported part, against a tenth of a second for the fillet itself. It now checks the result is a closed solid from its topology alone. Checking a mesh import's steps went from 24 s to 9 s on the storage unit, and editing a fillet on any big part is quicker the same way.
+- **Picking edges on big parts.** Finding the edge a step points at measured the exact distance to every edge of the part; it now skips the ones whose box is too far away to matter (seconds on a 1,000-edge part).
+- **Finding faces in a mesh** is about a fifth quicker (the storage unit 9.8 → 7.5 s, the clamp 5.5 → 4.5 s), finding the same faces: shape fits work on a spread of 400 points, a cylinder isn't fitted twice, and a torus's tube is searched for on 160 points.
+- **Less work checking an import's steps**: the solid isn't drawn while it's checked, isn't rebuilt when only the grouping of its steps changed, and a slow part doesn't spend a second round on a few tenths of a millimetre of bevel.
+
+Before → after on three real downloads (`node bench/meshimport.mjs`, in Node on one core):
+
+| File | Before (v0.17.6) | After |
+|---|---|---|
+| USB-C insert, 812 triangles | 0.4 s: 4 sketches pushed out, 4 fillets, 2 holes | 0.4 s, the same |
+| Desk clamp (3MF), 26k triangles | 7.1 s: 4 sketches, 10 fillets, a tapped Ø22.17 × 2.001 hole | 6.6 s: the same, the hole an M22 × 2 |
+| Storage unit (SolidWorks), 23k triangles | 46 s: a solid of 442 faces, 12 rounded and bevelled edges as steps | 27 s: a solid of 268 faces, 26 as steps |
+
+The OpenCascade-era import (v0.16.4) gave the same results on all three — the same tree for the clamp, a 492-face storage unit in 38 s — so nothing here was lost with the kernel; what had got slower was checking fillets on big parts.
+
 ## v0.17.6 — 2026-11-09
 
 The timeline gets out of the way: when nothing is rolled back, tap anywhere else and it tucks itself away.

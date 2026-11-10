@@ -240,11 +240,15 @@ function bboxOverlap(a: [Vec3, Vec3], b: [Vec3, Vec3], tol = 1e-4) {
 function diag(b: [Vec3, Vec3]) { return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); }
 /** a sound solid with something in it (OpenCascade's own check) */
 function validSolid(s: Shape): boolean {
-  try { return s.isValid() && s.volume() > 1e-9; } catch { return false; }
+  try { return s.isValid() && (s.hasMaterial ? s.hasMaterial() : s.volume() > 1e-9); } catch { return false; }
 }
 function isEmpty(s: Shape | null | undefined) {
   if (!s) return true;
   try { return s.isNull || s.faces.length === 0; } catch { return true; }
+}
+/** solid material in it: the kernel's quick answer where it has one, else a positive volume */
+function hasMaterial(s: Shape): boolean {
+  try { return s.hasMaterial ? s.hasMaterial() : s.volume() > 0; } catch { return false; }
 }
 
 /** Rotate+translate a shape built in the local Z-up frame onto a plane. */
@@ -281,7 +285,20 @@ export function nearestEdge(s: Shape, p: Vec3): Edge | null {
   const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const rank = (e: Edge) => (isSeam(s, e) ? 2 : 0) + (Math.min(dist(e.startPoint, p), dist(e.endPoint, p)) < 1e-6 && !(dist(e.startPoint, e.endPoint) < 1e-9) ? 1 : 0);
   let br = 0, second = Infinity;
-  for (const e of s.edges) {
+  // nearest boxes first, and none whose box is too far to matter: an exact distance to every edge of a big imported
+  // part is seconds (the box is from a few points along the edge: loosened a little, for the curve between them)
+  const boxed = s.edges.map((e) => {
+    let lb = 0;
+    try {
+      const b = e.bbox(), g = Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]);
+      const o = [0, 1, 2].map((k) => Math.max(b[0][k] - p[k], 0, p[k] - b[1][k]));
+      lb = Math.max(0, Math.hypot(o[0], o[1], o[2]) - 0.1 * g - 1e-6);
+    } catch { /* measured exactly */ }
+    return { e, lb };
+  }).sort((a, b) => a.lb - b.lb);
+  for (const { e, lb } of boxed) {
+    // (past here nothing can be nearer, tie with the nearest, or come near enough second to matter)
+    if (lb > bd + 1e-6 && lb > bd * 1.35 + 1e-9) break;
     let d: number;
     try { d = K.distance(v, e); } catch { continue; }
     if (d < bd - 1e-6) { second = bd; bd = d; best = e; br = -1; }
@@ -415,6 +432,8 @@ export function rememberImport(data: string, shape: Shape) {
 
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
+  /** draw the bodies (their meshes for the view) at the end of each evaluate — off for an engine that only checks */
+  meshes = true;
   private recent = new Map<string, CacheEntry>();
   /** each body's mesh as last handed out, and what it was made from (see the end of evaluate) */
   private shown = new Map<string, { m: BodyMesh; cosmetic: BodyState["cosmetic"]; paint: BodyState["paint"]; out: BodyMesh }>();
@@ -654,7 +673,7 @@ export class Engine {
       try { gizmo = featureGizmo(inp); } catch (e) { console.warn("gizmo", e); }
     }
     const bodies: BodyMesh[] = [];
-    for (const [id, b] of state) {
+    if (this.meshes) for (const [id, b] of state) {
       try {
         let m = b.preview ?? meshCache.get(b.shape);
         if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
@@ -1031,7 +1050,7 @@ export class Engine {
           });
         };
         // (a radius that changes along the edge can come out broken, not just fail: checked properly)
-        const ok = (s0: Shape, list: Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !(r.volume() > 0) || (size2 != null && !validSolid(r)) ? null : r; } catch { return null; } };
+        const ok = (s0: Shape, list: Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !hasMaterial(r) || (size2 != null && !validSolid(r)) ? null : r; } catch { return null; } };
         for (const bid of ids) {
           const b = this.body(state, bid);
           const picked = (byBody.get(bid) ?? []).map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as Edge[];
@@ -2649,7 +2668,7 @@ export function classifyPrintEdges(shape: Shape): EdgeClass[] {
  */
 function roundEdges(shape: Shape, list: Edge[], kind: "fillet" | "chamfer", size: number): { shape: Shape; skipped: number } {
   const op = (s0: Shape, l: Edge[]) => (kind === "fillet" ? s0.fillet(l, size) : s0.chamfer(l, size));
-  const ok = (s0: Shape, l: Edge[]) => { try { const r = op(s0, l); return isEmpty(r) || !(r.volume() > 0) ? null : r; } catch { return null; } };
+  const ok = (s0: Shape, l: Edge[]) => { try { const r = op(s0, l); return isEmpty(r) || !hasMaterial(r) ? null : r; } catch { return null; } };
   const all = ok(shape, list);
   if (all) return { shape: all, skipped: 0 };
   const usable = list.filter((e) => ok(shape, [e]));

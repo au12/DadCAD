@@ -97,9 +97,14 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   const hasThreads = p.regions.some((r) => r.model?.type === "thread");
   let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
   const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
+  let lastSig = "", lastBase: Base | null = null;
   for (let round = 0; round < 8; round++) {
     const culprits = new Set<number>();
-    const base = buildBase(p, rec, undefined, undefined, knownBad, culprits);
+    // (the same features taken out as last round — only their steps split up to find one that failed — make the
+    // same solid: it isn't built again)
+    const sig = recSignature(rec);
+    const base: Base | null = sig === lastSig && lastBase ? lastBase : buildBase(p, rec, undefined, undefined, knownBad, culprits);
+    lastSig = sig; lastBase = base;
     // faces that failed with nothing taken out beside them fail every time: don't find that out again next round
     if (base) for (const r of base.discarded) {
       const removedNear = [...(adj().get(r)?.keys() ?? [])].some((n) => rec.blends.some((b) => b.rid === n) || rec.holes.some((h) => h.remove.includes(n)) || rec.pockets.some((pk) => pk.remove.includes(n)));
@@ -158,9 +163,10 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
         const b = rec.blends.find((x) => x.rid === rid), r = p.regions.find((x) => x.id === rid);
         if (b && r) lost += 0.35 * p.topo.area(r.tris) * Math.max(b.size, b.size2 ?? 0);
       }
-      // (on a part that's quick to rebuild, the edges are tried one by one first)
+      // (on a part that's quick to check, the edges are tried one by one first: on a slow one, a second round costs as
+      // much as the first, for a few tenths of a millimetre)
       const tried = bad.every((s) => s.blends.length === 1 || s.blends.every((b) => solo.has(b)));
-      if (blendOnly && lost <= 0.001 * p.meshVolume && (tried || Date.now() - T0 > 30000)) {
+      if (blendOnly && lost <= 0.001 * p.meshVolume && (tried || Date.now() - T0 > 15000)) {
         const n = bad.reduce((k, s) => k + s.blends.length, 0);
         warnings.push(`${n === 1 ? "One small rounded or bevelled edge" : `${n} small rounded or bevelled edges`} wouldn't go back on as a step, so ${n === 1 ? "it's" : "they're"} left sharp`);
         L(`dropping ${n} small blends that failed (about ${lost.toFixed(2)} mm³)`);
@@ -243,7 +249,7 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
     for (const tree of candidates) if (await treeHolds(tree)) return tree;
     return null;
     async function treeHolds(tree: Tree): Promise<boolean> {
-      const eng = new Engine("preview");
+      const eng = new Engine("preview"); eng.meshes = false;
       const doc = newDoc("tree", units);
       doc.features = tree.features;
       const r = await eng.evaluate(doc);
@@ -252,8 +258,10 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
       const made = (eng as any).state.get(BODY)?.shape as Shape | undefined;
       if (!made) { D("no body"); return false; }
       const v0 = shape.volume(), v1 = made.volume();
-      // the steps make the ideal shape; the imported solid's edges were fitted to the mesh, within its tolerance
-      const tolV = Math.max(1e-5 * v0, 0.5 * tol * shape.area(), 1e-3);
+      // the steps make the ideal shape; the imported solid's edges were fitted to the mesh, within its tolerance (a few
+      // of them, where the faces were fitted to a coarsely cut mesh — SMLib's own exports — or the section came back
+      // as a spline: the surface check below is what says it's the same part)
+      const tolV = Math.max(1e-5 * v0, 2 * tol * shape.area(), 1e-3);
       if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); return false; }
       // the very same solid, not just as much of it (a mirrored sketch would hold as much): every bit of each surface
       // lies on the other. (Not by booleans: on faces that lie on one another they're unreliable.)
@@ -264,7 +272,7 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
         doc.features = [...tree.features, ...solidSteps];
         const r2 = await eng.evaluate(doc);
         if (r2.status.some((s) => s.error || s.warning)) { D("steps on it failed", r2.status.filter((s) => s.error || s.warning).map((s) => s.error ?? s.warning).join("; ")); return false; }
-        const v2 = eng.properties([BODY], 1).volume;
+        const v2 = bodyVolume(eng);
         if (Number.isFinite(withSteps) && !(Math.abs(v2 - withSteps) <= Math.max(1e-4 * withSteps, tolV * 2))) { D("with steps", v2, "vs", withSteps); return false; }
         if (steps.some(isThreaded)) {
           doc.features = [...tree.features, ...steps];
@@ -364,6 +372,7 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: n
     mark("defeature");
     if (!d) return null;
     V = d.mesh.V; F = d.mesh.F; L = d.labels;
+    (globalThis as any).M2S_SAVEMESH?.(V, F, L);
   }
   mark("misc");
   const topo = new Topo({ V, F });
@@ -464,7 +473,7 @@ export function b64(u8: Uint8Array): string {
 
 /** put the steps on the rebuilt solid with DadCAD's own engine: which fail, and does the result match the mesh? */
 async function validate(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number): Promise<{ failed: Set<string>; volumeOk: boolean; volume: number }> {
-  const eng = new Engine("preview");
+  const eng = new Engine("preview"); eng.meshes = false;
   const doc = newDoc("check", units);
   const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)) };
   // (the engine takes the solid as it is, rather than reading it back from the file)
@@ -491,7 +500,7 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
   let volumeOk = true, volume = NaN;
   {
     // (with any steps that failed left off: the engine leaves the part as it was before them)
-    const v = eng.properties([BODY], 1).volume;
+    const v = bodyVolume(eng);
     volume = v;
     volumeOk = Math.abs(v - meshVolume) <= Math.max(0.004 * meshVolume, 0.5);
     if ((globalThis as any).DBG || (globalThis as any).PIPEDBG) {
@@ -499,7 +508,7 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
       if (!volumeOk) for (let k = 0; k <= solidSteps.length; k++) {
         doc.features = [imp, ...solidSteps.slice(0, k)];
         await eng.evaluate(doc);
-        console.log("   after", k, k ? solidSteps[k - 1].name : "base", eng.properties([BODY], 1).volume.toFixed(2), JSON.stringify(solidSteps[k - 1] ?? {}).slice(0, 400));
+        console.log("   after", k, k ? solidSteps[k - 1].name : "base", bodyVolume(eng).toFixed(2), JSON.stringify(solidSteps[k - 1] ?? {}).slice(0, 400));
       }
     }
   }
@@ -510,4 +519,16 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
     for (const s of r2.status) if (s.error && threads.some((t) => t.id === s.id)) failed.add(s.id);
   }
   return { failed, volumeOk, volume };
+}
+
+/** the rebuilt body's volume as the engine left it (just that: no area or centre of mass, which cost as much again) */
+function bodyVolume(eng: Engine): number {
+  const s = (eng as any).state.get(BODY)?.shape as Shape | undefined;
+  try { return s ? s.volume() : 0; } catch { return NaN; }
+}
+
+/** what a recognition takes out, as a key: the same key, the same rebuilt solid */
+function recSignature(r: Recognised): string {
+  return [r.blends.map((b) => b.rid).sort((a, b) => a - b).join(","), r.corners.slice().sort((a, b) => a - b).join(","),
+    r.holes.map((h) => h.remove[0]).sort((a, b) => a - b).join(","), r.pockets.map((k) => k.floor).sort((a, b) => a - b).join(",")].join("|");
 }

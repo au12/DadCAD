@@ -171,3 +171,19 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
   check("mesh import: a free-form face comes back as smooth patches on a solid of the same volume", !!s && s.solids().length === 1 && (kinds.BSPLINE_SURFACE ?? 0) > 0 && (kinds.PLANE ?? 0) >= 5 && s.faces.length < 100 && near(s.volume(), part.volume(), 2e-3),
     `${r.kind} ${JSON.stringify(kinds)} ${s?.volume()} vs ${part.volume()}`);
 }
+
+// DadCAD's own exports, cut by SMLib's mesher (since v0.16.0): its triangles differ from OpenCascade's — fewer and
+// coarser on a turned part, and fans of needle-thin facets where a rounded box's corner balls close in on a point
+{
+  const XZ = { origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, -1, 0] };
+  const pts = [[0, 0], [8.5, 0], [8.5, 2], [4.5, 2], [4.5, 8], [0, 12.5], [0, 8]];
+  const sk = { id: "s", name: "s", type: "sketch", plane: XZ, points: pts.map(([x, y], i) => ({ id: "p" + i, x, y })),
+    entities: [["p0", "p1"], ["p1", "p2"], ["p2", "p3"], ["p3", "p4"], ["p5", "p0"]].map(([a, b], i) => ({ id: "l" + i, kind: "line", p1: a, p2: b }))
+      .concat([{ id: "a0", kind: "arc", c: "p6", s: "p4", e: "p5", r: 4.5 } as any]), constraints: [] };
+  const t = await withWasmlib(() => build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]));
+  const r: any = await meshToSolid(new Uint8Array(toSTL(t.eng.exportMesh(["rv"], "fine"))), "cap.stl", { units: "mm" });
+  check("mesh import: a turned part DadCAD exported comes back as its profile, revolved", r.kind === "solid" && r.report.tree?.kind === "revolve", `${r.kind} ${r.report.faces} faces ${JSON.stringify(r.report.tree)}`);
+  const b = await withWasmlib(() => build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]));
+  const r2: any = await meshToSolid(fineSTL(b.shape("b"), 0.002, 0.02), "box.stl", { units: "mm" });
+  check("mesh import: a rounded box DadCAD cut very finely comes back as a solid, not a mesh", r2.kind === "solid" && r2.report.faces < 40, `${r2.kind} ${r2.reason ?? ""} ${r2.report.faces} faces`);
+}

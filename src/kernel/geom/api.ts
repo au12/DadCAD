@@ -152,6 +152,12 @@ export interface Shape extends Topo {
   shells(): Shape[];
 
   volume(): number;
+  /**
+   * Is there solid material in it — a quick sanity check for a step's result (a fillet that came out inside out or
+   * empty). Where a kernel can tell without working out the volume (SMLib integrates volume slowly: seconds on a big
+   * imported part, against a tenth of a second for the fillet itself), it does; otherwise it's `volume() > 0`.
+   */
+  hasMaterial?(): boolean;
   area(): number;
   centerOfMass(): V3;
   /** the kernel's own check finds nothing wrong (`geometry`: check the surfaces themselves too, slower) */

@@ -210,8 +210,22 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   meet another or drop a sliver: faces get the same edge curve split at the same points (`brep.ts`), and regions
   thinner than the tolerance are merged into a neighbour before building (`mergeSlivers`) — one sliver face stops
   the whole shell closing.
+- **Rounds that meet come out together** (`features.ts`): the scraps where they meet (a ball corner, or SolidWorks'
+  cluster of torus and cone bits) are corners that go with them, and a round that runs along another blend (a top-edge
+  round carried on round an inside-corner fillet) comes out in the same pass, its points sent to where the faces
+  under both meet; the steps put the deeper one back last (`blendLevels`). Only the points on the faces that stay
+  matter: a point with nothing but removed faces round it gets no target. Seams are zipped only onto points that lie
+  on the face (a long straight edge across a flat face isn't a curve's chord), and a support face whose facets would
+  fold over says which point went wrong.
+- **Never ask SMLib for a volume just to sanity-check a result.** It integrates slowly — 2 s on a 250-face imported
+  solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
+  only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines
+  set `meshes = false` (nothing to draw).
 - Test against **real downloads** (FreeCAD, Fusion, SolidWorks exports in `tests/fixtures`) and report
-  before → after numbers (seconds, faces, steps recovered) in the CHANGELOG.
+  before → after numbers (seconds, faces, steps recovered) in the CHANGELOG. Adam's own test files live in
+  `tests/fixtures/mesh` (`tests/meshfixtures.test.ts` checks them); `node bench/meshimport.mjs [name]` times them and
+  lists what came back (`PROF=1` for stage times, `PIPEDBG=1` / `TREEDBG=1` for why, `SAVEMESH=dir` / `SAVEBASE=dir`
+  to look at the taken-apart mesh and the rebuilt solid), and `node bench/regions.mjs <file>` dumps the faces found.
 
 ### OpenSCAD import
 - **Native interpreter** for the common subset (no bundled OpenSCAD binary, no WASM fallback). Produce real,
