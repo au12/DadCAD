@@ -160,6 +160,7 @@ export class App {
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
     this.watchBrowserOutside();
+    this.watchTimelineOutside();
     this.watchTrayOutside();
     window.addEventListener("resize", () => this.updateInsets());
     this.watchKeyboard();
@@ -5333,6 +5334,31 @@ export class App {
       if (!t || b.contains(t) || t.closest(".layers-btn, .pop-scrim, .modal, .toasts")) return;
       this.closeBrowser();
     }, true);
+  }
+  /**
+   * With the slider at the end (nothing rolled back), a tap or click anywhere outside the timeline puts it away (the
+   * tap still does its job). Rolled back, it stays until the timeline button hides it, so the slider and the greyed-out
+   * steps can't vanish under a stray tap. A drag (orbiting the model) isn't a tap and leaves it open.
+   */
+  private watchTimelineOutside() {
+    let down: { id: number; x: number; y: number; slop: number } | null = null;
+    const eligible = () => this.settings.timeline && this.mode === "model" && !this.readOnly && this.doc.rollback == null;
+    document.addEventListener("pointerdown", (e) => {
+      down = null;
+      if (!e.isPrimary || !eligible()) return;
+      const t = e.target as Element | null;
+      // the timeline itself, its button, and anything a step opened (its menu, rename dialog) or a toast don't count
+      if (!t || t.closest(".tl-section, .tl-toggle, .pop-scrim, .modal, .toasts, .keypad")) return;
+      // a press that moves under 4 px (mouse) / 9 px (touch) is still a tap, as on the view cube
+      down = { id: e.pointerId, x: e.clientX, y: e.clientY, slop: e.pointerType === "mouse" ? 4 : 9 };
+    }, true);
+    document.addEventListener("pointerup", (e) => {
+      const d = down; down = null;
+      if (!d || e.pointerId !== d.id || Math.hypot(e.clientX - d.x, e.clientY - d.y) > d.slop) return;
+      // decided now, hidden once the tap has done its job (so a pick on the model lands before the view grows)
+      if (eligible()) setTimeout(() => { if (this.settings.timeline) this.setTimelineShown(false); });
+    }, true);
+    document.addEventListener("pointercancel", (e) => { if (down && e.pointerId === down.id) down = null; }, true);
   }
   private renderBrowser() {
     const b = this.el.browser;

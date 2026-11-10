@@ -43,6 +43,9 @@ jobs:
       - name: Snap button test (phone)
         run: npm run test:snaphold
 
+      - name: Timeline tap-away test (desktop + phone)
+        run: npm run test:timeline
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

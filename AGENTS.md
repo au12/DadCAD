@@ -65,6 +65,9 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   restores the previous view.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
+- **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
+  still does its job; a drag that orbits doesn't count). Rolled back, only the timeline button hides it, so the
+  rollback state can't vanish under a stray tap (Adam's call, v0.17.6). `tests/timeline.mjs` checks it.
 
 ### Controls (modeled on Shapr3D)
 - Tool name and **Confirm (✓)** in the top bar; on-model move/rotate gizmo; every size has an on-model arrow/
@@ -265,6 +268,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
+| `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

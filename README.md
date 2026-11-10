@@ -160,7 +160,7 @@ References to build on, from the **Construct** button. They aren't part of the s
   <img src="docs/screenshots/desk-fillet.png" width="74%" alt="Editing a fillet on the shelf bracket: the rounded ends picked, a ball on the rounding with the radius on its tag, and in the panel">
 </p>
 
-- **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
+- **Timeline** along the bottom — hidden until you want it: tap the history-clock button at the bottom right of the view to show it (and again to tuck it away). With every step showing, a tap anywhere else tucks it away too; rolled back, it stays until you tap the button. Tap any step to edit it; long-press (or right-click) to rename, suppress, delete or **roll back to here** and insert steps earlier. Tap a dot between steps (or drag the slider) to step back through your history.
 - **Variables** (Settings → This part → Variables): name a size once (`wall`, `bolt_d`), type that name into any size box or sketch dimension, and change it in one place.
 - **Expressions everywhere:** `25.4*2`, `3/8in`, `1in + 2mm`, `sqrt(2)*10`, `wall*2`.
 - **Undo / redo** for everything — the big buttons at the bottom left of the view, or Ctrl/⌘+Z and Ctrl/⌘+Y.

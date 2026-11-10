@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.6 — 2026-11-09
+
+The timeline gets out of the way: when nothing is rolled back, tap anywhere else and it tucks itself away.
+
+### Changed
+- **Tap away to put the timeline away.** With the slider at the end (every step showing), a tap or click anywhere outside the timeline hides it, and the tap still does its job: picking a face, opening a menu, starting a sketch. Rolled back, it stays put until you tap the timeline button, so the slider and the greyed-out steps can't vanish under a stray tap; drag the slider back to the end (or tap jump-to-end) and tapping away hides it again. Dragging across the model to turn it isn't a tap and leaves the timeline open, as do a step's menu, a rename box and the toasts. A new test (`npm run test:timeline`) checks all of this on a desktop and a phone.
 ## v0.17.5 — 2026-11-09
 
 A loft from one shape to a different one runs straight again: a rectangle lofted to a circle no longer comes out twisted.
