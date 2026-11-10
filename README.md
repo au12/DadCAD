@@ -369,7 +369,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
 | Feature menu (timeline) | long-press a step | right-click a step |
-| Views | view cube | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit to what you're working on (again: everything) |
+| Views | view cube (tap a face, edge or corner; drag it to turn the view) | `0` iso · `1` front · `3` right · `7` top · `Shift+F` fit to what you're working on (again: everything) |
 
 **Anywhere:** `Ctrl/⌘+K` or `/` command search.
 

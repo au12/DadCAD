@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.4 — 2026-11-09
+
+The view cube turns the view when you drag it, as well as jumping to a view when you tap it.
+
+### Added
+- **Drag the view cube to turn the view.** Press on the cube (left mouse button or a finger) and drag: the view turns round its middle, the cube following the pointer just as the model does when you drag it, with drag up tilting the near side up. The cube is small, so a short drag goes a long way: across it is about a quarter turn. A press that doesn't move is still a tap, giving the view of the face, edge or corner under it. The cube's tooltip says so.
+
 ## v0.17.3 — 2026-11-09
 
 "Round all edges" and "Bevel all edges" from a body's menu work again.

@@ -1878,12 +1878,41 @@ class ViewCube {
     this.hl = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0xf2b33d, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     this.hl.visible = false;
     this.scene.add(this.hl);
-    this.canvas.addEventListener("pointermove", (e) => { if (e.pointerType === "mouse") this.hover(this.regionAt(e)); });
-    this.canvas.addEventListener("pointerleave", () => this.hover(null));
-    // touch has no hover: light up what the finger is on while it's down
-    this.canvas.addEventListener("pointerdown", (e) => { if (e.pointerType !== "mouse") this.hover(this.regionAt(e)); });
-    this.canvas.addEventListener("pointercancel", () => this.hover(null));
+    // press and drag on the cube turns the view (round the middle of the view, the cube moving with the pointer, as
+    // dragging the model does); a press that doesn't move is a tap: that face, edge or corner's view
+    this.canvas.style.touchAction = "none";
+    this.canvas.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || this.press) return;
+      this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, dragging: false };
+      this.canvas.setPointerCapture(e.pointerId);
+      // touch has no hover: light up what the finger is on while it's down
+      if (e.pointerType !== "mouse") this.hover(this.regionAt(e));
+    });
+    this.canvas.addEventListener("pointermove", (e) => {
+      const p = this.press;
+      if (!p || p.id !== e.pointerId) { if (e.pointerType === "mouse") this.hover(this.regionAt(e)); return; }
+      if (!p.dragging) {
+        if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < (e.pointerType === "mouse" ? 4 : 9)) return;
+        p.dragging = true;
+        this.hover(null);
+        this.canvas.style.cursor = "grabbing";
+        vp.userNav();
+      }
+      // the cube is small: across it (84 px) turns the view about a quarter turn
+      vp.orbit((e.clientX - p.x) * CUBE_DRAG, (e.clientY - p.y) * CUBE_DRAG);
+      p.x = e.clientX; p.y = e.clientY;
+    });
+    this.canvas.addEventListener("pointerleave", () => { if (!this.press) this.hover(null); });
+    this.canvas.addEventListener("pointercancel", () => { this.press = null; this.canvas.style.cursor = ""; this.hover(null); });
     this.canvas.addEventListener("pointerup", (e) => {
+      const p = this.press;
+      if (p && p.id !== e.pointerId) return;
+      this.press = null;
+      if (p?.dragging) {
+        this.canvas.style.cursor = "";
+        if (e.pointerType === "mouse") this.hover(this.regionAt(e));
+        return;
+      }
       const dir = this.regionAt(e);
       if (e.pointerType !== "mouse") setTimeout(() => this.hover(null), 220);
       if (!dir) return;
@@ -1894,6 +1923,8 @@ class ViewCube {
       vp.setView(dir, up);
     });
   }
+  /** a press on the cube: where it started and last was, and whether it has become a drag */
+  private press: { id: number; x: number; y: number; sx: number; sy: number; dragging: boolean } | null = null;
   private hl: THREE.Mesh;
   private hlDir: Vec3 | null = null;
   private hlSince = 0;
@@ -1914,8 +1945,8 @@ class ViewCube {
     const same = !!dir && !!this.hlDir && dir.every((v, i) => v === this.hlDir![i]);
     if (same || (!dir && !this.hlDir)) return;
     this.hlDir = dir;
-    this.canvas.style.cursor = dir ? "pointer" : "";
-    this.canvas.title = dir ? `${viewName(dir)} view` : "";
+    if (!this.press?.dragging) this.canvas.style.cursor = dir ? "pointer" : "grab";
+    this.canvas.title = dir ? `${viewName(dir)} view · drag to turn` : "Drag to turn the view";
     if (dir) {
       // a block over that part of the cube: out to the surface along the axes it faces, the middle band along the rest
       const lo = (v: number) => (v > 0 ? 0.6 : v < 0 ? -1.02 : -0.6), hi = (v: number) => (v > 0 ? 1.02 : v < 0 ? -0.6 : 0.6);
@@ -1974,6 +2005,8 @@ class ViewCube {
   }
 }
 const snap = (v: number) => (v > 0.6 ? 1 : v < -0.6 ? -1 : 0);
+/** a drag on the view cube turns the view this many times as far as the same drag on the model (the cube is small) */
+const CUBE_DRAG = 3.4;
 /** "Top", "Front Right", "Top Front Right"… for a view cube direction */
 function viewName(d: Vec3): string {
   const parts = [d[2] > 0 ? "Top" : d[2] < 0 ? "Bottom" : "", d[1] < 0 ? "Front" : d[1] > 0 ? "Back" : "", d[0] > 0 ? "Right" : d[0] < 0 ? "Left" : ""];

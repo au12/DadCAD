@@ -73,6 +73,34 @@ async function run(label, phone) {
       const f = await page.evaluate(() => { const a = window.dadcad, f = a.doc.features.find((x) => x.type === "fillet"); return f ? { err: a.status.get(f.id)?.error ?? null } : null; });
       if (!f) throw new Error("no fillet step"); if (f.err) throw new Error("fillet failed: " + f.err);
     });
+    await step("drag the view cube to turn the view, tap it for a view", async () => {
+      const dirNow = () => page.evaluate(() => { const v = window.dadcad.vp, d = v.persp.position.clone().sub(v.target).normalize(); return [d.x, d.y, d.z]; });
+      await page.evaluate(() => window.dadcad.vp.setView([1, -1.3, 1], [0, 0, 1], false)); await page.waitForTimeout(300);
+      const before = await dirNow();
+      const r = await page.locator(".viewcube").boundingBox();
+      const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
+      if (phone) {
+        // real touches (Playwright has no touch drag): down, moves, up
+        const cdp = await ctx.newCDPSession(page);
+        const t = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+        await t("touchStart", cx, cy);
+        for (let k = 1; k <= 8; k++) { await t("touchMove", cx + k * 4, cy); await page.waitForTimeout(16); }
+        await t("touchEnd", cx + 32, cy);
+      } else {
+        await page.mouse.move(cx, cy); await page.mouse.down();
+        for (let k = 1; k <= 8; k++) { await page.mouse.move(cx + k * 4, cy); await page.waitForTimeout(16); }
+        await page.mouse.up();
+      }
+      await page.waitForTimeout(400);
+      const after = await dirNow();
+      const turned = Math.acos(Math.min(1, before[0] * after[0] + before[1] * after[1] + before[2] * after[2])) * 180 / Math.PI;
+      // 32 px across the cube: about 36° round, the height kept (a turntable)
+      if (!(turned > 15 && turned < 70) || Math.abs(after[2] - before[2]) > 0.02) throw new Error(`turned ${turned.toFixed(1)}° (up ${before[2].toFixed(2)} → ${after[2].toFixed(2)})`);
+      // a tap (no drag) on the cube still gives the view of what's under it: a face, an edge or a corner
+      await tapAt(cx, cy); await page.waitForTimeout(900);
+      const snapped = await dirNow(), nz = snapped.map(Math.abs).filter((x) => x > 1e-3);
+      if (!nz.every((x) => Math.abs(x - 1 / Math.sqrt(nz.length)) < 1e-3)) throw new Error("a tap on the cube didn't give a cube view: " + snapped.map((x) => x.toFixed(2)));
+    });
     // the body's menu: "Round all edges" / "Bevel all edges" open the tool with the body picked, and Confirm takes it
     // (it said "Tap edges first": the empty edges list counted as missing — v0.17.3)
     for (const [item, type] of [["Round All Edges", "fillet"], ["Bevel All Edges", "chamfer"]]) {

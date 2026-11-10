@@ -58,6 +58,9 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   setting.
 - **The model never changes size or proportion when a menu, panel, keypad or Parameters opens.** Panels cover or
   inset; the camera must not rescale the part.
+- **View cube:** tap a face, edge or corner for that view; press and drag it (mouse or finger) to turn the view
+  round its middle, the cube moving with the pointer like the model does, 3.4× as far per pixel (it's small). A press
+  that moves under 4 px (mouse) / 9 px (touch) is still a tap.
 - Tools frame what they work on; don't fight a well-placed view; back off once the user navigates. Cancel
   restores the previous view.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
