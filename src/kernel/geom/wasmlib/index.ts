@@ -19,6 +19,7 @@
 // - Its curve sweep takes one curve and moves the profile onto it: sweeps go through WASMLib's sweepPath.
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
 import { stepSolids, type FaceSpec } from "./step";
+import { matchSections, reversed, sectionCurve, type Seg } from "./loft";
 import { brepToStep } from "../../../io/brep";
 import { type Curve, frameOf, interpolate, lineCurve, planeSurface, room } from "../nurbs";
 import type {
@@ -1008,6 +1009,42 @@ function concatEdges(ms: EdgeMesh[]): EdgeMesh {
 // ---------------------------------------------------------------- curves into faces
 /** free copies of edges' curves (for SM_API calls that take curves; CreatePlanarFaces keeps them) */
 const curvesOf = (edges: Edge[]): number[] => edges.map((e) => (e as EdgeBase).curve());
+/** a loop's curves as loft pieces (./loft.ts), each running on from where the last ended (the curves stay yours) */
+function chained(curves: number[]): Seg[] {
+  const segs = curves.map((c): Seg & { s: V3; e: V3 } => {
+    const i = W.curveInfo(c), s = i.start, e = i.end;
+    if (i.kind === "line") return { kind: "line", a: s, b: e, s, e };
+    if ((i.kind === "circle" || i.kind === "ellipse") && i.center && i.axis && i.xAxis && i.radius) {
+      const xn = nrm(i.xAxis), yn = nrm(cross(i.axis, xn)), r2 = i.radius2 ?? i.radius;
+      const X = scl(xn, i.radius), Y = scl(yn, r2);
+      const ang = (p: V3) => { const q = sub(p, i.center!); return Math.atan2(dot(q, yn) / r2, dot(q, xn) / i.radius!); };
+      const m = W.curveSample(c, [0.25], false), a0 = ang(s), am = ang([m[0], m[1], m[2]]);
+      const ccw = (x: number) => ((x % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+      // which way round it runs: the quarter-way point is a quarter of the way, ahead anticlockwise or clockwise
+      const up = ccw(am - a0) < Math.PI;
+      let span = i.closed ? 2 * Math.PI : ccw(ang(e) - a0);
+      if (!i.closed && !up) span = span - 2 * Math.PI;
+      else if (i.closed && !up) span = -span;
+      return { kind: "conic", c: i.center, X, Y, t0: a0, t1: a0 + span, s, e };
+    }
+    const L = i.length;
+    const at = (f: number): V3 => { const p = W.curveSample(c, [f], false); return [p[0], p[1], p[2]]; };
+    const d = (f: number): V3 => { const p = W.curveSample(c, [f], true); return [p[3] * L, p[4] * L, p[5] * L]; };
+    return { kind: "free", at, d, length: L, s, e };
+  });
+  // each running on from the last (the first turned round if the second meets its start)
+  const near = (a: V3, b: V3) => len(sub(a, b)) <= 1e-6 * Math.max(1, len(a));
+  const out: Seg[] = [];
+  let end: V3 | null = null;
+  segs.forEach((g) => {
+    let fwd = true;
+    if (end) fwd = near(g.s, end) || !near(g.e, end);
+    else if (segs.length > 1) { const nx = segs[1]; fwd = near(g.e, nx.s) || near(g.e, nx.e); }
+    out.push(fwd ? g : reversed(g));
+    end = fwd ? g.e : g.s;
+  });
+  return out;
+}
 /** flat faces bounded by these curves (it takes them over) */
 function planarFaces(curves: number[]): Face[] {
   let b: number;
@@ -1408,9 +1445,19 @@ export const wasmlib: GeomKernel = {
   },
 
   loft(wires, o) {
+    // the sections matched up first (./loft.ts): SMLib skins each from wherever its loop starts, so a rectangle to a
+    // circle came out twisted (v0.17.4 and before)
     const cs = wires.map((w) => curvesOf(w.edges));
-    try { return new Body(W.SmApiCreateSkinPrimitive(cs.map((c) => c.length), cs.flat(), o.ruled ? 1 : 3, 1).rpResult); }
-    finally { for (const c of cs.flat()) W.destroy(c); }
+    const made: number[] = [];
+    try {
+      const pieces = matchSections(cs.map(chained));
+      const sections = pieces ? pieces.map((p) => {
+        const s = sectionCurve(p), c = W.SmApiCreateCanonicalCurve(s.pts, s.knots, s.mults, s.weights, 3, 6);
+        made.push(c);
+        return [c];
+      }) : cs;
+      return new Body(W.SmApiCreateSkinPrimitive(sections.map((c) => c.length), sections.flat(), o.ruled ? 1 : 3, 1).rpResult);
+    } finally { for (const c of [...cs.flat(), ...made]) W.destroy(c); }
   },
   sweep(profile, spine) {
     // WASMLib's path sweep, the profile kept where it lies: along a line a prism, round an arc a revolve, along other

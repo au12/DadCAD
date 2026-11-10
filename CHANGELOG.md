@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.5 — 2026-11-09
+
+A loft from one shape to a different one runs straight again: a rectangle lofted to a circle no longer comes out twisted.
+
+### Fixed
+- **Lofts between different shapes came out twisted.** Since WASMLib became the kernel (v0.16.0), each sketch's outline was handed to it as drawn, and it joined the outlines up from wherever each one happened to start, so a rectangle's corners landed at odd places on a circle and the sides corkscrewed — a 20 × 14 mm rectangle lofted 10 mm up to a 10 mm circle lost 9% of its volume to the twist (1,554 mm³ instead of 1,699). The outlines are now matched up before the loft is made, as OpenCascade did: when every sketch has the same number of corners, corner meets corner (each sketch turned to the start that keeps them closest); otherwise each outline is cut where lines from its middle through every sketch's corners cross it, so a rectangle's corners run to the circle at their own angles. Every outline also winds the same way, so a sketch drawn face down lofts the same. Rectangle to circle, square to hexagon, rounded rectangle to circle and circle to an off-centre circle now come out within a hundredth of a millimetre of OpenCascade's, straight and ruled. An outline that doubles back round its middle (a C) is matched by the distance round instead, and lofts where OpenCascade couldn't.
+
 ## v0.17.4 — 2026-11-09
 
 The view cube turns the view when you drag it, as well as jumping to a view when you tap it.

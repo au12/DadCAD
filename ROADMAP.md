@@ -13,7 +13,7 @@ How to read it:
 - **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
 - **Shipped** — moved here (with the version) once released.
 
-Last updated: after v0.17.4 (November 2026: drag the view cube to turn the view. v0.17.3: "Round all edges" and "Bevel all edges" from a body's menu go in again. v0.17.2: a shape revolved round a line through its middle works — a circle round its diameter makes a ball. v0.17.1: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
+Last updated: after v0.17.5 (November 2026: lofts between different shapes run straight — a rectangle to a circle isn't twisted. v0.17.4: drag the view cube to turn the view. v0.17.3: "Round all edges" and "Bevel all edges" from a body's menu go in again. v0.17.2: a shape revolved round a line through its middle works — a circle round its diameter makes a ball. v0.17.1: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
 [Research notes](#research-notes) at the end.
 
 ---
@@ -182,6 +182,7 @@ v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). 
 
 | Idea | Version |
 |---|---|
+| Lofts untwisted: outlines matched corner to corner, or cut on rays through every sketch's corners (OpenCascade's polar method), wound the same way, before WASMLib skins them | v0.17.5 |
 | Drag the view cube to turn the view (a tap still jumps to a view) | v0.17.4 |
 | "Round / Bevel all edges" from a body's menu: Confirm counts a whole body (or faces) as the pick, not only edges | v0.17.3 |
 | Revolve across the axis: the shape is cut at the axis and folded (all the way round) or each side swept and joined (part way); a ring's hollow cut out | v0.17.2 |
