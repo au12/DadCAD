@@ -366,6 +366,8 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
   regions = absorbIntoThreads(topo, regions);
   regions = absorbSlivers(topo, regions, o.tol);
+  if (!(globalThis as any).NOSTRIP) regions = joinRoundStrips(topo, regions, o.tol);
+  if (!(globalThis as any).NOSTRIP) regions = absorbRoundStrips(topo, regions, o.tol);
   T("threads");
   return renumber(regions);
 }
@@ -975,4 +977,196 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
     gone.add(r.id);
   }
   return gone.size ? regions.filter((r) => !gone.has(r.id)) : regions;
+}
+
+/**
+ * Facets of a small round that came out in faces of their own. SolidWorks cuts a long round into a few facets the length
+ * of the part, and one facet strip is flat to the tolerance, so it can come back as a plane (tilted, a few tenths wide)
+ * or a scrap between the round and the face it rounds onto, its needles reaching into the corner where the round meets
+ * another. Each facet of a small region beside a round goes to the round when its corners lie on it (two to the
+ * tolerance, the third within a sixth of its radius — the corner it reaches into), facet by facet along the strip, so a
+ * scrap that's part round, part corner gives the round its part. Left alone, the strip stands between the round and the
+ * face it rounds onto, and the corner scraps at its ends join up along it into a "corner" the part's length.
+ */
+function absorbRoundStrips(topo: Topo, regions: Region[], tol: number): Region[] {
+  const area = new Map(regions.map((r) => [r.id, topo.area(r.tris)]));
+  const radius = (h: Region | undefined) => h?.model?.type === "cylinder" ? h.model.radius : h?.model?.type === "torus" ? h.model.minor : null;
+  const L = triLabels(topo, regions);
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  // (small: a strip or a scrap, much smaller than the round it might belong to)
+  const small = (r: Region) => r.kind !== "thread" && r.kind !== "sphere" && r.tris.length <= 40;
+  const moved = new Map<number, number>();
+  for (let pass = 0, changed = true; changed && pass < 50; pass++) {
+    changed = false;
+    for (const r of regions) {
+      if (!small(r)) continue;
+      for (const t of r.tris) {
+        if (L[t] !== r.id) continue;
+        const P = [0, 1, 2].map((k) => topo.vertex(topo.F[3 * t + k]));
+        let best = -1, bestOn = 1;
+        for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) {
+          const o = L[topo.nbrList[k]], h = byId.get(o), R = radius(h);
+          if (o === r.id || R == null || h!.kind === "thread" || area.get(o)! <= area.get(r.id)!) continue;
+          let on = 0, ok = true;
+          for (const p of P) { const d = Math.abs(fit.distanceP(h!.model!, p)); if (d <= 2 * tol) on++; else if (d > Math.max(3 * tol, R / 6)) ok = false; }
+          if (ok && on > bestOn) { best = o; bestOn = on; }
+        }
+        if (best < 0) continue;
+        L[t] = best; moved.set(t, best); changed = true;
+      }
+    }
+  }
+  if (!moved.size) return regions;
+  for (const r of regions) r.tris = r.tris.filter((t) => L[t] === r.id);
+  for (const [t, h] of moved) byId.get(h)!.tris.push(t);
+  return regions.filter((r) => r.tris.length > 0);
+}
+
+/**
+ * A round's facets: most of their corners on its surface to the tolerance, the rest (needles reaching into the corners
+ * at its ends) within a sixth of its width, and every facet facing the way the surface does there, give or take half a
+ * facet's turn
+ */
+function onRound(m: Model, d: { V: Float64Array; C: Float64Array; N: Float64Array }, width: number, tol: number, whole = true): boolean {
+  if (m.type !== "cylinder") return false;
+  const V = d.V, loose = Math.max(3 * tol, Math.min(m.radius, width) / 6);
+  let on = 0;
+  const n = V.length / 3;
+  for (let i = 0; i < n; i++) {
+    const e = Math.abs(fit.distance1(m, V[3 * i], V[3 * i + 1], V[3 * i + 2]));
+    if (e <= 2 * tol) on++;
+    else if (e > loose) return false;
+  }
+  if (on < 0.7 * n) return false;
+  for (let i = 0; i < d.C.length / 3; i++) {
+    const g = fit.normalAt(m, [d.C[3 * i], d.C[3 * i + 1], d.C[3 * i + 2]]);
+    if (Math.abs(g[0] * d.N[3 * i] + g[1] * d.N[3 * i + 1] + g[2] * d.N[3 * i + 2]) < Math.cos((25 * Math.PI) / 180)) return false;
+  }
+  if (!whole) return true;
+  // (on four lines along it at least: through three, any two flat strips fit some cylinder)
+  const a = m.axis, lines: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const p = [V[3 * i] - m.origin[0], V[3 * i + 1] - m.origin[1], V[3 * i + 2] - m.origin[2]];
+    const t = p[0] * a[0] + p[1] * a[1] + p[2] * a[2];
+    const q = [p[0] - t * a[0], p[1] - t * a[1], p[2] - t * a[2]];
+    if (Math.abs(hyp(q[0], q[1], q[2]) - m.radius) > 2 * tol) continue;
+    if (!lines.some((l) => hyp(l[0] - q[0], l[1] - q[1], l[2] - q[2]) < 4 * tol)) lines.push(q);
+  }
+  if (lines.length < 4) return false;
+  // …turning a good way round it (a third of a right angle), not a sliver of a big one that any flat strip fits
+  let turn = 0;
+  for (let i = 0; i < lines.length; i++) for (let j = i + 1; j < lines.length; j++) {
+    const [p, q] = [lines[i], lines[j]];
+    turn = Math.max(turn, Math.acos(Math.max(-1, Math.min(1, (p[0] * q[0] + p[1] * q[1] + p[2] * q[2]) / (hyp(p[0], p[1], p[2]) * hyp(q[0], q[1], q[2]))))));
+  }
+  return turn >= Math.PI / 6;
+}
+
+/**
+ * The cylinder through a set of long facet strips. Its axis runs along them (lined up with the part's x, y or z when
+ * it's within a few degrees: a few needle facets don't pin a direction down better than that), and its circle is the
+ * one through the most of their points across it — not a least-squares circle, which the needles' far ends, a little
+ * off the round in the corners, pull out of shape.
+ */
+function stripCylinder(topo: Topo, tris: number[], tol: number): Model | null {
+  // (along the facets' long edges)
+  const a = [0, 0, 0];
+  for (const t of tris) {
+    const P = [0, 1, 2].map((k) => topo.vertex(topo.F[3 * t + k]));
+    let e = [0, 0, 0], el = -1;
+    for (let k = 0; k < 3; k++) { const d = [P[(k + 1) % 3][0] - P[k][0], P[(k + 1) % 3][1] - P[k][1], P[(k + 1) % 3][2] - P[k][2]]; const l = hyp(d[0], d[1], d[2]); if (l > el) { el = l; e = d; } }
+    const s = e[0] * a[0] + e[1] * a[1] + e[2] * a[2] < 0 ? -1 : 1;
+    for (let k = 0; k < 3; k++) a[k] += s * e[k];
+  }
+  let al = hyp(a[0], a[1], a[2]);
+  if (al === 0) return null;
+  for (let k = 0; k < 3; k++) a[k] /= al;
+  for (let k = 0; k < 3; k++) if (Math.abs(a[k]) > Math.cos((3 * Math.PI) / 180)) { const s = Math.sign(a[k]); a[0] = a[1] = a[2] = 0; a[k] = s; }
+  // (the points across it, each place once)
+  const u = Math.abs(a[0]) < 0.9 ? [0, -a[2], a[1]] : [-a[2], 0, a[0]];
+  al = hyp(u[0], u[1], u[2]); for (let k = 0; k < 3; k++) u[k] /= al;
+  const w = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
+  const X: number[][] = [];
+  let h = 0;
+  const vs = topo.verts(tris);
+  for (const v of vs) {
+    const p = topo.vertex(v);
+    h += p[0] * a[0] + p[1] * a[1] + p[2] * a[2];
+    const q = [p[0] * u[0] + p[1] * u[1] + p[2] * u[2], p[0] * w[0] + p[1] * w[1] + p[2] * w[2]];
+    if (!X.some((x) => Math.abs(x[0] - q[0]) < tol / 4 && Math.abs(x[1] - q[1]) < tol / 4)) X.push(q);
+  }
+  h /= vs.length;
+  if (X.length < 4 || X.length > 80) return null;
+  let best: { c: number[]; r: number; n: number; e: number } | null = null;
+  for (let i = 0; i < X.length; i++) for (let j = i + 1; j < X.length; j++) for (let k = j + 1; k < X.length; k++) {
+    const [A, B, C] = [X[i], X[j], X[k]];
+    const d = 2 * (A[0] * (B[1] - C[1]) + B[0] * (C[1] - A[1]) + C[0] * (A[1] - B[1]));
+    if (Math.abs(d) < 1e-12) continue;
+    const a2 = A[0] ** 2 + A[1] ** 2, b2 = B[0] ** 2 + B[1] ** 2, c2 = C[0] ** 2 + C[1] ** 2;
+    const c = [(a2 * (B[1] - C[1]) + b2 * (C[1] - A[1]) + c2 * (A[1] - B[1])) / d, (a2 * (C[0] - B[0]) + b2 * (A[0] - C[0]) + c2 * (B[0] - A[0])) / d];
+    const r = Math.hypot(A[0] - c[0], A[1] - c[1]);
+    let n = 0, e = 0;
+    for (const x of X) { const dd = Math.abs(Math.hypot(x[0] - c[0], x[1] - c[1]) - r); if (dd <= tol) { n++; e += dd; } }
+    if (!best || n > best.n || (n === best.n && e < best.e)) best = { c, r, n, e };
+  }
+  if (!best) return null;
+  const o: [number, number, number] = [0, 1, 2].map((k) => best!.c[0] * u[k] + best!.c[1] * w[k] + h * a[k]) as any;
+  return { type: "cylinder", origin: o, axis: a as [number, number, number], radius: best.r };
+}
+
+/**
+ * A long round cut into a handful of facet strips the length of the part (SolidWorks does this) can come back as no
+ * round at all: each strip is flat to the tolerance, so it's a plane of its own, tilted a little more than the last,
+ * with cones and scraps between. Long, narrow neighbours whose points together lie on one cylinder are joined into it.
+ */
+function joinRoundStrips(topo: Topo, regions: Region[], tol: number): Region[] {
+  const info = new Map<number, { area: number; ext: number }>();
+  for (const r of regions) {
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of topo.verts(r.tris)) { const p = topo.vertex(v); for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); } }
+    info.set(r.id, { area: topo.area(r.tris), ext: hyp(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) });
+  }
+  // (long and narrow: a strip, not a face)
+  const strip = (r: Region) => r.kind !== "thread" && r.kind !== "sphere" && info.get(r.id)!.ext > 20 * tol && info.get(r.id)!.area < 0.05 * info.get(r.id)!.ext ** 2;
+  const L = triLabels(topo, regions);
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const nbrs = (ids: Iterable<number>) => {
+    const out = new Set<number>(), mine = new Set(ids);
+    for (const id of mine) for (const t of byId.get(id)!.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) { const o = L[topo.nbrList[k]]; if (!mine.has(o)) out.add(o); }
+    return out;
+  };
+  const taken = new Set<number>();
+  const made: Region[] = [];
+  for (const s of [...regions].filter(strip).sort((a, b) => info.get(b.id)!.area - info.get(a.id)!.area)) {
+    if (taken.has(s.id)) continue;
+    const group = [s.id];
+    let model: Model | null = null;
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const o of nbrs(group)) {
+        const r = byId.get(o)!;
+        if (taken.has(o) || !strip(r)) continue;
+        const d = topo.regionData(group.flatMap((g) => byId.get(g)!.tris).concat(r.tris));
+        const m = stripCylinder(topo, group.flatMap((g) => byId.get(g)!.tris).concat(r.tris), tol);
+        const all = [...group, o], area = all.reduce((x, g) => x + info.get(g)!.area, 0), ext = Math.max(...all.map((g) => info.get(g)!.ext));
+        if ((globalThis as any).JDBG && d.V[0] > 149 && d.V[0] < 150.5 && d.V[2] > 154 && d.V[1] > 44 && d.V[1] < 76) console.error("try", group.join(","), o, r.kind, m?.type, (m as any)?.radius, m ? onRound(m, d, area / ext, tol, false) : "-", area / ext);
+        if (!m || m.type !== "cylinder" || m.radius > ext || !onRound(m, d, area / ext, tol, false)) continue;
+        group.push(o); model = m; grew = true;
+        break;
+      }
+    }
+    if (group.length < 2 || !model) continue;
+    {
+      const d = topo.regionData(group.flatMap((g) => byId.get(g)!.tris));
+      const area = group.reduce((x, g) => x + info.get(g)!.area, 0), ext = Math.max(...group.map((g) => info.get(g)!.ext));
+      if (!onRound(model, d, area / ext, tol)) continue;
+    }
+    for (const g of group) taken.add(g);
+    if ((globalThis as any).JDBG) console.error("join", group.map((g) => `${g}:${byId.get(g)!.kind}`).join(","), "R", (model as any).radius);
+    const tris = group.flatMap((g) => byId.get(g)!.tris);
+    made.push({ id: -1, tris, model: fit.clean(model), kind: "cylinder", groups: group.reduce((n, g) => n + byId.get(g)!.groups, 0) });
+  }
+  if (!made.length) return regions;
+  const out = regions.filter((r) => !taken.has(r.id)).concat(made);
+  return renumber(out);
 }

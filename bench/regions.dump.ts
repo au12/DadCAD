@@ -7,6 +7,9 @@ import { prepare } from "../src/mesh2solid/convert";
 import { regionAdjacency, triLabels } from "../src/mesh2solid/segment";
 import { read3MF } from "../src/io/export";
 const f = process.env.M2S_FILE!;
+if (process.env.DBGV) (globalThis as any).DBGV = process.env.DBGV.split(",").map(Number);
+if (process.env.NOSTRIP) (globalThis as any).NOSTRIP = 1;
+if (process.env.JDBG) (globalThis as any).JDBG = 1;
 if (process.env.SEGT) (globalThis as any).SEGT = 1;
 (globalThis as any).M2S_PROF = {};
 let bytes = new Uint8Array(readFileSync(f));
@@ -22,6 +25,11 @@ const out = p.regions.map((r) => {
 });
 console.error(JSON.stringify((globalThis as any).M2S_PROF));
 console.log(JSON.stringify({ ms, tol: p.tol, regions: out }));
+if (process.env.TRIS) {
+  // TRIS=t,t,…: the region each facet is in
+  const L = triLabels(p.topo, p.regions);
+  for (const t of process.env.TRIS.split(",").map(Number)) { const r = p.regions.find((x) => x.id === L[t])!; console.error("tri", t, "in", r.id, r.kind, r.tris.length); }
+}
 if (process.env.REG) {
   const fitm = await import("../src/mesh2solid/fit");
   const rid = +process.env.REG;

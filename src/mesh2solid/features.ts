@@ -446,6 +446,10 @@ function blendTargets(c: Ctx, blends: Blend[], corners: number[]): { pos: Map<nu
     for (const v of f) { const q = pos.get(v); if (q) { const dd = dist(q, c.topo.vertex(v)); if (dd > fd) { fd = dd; far = v; } } }
     for (const r of vregs.get(far) ?? []) if (removed.has(r)) bad.add(r);
   }
+  if ((globalThis as any).DBGV) {
+    const w = (globalThis as any).DBGV as number[];
+    for (const [v, regs] of vregs) { const p = c.topo.vertex(v); if (dist(p, w as any) < 0.05) console.log("  defeature: vertex", v, p.map((x) => x.toFixed(3)).join(","), "regs", [...regs].join(","), "supports", [...supportsAt(regs)].join(","), "->", pos.get(v)?.map((x) => x.toFixed(3)).join(","), bad.size); }
+  }
   if ((globalThis as any).DBG) for (const [v, q] of pos) {
     const regs = vregs.get(v); if (!regs) continue;
     for (const r of regs) { if (removed.has(r)) continue; const m = c.byId.get(r)?.model; if (m && Math.abs(fit.distanceP(m, q)) > 10 * c.tol) console.log("  defeature: off", v, r, m.type, [...regs].join(","), q.map((x) => x.toFixed(3)).join(","), "from", c.topo.vertex(v).map((x) => x.toFixed(3)).join(",")); }
@@ -470,6 +474,16 @@ function findCorners(c: Ctx, blends: Blend[]): number[] {
   const areaOf = (id: number) => { let a = area.get(id); if (a === undefined) { a = c.topo.area(c.byId.get(id)!.tris); area.set(id, a); } return a; };
   const cand = new Set<number>();
   for (const r of c.regions) if (!ids.has(r.id) && !sups.has(r.id) && r.model?.type !== "thread" && areaOf(r.id) <= 4 * rmax * rmax) cand.add(r.id);
+  // (needles: a sliver of facets a corner's width across and the round's length along, left between two corners at the
+  // ends of a round — they don't join the corners into one, and go with them when everything round them does)
+  const needle = new Set<number>();
+  for (const id of cand) {
+    const vs = regionVerts(c, c.byId.get(id)!);
+    const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
+    for (const v of vs) { const p = c.topo.vertex(v); for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a]); hi[a] = Math.max(hi[a], p[a]); } }
+    if (dist(lo, hi) > 4 * rmax && areaOf(id) < c.tol * dist(lo, hi)) needle.add(id);
+  }
+  for (const id of needle) cand.delete(id);
   const out: number[] = [], seen = new Set<number>();
   for (const s of cand) {
     if (seen.has(s)) continue;
@@ -483,7 +497,7 @@ function findCorners(c: Ctx, blends: Blend[]): number[] {
     // shut in by the blends it joins and the faces they round off
     const near = new Set<number>();
     for (const b of blends) if (touching.has(b.rid)) { b.supports.forEach((x) => near.add(x)); base.get(b.rid)!.forEach((x) => near.add(x)); }
-    if ([...others].some((n) => !near.has(n))) { dbgc("open to " + [...others].filter((n) => !near.has(n)).join(",")); continue; }
+    if ([...others].some((n) => !near.has(n) && !needle.has(n))) { dbgc("open to " + [...others].filter((n) => !near.has(n) && !needle.has(n)).join(",")); continue; }
     // small beside the rounds that meet there (a ball corner is an eighth of a ball: 1.6 r²)
     let sz2 = 0; for (const b of touching) sz2 += bsize.get(b)! ** 2;
     // …and compact: a corner, not a run of small faces along an edge (a lip, a notch) that happens to touch two rounds
@@ -497,6 +511,8 @@ function findCorners(c: Ctx, blends: Blend[]): number[] {
     dbgc("OK");
     out.push(...comp);
   }
+  const gone = new Set([...out, ...ids, ...sups]);
+  for (const id of needle) if ([...(c.nbrs.get(id) ?? [])].every((n) => gone.has(n) || needle.has(n))) { if ((globalThis as any).DBG) console.log("corner? needle", id, "-> OK"); out.push(id); }
   return out;
 }
 
