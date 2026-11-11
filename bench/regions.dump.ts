@@ -59,3 +59,19 @@ if (process.env.DEFEAT) {
   for (const l of lines) if (/defeature/.test(l)) console.error(l.slice(0, 3000));
   console.error("defeature", d ? "ok" : "failed", rec.blends.length, rec.corners.length);
 }
+if (process.env.NEAR) {
+  // NEAR="x0,y0,z0,x1,y1,z1": each region in that box, and how far its corners are from the surfaces of everything
+  // two steps round it
+  const fitm = await import("../src/mesh2solid/fit");
+  const [x0, y0, z0, x1, y1, z1] = process.env.NEAR.split(",").map(Number);
+  const byId = new Map(p.regions.map((r) => [r.id, r]));
+  for (const r of out) {
+    const [x, y, z] = r.c;
+    if (x < x0 || x > x1 || y < y0 || y > y1 || z < z0 || z > z1) continue;
+    const V = p.topo.pts(p.topo.verts(byId.get(r.id)!.tris));
+    const ring = new Set<number>(r.nb); for (const n of r.nb) for (const m of adj.get(n)?.keys() ?? []) ring.add(m);
+    ring.delete(r.id);
+    const ds = [...ring].map((n) => { const m = byId.get(n)?.model; return m ? [n, m.type, fitm.maxDist(m, V)] as const : null; }).filter((x): x is any => !!x).sort((a: any, b: any) => a[2] - b[2]).slice(0, 4);
+    console.error(r.id, r.kind, r.n, r.area, r.c.join(","), "nb", r.nb.join(","), "fits", ds.map((d: any) => `${d[0]}:${d[1]}:${d[2].toFixed(4)}`).join(" "));
+  }
+}

@@ -15,6 +15,8 @@ const file = (name: string) => {
 /** the import as the app puts it in the timeline, built with DadCAD's own engine */
 async function rebuilt(r: any) {
   const { build } = await import("./lib");
+  // read from its STEP, as the app reads it (not the solid the import built, which can differ: a ball's seam)
+  (await import("../src/kernel/engine")).forgetImports();
   const ids = new Map<string, string>([...(r.tree ?? []), ...r.steps].filter((s: any) => s.id !== "__mesh_import__").map((s: any, i: number) => [s.id, "x" + i]));
   const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
   const fresh = (s: any) => ({ ...fix(s), id: s.id === "__mesh_import__" ? "imp" : ids.get(s.id) });
@@ -57,6 +59,8 @@ const edges = (r: any, type: string, size?: number) => (r.steps ?? []).filter((s
   const two = edges(r, "fillet", 2), small = edges(r, "fillet", 0.75);
   const order = (r.steps ?? []).map((x: any) => x.type === "fillet" ? +x.radius : null).filter((x: any) => x != null);
   check("real file: …with its inside-corner and top-edge rounds as fillet steps", two >= 6 && small >= 4, `2 mm: ${two} edges, 0.75 mm: ${small} edges (was 0 and 4)`);
+  const all = (r.steps ?? []).filter((x: any) => x.type === "fillet" || x.type === "chamfer").map((x: any) => `${x.type} ${+(x.radius ?? x.distance)}×${x.edges.length}`);
+  check("real file: …and the round bumps' and recesses' edges too, every one built from the file", edges(r, "fillet") >= 22 && edges(r, "chamfer") >= 8, JSON.stringify(all) + " (before v0.17.8 the bumps' fillet failed: their balls' seams turned on reading)");
   check("real file: …the rounds along the top after the corner fillets they run round", order.indexOf(0.75) > order.indexOf(2), JSON.stringify(order));
   const t = await rebuilt(r);
   check("real file: …and built from those steps it's the same part", !t.problems.length && near(t.volume("imp"), vol, 2e-3), `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);

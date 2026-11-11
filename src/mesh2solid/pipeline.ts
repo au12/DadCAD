@@ -17,7 +17,6 @@ import { TripleMap } from "./la";
 import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
 import { K, type Edge, type Shape } from "../kernel/geom";
 import { stepBytes } from "../kernel/geom/wasmlib";
-import { rememberImport } from "../kernel/engine";
 export const BODY = "__mesh_import__";
 
 export interface ConvertReport {
@@ -476,8 +475,9 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
   const eng = new Engine("preview"); eng.meshes = false;
   const doc = newDoc("check", units);
   const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)) };
-  // (the engine takes the solid as it is, rather than reading it back from the file)
-  rememberImport(imp.data, base.shape);
+  // (the engine reads the solid back from the file the import step keeps, as the app does — a ball's seam can come
+  // back elsewhere, and a fillet that goes on in memory can fail on the part you get; it keeps what it read for the
+  // next check of the same solid)
   // threads are drawn on plain cylinders in the quick engine: check the shape without them, then that they go on
   const solidSteps = plainSteps(steps);
   doc.features = [imp, ...solidSteps];

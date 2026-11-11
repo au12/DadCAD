@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.17.8 — 2026-11-10
+
+An imported mesh's fillet steps build when you open it, not just while it's being imported: the storage unit's rounds no longer show up as failed steps.
+
+### Fixed
+- **Fillet steps on an imported part failed in the timeline.** The import checked its steps on the solid it had just built, but the timeline reads that solid back from the file it keeps, and reading it turned each ball's seam to face another way. SMLib's fillet round a ball-ended bump depends on where that seam runs, so the storage unit's 1.25 mm and 1 mm rounds round its bumps went on during import and failed every time in the app. Balls now keep the frame the file gives them, and the import checks its steps on the solid read back from the file, exactly as the timeline will build it, so a step that can't go on stays part of the solid instead of showing as an error. The storage unit now gets all its rounds as steps: 22 rounded and 8 bevelled edges, every one building (it was 14 and 4 that actually built).
+
 ## v0.17.7 — 2026-11-10
 
 Mesh import gets more of a real CAD download back as steps, and gets there quicker: a SolidWorks storage unit comes in in 27 seconds instead of 46, as 268 faces instead of 442, with its inside-corner fillets and the rounds along its top as fillet steps. Fillets and chamfers on any big part build several times faster too.

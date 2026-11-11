@@ -429,6 +429,11 @@ export function rememberImport(data: string, shape: Shape) {
   imported.set(data, { shape: shape.clone(), kernel: K.name });
   while (imported.size > 4) { const [k, v] = imported.entries().next().value!; v.shape.delete(); imported.delete(k); }
 }
+/** drop every file read lately: the next evaluate reads each import from its data, as a project opened afresh does */
+export function forgetImports() {
+  for (const v of imported.values()) v.shape.delete();
+  imported.clear();
+}
 
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}

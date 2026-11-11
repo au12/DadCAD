@@ -230,7 +230,11 @@ class Reader {
         return turned(f, [[r + v0 * tan, v0], [r + v1 * tan, v1]], [1, 1], 1, [0, 0, 1, 1]);
       }
       case "SPHERICAL_SURFACE": {
-        const f = roundAxis(this.frame(e.args[1]));
+        // a ball keeps the file's own frame — its poles and its seam where the file put them, not turned to where the
+        // face doesn't reach: SMLib's fillets on a ball depend on where its seam runs, and the file's is the one the
+        // part was made with (WASMLib's own exports: a fillet round a ball-ended bump failed every size on the turned
+        // frame, and goes on with the file's)
+        const f = this.frame(e.args[1]);
         const r = (e.args[2] as number) * this.scale + off;
         const h = arc({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, -Math.PI / 2, Math.PI / 2);
         const prof: [number, number][] = [];

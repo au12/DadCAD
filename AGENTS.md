@@ -217,6 +217,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   matter: a point with nothing but removed faces round it gets no target. Seams are zipped only onto points that lie
   on the face (a long straight edge across a flat face isn't a curve's chord), and a support face whose facets would
   fold over says which point went wrong.
+- **Check the steps on the solid the timeline will read.** The import step keeps its solid as STEP and the app reads
+  it back; validation does the same (no in-memory shortcut), because what reading changes matters — a ball's seam
+  turned by the reader made SMLib's fillet round it fail in the app while it went on during import (v0.17.8). The
+  STEP reader keeps each surface's frame as the file gives it.
 - **Never ask SMLib for a volume just to sanity-check a result.** It integrates slowly — 2 s on a 250-face imported
   solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
   only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines
