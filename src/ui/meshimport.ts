@@ -65,8 +65,8 @@ function featuresFor(p: MeshPart, r: ConvertResult): Feature[] {
 type Choice = "steps" | "solid" | "mesh";
 interface PartState { part: MeshPart; res: ConvertResult | null; error?: string; solid?: ConvertResult | null; choice: Choice; tol?: number }
 
-/** the tolerance slider runs on a log scale: 0.002 mm to 0.2 mm */
-const TOL_MIN = 0.002, TOL_MAX = 0.2;
+/** the tolerance slider runs on a log scale: 0.001 mm (the finest Auto picks) to 0.2 mm */
+const TOL_MIN = 0.001, TOL_MAX = 0.2;
 const toSlider = (t: number) => Math.round(1000 * Math.log(t / TOL_MIN) / Math.log(TOL_MAX / TOL_MIN));
 const fromSlider = (x: number) => TOL_MIN * Math.pow(TOL_MAX / TOL_MIN, x / 1000);
 const fmtTol = (t: number) => `${t < 0.01 ? t.toFixed(4) : t.toFixed(3)} mm`;
