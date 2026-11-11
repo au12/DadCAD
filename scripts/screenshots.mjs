@@ -184,14 +184,18 @@ async function exportSTL(page, def, name, quality = "Fine") {
   await page.evaluate(() => window.dadcad.closeModal?.());
   return file;
 }
-/** pick a file through the app's own Import, wait for the mesh import's summary */
-async function importMesh(page, file) {
+/** pick a file through the app's own Import, wait for the mesh import's review; then Import (unless `review`: the
+ *  review stays open for its picture) */
+async function importMesh(page, file, review = false) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.evaluate(() => window.dadcad.importFile())]);
   await chooser.setFiles(file);
   // (an STL doesn't say its units: millimetres, the first choice, is right for these)
   await page.waitForFunction(() => document.querySelector(".unit-choices") || document.querySelector(".m2s"), null, { timeout: 60000 });
   if (await page.locator(".unit-choices").count()) { await page.locator(".modal .btn.primary").last().click(); }
-  await page.waitForFunction(() => [...document.querySelectorAll(".m2s button")].some((x) => x.textContent === "Done"), null, { timeout: 240000 });
+  await page.waitForFunction(() => [...document.querySelectorAll(".m2s button")].some((x) => x.textContent === "Import"), null, { timeout: 240000 });
+  await page.waitForTimeout(800);
+  if (review) return;
+  await page.locator(".m2s button", { hasText: "Import" }).click();
   await idle(page); await page.waitForTimeout(800);
 }
 
@@ -514,7 +518,10 @@ if (want("import")) {
   const page = await open(SMALL);
   const stl = await exportSTL(page, bracket(), "shelf-bracket.stl");
   await page.evaluate(() => window.dadcad.newProject()); await idle(page);
-  await importMesh(page, stl);
+  await importMesh(page, stl, true);
+  await shot(page, "desk-mesh-review");
+  await page.locator(".m2s button", { hasText: "Import" }).click();
+  await idle(page); await page.waitForTimeout(800);
   await shot(page, "desk-mesh-import");
   await page.context().close();
   const ph = await open(PHONE);

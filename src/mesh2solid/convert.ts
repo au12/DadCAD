@@ -14,6 +14,8 @@ export interface Prepared {
   topo: Topo;
   regions: Region[];
   tol: number;
+  /** the tolerance the part's size would give (what `tol` is unless one was asked for) */
+  autoTol: number;
   /** mesh piece → the solid it belongs to (cavities belong to the solid around them) */
   solidOfPiece: Int32Array;
   gapsFilled: number;
@@ -28,7 +30,8 @@ export type Progress = (stage: string, f: number) => void;
 /** a tolerance that suits this mesh: tight enough that a fillet's first facet row isn't mistaken for the flat face beside it */
 export function autoTolerance(scale: number) { return Math.min(0.01, Math.max(0.001, scale * 5e-5)); }
 
-export function prepare(bytes: Uint8Array, name: string, progress?: Progress): Prepared {
+/** `tolerance`: how closely faces must follow the mesh (mm); by default, from the part's size */
+export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number): Prepared {
   progress?.("Reading the mesh", 0);
   mark("start");
   let raw: RawMesh = weld(readTriangles(bytes, name));
@@ -38,7 +41,8 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress): P
   fixWinding(raw);
   let topo = new Topo(raw);
   mark("topo");
-  const tol = autoTolerance(topo.scale);
+  const autoTol = autoTolerance(topo.scale);
+  const tol = tolerance && tolerance > 0 ? tolerance : autoTol;
   // close small gaps
   let gapsFilled = 0;
   const closed = closeGaps(topo, tol);
@@ -71,7 +75,7 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress): P
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
-  return { topo, regions, tol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)) };
+  return { topo, regions, tol, autoTol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)) };
 }
 
 /**

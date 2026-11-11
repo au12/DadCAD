@@ -1,7 +1,8 @@
 // Mesh import on the real downloads in tests/fixtures/mesh: time, faces, what came back as steps, and whether the
 // rebuilt part (its steps built by DadCAD's own engine) has the mesh's volume.
-// Usage: node bench/meshimport.mjs [file-filter]   (PROF=1 adds stage timings)
-import { readFileSync, readdirSync } from "node:fs";
+// Usage: node bench/meshimport.mjs [file-filter]   (PROF=1 adds stage timings; DEV=1 measures the built part against
+// the mesh both ways, CROP="x0,y0,z0,x1,y1,z1:out.stl" saves a box of each; M2S_DIR=dir runs the files in another folder)
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { loadKernel } from "../tests/kernels";
 import { useKernel } from "../src/kernel/geom";
 import { meshToSolid } from "../src/mesh2solid/pipeline";
@@ -28,8 +29,10 @@ if (process.env.SAVEMESH) {
 }
 if (process.env.TREEDBG) g.TREEDBG = +process.env.TREEDBG;
 if (process.env.PIPEDBG) g.PIPEDBG = 1;
+if (process.env.NOSURFACE) g.M2S_NOSURFACE = 1;
+if (process.env.BREPDBG) g.BREPDBG = 1;
 useKernel(await loadKernel("wasmlib"));
-const dir = new URL("../tests/fixtures/mesh/", import.meta.url);
+const dir = process.env.M2S_DIR ? new URL("file://" + process.env.M2S_DIR.replace(/\/?$/, "/")) : new URL("../tests/fixtures/mesh/", import.meta.url);
 const filter = process.env.M2S_FILTER;
 const files = readdirSync(dir).filter((f) => /\.(stl|3mf|obj)$/i.test(f) && (!filter || f.includes(filter))).sort();
 
@@ -39,13 +42,45 @@ async function rebuilt(r: any) {
   const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
   const fresh = (s: any) => ({ ...fix(s), id: s.id === "__mesh_import__" ? "imp" : ids.get(s.id) });
   const base = r.tree ? r.tree.map(fresh) : [{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64") }];
-  const eng = new Engine();
+  const eng = new Engine(process.env.PREVIEW ? "preview" : undefined); if (process.env.PREVIEW) eng.meshes = false;
   const doc = newDoc("bench"); doc.features = [...base, ...r.steps.map(fresh)];
   const res = await eng.evaluate(doc);
   const problems = res.status.filter((s) => s.error || s.warning).map((s) => `${s.id}: ${s.error ?? s.warning}`);
-  return { volume: eng.properties(["imp"], 1).volume, problems };
+  let dev: any = null;
+  if (process.env.DEV) {
+    // (DEV=1: the built part against the mesh, both ways: how many points are off by more than 0.05 / 0.2 mm, and where)
+    const { Nearest, offPoints } = await import("../src/mesh2solid/deviation");
+    const shape = (eng as any).state.get("imp")?.shape;
+    const m = shape.mesh({ tolerance: 0.01, angularTolerance: 0.1 });
+    const made = { V: m.vertices, F: m.triangles };
+    const src = prepare(bytesNow, "x.stl").topo as any;
+    const orig = { V: src.V, F: src.F };
+    // (the mesh's corners lie on the part's true surface; between them its flat triangles cut across rounds, by up to
+    // its own tolerance — so the part is measured against it with that allowed)
+    const ptol = prepare(bytesNow, "x.stl").tol;
+    const bb = (V: ArrayLike<number>) => { const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < V.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], V[i + k]); hi[k] = Math.max(hi[k], V[i + k]); } return [...lo, ...hi].map((x) => +x.toFixed(3)); };
+    console.log(`  mesh tolerance ${ptol.toFixed(4)}; box ${bb(made.V)} vs mesh ${bb(orig.V)}`);
+    const a = offPoints(made, new Nearest(orig), Math.max(0.05, 3 * ptol)), b = offPoints(orig, new Nearest(made), 0.05, undefined, true);
+    const where = (off: number[][]) => { const c = new Map<string, number[]>(); for (const p of off) { const k = p.slice(0, 3).map((x) => Math.round(x / 10) * 10).join(","); const e = c.get(k) ?? [0, 0]; c.set(k, [e[0] + 1, Math.max(e[1], p[3])]); } return [...c].sort((x, y) => y[1][1] - x[1][1]).slice(0, 12).map(([k, v]) => `${k}:${v[0]}×≤${v[1].toFixed(2)}`).join(" "); };
+    if (process.env.CROP) {
+      // CROP="x0,y0,z0,x1,y1,z1:out": the built part's triangles in that box as an STL (and the mesh's as out.mesh.stl)
+      const [box, outp] = process.env.CROP.split(":"); const b = box.split(",").map(Number);
+      const write = (mm: { V: ArrayLike<number>; F: ArrayLike<number> }, f: string) => {
+        const keep: number[] = [];
+        for (let t = 0; t < mm.F.length / 3; t++) { const c = [0, 1, 2].map((k) => (mm.V[3 * mm.F[3 * t] + k] + mm.V[3 * mm.F[3 * t + 1] + k] + mm.V[3 * mm.F[3 * t + 2] + k]) / 3); if (c.every((x, k) => x >= b[k] && x <= b[k + 3])) keep.push(t); }
+        const buf = Buffer.alloc(84 + 50 * keep.length); buf.writeUInt32LE(keep.length, 80);
+        keep.forEach((t, i) => { for (let j = 0; j < 3; j++) for (let k = 0; k < 3; k++) buf.writeFloatLE(mm.V[3 * mm.F[3 * t + j] + k], 84 + 50 * i + 12 + 12 * j + 4 * k); });
+        writeFileSync(f, buf);
+      };
+      write(made, outp); write(orig, outp.replace(/\.stl$/, ".mesh.stl"));
+    }
+    if (process.env.DEVOUT) (await import("node:fs")).writeFileSync(process.env.DEVOUT, JSON.stringify({ a: a.off, b: b.off }));
+    dev = { solidToMesh: { worst: a.worst, off05: a.off.length, off2: a.off.filter((p) => p[3] > 0.2).length, n: a.n, where: where(a.off) }, meshToSolid: { worst: b.worst, off05: b.off.length, off2: b.off.filter((p) => p[3] > 0.2).length, n: b.n, where: where(b.off) } };
+  }
+  return { volume: eng.properties(["imp"], 1).volume, problems, dev };
 }
 
+let bytesNow: Uint8Array = new Uint8Array();
 const r2 = (x: number) => Math.round(x * 100) / 100;
 /** one line per step: what it is and its main sizes */
 function describe(s: any): string {
@@ -79,7 +114,9 @@ for (const { f, bytes } of parts) {
   if (r.report.warnings.length) console.log(`  warnings: ${r.report.warnings.join(" | ")}`);
   if (process.env.PROF) { console.log(`  stages: ${Object.entries(g.M2S_PROF as Record<string, number>).map(([k, v]) => `${k} ${Math.round(v)}`).join(", ")}`); delete g.M2S_PROF; }
   if (r.kind === "solid") {
+    bytesNow = bytes;
     const b = await rebuilt(r);
     console.log(`  rebuilt volume ${b.volume.toFixed(1)} vs mesh ${p.meshVolume.toFixed(1)} (${(100 * (b.volume - p.meshVolume) / p.meshVolume).toFixed(3)}%)${b.problems.length ? " problems: " + b.problems.join("; ") : ""}`);
+    if (b.dev) for (const [k, v] of Object.entries(b.dev) as any) console.log(`  ${k}: worst ${v.worst.toFixed(3)} mm, ${v.off05} of ${v.n} points off >0.05, ${v.off2} >0.2; ${v.where}`);
   }
 }

@@ -60,7 +60,11 @@ const edges = (r: any, type: string, size?: number) => (r.steps ?? []).filter((s
   const order = (r.steps ?? []).map((x: any) => x.type === "fillet" ? +x.radius : null).filter((x: any) => x != null);
   check("real file: …with its inside-corner and top-edge rounds as fillet steps", two >= 6 && small >= 4, `2 mm: ${two} edges, 0.75 mm: ${small} edges (was 0 and 4)`);
   const all = (r.steps ?? []).filter((x: any) => x.type === "fillet" || x.type === "chamfer").map((x: any) => `${x.type} ${+(x.radius ?? x.distance)}×${x.edges.length}`);
-  check("real file: …and the round bumps' and recesses' edges too, every one built from the file", edges(r, "fillet") >= 22 && edges(r, "chamfer") >= 8, JSON.stringify(all) + " (before v0.17.8 the bumps' fillet failed: their balls' seams turned on reading)");
+  check("real file: …and the round bumps' and recesses' edges too, every one built from the file", edges(r, "fillet") >= 22 && edges(r, "chamfer") >= 4, JSON.stringify(all) + " (before v0.17.8 the bumps' fillet failed: their balls' seams turned on reading)");
+  const csk = r.steps?.find((s: any) => s.type === "hole");
+  check("real file: …its four screw holes countersunk holes (82°, Ø7.5), their chamfered back edges a chamfer after them", !!csk && csk.kind === "countersink" && csk.points.length === 4 && Math.abs(+csk.csAngle - 82) <= 1 && Math.abs(+csk.csDiameter - 7.5) < 0.05,
+    JSON.stringify(r.steps?.map((s: any) => [s.type, s.name, s.kind, s.csAngle, s.csDiameter])) + " (before v0.18.0: a 1.85 – 2.13 mm chamfer stood in for each countersink)");
+  check("real file: …and nowhere off the mesh (its wall-top junctions were up to 0.7 mm off before v0.18.0)", r.report.view && r.report.view.off.length <= 2, `${r.report.view?.off.length} spots off`);
   check("real file: …the rounds along the top after the corner fillets they run round", order.indexOf(0.75) > order.indexOf(2), JSON.stringify(order));
   const t = await rebuilt(r);
   check("real file: …and built from those steps it's the same part", !t.problems.length && near(t.volume("imp"), vol, 2e-3), `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);

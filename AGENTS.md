@@ -221,6 +221,16 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   it back; validation does the same (no in-memory shortcut), because what reading changes matters — a ball's seam
   turned by the reader made SMLib's fillet round it fail in the app while it went on during import (v0.17.8). The
   STEP reader keeps each surface's frame as the file gives it.
+- **Check the surface, not just the volume** (`offMesh` in `pipeline.ts`, `deviation.ts`): the mesh's corners lie on the
+  part's true surface, so the built part (finely meshed by angle — a small face meshed coarsely is only its edges) is
+  measured against them. What's off is fixed where it is (`offCauses`): a step there stays in the solid, a kept face
+  there is rebuilt from its facets; corners where fillets meet get a fifth of the fillet's size. A fix never makes it
+  worse: if the next round won't build or a step fails, the last round that checked out is the result (`good`).
+- **Nothing goes into the part before the review** (`src/ui/meshimport.ts`, `meshpreview.ts`): the mesh shaded by each
+  triangle's part (`report.view`: steps / faces / facets, and the corners off the mesh), the tolerance (`tolerance`
+  option, Auto = `autoTolerance`), and steps / plain solid (`features: false`) / mesh. Adam's call, November 2026,
+  instead of bringing Unfacet in as a plugin (its STEP of the storage unit was 10,269 flat facets out of 10,298 faces,
+  written by OpenCascade).
 - **Never ask SMLib for a volume just to sanity-check a result.** It integrates slowly — 2 s on a 250-face imported
   solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
   only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines

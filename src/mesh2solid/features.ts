@@ -33,6 +33,9 @@ export interface HoleRec {
   cbDiameter?: number; cbDepth?: number; csDiameter?: number; csAngle?: number;
   /** on the axis where it enters, and the direction out of the hole there */
   origin: V3; normal: V3;
+  /** a through hole's chamfered far rim: put back as a chamfer after the hole (`size` across the face, `size2` down the
+   * bore when they differ; `along` the face) */
+  rimChamfer?: { size: number; size2?: number; edgePoint: V3; along: { p: V3; n: V3 } };
 }
 export interface ThreadRec { rid: number; internal: boolean; designation: string | null; major: number; pitch: number; leftHand: boolean; point: V3; normal: V3 }
 /** a pocket or slot cut into a flat face: its outline on that face (walls in order), how deep, and what to take out */
@@ -529,8 +532,11 @@ function findHoles(c: Ctx, taken: Set<number>): HoleRec[] {
     const ends = endsOf(c, H, a, m.origin);
     if (!ends) continue;
     let [top, bottom] = ends; // regions at the high and low end along the axis
+    // (read both ways: with a cone at each end, the bigger is the countersink and the smaller a chamfer on the far rim)
     const res = classifyHole(c, H, a, m.origin, top, bottom, taken);
-    const res2 = res ?? classifyHole(c, H, scale(a, -1) as V3, m.origin, bottom, top, taken);
+    const back = classifyHole(c, H, scale(a, -1) as V3, m.origin, bottom, top, taken);
+    const sinks = (h: HoleRec | null) => h ? (h.csDiameter ?? h.cbDiameter ?? h.diameter) - (h.rimChamfer ? 2 * h.rimChamfer.size : 0) : -Infinity;
+    const res2 = sinks(back) > sinks(res) ? back : res;
     if (!res2) continue;
     if (res2.remove.some((r) => used.has(r) || taken.has(r))) continue;
     res2.remove.forEach((r) => used.add(r));
@@ -620,10 +626,31 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   // the far end
   let through = false, flat = true, depth: number, blocked = false;
   const hBot = axialAt(bottom, H.id);
+  let rimChamfer: HoleRec["rimChamfer"];
+  let farOpening = Bt;
   if (isOpening(Bt, scale(a, -1))) {
     depth = hTop - hBot; through = true;
     // "through all" only when nothing of the part lies further along (the far jaw of a clamp, say): else to its depth
     blocked = hitsBeyond(c, addScaled(o, a, hBot - c.tol * 10), scale(a, -1) as V3, r * 0.5);
+  }
+  else if (Bt.model?.type === "cone" && Math.abs(dot(Bt.model.axis, a)) > 0.9995 && nbOf(Bt).filter((n) => n !== H.id).length === 1
+    && isOpening(c.byId.get(nbOf(Bt).find((n) => n !== H.id)!)!, scale(a, -1))) {
+    // a chamfered far rim: through to the face beyond the chamfer, and the chamfer put back on the hole's edge after it
+    const O2 = c.byId.get(nbOf(Bt).find((n) => n !== H.id)!)!;
+    const hO2 = axialAt(O2.id, Bt.id);
+    const vs = [...c.pairV.get(pk(O2.id, Bt.id))!];
+    const rO2 = vs.reduce((s, v) => { const d = sub(c.topo.vertex(v), o); return s + len(sub(d, scale(a, dot(d, a)))); }, 0) / vs.length;
+    const across = rO2 - r, down = hBot - hO2;
+    if (!(across > c.tol * 3 && down > c.tol * 3)) return null;
+    depth = hTop - hO2; through = true; farOpening = O2;
+    blocked = hitsBeyond(c, addScaled(o, a, hO2 - c.tol * 10), scale(a, -1) as V3, r * 0.5);
+    remove.push(Bt.id);
+    const [u] = perpBasis(a);
+    const edgePoint = addScaled(addScaled(o, a, hO2), u, r);
+    const n = outward(c, O2);
+    rimChamfer = Math.abs(across - down) <= Math.max(3 * c.tol, 0.03 * Math.max(across, down))
+      ? { size: (across + down) / 2, edgePoint, along: { p: edgePoint, n } }
+      : { size: across, size2: down, edgePoint, along: { p: addScaled(edgePoint, u, across / 2), n } };
   }
   else if (Bt.model?.type === "plane" && perpTo(Bt.model.normal, a) && dot(outward(c, Bt), a) > 0.99 && nbOf(Bt).length === 1) { depth = hTop - hBot; remove.push(Bt.id); }
   else if (Bt.model?.type === "cone" && nbOf(Bt).length === 1 && Math.abs(dot(Bt.model.axis, a)) > 0.9995 && Math.abs(Bt.model.angle / DEG - 59) < 4) {
@@ -633,8 +660,8 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   const origin = addScaled(o, a, hTop);
   const holeKind = kind;
   return {
-    remove, openings: through ? [opening.id, Bt.id] : [opening.id], kind: holeKind, diameter: 2 * r, depth, through, blocked, flat,
-    cbDiameter, cbDepth, csDiameter, csAngle, origin, normal: a,
+    remove, openings: through ? [opening.id, farOpening.id] : [opening.id], kind: holeKind, diameter: 2 * r, depth, through, blocked, flat,
+    cbDiameter, cbDepth, csDiameter, csAngle, origin, normal: a, rimChamfer,
   };
 }
 

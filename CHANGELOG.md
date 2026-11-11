@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.18.0 — 2026-11-11
+
+Importing a mesh now shows you what it found before anything goes into your part, and checks the rebuilt part against the mesh's surface, not just its volume, so it no longer comes back with corners that are quietly wrong.
+
+### Added
+- **Check before it goes in.** After a mesh is rebuilt you see the mesh shaded by what each part came back as: marigold for steps (fillets, chamfers, holes, pockets, threads), light for real faces, teal for flat facets, and red dots where the rebuilt part still misses the mesh. Drag to turn it, pinch or scroll to zoom. Then choose how it comes in: **Steps** (the editable solid with its steps), **Solid** (one plain solid, rounds and holes part of it) or **Mesh** (the triangles as they are). Nothing is added to the part until you tap Import.
+- **Tolerance.** A slider (0.002 to 0.2 mm, log scale) sets how closely faces must follow the mesh; Rebuild tries it, Auto goes back to the one DadCAD picks from the part's size. Looser finds more flat and round faces in a rough mesh; tighter keeps fine detail.
+
+### Fixed
+- **Corners that were off the mesh.** The rebuilt part used to be checked only by its volume, which holds when a corner is wrong both ways. It's now measured against every corner of the mesh, which lie on the surface the part was drawn with. A step that moves the surface stays part of the solid instead, and a face that's off (one fitted to a few scraps of facets, as SolidWorks leaves where rounds meet) is rebuilt from the mesh's own facets, there and nowhere else. Where fillets meet, DadCAD's corner may differ from the file's by a fifth of the fillet's size: that's the modeller's own way of rounding a corner, not a mistake. On the SolidWorks storage unit the wall-top junctions round the openings were up to 0.71 mm off the mesh; now they're within the tolerance everywhere but those corners, with every fillet still a step.
+- **Countersunk holes with a chamfered back edge.** A through hole countersunk on one side and chamfered on the other came back as a two-distance chamfer standing in for the countersink, and the hole stayed part of the solid. It's now a countersunk Hole step, with a chamfer step on its far edge after it. The storage unit's four screw holes come back as "Countersunk holes Ø3.8 mm ×4" (82°, Ø7.5) and a 0.3 – 0.5 mm chamfer.
+- **A fix to the surface never makes it worse.** If rebuilding a face from facets stops the solid building or a step going on, the last round that checked out is kept, with its steps.
+- **Freeform patches that won't close.** When smooth patches leave the shell open, the freeform is built again as facets, which share the mesh's own edges: the pinning tray comes in as a closed solid instead of a mesh.
+
+### Changed
+- **Slower where it was wrong.** Bringing a part onto the mesh takes a build and check per round: the storage unit takes about 55 s instead of 25. A part that already matches (the desk clamp, the USB-C plug, the Aqara body) takes no longer.
+
+### Faster
+- **Hopeless solids are given up on in seconds.** A rebuild that would need more facets than the import takes is stopped before they're stitched, not after: the inlet takes 8 s to decide it stays a mesh, not 259 s.
+
 ## v0.17.8 — 2026-11-10
 
 An imported mesh's fillet steps build when you open it, not just while it's being imported: the storage unit's rounds no longer show up as failed steps.

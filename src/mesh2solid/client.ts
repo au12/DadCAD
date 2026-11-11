@@ -29,7 +29,9 @@ export function warmMeshImport() {
   try { getWorker(); idleLater(); } catch { /* it'll start when it's needed */ }
 }
 
-export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in", onProgress: (stage: string, f: number) => void): MeshJob {
+/** `opts.tolerance`: how closely faces follow the mesh (mm; its own pick by default); `opts.features: false`: a plain
+ *  solid, no steps */
+export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in", onProgress: (stage: string, f: number) => void, opts: { tolerance?: number; features?: boolean } = {}): MeshJob {
   // a second conversion while one runs (it shouldn't happen) gets a worker of its own
   const own = busy;
   const worker = own ? new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }) : getWorker();
@@ -58,7 +60,7 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
   };
   worker.addEventListener("message", onMsg); worker.addEventListener("error", onErr);
   const copy = bytes.slice();
-  worker.postMessage({ id, bytes: copy, name, units }, [copy.buffer]);
+  worker.postMessage({ id, bytes: copy, name, units, ...opts }, [copy.buffer]);
   return {
     promise,
     cancel: () => {

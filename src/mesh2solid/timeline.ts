@@ -83,6 +83,23 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     };
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }
+  // ---- chamfered far rims of through holes: a chamfer on the hole's edge, after the hole, one step per size
+  const rims = new Map<string, number[]>();
+  rec.holes.forEach((h, i) => {
+    if (!h.rimChamfer) return;
+    const k = `${niceSize(h.rimChamfer.size, tol)}|${h.rimChamfer.size2 != null ? niceSize(h.rimChamfer.size2, tol) : ""}`;
+    (rims.get(k) ?? rims.set(k, []).get(k)!).push(i);
+  });
+  for (const idx of rims.values()) {
+    const c0 = rec.holes[idx[0]].rimChamfer!;
+    const size = niceSize(c0.size, tol), size2 = c0.size2 != null ? niceSize(c0.size2, tol) : undefined;
+    const f = {
+      id: fid(), name: `Chamfer ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`, type: "chamfer", faces: [], bodies: [], pickMode: "edges",
+      edges: idx.map((i) => ({ body, p: rec.holes[i].rimChamfer!.edgePoint as Vec3 })), distance: lenExpr(size, units),
+      ...(size2 != null ? { unequal: true, distance2: lenExpr(size2, units), face: { body, p: c0.along.p as Vec3, n: c0.along.n as Vec3 } } : {}),
+    };
+    out.push({ feature: f as Feature, blends: [], holes: idx, threads: [] });
+  }
   // ---- pockets and slots: a sketch of the outlines on the face, cut down into the part — one sketch and one cut for
   // every pocket on the same face and as deep (a row of label recesses, say)
   const pocketGroups: PocketRec[][] = [];

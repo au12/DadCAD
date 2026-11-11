@@ -90,6 +90,7 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
     const tA = Date.now();
     res = buildOnce({ ...inp, L, models, curveFree }, discarded, cache, splits < 7);
     if ((globalThis as any).BREPDBG) console.log("  brep: attempt", attempt, Date.now() - tA, "ms; failed", res.failed.size, "split", res.split.length, "curveFailed", res.curveFailed.length, "patched", res.patched, "facets", res.facets);
+    if ((res as any).tooMany) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
     if (res.curveFailed.length) {
       // its patch didn't take with curved sides: those regions go back to mesh-segment sides (and facets, or pieces)
@@ -117,6 +118,15 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
       continue;
     }
     break;
+  }
+  // smooth patches that won't close into a solid with the faces round them (a freeform area cut into dozens of
+  // patches, one seam that doesn't quite meet): the freeform built again as facets, which share the mesh's own edges
+  const freeTris = (() => { let n = 0; for (let t = 0; t < L.length; t++) if (!models.get(L[t]) || discarded.has(L[t])) n++; return n; })();
+  if (res!.shape && !res!.solids && res!.patched && inp.patches !== false && (inp.maxFacets === undefined || freeTris <= inp.maxFacets)) {
+    if ((globalThis as any).BREPDBG) console.log("  brep: patches left it open — freeform as facets");
+    const again = build({ ...inp, patches: false, discarded: [...discarded] }, progress);
+    if (again.shape && again.solids) { res!.shape.delete(); return again; }
+    again.shape?.delete();
   }
   if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
   if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
@@ -481,6 +491,9 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     }
   }
   if ([...failed].some((r) => !discarded.has(r)) || split.length || curveFailed.length) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed };
+  // more facets than the caller will take: say so before stitching them, which is most of the time (40,000 facets: a
+  // minute and more)
+  if (inp.maxFacets !== undefined && facets > inp.maxFacets) return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed, tooMany: true };
 
   TT("faces");
   // ---- shells and solids: each piece's faces made and stitched by WASMLib (and checked: an analytic face that

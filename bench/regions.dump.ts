@@ -22,6 +22,16 @@ const out = p.regions.map((r) => {
 });
 console.error(JSON.stringify((globalThis as any).M2S_PROF));
 console.log(JSON.stringify({ ms, tol: p.tol, regions: out }));
+if (process.env.RSTAT) {
+  // RSTAT=<id>: a region's facets — the spread of their normals and of its corners' heights, and its bounding box
+  const r = p.regions.find((x) => x.id === +process.env.RSTAT!)!;
+  const nz = new Map<string, number>();
+  for (const t of r.tris) { const k = [0, 1, 2].map((a) => p.topo.TN[3 * t + a].toFixed(1)).join(","); nz.set(k, (nz.get(k) ?? 0) + 1); }
+  console.error("normals", [...nz].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, n]) => `${k}:${n}`).join(" "));
+  const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (const v of p.topo.verts(r.tris)) { const q = p.topo.vertex(v); for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); } }
+  console.error("box", lo.map((x) => x.toFixed(2)).join(","), hi.map((x) => x.toFixed(2)).join(","));
+}
 if (process.env.REG) {
   const fitm = await import("../src/mesh2solid/fit");
   const rid = +process.env.REG;
