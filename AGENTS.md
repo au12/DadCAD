@@ -231,6 +231,14 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   option, Auto = `autoTolerance`), and steps / plain solid (`features: false`) / mesh. Adam's call, November 2026,
   instead of bringing Unfacet in as a plugin (its STEP of the storage unit was 10,269 flat facets out of 10,298 faces,
   written by OpenCascade).
+- **Turned parts go the turned way** (`turned.ts`): a mesh that's the same all the way round one axis is cut through
+  the axis and drawn as one sketch (lines, arcs, splines), revolved, with its threads as steps — tried before the
+  face-by-face rebuild, checked the same way. Threads the finder misses are found as the outline's zigzag; the hand from
+  how it moves in a second cut. Don't send turned shapes through patches: a smooth band all the way round is the case
+  patches can't close.
+- **A face is what it is, whoever made it.** SMLib calls every face a revolve sweeps a surface of revolution; the
+  backend reports the cylinders, cones and balls among them as such (`BFace.turned`, from their edges: SMLib won't
+  evaluate points on them). Tools that need a round face must work after a revolve.
 - **Never ask SMLib for a volume just to sanity-check a result.** It integrates slowly — 2 s on a 250-face imported
   solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
   only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines

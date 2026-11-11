@@ -29,6 +29,9 @@ if (process.env.SAVEMESH) {
 }
 if (process.env.TREEDBG) g.TREEDBG = +process.env.TREEDBG;
 if (process.env.PIPEDBG) g.PIPEDBG = 1;
+if (process.env.TURNDBG) g.TURNDBG = 1;
+if (process.env.TURNOUT) g.TURNOUT = (sk: any) => writeFileSync(process.env.TURNOUT!, JSON.stringify(sk));
+if (process.env.NOTURN) g.M2S_NOTURN = 1;
 if (process.env.NOSURFACE) g.M2S_NOSURFACE = 1;
 if (process.env.BREPDBG) g.BREPDBG = 1;
 useKernel(await loadKernel("wasmlib"));
@@ -47,10 +50,10 @@ async function rebuilt(r: any) {
   const res = await eng.evaluate(doc);
   const problems = res.status.filter((s) => s.error || s.warning).map((s) => `${s.id}: ${s.error ?? s.warning}`);
   let dev: any = null;
-  if (process.env.DEV) {
+  if (process.env.DEV && ((eng as any).state.size)) {
     // (DEV=1: the built part against the mesh, both ways: how many points are off by more than 0.05 / 0.2 mm, and where)
     const { Nearest, offPoints } = await import("../src/mesh2solid/deviation");
-    const shape = (eng as any).state.get("imp")?.shape;
+    const shape = (eng as any).state.get("imp")?.shape ?? (eng as any).state.get([...(eng as any).state.keys()].pop())?.shape;
     const m = shape.mesh({ tolerance: 0.01, angularTolerance: 0.1 });
     const made = { V: m.vertices, F: m.triangles };
     const src = prepare(bytesNow, "x.stl").topo as any;

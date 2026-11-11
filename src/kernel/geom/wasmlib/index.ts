@@ -457,6 +457,9 @@ const edgePtr = (e: Edge): number => {
   return unsupported("filleting an edge that isn't on the body");
 };
 
+type Turned = { type: "CYLINDRE"; origin: V3; axis: V3; radius: number } | { type: "CONE"; origin: V3; axis: V3; semiAngle: number; refRadius: number } | { type: "SPHERE"; origin: V3; axis: V3; radius: number };
+const anyPerpTo = (n: V3): V3 => nrm(cross(n, Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+
 class BFace extends Base implements Face {
   private inf?: FaceInfo;
   constructor(public body: Body, public fp: number) { super(); }
@@ -466,7 +469,47 @@ class BFace extends Base implements Face {
   get geomType(): FaceType {
     const i = this.info;
     if (i.kind === "cone" && Math.abs(i.semiAngleDeg ?? 1) < 1e-9) return "CYLINDRE";
+    if (i.kind === "revolution") { const r = this.turned(); if (r) return r.type; }
     return FACE_TYPES[i.kind] ?? "OTHER_SURFACE";
+  }
+  private turnedMemo?: Turned | null;
+  /**
+   * SMLib's revolve makes every face it sweeps a "surface of revolution", the straight ones too: a face that's really a
+   * cylinder, cone or ball says so (threads, holes, measuring and mesh import's checks ask for a round face). Its axis
+   * from circles across it, its kind from how far out it lies along it.
+   */
+  private turned(): Turned | null {
+    if (this.turnedMemo !== undefined) return this.turnedMemo;
+    this.turnedMemo = null;
+    try {
+      // (SMLib won't evaluate points on these faces: their edges say it all — circles round the axis at the ends, and
+      // the seam that runs along the face, straight or not)
+      const es = this.edges as BEdge[];
+      const circles = es.filter((e) => e.geomType === "CIRCLE").map((e) => e.circle()!).filter(Boolean);
+      if (!circles.length) return null;
+      const n = nrm(circles[0].axis), c0 = circles[0].center;
+      for (const c of circles) {
+        if (Math.abs(dot(nrm(c.axis), n)) < 1 - 1e-7) return null;
+        const d = sub(c.center, c0);
+        if (len(sub(d, scl(n, dot(d, n)))) > 1e-7 * (1 + len(d) + c.radius)) return null;
+      }
+      const seam = es.find((e) => e.geomType !== "CIRCLE");
+      // (each point along the face: how far along the axis, and how far out)
+      const hr = (p: V3) => { const d = sub(p, c0), h = dot(d, n); return { h, r: len(sub(d, scl(n, h))) }; };
+      const pts = [...(seam ? seam.samples([0, 0.2, 0.4, 0.5, 0.6, 0.8, 1]) : []), ...circles.map((c) => add(c.center, scl(anyPerpTo(n), c.radius)))].map(hr);
+      if (pts.length < 2) return null;
+      const size = Math.max(...pts.map((q) => q.r), ...pts.map((q) => Math.abs(q.h)), 1), eps = 1e-7 * size;
+      const hs = pts.map((q) => q.h), rs = pts.map((q) => q.r);
+      const hspan = Math.max(...hs) - Math.min(...hs);
+      if (!(hspan > eps)) return null;
+      if (Math.max(...rs) - Math.min(...rs) <= eps) return (this.turnedMemo = { type: "CYLINDRE", origin: c0, axis: n, radius: rs[0] });
+      const q0 = pts[0], q1 = pts.reduce((m, q) => (Math.abs(q.h - q0.h) > Math.abs(m.h - q0.h) ? q : m));
+      const k = (q1.r - q0.r) / (q1.h - q0.h), r0 = q0.r - k * q0.h;
+      if (pts.every((q) => Math.abs(q.r - (r0 + k * q.h)) <= eps)) return (this.turnedMemo = { type: "CONE", origin: c0, axis: n, semiAngle: Math.atan(k), refRadius: r0 });
+      const h0 = (q1.r * q1.r + q1.h * q1.h - q0.r * q0.r - q0.h * q0.h) / (2 * (q1.h - q0.h)), R = Math.hypot(q0.r, q0.h - h0);
+      if (pts.every((q) => Math.abs(Math.hypot(q.r, q.h - h0) - R) <= eps)) return (this.turnedMemo = { type: "SPHERE", origin: add(c0, scl(n, h0)), axis: n, radius: R });
+    } catch { /* not one of them */ }
+    return this.turnedMemo;
   }
   bbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 0); return [b.rMin, b.rMax]; }
   exactBbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 1); return [b.rMin, b.rMax]; }
@@ -488,7 +531,9 @@ class BFace extends Base implements Face {
   normalAt(at?: V3): V3 { return this.info.kind === "plane" ? outwardAt(this, at ?? [0, 0, 0]) : W.faceNormal(this.fp, at ?? null).normal; }
   area(): number { return W.SmApiFaceComputeArea(this.fp, ACC); }
   surface(): Surface {
-    const i = this.info, type = this.geomType;
+    const t = this.info.kind === "revolution" ? this.turned() : null;
+    const i: FaceInfo = t ? { ...this.info, origin: t.origin, axis: t.axis, radius: t.type === "CONE" ? t.refRadius : t.radius, semiAngleDeg: t.type === "CONE" ? (t.semiAngle * 180) / Math.PI : undefined } : this.info;
+    const type = this.geomType;
     if (type === "PLANE") return { type, origin: i.origin!, axis: i.axis!, xDir: i.xAxis! };
     if (type === "CYLINDRE") {
       const o = i.origin!, d = nrm(i.axis!);

@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.19.0 — 2026-11-11
+
+Turned parts — knobs, nozzles, funnels, inlets, anything that's the same all the way round — now import as the profile sketch spun round its axis, curves and threads included, in a few seconds.
+
+### Added
+- **Turned parts come back as a revolve.** When a mesh is the same all the way round one axis (threads aside), DadCAD cuts it through the axis and draws that outline as one sketch: straight lines, arcs, and smooth spline curves wherever it curves any other way (a flared neck, a funnel, a vase). The sketch is spun round the axis, and the threads go back on as Thread steps. Change a point in the sketch and the whole part follows. Nothing has to be pieced together face by face, so curved shapes that used to fall back to a mesh now come back whole: the inlet (a flared neck into a grooved base, a 9/16-18 UNF thread) in 4 s, as one sketch of 14 lines, 2 arcs and 3 curves, a revolve and its thread, within 1.2% of the mesh; the holder (a funnel with a 9/16-18 UNF thread below and a 2 mm thread round its rim) in 8 s, within 0.6%. Both used to come in as meshes.
+- **Threads found from the outline.** Where the thread finder misses a thread, the cut through the axis shows it as a regular zigzag: its pitch from how far apart the peaks are, its sizes from how far out they reach, inside or outside from which side the material is on, and its hand from which way the zigzag moves in a second cut a little further round. Threads whose teeth sit on the shaft as separate pieces count too.
+
+### Fixed
+- **A thread on a revolved shaft.** Every face a revolve made was a "surface of revolution" to the rest of DadCAD, even a plain cylinder, so the Thread tool said "Pick a cylindrical face" on a shaft you'd just revolved. Revolved cylinders, cones and balls are now what they are, to every tool.
+- **A false thread warning.** A thread with print clearance on a shaft turned to the size that clearance asks for warned "Face is Ø11.70 but M12x1.75 expects Ø12.00". It now checks the size with the clearance counted.
+
 ## v0.18.0 — 2026-11-11
 
 Importing a mesh now shows you what it found before anything goes into your part, and checks the rebuilt part against the mesh's surface, not just its volume, so it no longer comes back with corners that are quietly wrong.

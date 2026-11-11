@@ -1300,7 +1300,10 @@ export class Engine {
           const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
           return placeOnPlane(s, pl);
         };
-        const sizeNote = Math.abs(radius * 2 - (internal ? dims.minor : dims.major));
+        // (against the size the thread is cut to with its clearance: a shaft made smaller by the clearance is right)
+        const cut = threadRadii(dims, internal ? Math.max(0, clr) : -Math.max(0, clr));
+        const expectD = 2 * (internal ? cut.minor : cut.major);
+        const sizeNote = Math.min(Math.abs(radius * 2 - (internal ? dims.minor : dims.major)), Math.abs(radius * 2 - expectD));
         // a hollow shaft (a tube): the bore inside the thread stays open — what wasn't there before isn't filled in
         const bore = (): Shape | null => {
           if (internal) return null;

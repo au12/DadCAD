@@ -7,6 +7,7 @@ import { prepare } from "../src/mesh2solid/convert";
 import { regionAdjacency, triLabels } from "../src/mesh2solid/segment";
 import { read3MF } from "../src/io/export";
 const f = process.env.M2S_FILE!;
+if (process.env.DBGALL) (globalThis as any).DBG = 1;
 if (process.env.SEGT) (globalThis as any).SEGT = 1;
 (globalThis as any).M2S_PROF = {};
 let bytes = new Uint8Array(readFileSync(f));

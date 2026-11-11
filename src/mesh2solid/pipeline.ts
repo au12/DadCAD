@@ -14,7 +14,8 @@ import { toSteps, type StepInfo } from "./timeline";
 import { threadVolumeDelta } from "./threads";
 import { mark } from "./prof";
 import { Nearest } from "./deviation";
-import { TripleMap, type V3 } from "./la";
+import { turnedAxis, turnedProfile, turnedTree } from "./turned";
+import { TripleMap, type V3, add, dot, scale, sub, unit } from "./la";
 import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
 import { K, type Edge, type Shape } from "../kernel/geom";
 import { stepBytes } from "../kernel/geom/wasmlib";
@@ -80,6 +81,21 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     for (let t = 0; t < p.topo.nf; t++) role[t] = step.has(Lb[t]) ? Role.Step : bad.has(Lb[t]) || !models.get(Lb[t]) ? Role.Facet : Role.Face;
     return { V: Float32Array.from(p.topo.V), F: Uint32Array.from(p.topo.F), role, off: Uint32Array.from(off) };
   };
+  // a turned part (the same all the way round one axis, threads aside): its profile spun round the axis, straight from
+  // the mesh, the threads put back as steps — when it matches the mesh
+  if (opts.features !== false && !(globalThis as any).M2S_NOTURN) {
+    const t = await turnedPart(p, recognise(p.topo, p.regions, p.tol), opts.units, L);
+    mark("turned");
+    if (t) {
+      const rep = report(t.faces, t.steps, 0);
+      rep.tree = { kind: "revolve", sketches: 1 };
+      // (every bit of it is the sketch's, curves included; the threads are steps)
+      rep.view = view(null, [], t.off);
+      for (let k = 0; k < rep.view.role.length; k++) rep.view.role[k] = t.threadTris.has(k) ? Role.Step : Role.Face;
+      for (const s of t.steps) delete (s as any).threadRid;
+      return { kind: "solid", step: t.step, steps: t.steps, tree: t.tree, report: rep };
+    }
+  }
   // a sculpture or a scan: almost nothing in it is a plane or a cylinder. Its freeform areas come back as a few
   // smooth patches when they can (a solid you can cut, drill and add to); a solid of thousands of facets helps nobody,
   // so if the patches don't take, it stays a mesh
@@ -399,6 +415,89 @@ function cornerSlack(p: Prepared, rec: Recognised): Map<number, number> {
     }
   }
   return out;
+}
+
+/**
+ * A turned part rebuilt as its profile spun round its axis, with its threads as steps (see turned.ts), checked like
+ * any other: it builds, its volume is the mesh's (the threads' teeth aside), and the mesh's corners lie on it.
+ */
+async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: string) => void) {
+  const ax = turnedAxis(p.topo, p.regions, p.tol);
+  if (!ax) return null;
+  const prof = turnedProfile(p.topo, p.regions, ax, p.tol);
+  if (!prof) { L("turned: no profile"); return null; }
+  const tree = turnedTree(prof, p.tol, units, BODY);
+  if (!tree) { L("turned: no sketch"); return null; }
+  L(`turned: ${prof.loops.length} loops, ${tree.pieces} pieces (${tree.splines} splines)`);
+  // (each thread picked on its crest, where the profile now has it: the mesh's own point can be down a tooth)
+  const crestThreads = rec.threads.map((th) => {
+    const m: any = p.regions.find((x) => x.id === th.rid)?.model;
+    if (m?.type !== "thread") return th;
+    const d = sub(th.point, ax.o), h = dot(d, ax.a), rad = unit(sub(d, scale(ax.a, h)));
+    const r0 = m.internal ? m.minor / 2 : m.major / 2;
+    return { ...th, point: add(add(ax.o, scale(ax.a, h)), scale(rad, r0)), normal: m.internal ? scale(rad, -1) : rad };
+  });
+  // (and those found in the profile, where the thread finder missed them)
+  for (const th of prof.threads) crestThreads.push({ rid: -1, internal: th.internal, designation: null, major: 2 * th.rmax, pitch: th.pitch, leftHand: th.leftHand, point: th.point, normal: th.normal });
+  const threads = toSteps(BODY, { blends: [], corners: [], holes: [], threads: crestThreads, pockets: [] }, units, p.tol);
+  const eng = new Engine("preview"); eng.meshes = false;
+  const doc = newDoc("check", units);
+  doc.features = [...tree.features, ...plainSteps(threads.map((s) => s.feature))];
+  const r = await eng.evaluate(doc);
+  const err = r.status.find((s) => s.error && !threads.some((t) => t.feature.id === s.id));
+  if (err) {
+    L(`turned: ${err.error}`);
+    if ((globalThis as any).TURNOUT) (globalThis as any).TURNOUT(tree.features[0]);
+    return null;
+  }
+  let expected = p.meshVolume;
+  for (const th of rec.threads) { const reg = p.regions.find((x) => x.id === th.rid); if (reg && reg.model?.type === "thread") expected += threadVolumeDelta(p.topo, reg.tris, reg.model); }
+  // (a thread found in the profile: its teeth fill about half the ring between its crests and roots)
+  for (const th of prof.threads) expected += 0.5 * Math.PI * (th.rmax ** 2 - th.rmin ** 2) * (th.h1 - th.h0 + th.pitch);
+  const v = bodyVolume(eng);
+  const shape = (eng as any).state.get(BODY)?.shape as Shape | undefined;
+  if (!shape) return null;
+  const area = shape.area();
+  if ((globalThis as any).PIPEDBG) L(`turned faces: ${shape.faces.map((f) => f.geomType).join(",")}; thread at ${crestThreads.map((t) => { const d = sub(t.point, ax.o), h = dot(d, ax.a); return `${h.toFixed(2)},${Math.hypot(...sub(d, scale(ax.a, h))).toFixed(3)}`; }).join(" ")}`);
+  const slack = Math.max(5e-3 * expected, 2 * Math.max(2 * p.tol, 0.01) * area);
+  if (!(Math.abs(v - expected) <= slack)) { L(`turned: volume ${v.toFixed(1)} vs ${expected.toFixed(1)}`); return null; }
+  const skip = new Set<number>();
+  for (const reg of p.regions) if (reg.model?.type === "thread") for (const x of p.topo.verts(reg.tris)) skip.add(x);
+  // (the profile's threads: every point in their band, between their roots and a little past their crests)
+  const threadTris = new Set<number>();
+  if (prof.threads.length) {
+    const inBand = (v: number) => {
+      const d = sub(p.topo.vertex(v) as V3, ax.o), h = dot(d, ax.a), r = Math.hypot(...sub(d, scale(ax.a, h)));
+      return prof.threads.some((th) => h >= th.h0 - th.pitch && h <= th.h1 + th.pitch && r >= th.rmin - 0.2 * th.pitch && r <= th.rmax + 0.2 * th.pitch);
+    };
+    for (let v = 0; v < p.topo.V.length / 3; v++) if (inBand(v)) skip.add(v);
+    for (let k = 0; k < p.topo.nf; k++) if (skip.has(p.topo.F[3 * k]) && skip.has(p.topo.F[3 * k + 1]) && skip.has(p.topo.F[3 * k + 2])) threadTris.add(k);
+  }
+  for (const reg of p.regions) if (reg.model?.type === "thread") for (const k of reg.tris) threadTris.add(k);
+  const off = offMesh(eng, { topo: p.topo, skip, tol: p.tol, limit: Math.max(0.05, 6 * p.tol) });
+  if (off.length > Math.max(2, 1e-3 * p.topo.V.length / 3)) {
+    if ((globalThis as any).PIPEDBG) { const c = new Map<string, number>(); for (const v of off) { const d = sub(p.topo.vertex(v) as V3, ax.o), h = dot(d, ax.a); const k = `${h.toFixed(1)},${Math.hypot(...sub(d, scale(ax.a, h))).toFixed(1)}`; c.set(k, (c.get(k) ?? 0) + 1); } L(`turned off at (along, out): ${[...c].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, n]) => `${k}:${n}`).join(" ")}`); }
+    L(`turned: ${off.length} points off the mesh`); return null;
+  }
+  // the threads, cut for real: those that won't go on are left off (the part is still the turned part)
+  doc.features = [...tree.features, ...threads.map((s) => s.feature)];
+  const r2 = await eng.evaluate(doc);
+  const ok = threads.filter((t) => !r2.status.find((s) => s.id === t.feature.id && s.error));
+  for (const s of r2.status) if (s.error) L(`turned: ${threads.find((t) => t.feature.id === s.id)?.feature.name ?? s.id} failed: ${s.error}`);
+  // (a thread that won't go on leaves the part off the mesh by its teeth: then it isn't this part)
+  if (ok.length < threads.length) return null;
+  return {
+    // (its faces as a person counts them: one for each piece of the profile off the axis — the kernel cuts each swept
+    // face into a few)
+    tree: tree.features, faces: profileFaces(tree.features[0] as any), step: stepBytes(shape, "import"), off, threadTris,
+    steps: ok.map((t) => ({ ...t.feature, threadRid: t.threads[0] }) as unknown as Feature),
+  };
+}
+
+/** the faces a profile sketch sweeps: its pieces, less the ones lying along the axis (its x axis) */
+function profileFaces(sk: { points: { id: string; x: number; y: number }[]; entities: any[] }): number {
+  const P = new Map(sk.points.map((q) => [q.id, q]));
+  return sk.entities.filter((e) => !(e.kind === "line" && Math.abs(P.get(e.p1)!.y) < 1e-6 && Math.abs(P.get(e.p2)!.y) < 1e-6)).length;
 }
 
 /** how long into a conversion another round to bring a part that's off the mesh's surface back onto it is worth starting */
