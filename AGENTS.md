@@ -56,13 +56,24 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 - **Vertical orbit is "grab and tilt":** dragging up moves the near edge up, like tilting the object in your
   hand. Orbit goes round what you grab ("Object Oriented", the default); "classic" round the view centre is a
   setting.
-- **The model never changes size or proportion when a menu, panel, keypad or Parameters opens.** Panels cover or
-  inset; the camera must not rescale the part.
+- **Panels make room; they don't hide the part.** When a menu, panel, keypad, Parameters or the banner opens (or
+  the window or phone changes shape), the model slides into the uncovered space. If what you're looking at (the
+  tool's work, the sketch, else the model) was all in view and no longer fits, the view backs off **just enough**,
+  and goes back to exactly how it was when the panel closes — unless you've moved it since. Zoomed in on a detail
+  (it wasn't all in view anyway), the zoom never changes. Adam's call, v0.19.1 (replacing "the camera must never
+  rescale the part", which left parts under panels). `tests/viewfit.mjs` checks it.
 - **View cube:** tap a face, edge or corner for that view; press and drag it (mouse or finger) to turn the view
   round its middle, the cube moving with the pointer like the model does, 3.4× as far per pixel (it's small). A press
   that moves under 4 px (mouse) / 9 px (touch) is still a tap.
-- Tools frame what they work on; don't fight a well-placed view; back off once the user navigates. Cancel
-  restores the previous view.
+- **Automatic framing: less is more** (`frameWork`, `viewAfterTool`, `keepLookInView` in `src/app.ts`; `slideShot` /
+  `leastShot` in the viewport). Tools frame what they work on; don't fight a well-placed view; back off once the user
+  navigates; never move the camera under a finger. While a tool is open the view follows its work **both ways**: grown
+  or moved out of sight, it slides back in (backing off only if it no longer fits); shrunk below a fifth of the view,
+  it zooms back in — no waiting for Confirm. In between, it stays put. Prefer a slide at the same zoom to a zoom.
+- **Confirm never Fits all.** What was just made is likely what's worked on next: back to the view from before the
+  tool if it shows the new work whole and at a workable size, else stay on the work as the tool left it. Cancel
+  restores the previous view. Undo / redo / the timeline slider move only if the model left the view or shrank to a
+  speck, and then by the least move.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
 - **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
@@ -305,6 +316,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
 | `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
+| `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
@@ -318,7 +330,8 @@ in the README. Don't remove or let any of them go stale.
 ## 7. Avoid
 
 - Auto-focusing inputs or summoning the system keyboard on touch devices.
-- Anything that rescales the model when UI opens or closes.
+- Jarring camera moves: Fit all where the work would do, a zoom where a slide would do, moving a view you set
+  yourself, or rescaling when a panel opens on a part that still fits.
 - Whole-app restyles, new colour schemes or layout overhauls without previews and a yes (see Graphite).
 - Haptics/vibration, sounds or animations that slow the user down.
 - Bloat features (rendering, simulation, CAM, drawings, cloud) and settings nobody asked for.

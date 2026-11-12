@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.19.1 — 2026-11-11
+
+The view keeps up with what you're doing: it follows a shape as it gets smaller, not only bigger, stays on what you just made when you confirm instead of jumping out to everything, and makes room when a panel or the keypad opens.
+
+### Fixed
+- **Making something smaller zooms back in on it.** Grow a shape with its arrows or a typed size and the view backed off to keep it in sight, but shrink it again and it stayed zoomed out until you pressed Confirm — a 600 mm box cut down to 6 mm ended up as a speck under 1% of the view. Once the work drops below a fifth of the view, the view now comes back in on it (to about half the view) as soon as the new size lands. Nudging a size a little still leaves the camera alone.
+- **Confirm stays on what you just made.** Confirming used to put the view back to how it was before the tool and then, if the new part wasn't showing well, fit everything — so a shape made off to one side was zoomed away from (on a phone, from 17% of the view to 7%) just when you'd want to work on it next. Now, if the view from before the tool shows the new work whole and at a usable size, it goes back there (round a fillet, and you're back where you were); if not, the view stays on the work, nudged only if part of it is out of sight. It never fits everything on its own.
+- **Back into view the short way.** When something you were following goes off the edge, the view slides it back in at the same zoom wherever that's enough, instead of re-centring and zooming. Undo, redo and the timeline slider do the same when the model has left the view, instead of fitting everything.
+
+### Changed
+- **Panels make room instead of covering the part.** When Parameters, a side panel (Measure, Section, …), the keypad or a message opens, the model already slid into the space left — but a part that filled the view ended up partly under the panel (on a desktop, under Measure's panel). Now, if what you're looking at was all in view and no longer fits, the view backs off just enough to show all of it, and goes back to exactly where it was when the panel closes (unless you've moved the view in the meantime). Zoomed in on a detail, nothing changes zoom. The same goes for a window being resized or a phone being turned on its side and back.
+
 ## v0.19.0 — 2026-11-11
 
 Turned parts — knobs, nozzles, funnels, inlets, anything that's the same all the way round — now import as the profile sketch spun round its axis, curves and threads included, in a few seconds.

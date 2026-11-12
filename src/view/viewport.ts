@@ -934,8 +934,10 @@ export class Viewport {
    * Where points land on screen for a shot — measured in the uncovered part of the view: whether they're all in it
    * (with a margin), and how much of it they span (their larger side over the view's matching side).
    */
-  pointsOnScreen(pts: THREE.Vector3[], s: CamState | Shot = this.settled(), marginPx = 16, topPx = marginPx): { inView: boolean; frac: number; rect: [number, number, number, number] } {
-    const [vw, vh] = this.visibleSize(), H = Math.max(1, this.el.clientHeight);
+  pointsOnScreen(pts: THREE.Vector3[], s: CamState | Shot = this.settled(), marginPx = 16, topPx = marginPx, size?: [number, number]): { inView: boolean; frac: number; rect: [number, number, number, number] } {
+    // (`size`: the uncovered view as it was — the scale a pixel covers is kept as the view resizes, so the same shot
+    // measured in the old size is what was on screen then)
+    const [vw, vh] = size ?? this.visibleSize(), H = Math.max(1, this.el.clientHeight);
     const t = Math.tan(THREE.MathUtils.degToRad(this.persp.fov) / 2);
     const a = this.shotAxes(s);
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, behind = false;
@@ -952,6 +954,57 @@ export class Viewport {
     const inView = !behind && x0 >= marginPx && y0 >= Math.max(marginPx, topPx) && x1 <= vw - marginPx && y1 <= vh - marginPx;
     return { inView, frac: behind ? Infinity : Math.max((x1 - x0) / vw, (y1 - y0) / vh), rect: [x0, y0, x1, y1] };
   }
+  /**
+   * The same zoom, slid only as far as it takes to bring `pts` in with `marginPx` to spare (the rest of the view stays
+   * where it was). Null when they don't fit at this zoom.
+   */
+  slideShot(pts: THREE.Vector3[], from: Shot = this.shot(), marginPx = 24, topPx = marginPx): Shot | null {
+    const on = this.pointsOnScreen(pts, from, marginPx, topPx);
+    if (on.inView) return from;
+    if (!isFinite(on.frac)) return null;
+    const [vw, vh] = this.visibleSize(), u = this.unitsPerPx(from), [x0, y0, x1, y1] = on.rect;
+    const shift = (lo: number, hi: number, a: number, b: number) => {
+      if (hi - lo > b - a) return NaN; // too big for this zoom
+      if (lo < a) return lo - a;
+      if (hi > b) return hi - b;
+      return 0;
+    };
+    const ox = shift(x0, x1, marginPx, vw - marginPx), oy = shift(y0, y1, Math.max(marginPx, topPx), vh - marginPx);
+    if (!isFinite(ox) || !isFinite(oy)) return null;
+    const a = this.shotAxes(from);
+    // (perspective: points nearer or further than the target move by a little more or less — a second step settles it)
+    let s: Shot = from;
+    for (let pass = 0; pass < 3; pass++) {
+      const r = this.pointsOnScreen(pts, s, marginPx, topPx);
+      if (r.inView) return s;
+      const dx = shift(r.rect[0], r.rect[2], marginPx, vw - marginPx), dy = shift(r.rect[1], r.rect[3], Math.max(marginPx, topPx), vh - marginPx);
+      if (!isFinite(dx) || !isFinite(dy)) return null;
+      // a hair past the edge, so rounding can't leave it a pixel short
+      const t = new THREE.Vector3(...s.target).addScaledVector(a.right, (dx + Math.sign(dx) * 2) * u).addScaledVector(a.upS, -(dy + Math.sign(dy) * 2) * u);
+      s = { ...s, target: t.toArray() as Vec3 };
+    }
+    return this.pointsOnScreen(pts, s, marginPx, topPx).inView ? s : null;
+  }
+  /**
+   * The least move that shows `pts` in the uncovered view, keeping the way you're looking: null when they're already
+   * in it (and not shrunk below `minFrac` of it); a slide at the same zoom when that's enough; otherwise framed at
+   * `fill` — which zooms out when they overflow, and in only when they've shrunk below `minFrac`.
+   */
+  leastShot(pts: THREE.Vector3[], opts: { minFrac?: number; fill?: number; marginPx?: number; topPx?: number; from?: Shot } = {}): Shot | null {
+    if (!pts.length) return null;
+    const cur = opts.from ?? this.shot(), m = opts.marginPx ?? 24, top = opts.topPx ?? m, minFrac = opts.minFrac ?? 0;
+    const on = this.pointsOnScreen(pts, cur, m, top);
+    const small = isFinite(on.frac) && on.frac < minFrac;
+    if (on.inView && !small) return null;
+    const ideal = this.fitShot(pts, cur.dir, cur.up, opts.fill ?? 0.62);
+    if (small) return ideal;
+    const slid = this.slideShot(pts, cur, m, top);
+    if (slid) return slid;
+    // too big for this zoom: back off just enough to frame them (never closer than it was)
+    return { ...ideal, dist: Math.max(ideal.dist, cur.dist) };
+  }
+  /** is the person touching or dragging the view (a finger down, an arrow or the move gizmo held)? */
+  get busy(): boolean { return this.pointers.size > 0 || !!this.handles?.dragging || !!this.gizmo?.dragging; }
   /** kept for older callers: a box's corners on screen now */
   boxOnScreen(box: THREE.Box3, marginPx = 16): { inView: boolean; frac: number } { return this.pointsOnScreen(boxCorners(box), this.settled(), marginPx); }
   /**

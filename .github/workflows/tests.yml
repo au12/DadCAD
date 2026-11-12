@@ -46,6 +46,9 @@ jobs:
       - name: Timeline tap-away test (desktop + phone)
         run: npm run test:timeline
 
+      - name: Automatic framing test (desktop + phone)
+        run: npm run test:viewfit
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

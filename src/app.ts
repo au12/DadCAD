@@ -367,7 +367,10 @@ export class App {
         const pts = this.vp.scenePoints(); if (!pts.length) return;
         const on = this.vp.pointsOnScreen(pts), [vw, vh] = this.vp.visibleSize(), [x0, y0, x1, y1] = on.rect;
         const gone = !isFinite(on.frac) || x1 < 0 || y1 < 0 || x0 > vw || y0 > vh;
-        if (gone || on.frac < 0.12) this.vp.fit(true);
+        if (!gone && on.frac >= 0.12) return;
+        // (the least move that brings it back: a slide when it fits at this zoom, else framed)
+        const s = this.vp.leastShot(pts, { minFrac: 0.12, fill: 0.82, marginPx: 16 });
+        if (s) this.vp.goTo(s); else this.vp.fit(true);
       }, 30);
     }
     else if (fit) setTimeout(() => this.vp.fit(false), 30);
@@ -615,17 +618,29 @@ export class App {
    * Frame what's being worked on.
    *  - "open" (a tool's first preview): turn to face it if needed; otherwise leave the view alone when the work is
    *    in view at a workable size, pan when only its position is off, and zoom when it's tiny or overflowing.
-   *  - "follow" (the preview changed): only if it has left the view, and never zooming in — and not at all once
-   *    you've moved the view yourself during the tool.
+   *  - "follow" (the preview changed): when it has left the view, slide it back in (backing off only if it no longer
+   *    fits); when it has shrunk to a small part of the view, zoom back in on it — and not at all once you've moved
+   *    the view yourself during the tool. Between the two (in view, a fifth of it or more) the camera stays put, so
+   *    fine-tuning a size never sets it swimming.
    *  - "fit" (the Fit button): straight to the framed shot from where you're looking.
    */
   private frameWork(foc: Focus, how: "open" | "follow" | "fit"): boolean {
     const cur = this.vp.shot();
     const work = this.contextPts(foc.pts);
     if (how === "fit") { this.vp.goTo(this.workShot(foc, cur.dir, this.upFor(cur.dir, cur.up), 0.62)); return true; }
+    // (nothing it works on up under the row of buttons along the top)
+    const TOP = 64;
     if (how === "follow") {
       if (this.vp.navCount !== this.toolNav) return false;
-      if (this.vp.pointsOnScreen(foc.pts, cur, 12).inView) return false;
+      const onW = this.vp.pointsOnScreen(work, cur, 16);
+      const inView = this.vp.pointsOnScreen(foc.pts, cur, 12).inView;
+      // made smaller: once it's under a fifth of the view, back in to a comfortable size (not all the way to "open"'s)
+      if (inView && isFinite(onW.frac) && onW.frac < 0.2) { this.vp.goTo(this.workShot(foc, cur.dir, cur.up, 0.55)); return true; }
+      if (inView) return false;
+      // grown or moved out of view: slide it back in at this zoom if it fits, else back off just enough
+      const tips = (foc.arrows ?? []).map((a) => a.at.clone().addScaledVector(a.axis, this.vp.unitsPerPx(cur) * 110));
+      const slid = this.vp.slideShot([...foc.pts, ...tips], cur, 24, TOP);
+      if (slid) { this.vp.goTo(slid); return true; }
       const s = this.workShot(foc, cur.dir, cur.up, 0.7);
       this.vp.goTo({ ...s, dist: Math.max(s.dist, cur.dist) });
       return true;
@@ -633,9 +648,7 @@ export class App {
     const turned = this.chooseDir(cur.dir, foc.normals, foc.depth);
     if (turned) { const d = turned.toArray() as Vec3; this.vp.goTo(this.workShot(foc, d, this.upFor(d, cur.up), 0.6)); return true; }
     const tips = (foc.arrows ?? []).map((a) => a.at.clone().addScaledVector(a.axis, this.vp.unitsPerPx(cur) * 110));
-    // (the arrows' far ends well clear of the edges — the buttons over the view sit there; and nothing it works on
-    // up under the row of buttons along the top)
-    const TOP = 64;
+    // (the arrows' far ends well clear of the edges — the buttons over the view sit there)
     const on = this.vp.pointsOnScreen(foc.pts, cur, 24, TOP), onT = this.vp.pointsOnScreen(tips, cur, 64), onW = this.vp.pointsOnScreen(work, cur, 24);
     if (on.inView && onT.inView && onW.frac >= 0.3 && onW.frac <= 0.8) return false; // already well placed: don't touch it
     const ideal = this.workShot(foc, cur.dir, cur.up, 0.6);
@@ -1987,6 +2000,7 @@ export class App {
     if (keypadOpen()) closeKeypad(true); // a number still being typed counts
     const st = this.status.get(this.draft.id);
     const f = this.draft;
+    const foc = this.workFocus(this.lastResult);
     // a new step that isn't ready (nothing picked yet, or it fails) doesn't go in: say what's missing, stay open
     if (this.draftIsNew) {
       const missing = this.pickFields().find((x: any) => {
@@ -2014,9 +2028,7 @@ export class App {
     this.draft = null; this.activePick = null;
     this.vp.handles?.clear(); this.vp.gizmo?.clear(); this.vp.setGuides([]);
     this.closeToolUI();
-    // the view zoomed in on the tool's work: back to how it was before (unless you've moved it yourself since),
-    // still showing what the step made
-    if (this.toolView && this.vp.navCount === this.toolNav) { this.vp.restoreView(this.toolView); this.showOnNextResult = true; }
+    this.viewAfterTool(foc);
     this.toolView = null;
     this.updateInsets();
     this.selection = [];
@@ -2026,6 +2038,24 @@ export class App {
     this.lastConfirmed = f.id;
     this.commit(f.name);
     if (st?.error) this.toast(`${f.name}: ${st.error}`, "error");
+  }
+  /**
+   * Where the view goes as a tool is confirmed. What you just made is most likely what you'll work on next, so it
+   * stays in sight — never a Fit all that throws you out to the whole part:
+   *  - moved the view yourself during the tool: it stays exactly where you put it;
+   *  - the view from before the tool still shows the step's work, whole and at a workable size (a fillet on the part
+   *    you were looking at): back to that view;
+   *  - it doesn't (a new shape made off to one side, or grown past it): the view stays on the work as the tool left
+   *    it, nudged only if part of it is out of sight.
+   */
+  private viewAfterTool(foc: Focus | null) {
+    const pre = this.toolView;
+    if (!pre || this.vp.navCount !== this.toolNav) return;
+    if (!foc) { this.vp.restoreView(pre); this.showOnNextResult = true; return; }
+    const on = this.vp.pointsOnScreen(foc.pts, pre, 24), onW = this.vp.pointsOnScreen(this.contextPts(foc.pts), pre, 24);
+    if (on.inView && onW.frac >= 0.08) { this.vp.restoreView(pre); return; }
+    const s = this.vp.leastShot(foc.pts, { marginPx: 24, fill: 0.6 });
+    if (s) this.vp.goTo(s);
   }
   /** fit everything once the next model result lands (after a cancel put the old sizes back, or the timeline slider moved) */
   private fitOnNextResult = false;
@@ -4499,8 +4529,59 @@ export class App {
     const bottom = Math.max(!desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0, skH);
     // (and the banner across the top: what's framed sits below it)
     const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * z;
+    // (what was fully in view a moment ago, measured before the panels' new cover is set)
+    const was = this.lookSize ?? this.vp.visibleSize();
     this.vp.setInsets(right, bottom, top);
     if (fit) this.vp.fit(true);
+    const now = this.vp.visibleSize();
+    if (now[0] !== was[0] || now[1] !== was[1]) {
+      if (!this.lookTimer) this.lookWas = this.lookInView(was);
+      clearTimeout(this.lookTimer);
+      // (once the panel's in and the view's size has settled — a phone turning round resizes in steps)
+      this.lookTimer = window.setTimeout(() => this.keepLookInView(), 140);
+    } else this.lookSize = now;
+  }
+  // ---------------------------------------------------------------- room for panels
+  // A panel, the keypad or the banner opening (or the window or phone changing shape) changes how much of the view is
+  // uncovered. The model slides into what's left; if what you're looking at was all in view and no longer fits, the
+  // view backs off just enough — and goes back to how it was when the panel closes, unless you've moved it since.
+  // Zoomed in on a detail (it wasn't all in view anyway), nothing changes zoom.
+
+  /** the uncovered view's size when it was last checked */
+  private lookSize: [number, number] | null = null;
+  private lookTimer = 0;
+  /** was what you're looking at all in view before the size changed? */
+  private lookWas = false;
+  /** the view before the panels made it back off, and where it backed off to (to go back on their closing) */
+  private lookBack: { before: Shot; after: string; nav: number } | null = null;
+  /** what you're looking at, as points: the open tool's work, the sketch's shapes, or the shown model */
+  private lookPts(): THREE.Vector3[] {
+    if (this.mode === "feature") return this.focusPending ? [] : this.workFocus(this.lastResult)?.pts ?? [];
+    if (this.mode === "sketch") return this.editingSketch ? sketchPoints(this.editingSketch) : [];
+    if (this.mode === "model" || this.mode === "measure" || this.mode === "section") return this.vp.scenePoints();
+    return [];
+  }
+  private lookInView(size: [number, number]): boolean {
+    const pts = this.lookPts();
+    return pts.length > 0 && this.vp.pointsOnScreen(pts, this.vp.shot(), 12, 12, size).inView;
+  }
+  private keepLookInView() {
+    if (this.vp.busy) { this.lookTimer = window.setTimeout(() => this.keepLookInView(), 200); return; } // never under a finger
+    this.lookTimer = 0;
+    this.lookSize = this.vp.visibleSize();
+    const pts = this.lookPts();
+    const back = this.lookBack;
+    // the room came back: the view as it was before it backed off — when nothing's moved it since, and all still fits
+    if (back) {
+      if (back.after !== this.camKey() || back.nav !== this.vp.navCount) this.lookBack = null;
+      else if (!pts.length || this.vp.pointsOnScreen(pts, back.before, 12).inView) { this.lookBack = null; this.vp.goTo(back.before); return; }
+    }
+    if (!this.lookWas || !pts.length) return;
+    const cur = this.vp.shot();
+    const s = this.vp.leastShot(pts, { marginPx: 12, fill: 0.8, from: cur });
+    if (!s) return;
+    this.vp.goTo(s);
+    this.lookBack = { before: this.lookBack?.before ?? cur, after: this.camKey(), nav: this.vp.navCount };
   }
 
   // ================================================================ chrome
