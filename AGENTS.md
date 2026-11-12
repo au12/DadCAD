@@ -350,8 +350,8 @@ in the README. Don't remove or let any of them go stale.
 
 | Idea | Where it stands |
 |---|---|
-| **Sketch tool overhaul** — shape variants nested in menus (3-point / centre rectangle; 2-point, 3-point and tangent circles; 3-point / centre arcs; inscribed / circumscribed polygons; arc slots…) | Wanted in principle; he'll decide which parts to build |
-| **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | Being weighed |
+| **Sketch tool overhaul** — shape variants nested in menus (3-point / centre rectangle; 2-point, 3-point and tangent circles; 3-point / centre arcs; inscribed / circumscribed polygons; arc slots…) | Wanted. **Desktop:** Plan A picked — one bottom row of family buttons, each showing its last-used shape with a flyout of the rest, and **Photo as a main button before More**. **Phone:** not settled; being tried as a mockup of five dock buttons (Select, Dimension, Draw, Modify, More) whose trays work like Create's (family tiles → that family's shapes, a family tile starting its default shape). Don't build either until he says go |
+| **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | **Paused** (Adam, November 2026) — don't design or build it until he brings it back |
 | **Native apps** (Mac, Windows, Android, iOS), local-first, possibly sold direct with licensing | Being weighed — keep the code portable (client-side engine, no server-only logic) so the door stays open |
 | **Slicer hand-off** (open in slicer, OctoPrint / Moonraker / Bambu) and **printer bed profiles** | Deferred to a later version; start with "open in slicer" links when it comes |
 | **Tutorials** | Paused until further notice |
