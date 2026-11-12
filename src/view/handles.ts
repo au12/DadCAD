@@ -1045,32 +1045,51 @@ export class HandleLayer {
         const nearF = half(cN, 0, 180), farF = half(cF, 180, 0);
         const nearB = half(cN, 180, 360), farB = half(cF, 180, 360);
         const fill = pts([...nearF, ...farF]) + "Z";
-        // the texture: lines on the visible side, spaced at the pitch (thinned out when that's too many to read)
+        // the texture: lines on the visible side, spaced at the pitch (thinned out when that's too many to read).
+        // Angles φ go round the axis from xA towards yA = dir × xA — the frame the engine places the thread in — so
+        // the helix turns the way the real one does (right-hand unless it's a left-hand thread) and starts where it does.
         const lines: string[] = [];
         const span = zNear - zFar, circ = 2 * Math.PI * R0;
-        /** a line on the shaft, θ (round from the outline, towards you) = θ0 + k·(z − zFar): just its visible pieces */
-        const draw = (theta0: number, k: number) => {
-          const turn = Math.abs(k * span), n = Math.min(80, Math.max(10, Math.ceil(turn / 0.12)));
-          let seg: Pt[] = [];
-          for (let i = 0; i <= n; i++) {
-            const z = zFar + (span * i) / n, th = theta0 + k * (z - zFar);
-            const sn = Math.sin(th);
-            if (sn < 0.04) { if (seg.length > 1) lines.push(pts(seg)); seg = []; continue; }
-            const e = s0.clone().multiplyScalar(Math.cos(th)).addScaledVector(front, sn);
-            seg.push(this.S(loc.clone().addScaledVector(dir, z).addScaledVector(e, R0)));
+        let xA = L.xDir ? v3(L.xDir) : this.basis(dir)[0];
+        xA.addScaledVector(dir, -xA.dot(dir));
+        if (xA.length() < 1e-9) xA = this.basis(dir)[0];
+        xA.normalize();
+        const yA = new THREE.Vector3().crossVectors(dir, xA).normalize();
+        const fA = Math.atan2(front.dot(yA), front.dot(xA)); // the middle of the side you see
+        const VIS = Math.PI / 2 - Math.asin(0.04), TAU = 2 * Math.PI;
+        const at = (z: number, phi: number) =>
+          this.S(loc.clone().addScaledVector(dir, z).addScaledVector(xA, R0 * Math.cos(phi)).addScaledVector(yA, R0 * Math.sin(phi)));
+        /** a line on the shaft, φ = φ0 + k·(z − zFar): just its visible pieces (every `every`-th one), each sampled
+         *  finely enough to stay a curve however many turns the band has */
+        const draw = (phi0: number, k: number, every = 1) => {
+          if (Math.abs(k * span) < 1e-9) {
+            if (Math.cos(phi0 - fA) > 0.04) lines.push(pts([at(zFar, phi0), at(zNear, phi0)]));
+            return;
           }
-          if (seg.length > 1) lines.push(pts(seg));
+          const p1 = phi0 + k * span, lo = Math.min(phi0, p1), hi = Math.max(phi0, p1);
+          const m0 = Math.floor((lo - fA - VIS) / TAU), m1 = Math.ceil((hi - fA + VIS) / TAU);
+          for (let m = m0; m <= m1; m++) {
+            if (((m % every) + every) % every) continue;
+            const a = Math.max(lo, fA - VIS + TAU * m), b = Math.min(hi, fA + VIS + TAU * m);
+            if (!(b > a)) continue;
+            const n = Math.max(2, Math.ceil((b - a) / 0.08)), seg: Pt[] = [];
+            for (let i = 0; i <= n; i++) {
+              const phi = a + ((b - a) * i) / n;
+              seg.push(at(zFar + (phi - phi0) / k, phi));
+            }
+            lines.push(pts(seg));
+          }
         };
         if (span > 1e-6 && R0 > 1e-6 && L.pitch > 0) {
           if (L.texture === "helix") {
             // a thread: the helix, one line a turn (every few turns when they're too close to read)
-            const turns = span / L.pitch, every = Math.max(1, Math.ceil(turns / 24)), k = (2 * Math.PI) / L.pitch;
-            for (let j = 0; j * every < Math.ceil(turns) + 1; j++) draw(-2 * Math.PI * j * every, k);
+            const turns = span / L.pitch, every = Math.max(1, Math.ceil(turns / 24));
+            draw(0, ((L.leftHand ? -1 : 1) * TAU) / L.pitch, every);
           } else {
             const count = Math.max(4, Math.round(circ / L.pitch)), every = Math.max(1, Math.ceil(count / 28));
             const tan = Math.tan((Math.max(5, Math.min(75, L.angle || 30)) * Math.PI) / 180) / R0;
             for (let j = 0; j < count; j += every) {
-              const th0 = (2 * Math.PI * j) / count;
+              const th0 = (TAU * j) / count;
               if (L.texture === "straight") draw(th0, 0);
               else { draw(th0, tan); draw(th0, -tan); }
             }

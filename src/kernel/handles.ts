@@ -66,7 +66,9 @@ export interface HandleGeom {
 export type HandleLook =
   | { kind: "ring"; center: Vec3; normal: Vec3; radius: number; centerRate?: Vec3; screen?: boolean }
   | { kind: "band"; part: "near" | "far" | "body" | "tooth"; loc: Vec3; dir: Vec3; radius: number; internal: boolean; zEnd: number; zMin: number;
-      texture: "diamond" | "straight" | "helix"; pitch: number; angle: number; still?: boolean }
+      texture: "diamond" | "straight" | "helix"; pitch: number; angle: number; still?: boolean;
+      /** where the thread's helix starts round the axis (at the band's far end) and which way it turns, as the engine builds it */
+      xDir?: Vec3; leftHand?: boolean }
   | { kind: "profile"; m: Vec3; u1: Vec3; u2: Vec3; bevel: boolean }
   | { kind: "tab"; center: Vec3; normal: Vec3; u: Vec3; v: Vec3; size: number; outline?: boolean }
   | { kind: "caliper"; m: Vec3; u: Vec3; up: Vec3 }
@@ -530,6 +532,7 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
       try { pitch = f.type === "knurl" ? E(ff.pitch) : evaluate(String(spec?.pitch ?? "1.5"), { ...ctx, units: "mm" }); } catch { /* */ }
       try { angle = f.type === "knurl" ? A(ff.angle || "30") : 0; } catch { /* */ }
       const base = { loc, dir, radius, internal, zEnd: zmax, zMin: zmin, pitch: isFinite(pitch) && pitch > 0 ? pitch : 1.5, angle,
+        xDir: anyPerp(dir), leftHand: f.type === "thread" && !!spec?.leftHand,
         texture: (f.type === "thread" ? "helix" : ff.pattern === "straight" ? "straight" : "diamond") as "helix" | "straight" | "diamond" };
       const on = (z: number) => add(add(loc, scale(dir, z)), scale(anyPerp(dir), radius));
       const unfull = ff.full ? { set: { full: false } } : {};
