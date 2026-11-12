@@ -48,7 +48,7 @@ const local = (page, x, y) => page.evaluate(([x, y]) => { const a = window.dadca
   const send = await fingers(page);
   const a = await scr(page, [-10, -10, 0]), b = await scr(page, [10, 10, 0]);
   for (const p of [a, b]) { await send("touchStart", [[p[0], p[1], 1]]); await send("touchEnd", []); await page.waitForTimeout(120); }
-  await page.evaluate(() => window.dadcad.sketcher.setTool("point"));
+  await page.evaluate(() => window.dadcad.sketcher.setTool("point", true)); // (held on: on a phone a tool goes back to Select after one shape)
   await page.waitForTimeout(150);
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/snaphold-line.png` });
   // a few px off the line's end — without the button this snaps onto it

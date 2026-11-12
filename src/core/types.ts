@@ -34,7 +34,14 @@ export type SkEntity =
    * (splineAt); on a closed curve `to` < `from` runs on round past the start. `ends`: points kept exactly at the
    * two ends of that stretch (they follow the curve; the curve is reshaped through `pts`).
    */
-  | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean; range?: [number, number]; ends?: [string, string]; cutBy?: [string | null, string | null] };
+  | { id: string; kind: "spline"; pts: string[]; closed?: boolean; construction?: boolean; ref?: boolean; range?: [number, number]; ends?: [string, string]; cutBy?: [string | null, string | null];
+      /** `cp`: `pts` are control points that pull the curve (a B-spline through the first and last), not points it passes through */
+      cp?: boolean }
+  /**
+   * An ellipse: centre `c`, `a` the end of one axis, `b` a point on the other axis (kept square to the first; its
+   * distance from the centre is that half-axis). Partial: from `s` round to `e` (anticlockwise), both on the curve.
+   */
+  | { id: string; kind: "ellipse"; c: string; a: string; b: string; s?: string; e?: string; construction?: boolean; ref?: boolean; link?: string };
 
 export type SkConstraintType =
   | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"

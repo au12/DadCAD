@@ -4,7 +4,7 @@
 
 import type { SketchFeature, V2 } from "./types";
 import { normAngle } from "./vec";
-import { entityBeziers, inRange, splineAt, splineBeziers, splineNearest, splinePoly, splineSub, type Bez } from "./spline";
+import { curveBeziers, entityBeziers, inRange, spanBeziers, splineAt, splineNearest, splinePoly, splineSub, type Bez } from "./spline";
 
 export type Seg =
   | { kind: "line"; a: V2; b: V2 }
@@ -51,8 +51,11 @@ function curveOf(sk: SketchFeature, e: SketchFeature["entities"][number]): Curve
       if (clean.length >= 2) {
         const closed = !!e.closed && clean.length >= 3;
         // (a trimmed spline is the stretch it keeps — an open curve even if the original was a loop)
-        out.push({ kind: "bez", bs: clean.length === pts.length ? entityBeziers(clean, closed, e.range) : splineBeziers(clean, closed), closed: closed && !e.range });
+        out.push({ kind: "bez", bs: clean.length === pts.length ? entityBeziers(clean, closed, e.range, e.cp) : spanBeziers(clean, closed, e.cp), closed: closed && !e.range });
       }
+    } else if (e.kind === "ellipse") {
+      const cb = curveBeziers(e, (id) => P.get(id));
+      if (cb) out.push({ kind: "bez", bs: cb.bs, closed: cb.closed });
     }
   }
   return out[0] ?? null;

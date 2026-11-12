@@ -6,7 +6,7 @@
 // for every rule in tests/solver.test.ts); a rule that would rather not can extend NumericRule and only compute its
 // residuals. Residuals are in lengths (mm): angle-like rules multiply by a fixed length `scale` so that "how far off"
 // means the same thing for every rule, which is what the tolerance and the rank tests compare against.
-import { splineBeziers, type Bez } from "../spline";
+import { spanBeziers, type Bez } from "../spline";
 
 export interface Rule {
   /** what it belongs to, for diagnosis: a constraint id, or an internal tag (an arc's own rules: "arc7#rules") */
@@ -372,14 +372,33 @@ export class OnSpline extends NumericRule {
    * `u`: where along the curve, as t × `span` (t 0…1 over the whole spline, `span` about its length) — a length, so
    * sliding along the curve costs about what moving a point does, and the solver weighs the two alike
    */
-  constructor(public tag: string, p: [number, number], u: number, pts: [number, number][], public closed: boolean, public span = 1) {
+  constructor(public tag: string, p: [number, number], u: number, pts: [number, number][], public closed: boolean, public span = 1, public cp = false) {
     super(); this.n = pts.length; this.vars = [p[0], p[1], u, ...pts.flat()];
   }
   protected residuals(x: Float64Array, r: Float64Array, ro: number) {
     const v = this.vars, pts: [number, number][] = [];
     for (let i = 0; i < this.n; i++) pts.push([x[v[3 + 2 * i]], x[v[4 + 2 * i]]]);
-    const q = splinePoint(splineBeziers(pts, this.closed), x[v[2]] / this.span, this.closed);
+    const q = splinePoint(spanBeziers(pts, this.closed, this.cp), x[v[2]] / this.span, this.closed);
     r[ro] = x[v[0]] - q[0]; r[ro + 1] = x[v[1]] - q[1];
+  }
+}
+
+/**
+ * A point on an ellipse (centre c, `a` the end of one axis, the other half-axis |b − c| square to it): in the
+ * ellipse's own axes (x along c→a, y square to it) (x/A)² + (y/B)² = 1. The residual is that, minus one, times
+ * √(A·B) — about how far off the curve the point is, in mm.
+ */
+export class OnEllipse extends NumericRule {
+  size = 1; vars: number[];
+  constructor(public tag: string, p: [number, number], c: [number, number], a: [number, number], b: [number, number]) {
+    super(); this.vars = [p[0], p[1], c[0], c[1], a[0], a[1], b[0], b[1]];
+  }
+  protected residuals(x: Float64Array, r: Float64Array, ro: number) {
+    const v = this.vars, cx = x[v[2]], cy = x[v[3]];
+    const ax = x[v[4]] - cx, ay = x[v[5]] - cy, A = Math.hypot(ax, ay) || TINY, B = Math.hypot(x[v[6]] - cx, x[v[7]] - cy) || TINY;
+    const dx = x[v[0]] - cx, dy = x[v[1]] - cy;
+    const u = (dx * ax + dy * ay) / A, w = (-dx * ay + dy * ax) / A;
+    r[ro] = (Math.hypot(u / A, w / B) - 1) * Math.sqrt(A * B);
   }
 }
 /** S(t) on Bézier spans (t 0…1 over all of them; wrapping round when closed, held at the ends when not) */

@@ -513,6 +513,65 @@ if (want("dof")) {
   await page.context().close();
 }
 
+// ---- the sketch tools: the phone's Draw menu on a family, the desktop's list of a family's shapes
+if (want("sketchmenus")) {
+  const sketchPlate = () => {
+    const a = window.dadcad; a.doc.name = "Fan grille";
+    a.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" });
+    const s = a.sketcher;
+    s.setTool("rect3Center");
+    s.pts = [[0, 0], [0, 25], [30, 10]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [0, 25], kind: "free" }, { p: [30, 10], kind: "free" }];
+    s.commitShape({});
+    s.setTool("ellipse");
+    s.pts = [[0, 0], [16, 0], [0, 9]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [16, 0], kind: "free" }, { p: [0, 9], kind: "free" }];
+    s.commitShape({});
+    s.setTool("slotArc3");
+    s.pts = [[-22, -16], [22, -16], [0, -21], [0, -19]]; s.ptSnaps = s.pts.map((p) => ({ p, kind: "free" }));
+    s.commitShape({});
+    s.setTool("select");
+  };
+  {
+    const page = await open(PHONE);
+    await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+    await page.evaluate(sketchPlate); await page.waitForTimeout(500);
+    await page.evaluate(() => { const a = window.dadcad; a.vp.fit(false); a["openSkTray"]("draw", "circle"); a.sketcher.setTool("circleTan2"); a["renderSketchUI"](); });
+    await page.waitForTimeout(700);
+    await shot(page, "phone-sketch-draw");
+    await page.context().close();
+  }
+  {
+    const page = await open(SMALL);
+    await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+    await page.evaluate(sketchPlate); await page.waitForTimeout(500);
+    await page.evaluate(() => { const a = window.dadcad; a.vp.fit(false); a.sketcher.setTool("slotArcCenter"); a["skFly"] = "slot"; a["renderSketchUI"](); });
+    await page.waitForTimeout(700);
+    await shot(page, "desk-sketch-tools");
+    await page.context().close();
+  }
+}
+// ---- the magnifier on a phone: a line's end dragged onto the top of a circle
+if (want("loupe")) {
+  const page = await open(PHONE);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  await page.evaluate(() => {
+    const a = window.dadcad; a.doc.name = "Knob";
+    a.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" });
+    const s = a.sketcher; s.sk.points.push({ id: "c1", x: 12, y: 0 }); s.sk.entities.push({ id: "ci", kind: "circle", c: "c1", r: 10 });
+    s.solve(); s.setTool("line", true); a.vp.setView([0, 0, 1], [0, 1, 0], false, [6, 0, 0], 110);
+  });
+  await page.waitForTimeout(600);
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, pts) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: pts.map(([x, y]) => ({ x, y, id: 1 })) });
+  const a = await scr(page, [-6, -14, 0]), b = await scr(page, [12.2, 9.8, 0]);
+  await send("touchStart", [a]); await send("touchEnd", []); await page.waitForTimeout(200);
+  await send("touchStart", [[b[0] - 30, b[1] + 20]]); await page.waitForTimeout(60);
+  for (let k = 1; k <= 6; k++) { await send("touchMove", [[b[0] - 30 + 5 * k, b[1] + 20 - (20 / 6) * k]]); await page.waitForTimeout(40); }
+  await page.waitForTimeout(500);
+  await shot(page, "phone-loupe");
+  await send("touchEnd", []);
+  await page.context().close();
+}
+
 // ---- importing a mesh: STLs of the bracket and the Pi case, exported from DadCAD and brought back in
 if (want("import")) {
   const page = await open(SMALL);

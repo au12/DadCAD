@@ -3,7 +3,7 @@
 import { check, near } from "./lib";
 import { analyzeFreedom, dragBlockers, solveSketch } from "../src/core/solver";
 import {
-  Angle, ArcMidpoint, Distance, EqualLength, LineDistance, Linear, Link, MirrorMid, MirrorSquare, OnCircle, OnSpline,
+  Angle, ArcMidpoint, Distance, EqualLength, LineDistance, Linear, Link, MirrorMid, MirrorSquare, OnCircle, OnEllipse, OnSpline,
   Parallel, Perpendicular, Pin, TangentAt, TangentCircles, TangentLine, type Rule,
 } from "../src/core/solve/rules";
 import { splineBeziers } from "../src/core/spline";
@@ -37,6 +37,7 @@ import type { SketchFeature, SkConstraint, SkEntity, SkPoint } from "../src/core
     ["TangentAt (arc, arc)", () => new TangentAt("t", { kind: "arc", c: P(2), p: P(1) }, { kind: "arc", c: P(3), p: P(1) }, 0, 3)],
     ["MirrorMid", () => new MirrorMid("t", P(0), P(1), P(2), P(3))],
     ["MirrorSquare", () => new MirrorSquare("t", P(0), P(1), P(2), P(3))],
+    ["OnEllipse", () => new OnEllipse("t", P(0), P(1), P(2), P(3))],
   ];
   for (const [name, make] of cases) {
     let worst = 0;

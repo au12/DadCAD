@@ -13,7 +13,7 @@ import type {
 import { activeFeatures, fillStamp, isConstructId } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
-import { entityBeziers } from "../core/spline";
+import { curveBeziers } from "../core/spline";
 import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { BLOCK_MAGNETS, INSERTS, NUTS, fitAdd } from "../core/fasteners";
@@ -2895,7 +2895,7 @@ function edgePath(state: State, refs: EdgeRef[]): { wire: Wire; start: Vec3; tan
 function pathWire(sk: SketchFeature): Wire {
   const P = (id: string): [number, number] => { const p = sk.points.find((q) => q.id === id)!; return [p.x, p.y]; };
   const W = (p: [number, number]) => toWorld(sk.plane, p[0], p[1]);
-  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle" || e.kind === "spline") && !e.construction && !["axX", "axY"].includes(e.id));
+  const curves = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || e.kind === "circle" || e.kind === "spline" || e.kind === "ellipse") && !e.construction && !["axX", "axY"].includes(e.id));
   if (!curves.length) throw new Error("The path sketch has no lines, arcs or splines");
   const seen = new Set<string>();
   const chains: { id: string; fwd: boolean }[][] = [];
@@ -2917,9 +2917,9 @@ function pathWire(sk: SketchFeature): Wire {
       let a1 = Math.atan2(en[1] - c[1], en[0] - c[0]); while (a1 <= a0) a1 += 2 * Math.PI;
       const am = (a0 + a1) / 2;
       edges.push(K.arc(W(s), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
-    } else if (e.kind === "spline") {
+    } else if (e.kind === "spline" || e.kind === "ellipse") {
       // one Bézier edge per span, in the order the chain runs
-      let spans = entityBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3, e.range);
+      let spans = curveBeziers(e, P)?.bs ?? [];
       if (!it.fwd) spans = spans.slice().reverse().map((b) => [b[3], b[2], b[1], b[0]] as typeof b);
       for (const b of spans) edges.push(K.bezier(b.map((q) => W(q as [number, number])) as any));
     }
@@ -2981,8 +2981,8 @@ function sketchCurveEdges(sk: SketchFeature): Edge[] {
         let a1 = Math.atan2(en[1] - c[1], en[0] - c[0]); while (a1 <= a0) a1 += 2 * Math.PI;
         const am = (a0 + a1) / 2;
         out.push(K.arc(W(s0), W([c[0] + e.r * Math.cos(am), c[1] + e.r * Math.sin(am)]), W(en)));
-      } else if (e.kind === "spline") {
-        for (const bz of entityBeziers(e.pts.map(P), !!e.closed && e.pts.length >= 3, e.range)) out.push(K.bezier(bz.map((q: [number, number]) => W(q)) as any));
+      } else if (e.kind === "spline" || e.kind === "ellipse") {
+        for (const bz of curveBeziers(e, P)?.bs ?? []) out.push(K.bezier(bz.map((q: [number, number]) => W(q)) as any));
       }
     } catch { /* a degenerate curve: skip it */ }
   }

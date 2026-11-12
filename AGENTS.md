@@ -91,6 +91,18 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   suite checks this).
 
 ### Sketching
+- **Tool layout (v0.20.0, Adam's picks from the mockups).** Each shape is a family of variants (`src/ui/sketchtools.ts`);
+  a family starts the variant **used last** (per device), else the first in its list. **Desktop:** one bottom row —
+  Select, the shape families as split buttons (click: last-used; corner ▾ or right-click: the list), Point · Constrain,
+  Dimension, Trim (Extend, Break), Fillet (Chamfer), Offset, Mirror, Pattern, Project · **Photo before More**; the
+  switches sit by Finish. Desktop tools stay on until another is picked. **Phone:** five dock buttons — Constrain,
+  Dimension, Draw, Modify, More — whose trays work like Create's; only Draw has a second level (family tile → starts
+  its last-used variant and shows the others); Constrain (12) and Modify are flat; More has the switches first, then
+  Photo and DXF / SVG. **Select is the resting state, with no button: every tool goes back to Select when it finishes**
+  (phone layout; `Sketcher.toolDone`); **long-press** a tool keeps it on until ✕. ✕ is grey with a tool on (puts it
+  down), red in Select (leaves the sketch).
+- New shape variants go in `src/sketcher/shapes.ts`, built from ordinary entities and constraints (no new entity kinds
+  unless the geometry needs one, as the ellipse did), with a case in `tests/sketchshapes.test.ts`.
 - A shape starts with a **press-drag for the first point** (live coordinates + snapping). After the last click
   the size box stays focused (desktop only), and the shape finishes on **Enter / ✓**.
 - **Snapping** is on globally with a switch per target (Settings → Snapping). What's snapped is kept as
@@ -350,7 +362,6 @@ in the README. Don't remove or let any of them go stale.
 
 | Idea | Where it stands |
 |---|---|
-| **Sketch tool overhaul** — shape variants nested in menus (3-point / centre rectangle; 2-point, 3-point and tangent circles; 3-point / centre arcs; inscribed / circumscribed polygons; arc slots…) | Wanted. **Desktop:** Plan A picked — one bottom row of family buttons, each showing its last-used shape with a flyout of the rest, and **Photo as a main button before More**. **Phone:** not settled; mocked up as five dock buttons — Constrain, Dimension, Draw, Modify, More — whose trays work like Create's. Only Draw has a second level (family tile → starts its default shape and shows the others); Constrain (12 constraints) and Modify (Trim, Extend, Break, Fillet, Chamfer, Offset, Mirror, Pattern, Project) are flat; More has the switches first, then Photo and DXF / SVG. **Select is the resting state, with no button: every sketch tool (a shape, Dimension, a constraint, Fillet, Photo…) goes back to Select when it finishes** (Adam's call, November 2026). Don't build either layout until he says go |
 | **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | **Paused** (Adam, November 2026) — don't design or build it until he brings it back |
 | **Native apps** (Mac, Windows, Android, iOS), local-first, possibly sold direct with licensing | Being weighed — keep the code portable (client-side engine, no server-only logic) so the door stays open |
 | **Slicer hand-off** (open in slicer, OctoPrint / Moonraker / Bambu) and **printer bed profiles** | Deferred to a later version; start with "open in slicer" links when it comes |

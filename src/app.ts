@@ -15,6 +15,7 @@ import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { measureThin, thinColors, type ThinResult } from "./view/thin";
 import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo, stressDir, suggest as suggestOrientation, triAt, type LayerFit, type LoadKind, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
+import { byKey, CONSTRAIN, DESK_CONSTRAIN, DESK_MODIFY, DIMENSION, DRAW, familyOf, lastOf, MODIFY, PHOTO, remember, SELECT_HINT, toolInfo, toolName, type SkFamily, type SkTool } from "./ui/sketchtools";
 import { isSystem } from "./core/solver";
 import { Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, printColors, read3MF, safeName, to3MF, toSTL } from "./io/export";
@@ -140,7 +141,7 @@ export class App {
     this.vp.onHover = (p, e) => { this.hoverSketch(p?.kind === "sketch" ? p.sketch : null); this.hoverRegion(p?.kind === "profile" ? p : null); this.hoverFaceSnap(p, e); };
     this.sketcher = new Sketcher({
       vp: this.vp, units: () => this.doc.units, ctx: () => this.evalCtx(),
-      commit: (label) => this.commit(label, false), toast: (m, k, a) => this.toast(m, k, a), changed: () => this.renderSketchUI(),
+      commit: (label) => this.commit(label, false), toast: (m, k, a) => this.toast(m, k, a), changed: () => this.renderSketchUI(), toolFor: byKey,
       reveal: (anchor, around) => requestAnimationFrame(() => { if (this.mode !== "sketch") return; this.updateInsets(); this.revealPoints(anchor.map((p) => new THREE.Vector3(...p)), around.map((p) => new THREE.Vector3(...p))); }),
       finish: () => this.finishSketch(true), exit: () => this.escapeSketch(),
       project: (x, y, touch) => this.projectIntoSketch(x, y, touch),
@@ -1652,7 +1653,8 @@ export class App {
     // "before" is the sketch as it opens (with its built-in axis lines), so opening alone never counts as a change
     this.sketchBefore = JSON.stringify(sk);
     this.renderTimeline();
-    this.sketcher.setTool(sk.entities.filter((e) => !["axX", "axY"].includes(e.id)).length ? "select" : "rect");
+    this.closeSkMenus();
+    this.sketcher.setTool(sk.entities.filter((e) => !["axX", "axY"].includes(e.id)).length ? "select" : byKey("rect"));
     this.renderSketchUI();
     this.renderHint(null);
   }
@@ -1769,28 +1771,24 @@ export class App {
     if (this.mode !== "sketch") { bar.classList.remove("open"); return; }
     bar.classList.add("open");
     const sk = this.sketcher;
-    const tools = SKETCH_TOOLS;
-    // the sketch tool in use goes in the top bar, as a tool's name does
-    const cur = tools.find((t) => t.t === sk.tool) ?? tools[0];
+    const phone = this.skPhone();
+    // phones go back to Select once a tool has done its job; a desktop keeps the tool until another is picked
+    sk.autoSelect = phone;
+    remember(sk.toolId);
+    const info = toolInfo(sk.toolId), fam = familyOf(sk.toolId), drawFam = fam && DRAW.includes(fam) && fam.tools.length > 1 ? fam : null;
+    // the tool in use goes in the top bar, as a tool's name does: its family, and which shape of it
     const tt = this.el.toolTitle; clear(tt);
-    tt.append(h("span", { class: "tt-icon" }, icon(cur.icon, 20)), h("span", { class: "tt-name" }, cur.t === "select" ? "Sketch" : cur.label), h("span", { class: "tt-sub" }, sk.sk?.name ?? "Sketch"));
-    tt.title = `${cur.label} — hold for help`;
-    const keepScroll = (bar.querySelector(".sk-tools") as HTMLElement | null)?.scrollLeft ?? 0;
+    const name = sk.toolId === "select" ? "Sketch" : drawFam ? drawFam.label : info ? toolName(info) : "Sketch";
+    tt.append(h("span", { class: "tt-icon" }, icon(info?.icon ?? "dot", 20)), h("span", { class: "tt-name" }, name));
+    if (drawFam && info) tt.append(h("span", { class: "tt-var", role: "button", tabindex: "0", "aria-label": `${info.label.replace(/\u00ad/g, "")} — change the ${drawFam.label.toLowerCase()} shape`,
+      onclick: (e: Event) => { e.stopPropagation(); if (phone) this.openSkTray("draw", drawFam.id); else this.toggleSkFly(drawFam.id); } }, info.label === drawFam.label ? null : info.label.replace(/\u00ad/g, ""), icon("chevronDown", 14)));
+    tt.append(h("span", { class: "tt-sub" }, sk.toolId === "select" ? (sk.sk?.name ?? "Sketch") : `${sk.sticky ? "Stays on · " : ""}${sk.sk?.name ?? "Sketch"}`));
+    tt.title = `${name} — hold for help`;
+    this.el.toolCancel.classList.toggle("tool-only", phone && (sk.toolId !== "select" || sk.busy));
+    this.el.toolCancel.setAttribute("aria-label", phone && sk.toolId !== "select" ? `Put ${name} down, back to Select` : "Cancel sketch");
     clear(bar);
-    const toolsRow = h("div", { class: "sk-tools", role: "toolbar", "aria-label": "Sketch tools", onwheel: (e: WheelEvent) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) { (e.currentTarget as HTMLElement).scrollLeft += e.deltaY; e.preventDefault(); } } },
-      ...tools.map((t) => h("button", { class: "tool" + (sk.tool === t.t ? " on" : ""), title: t.label + (t.key ? ` (${t.key})` : ""), onclick: () => sk.setTool(t.t) }, icon(t.icon, 22), h("span", null, t.label))),
-      h("button", { class: "tool", title: "Bring in a DXF or SVG drawing at true size", onclick: () => this.importDrawing() }, icon("import", 22), h("span", null, "DXF / SVG")),
-      h("span", { class: "sep" }),
-      h("button", { class: "tool" + (sk.construction ? " on" : ""), title: "Construction (X)", onclick: () => sk.toggleConstruction() }, icon("construction", 22), h("span", null, "Construct")),
-      h("button", { class: "tool" + (sk.showCons ? " on" : ""), "aria-pressed": String(sk.showCons), title: sk.showCons ? "Constraints shown on the sketch — tap to show only those on what's selected" : "Show every constraint on the sketch", onclick: () => sk.setShowCons(!sk.showCons) }, icon("cons", 22), h("span", null, "Constraints")),
-      h("button", { class: "tool" + (this.settings.snap.enabled ? " on" : ""), "aria-pressed": String(this.settings.snap.enabled), title: this.settings.snap.enabled ? "Snapping on — tap to turn it off (or hold Alt / Ctrl while drawing). What it snaps to is in Settings" : "Snapping off — tap to turn it on",
-        onclick: () => { this.settings.snap.enabled = !this.settings.snap.enabled; this.snapChanged(); this.toast(this.settings.snap.enabled ? "Snapping on" : "Snapping off — points go exactly where you put them"); } }, icon("snap", 22), h("span", null, "Snap")),
-      h("button", { class: "tool" + (this.vp.rotateEnabled ? " on" : ""), title: "Look around in 3D", onclick: () => { sk.look3D(!this.vp.rotateEnabled); this.renderSketchUI(); } }, icon("look", 22), h("span", null, "3D view")));
-    // a row wider than the screen scrolls: its edges fade where there's more to see
-    const edges = () => { const el = toolsRow; el.classList.toggle("fade-l", el.scrollLeft > 4); el.classList.toggle("fade-r", el.scrollWidth - el.scrollLeft - el.clientWidth > 4); };
-    toolsRow.addEventListener("scroll", edges, { passive: true });
-    requestAnimationFrame(edges);
-    // context: constraints for selection
+    this.renderSkToggles(phone);
+    const toolsRow = phone ? this.skDock() : this.skDeskBar();    // context: constraints for selection
     const cons = sk.applicableConstraints();
     const ctx = h("div", { class: "sk-context" });
     const op = sk.opContext();
@@ -1841,14 +1839,7 @@ export class App {
     } else if (sk.busy) {
       ctx.append(h("button", { class: "chip", onclick: () => sk.done() }, icon("check", 18), "Done with this shape"));
     } else {
-      const hint: Record<string, string> = {
-        select: "Tap to select · drag points to move · tap a dimension to change it",
-        line: "Press to place the start (drag to adjust) · tap the end · type the length", rect: "Press a corner (drag to adjust) · tap the other corner · type the size",
-        rectCenter: "Tap the center, then a corner", circle: "Tap the center, then the edge", arc: "Tap start, end, then a point on the arc",
-        polygon: "Tap the center, then a corner", slot: "Tap both ends, then the width", point: "Tap to place points",
-        dimension: "Tap a line, circle, or two points to dimension", trim: "Tap a piece of a line, arc or spline to trim it back to the nearest crossings",
-      };
-      say = hint[sk.tool] ?? "";
+      say = sk.toolId === "select" ? SELECT_HINT : toolInfo(sk.toolId)?.hint ?? "";
     }
     // how constrained the sketch is: a chip by undo — tap to see what can still move
     const fs = sk.freedomStatus();
@@ -1873,9 +1864,167 @@ export class App {
         say = `Blue can still move (${fs.dof} way${fs.dof === 1 ? "" : "s"}) — drag it to see how, or add dimensions to lock it.`;
     }
     this.setBanner(say || null, "info");
-    bar.append(ctx, toolsRow);
-    toolsRow.scrollLeft = keepScroll; // re-rendering shouldn't jump the tool row back to the start
+    // a phone's open menu sits over the buttons that would be along the bottom
+    const tray = phone ? this.skTrayEl() : null, fly = phone ? null : this.skFlyEl();
+    bar.append(...(tray ? [tray] : [ctx]), toolsRow);
+    if (fly) { bar.append(fly); requestAnimationFrame(() => this.placeSkFly(fly)); }
     this.renderTop();
+  }
+  // ---------------------------------------------------------------- the sketch's tools: desktop bar, phone dock
+  /** the phone layout (the five-button dock and its menus) */
+  private skPhone() { return !window.matchMedia("(min-width: 820px)").matches; }
+  /** the phone's open menu (Constrain, Draw, Modify, More) and, in Draw, the family whose shapes it shows */
+  private skTray: "constrain" | "draw" | "modify" | "more" | null = null;
+  private skFam: string | null = null;
+  /** the desktop bar's open list of a family's shapes */
+  private skFly: string | null = null;
+  private closeSkMenus() { this.skTray = null; this.skFam = null; this.skFly = null; }
+  private openSkTray(g: "constrain" | "draw" | "modify" | "more", fam: string | null = null) { this.skTray = g; this.skFam = fam; this.skFly = null; this.renderSketchUI(); }
+  private toggleSkFly(id: string) { this.skFly = this.skFly === id ? null : id; this.renderSketchUI(); }
+  /** a tool picked from the bar or a menu (`sticky`: it stays on until ✕, a long-press's doing) */
+  private pickSkTool(id: SketchTool | "import", sticky = false) {
+    this.closeSkMenus();
+    if (id === "import") { this.renderSketchUI(); this.importDrawing(); return; }
+    remember(id);
+    this.sketcher.setTool(id, sticky);
+    if (sticky) this.toast(`${toolName(toolInfo(id) ?? { label: "That tool" } as SkTool)} stays on — ✕ when you're done`);
+    this.renderSketchUI();
+  }
+  /** a button that does one thing when tapped and another when held (a long-press: the tool stays on) */
+  private holdable(b: HTMLElement, tap: () => void, hold?: () => void) {
+    let timer = 0, held = false, at: [number, number] = [0, 0];
+    b.addEventListener("pointerdown", (e) => {
+      held = false; at = [e.clientX, e.clientY];
+      if (hold) timer = window.setTimeout(() => { held = true; hold(); }, 500);
+    });
+    const stop = () => clearTimeout(timer);
+    b.addEventListener("pointermove", (e) => { if (Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 10) stop(); });
+    b.addEventListener("pointerup", stop); b.addEventListener("pointercancel", stop); b.addEventListener("pointerleave", stop);
+    b.addEventListener("contextmenu", (e) => { if (hold) e.preventDefault(); });
+    b.addEventListener("click", (e) => { e.preventDefault(); if (held) { held = false; return; } tap(); });
+    return b;
+  }
+  /** the switches: in the top bar on a desktop (the phone has them in More) */
+  private renderSkToggles(phone: boolean) {
+    const box = this.el.skToggles; clear(box);
+    if (phone) return;
+    for (const s of this.skSwitches()) box.append(h("button", { class: "icon-btn sk-tog" + (s.on ? " on" : ""), "aria-pressed": String(s.on), title: s.title, onclick: () => { s.run(); this.renderSketchUI(); } }, icon(s.icon, 22)));
+  }
+  private skSwitches(): { id: string; label: string; icon: string; on: boolean; title: string; run: () => void }[] {
+    const sk = this.sketcher;
+    return [
+      { id: "construction", label: "Construc\u00adtion", icon: "construction", on: sk.construction, title: "Construction (X) — new lines are construction lines while it's on", run: () => sk.toggleConstruction() },
+      { id: "cons", label: "Constraints", icon: "cons", on: sk.showCons, title: sk.showCons ? "Constraints shown on the sketch — tap to show only those on what's selected" : "Show every constraint on the sketch", run: () => sk.setShowCons(!sk.showCons) },
+      { id: "snap", label: "Snap", icon: "snap", on: this.settings.snap.enabled, title: this.settings.snap.enabled ? "Snapping on — tap to turn it off (or hold Alt / Ctrl while drawing). What it snaps to is in Settings" : "Snapping off — tap to turn it on",
+        run: () => { this.settings.snap.enabled = !this.settings.snap.enabled; this.snapChanged(); this.toast(this.settings.snap.enabled ? "Snapping on" : "Snapping off — points go exactly where you put them"); } },
+      { id: "look", label: "3D view", icon: "look", on: this.vp.rotateEnabled, title: "Look around in 3D", run: () => sk.look3D(!this.vp.rotateEnabled) },
+    ];
+  }
+  /**
+   * The desktop's one row: Select, the shape families (each showing the shape used last — click it for that, its
+   * corner or a right-click for the others), Point; Constrain, Dimension and the editing tools; Photo, More.
+   */
+  private skDeskBar(): HTMLElement {
+    const sk = this.sketcher;
+    const tool = (t: SkTool | { id: SketchTool; label: string; icon: string; key?: string }, title?: string) =>
+      h("button", { class: "tool" + (sk.toolId === t.id ? " on" : ""), title: title ?? (toolName(t as SkTool) + (t.key ? ` (${t.key})` : "")), onclick: () => this.pickSkTool(t.id) }, icon(t.icon, 22), h("span", null, t.label));
+    const family = (f: SkFamily) => {
+      if (f.tools.length === 1) return tool(f.tools[0]);
+      const cur = f.tools.find((t) => t.id === sk.toolId) ?? lastOf(f), on = f.tools.some((t) => t.id === sk.toolId);
+      const b = h("button", { class: "tool fam" + (on ? " on" : "") + (this.skFly === f.id ? " open" : ""), "data-fam": f.id, "aria-haspopup": "menu", "aria-expanded": String(this.skFly === f.id),
+        title: `${f.label}: ${toolName(cur)}${f.key ? ` (${f.key})` : ""} — right-click, or click ▾, for the other ${f.id === "constrain" ? "constraints" : "shapes"}`,
+        onclick: (e: MouseEvent) => { if ((e.target as HTMLElement).closest(".fam-more")) this.toggleSkFly(f.id); else this.pickSkTool(cur.id); },
+        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); this.toggleSkFly(f.id); } },
+        icon(cur.icon, 22), h("span", null, f.label), h("i", { class: "fam-more", "aria-hidden": "true" }));
+      return b;
+    };
+    const sep = () => h("span", { class: "sep" });
+    const byId = (id: string) => MODIFY.find((t) => t.id === id)!;
+    return h("div", { class: "sk-tools sk-desk", role: "toolbar", "aria-label": "Sketch tools" },
+      tool({ id: "select", label: "Select", icon: "dot", key: "S" }),
+      ...DRAW.map(family), sep(),
+      family(DESK_CONSTRAIN), tool(DIMENSION), ...DESK_MODIFY.map(family),
+      ...["offset", "mirror", "pattern", "project"].map((id) => tool(byId(id))), sep(),
+      tool(PHOTO),
+      h("button", { class: "tool fam" + (this.skFly === "more" ? " open" : ""), "data-fam": "more", "aria-haspopup": "menu", title: "More: bring in a DXF or SVG drawing", onclick: () => this.toggleSkFly("more") }, icon("more", 22), h("span", null, "More")));
+  }
+  /** the desktop's list of a family's shapes, above its button */
+  private skFlyEl(): HTMLElement | null {
+    const id = this.skFly; if (!id) return null;
+    const sk = this.sketcher;
+    const row = (ic: string, label: string, on: boolean, run: () => void, key?: string) => h("button", { class: "sk-fly-row" + (on ? " on" : ""), role: "menuitemradio", "aria-checked": String(on), onclick: run }, icon(ic, 22), h("span", null, label), key ? h("kbd", null, key) : null);
+    if (id === "more") return h("div", { class: "sk-fly", role: "menu", "data-for": id }, h("div", { class: "sk-fly-title" }, "More"), row("import", "DXF / SVG drawing…", false, () => this.pickSkTool("import")));
+    const f = [...DRAW, ...DESK_MODIFY, DESK_CONSTRAIN].find((x) => x.id === id); if (!f) return null;
+    const cur = lastOf(f);
+    return h("div", { class: "sk-fly", role: "menu", "data-for": id }, h("div", { class: "sk-fly-title" }, f.label),
+      ...f.tools.map((t) => row(t.icon, (f.id === "constrain" || f.id === "trim" || f.id === "fillet" ? toolName(t) : t.label.replace(/\u00ad/g, "")), sk.toolId === t.id, () => this.pickSkTool(t.id), t === cur && f.key ? f.key : t.key)));
+  }
+  private placeSkFly(fly: HTMLElement) {
+    const btn = this.el.sketchbar.querySelector<HTMLElement>(`.sk-desk [data-fam="${fly.dataset.for}"]`);
+    if (!btn) return;
+    const bar = this.el.sketchbar.getBoundingClientRect(), r = btn.getBoundingClientRect(), z = uiZoom();
+    const w = fly.offsetWidth * z;
+    const left = Math.max(8, Math.min(bar.width - w - 8, r.left - bar.left + r.width / 2 - w / 2));
+    fly.style.left = zpx(left);
+    fly.style.bottom = zpx(bar.bottom - r.top + 10);
+    // never above the top of the 3D view: it scrolls inside instead
+    fly.style.maxHeight = zpx(Math.max(120, r.top - 10 - this.el.stage.getBoundingClientRect().top - 8));
+  }
+  /** the phone's dock: Constrain, Dimension, Draw, Modify, More — a menu's button shows the tool in use from it */
+  private skDock(): HTMLElement {
+    const sk = this.sketcher, id = sk.toolId;
+    const group = CONSTRAIN.some((t) => t.id === id) ? "constrain" : DRAW.some((f) => f.tools.some((t) => t.id === id)) ? "draw" : MODIFY.some((t) => t.id === id) ? "modify" : id === "photo" ? "more" : null;
+    const ic = toolInfo(id)?.icon;
+    const btn = (key: "constrain" | "draw" | "modify" | "more", label: string, idle: string) => h("button", {
+      class: "dock-btn" + (group === key ? " on" : "") + (this.skTray === key ? " open" : ""), "aria-haspopup": "menu", "aria-expanded": String(this.skTray === key),
+      onclick: () => { if (this.skTray === key) { this.closeSkMenus(); this.renderSketchUI(); } else this.openSkTray(key); } }, icon(group === key && ic ? ic : idle, 24), h("span", null, label));
+    const dim = this.holdable(h("button", { class: "dock-btn" + (id === "dimension" ? " on" : ""), "aria-pressed": String(id === "dimension") }, icon("dimension", 24), h("span", null, "Dimension")),
+      () => { if (id === "dimension") { this.closeSkMenus(); sk.cancelTool(); } else this.pickSkTool("dimension"); }, () => this.pickSkTool("dimension", true));
+    return h("div", { class: "sk-tools sk-dock", role: "toolbar", "aria-label": "Sketch tools" },
+      btn("constrain", "Constrain", "cons"), dim, btn("draw", "Draw", "sketch"), btn("modify", "Modify", "modify"), btn("more", "More", "more"));
+  }
+  /** the phone's open menu */
+  private skTrayEl(): HTMLElement | null {
+    const g = this.skTray; if (!g) return null;
+    const sk = this.sketcher;
+    const tile = (ic: string, label: string, on: boolean, tap: () => void, hold?: () => void, many = false) =>
+      this.holdable(h("button", { class: "tray-btn" + (on ? " on" : ""), role: "menuitem" }, icon(ic, 30), h("span", null, label), many ? h("i", { class: "fam", "aria-hidden": "true" }) : null), tap, hold);
+    const pick = (t: SkTool) => tile(t.icon, t.label, sk.toolId === t.id, () => this.pickSkTool(t.id), () => this.pickSkTool(t.id, true));
+    const tray = h("div", { class: "sk-tray", role: "menu" });
+    if (g === "draw" && this.skFam) {
+      const f = DRAW.find((x) => x.id === this.skFam)!;
+      tray.classList.add("sub", "cats");
+      tray.style.setProperty("--cols", String(Math.max(4, Math.min(5, f.tools.length))));
+      tray.append(h("div", { class: "tray-sub-head" },
+        h("button", { class: "icon-btn tray-back", "aria-label": "Back to Draw", onclick: () => this.openSkTray("draw") }, icon("back", 22)),
+        h("span", null, h("span", { class: "tray-crumb" }, "Draw › "), f.label)));
+      for (const t of f.tools) tray.append(pick(t));
+      return tray;
+    }
+    tray.classList.add("cats");
+    if (g === "draw") {
+      tray.style.setProperty("--cols", "5");
+      for (const f of DRAW) {
+        const t = lastOf(f), many = f.tools.length > 1;
+        // a family starts its last-used shape straight away, and shows the others to switch to
+        tray.append(tile(t.icon, f.label, f.tools.some((x) => x.id === sk.toolId), () => { remember(t.id); sk.setTool(t.id); this.skTray = many ? "draw" : null; this.skFam = many ? f.id : null; if (!many) this.closeSkMenus(); this.renderSketchUI(); }, () => this.pickSkTool(t.id, true), many));
+      }
+    } else if (g === "constrain") {
+      tray.style.setProperty("--cols", "4");
+      for (const t of CONSTRAIN) tray.append(pick(t));
+      tray.append(h("div", { class: "tray-note" }, "Pick one, then tap what it applies to. With them already selected, it's added straight away."));
+    } else if (g === "modify") {
+      tray.style.setProperty("--cols", "5");
+      for (const t of MODIFY) tray.append(pick(t));
+    } else {
+      tray.style.setProperty("--cols", "4");
+      tray.append(h("div", { class: "tray-heading" }, "Switches"));
+      for (const s of this.skSwitches()) tray.append(h("button", { class: "tray-btn tog" + (s.on ? " is-on" : ""), role: "menuitemcheckbox", "aria-checked": String(s.on), title: s.title, onclick: () => { s.run(); this.renderSketchUI(); } },
+        icon(s.icon, 30), h("span", null, s.label), h("b", { class: "pill" }, s.on ? "On" : "Off")));
+      tray.append(h("div", { class: "tray-heading" }, "Bring in"));
+      tray.append(pick(PHOTO), tile("import", "DXF / SVG", false, () => this.pickSkTool("import")));
+    }
+    return tray;
   }
 
   // ---------------------------------------------------------------- features
@@ -2552,7 +2701,7 @@ export class App {
     let timer = 0;
     const show = () => {
       let text: string;
-      if (this.mode === "sketch") text = SKETCH_HELP[this.sketcher?.tool ?? "select"] ?? SKETCH_HELP.select;
+      if (this.mode === "sketch") { const id = this.sketcher?.toolId ?? "select"; text = SKETCH_HELP[id] ?? toolInfo(id)?.hint ?? SKETCH_HELP.select; }
       else { const f = this.draft; if (!f) return; text = f.type === "construct" ? constructTool(f.kind).help : FEATURES[f.type].help; }
       clear(help);
       help.append(h("strong", null, t.querySelector(".tt-name")?.textContent ?? ""), h("p", null, text));
@@ -4106,7 +4255,7 @@ export class App {
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
       group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
-      group("Sketch", [["L R C A", "Line · rectangle · circle · arc"], ["P O", "Polygon · slot"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"], ["Tab (while drawing)", "Next snap, where several overlap"]]),
+      group("Sketch", [["L R C A", "Line · rectangle · circle · arc (the shape of each you used last)"], ["P O E N", "Polygon · slot · ellipse · spline"], ["Right-click a shape's button", "Its other shapes"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"], ["Tab (while drawing)", "Next snap, where several overlap"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
   /**
@@ -4599,7 +4748,12 @@ export class App {
     // while a tool is open: a red ✕ where the logo was, the tool's name where the part's name was, and its
     // Parameters and Confirm beside undo/redo
     // (with the keypad up, ✕ puts the keypad away first — the tool stays)
-    E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => { if (keypadOpen()) { closeKeypad(false); return; } if (this.mode === "sketch") this.cancelSketch(); else this.cancelFeature(); } }, icon("close", 28));
+    E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => {
+      if (keypadOpen()) { closeKeypad(false); return; }
+      // on a phone, with a sketch tool on, ✕ just puts the tool down (back to Select); in Select it leaves the sketch
+      if (this.mode === "sketch" && this.skPhone() && (this.sketcher.toolId !== "select" || this.sketcher.busy)) { this.closeSkMenus(); this.sketcher.cancelTool(); return; }
+      if (this.mode === "sketch") this.cancelSketch(); else this.cancelFeature();
+    } }, icon("close", 28));
     E.toolTitle = h("button", { class: "tool-title", "aria-describedby": "tool-help" });
     E.toolHelp = h("div", { class: "tool-help", id: "tool-help", role: "tooltip" });
     E.paramsBtn = h("button", { class: "icon-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => (this.paramsOpen ? this.closeParams() : this.toggleParams(true)) }, icon("tune", 28));
@@ -4611,7 +4765,8 @@ export class App {
       E.toolCancel,
       // the part name with its storage badge tucked in at the end
       h("div", { class: "doc-name" }, E.title, E.sync), E.toolTitle, E.viewOnly, E.busy, h("span", { class: "grow" }), E.copyMine,
-      // sketching: Finish beside undo/redo (the red ✕ cancels)
+      // sketching: the switches (desktop), then Finish (the red ✕ cancels)
+      E.skToggles = h("div", { class: "sk-toggles", role: "group", "aria-label": "Sketch switches" }),
       E.finish, E.paramsBtn, E.confirm,
       // command search, at the far right
       h("button", { class: "icon-btn big search-btn", "aria-label": "Search commands", title: "Search tools and commands (S)", onclick: () => this.openSearch() }, icon("search", 26)));
@@ -4636,6 +4791,13 @@ export class App {
     E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
     E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
     E.sketchbar = h("div", { class: "sketchbar" });
+    // a tap anywhere else puts an open sketch menu away (the tap still does its job)
+    document.addEventListener("pointerdown", (e) => {
+      if (!(this.skTray || this.skFly) || this.mode !== "sketch") return;
+      const t = e.target as Node;
+      if (E.sketchbar.contains(t) || E.toolTitle.contains(t)) return;
+      this.closeSkMenus(); this.renderSketchUI();
+    }, true);
     E.timeline = h("div", { class: "timeline", role: "list", "aria-label": "Timeline" });
     // a click between steps (anywhere on the bare timeline) snaps the end-of-timeline slider to that gap
     E.timeline.addEventListener("click", (e) => {
@@ -4830,7 +4992,10 @@ export class App {
     if (this.mode === "sketch") {
       // while sketching: its own tools first
       const sk = this.sketcher;
-      for (const t of SKETCH_TOOLS) out.push({ label: t.label, path: "Sketch tools", icon: t.icon, keys: t.key || undefined, words: SKETCH_HELP[t.t], run: () => sk.setTool(t.t) });
+      out.push({ label: "Select", path: "Sketch tools", icon: "dot", keys: "S", words: SKETCH_HELP.select, run: () => this.pickSkTool("select") });
+      for (const f of DRAW) for (const t of f.tools) out.push({ label: toolName(t), path: f.tools.length > 1 ? `Sketch tools › ${f.label}` : "Sketch tools", icon: t.icon, keys: t === f.tools[0] ? f.key : undefined, words: t.hint, run: () => this.pickSkTool(t.id) });
+      for (const t of CONSTRAIN) out.push({ label: toolName(t), path: "Sketch tools › Constrain", icon: t.icon, words: t.hint, run: () => this.pickSkTool(t.id) });
+      for (const t of [DIMENSION, ...MODIFY, PHOTO]) out.push({ label: t.label, path: "Sketch tools", icon: t.icon, keys: t.key, words: SKETCH_HELP[t.id] ?? t.hint, run: () => this.pickSkTool(t.id) });
       out.push({ label: "Finish sketch", path: "Sketch", icon: "check", keys: "Enter", run: () => this.finishSketch(true) });
       out.push({ label: "Cancel sketch", path: "Sketch", icon: "close", run: () => this.cancelSketch() });
     }
@@ -5664,18 +5829,20 @@ export { toWorld };
 type UiSize = "compact" | "normal" | "large" | "xl";
 const UI_SIZES: [UiSize, string, number][] = [["compact", "Compact", 0.88], ["normal", "Normal", 1], ["large", "Large", 1.15], ["xl", "Extra large", 1.3]];
 
-const SKETCH_TOOLS: { t: SketchTool; label: string; icon: string; key: string }[] = [
-  { t: "select", label: "Select", icon: "dot", key: "S" }, { t: "line", label: "Line", icon: "line", key: "L" }, { t: "rect", label: "Rectangle", icon: "rect", key: "R" },
-  { t: "rectCenter", label: "Center rect", icon: "rectCenter", key: "" }, { t: "circle", label: "Circle", icon: "circle", key: "C" }, { t: "arc", label: "Arc", icon: "arc", key: "A" }, { t: "spline", label: "Spline", icon: "spline", key: "N" },
-  { t: "polygon", label: "Polygon", icon: "polygon", key: "P" }, { t: "slot", label: "Slot", icon: "slot", key: "O" }, { t: "point", label: "Point", icon: "point", key: "" },
-  { t: "dimension", label: "Dimension", icon: "dimension", key: "D" }, { t: "trim", label: "Trim", icon: "trim", key: "T" },
-  { t: "fillet", label: "Fillet", icon: "fillet", key: "F" }, { t: "offset", label: "Offset", icon: "offset", key: "" },
-  { t: "mirror", label: "Mirror", icon: "mirror", key: "M" }, { t: "pattern", label: "Pattern", icon: "pattern", key: "" },
-  { t: "project", label: "Project", icon: "project", key: "" },
-  { t: "photo", label: "Photo", icon: "photo", key: "" },
-];
 /** what each sketch tool does (hold its name in the top bar) */
 const SKETCH_HELP: Record<string, string> = {
+  lineArc: "Draw lines as usual. To curve, press on the last point and drag away: an arc leaves it smoothly and ends where you let go. Tap on for more lines.",
+  centerline: "A dashed construction line — to mirror across, revolve around, or line things up with. It isn't part of the shape.",
+  ellipse: "Tap the centre, then the end of one axis, then how wide it is the other way. Its two axes are dashed lines: dimension them to set its size.",
+  ellipsePart: "Draw an ellipse as usual, then tap where the part you want starts and go round to where it ends.",
+  splineCP: "Tap points that pull the curve towards them — it starts and ends on the first and last, and bends smoothly between. Drag the points to reshape it.",
+  arcTangent: "Tap the end of a line or arc, then where the arc should end. It leaves the line smoothly, with no corner.",
+  arcCenter: "Tap the centre, then the start (that sets the radius), then go round the way you want and tap the end.",
+  circleTan2: "Tap two lines or curves, then about where the circle goes: it touches both. Its size can still change — dimension it.",
+  circleTan3: "Tap three lines or curves: the circle touches all three.",
+  extend: "Tap near the end of a line: it runs on to the next line or curve it meets, and stays touching it.",
+  break: "Tap a line or arc where it should split in two. Each half can then be changed, trimmed or deleted on its own.",
+  chamfer: "Tap a corner where two lines meet, then key in how far back to cut each line. The cut is a dimension you can change later.",
   select: "Tap lines, points and dimensions to select them — then constrain, mirror, pattern or delete them with the buttons along the bottom. Drag a point to move it. Tap a dimension to change it.",
   line: "Tap where a line starts, then where it ends. Keep tapping to draw connected lines; tap the first point again to close the shape.",
   rect: "Tap one corner, then the opposite corner. Key in the width and height to make it exact.",
@@ -5716,6 +5883,7 @@ function sketchPoints(sk: SketchFeature): THREE.Vector3[] {
       for (let k = 0; k <= 16; k++) { const a = a0 + ((a1 - a0) * k) / 16; at(c.x + e.r * Math.cos(a), c.y + e.r * Math.sin(a)); }
     }
     else if (e.kind === "spline") e.pts.forEach(pt);
+    else if (e.kind === "ellipse") { pt(e.c); pt(e.a); pt(e.b); const c = pts.get(e.c), a = pts.get(e.a); if (c && a) at(2 * c.x - a.x, 2 * c.y - a.y); const b = pts.get(e.b); if (c && b) at(2 * c.x - b.x, 2 * c.y - b.y); }
     else pt(e.p);
   }
   return out;
@@ -5731,6 +5899,7 @@ function sketchBounds(sk: SketchFeature): [number, number, number, number] | nul
     else if (e.kind === "circle") add(e.c, e.r);
     else if (e.kind === "arc") { add(e.s); add(e.e); add(e.c, e.r); }
     else if (e.kind === "spline") e.pts.forEach((p) => add(p));
+    else if (e.kind === "ellipse") { const c = pts.get(e.c), a = pts.get(e.a), b = pts.get(e.b); if (c && a && b) add(e.c, Math.max(Math.hypot(a.x - c.x, a.y - c.y), Math.hypot(b.x - c.x, b.y - c.y))); }
     else add(e.p);
   }
   return isFinite(x0) ? [x0, y0, x1, y1] : null;

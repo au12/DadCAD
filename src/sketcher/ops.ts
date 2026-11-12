@@ -6,7 +6,7 @@ import type { ConstructGeom, PlaneDef, SketchFeature, SkConstraint, SkConstraint
 import { uid } from "../core/types";
 import { isSystem } from "../core/solver";
 import { cross, d2, dot, norm, normAngle, toLocal } from "../core/vec";
-import { bezAt, bezDeriv, entityBeziers, splineAt, splineBeziers, splinePoly, type Bez } from "../core/spline";
+import { bezAt, bezDeriv, curveBeziers, spanBeziers, splineAt, splineBeziers, splinePoly, type Bez } from "../core/spline";
 import { splineCrossings } from "../core/regions";
 
 type Sk = SketchFeature;
@@ -26,7 +26,8 @@ const crossz = (a: V2, b: V2) => a[0] * b[1] - a[1] * b[0];
 const dotv = (a: V2, b: V2) => a[0] * b[0] + a[1] * b[1];
 const ends = (e: SkEntity): [string, string] | null => (e.kind === "line" ? [e.p1, e.p2] : e.kind === "arc" ? [e.s, e.e]
   : e.kind === "spline" && e.ends ? e.ends // a trimmed spline: its cut ends
-  : e.kind === "spline" && !e.closed && e.pts.length >= 2 ? [e.pts[0], e.pts[e.pts.length - 1]] : null);
+  : e.kind === "spline" && !e.closed && e.pts.length >= 2 ? [e.pts[0], e.pts[e.pts.length - 1]]
+  : e.kind === "ellipse" && e.s && e.e ? [e.s, e.e] : null);
 const isCurve = (e: SkEntity) => e.kind === "line" || e.kind === "arc" || e.kind === "circle";
 
 /** points that are the same location as `pid` through shared ids or coincident constraints */
@@ -99,6 +100,40 @@ export function applyFillet(sk: Sk, pid: string, r: number, radiusExpr?: string)
   return arc;
 }
 
+/**
+ * Cut a corner off at an angle: both lines pulled back `d` from the corner and joined by a new line. The corner stays
+ * as a construction point, with construction lines back to the cut, so the cut's size is a dimension like any other.
+ */
+export function planChamfer(sk: Sk, pid: string, d: number) {
+  const cl = cornerLines(sk, pid);
+  if (!cl) throw new Error("Tap a corner where exactly two lines meet");
+  if (!(d > 0)) throw new Error("The distance has to be more than zero");
+  const P = ptOf(sk, cl.k1);
+  const o1 = ptOf(sk, cl.l1.p1 === cl.k1 ? cl.l1.p2 : cl.l1.p1), o2 = ptOf(sk, cl.l2.p1 === cl.k2 ? cl.l2.p2 : cl.l2.p1);
+  const L1 = d2(P, o1), L2 = d2(P, o2);
+  const u1 = unit(sub(o1, P)), u2 = unit(sub(o2, P));
+  const th = Math.acos(Math.max(-1, Math.min(1, dotv(u1, u2))));
+  if (th < (1 * Math.PI) / 180 || th > (179 * Math.PI) / 180) throw new Error("Those lines are (almost) in a straight line — no corner to cut");
+  if (d > L1 - 1e-6 || d > L2 - 1e-6) throw new Error(`That's more than these lines allow (max ≈ ${Math.floor(Math.min(L1, L2) * 100) / 100} mm)`);
+  return { cl, corner: P, t1: addv(P, mul(u1, d)), t2: addv(P, mul(u2, d)) };
+}
+export function applyChamfer(sk: Sk, pid: string, d: number, expr?: string): string {
+  const { cl, corner, t1, t2 } = planChamfer(sk, pid, d);
+  const l1 = entOf(sk, cl.l1.id) as SkEntity & { kind: "line" }, l2 = entOf(sk, cl.l2.id) as SkEntity & { kind: "line" };
+  const gone = coincidentSet(sk, pid);
+  sk.constraints = sk.constraints.filter((c) => !c.refs.some((x) => gone.has(x)));
+  const a = addPt(sk, t1), b = addPt(sk, t2);
+  if (l1.p1 === cl.k1) l1.p1 = a; else l1.p2 = a;
+  if (l2.p1 === cl.k2) l2.p1 = b; else l2.p2 = b;
+  const ch = addEnt(sk, { kind: "line", p1: a, p2: b, construction: !!(l1.construction && l2.construction) } as any);
+  const k = addPt(sk, corner);
+  const c1 = addEnt(sk, { kind: "line", p1: a, p2: k, construction: true } as any), c2 = addEnt(sk, { kind: "line", p1: b, p2: k, construction: true } as any);
+  addCon(sk, "parallel", [l1.id, c1]); addCon(sk, "parallel", [l2.id, c2]);
+  addCon(sk, "equal", [c1, c2]);
+  addCon(sk, "distance", [c1], { expr: expr ?? String(Math.round(d * 1e4) / 1e4), value: d });
+  return ch;
+}
+
 // ------------------------------------------------------------------ chains
 export interface Chain { items: { id: string; fwd: boolean }[]; closed: boolean }
 
@@ -106,10 +141,10 @@ export interface Chain { items: { id: string; fwd: boolean }[]; closed: boolean 
 /** `splines`: open splines join the chain too (sweep paths); otherwise only lines and arcs do */
 export function chainFrom(sk: Sk, eid: string, opts: { splines?: boolean } = {}): Chain {
   const e0 = entOf(sk, eid);
-  if (!e0 || !(isCurve(e0) || (opts.splines && e0.kind === "spline")) || isSystem(e0.id)) throw new Error("Tap a line, arc or circle");
-  if (e0.kind === "circle" || (e0.kind === "spline" && e0.closed && !e0.range)) return { items: [{ id: e0.id, fwd: true }], closed: true };
+  if (!e0 || !(isCurve(e0) || (opts.splines && (e0.kind === "spline" || e0.kind === "ellipse"))) || isSystem(e0.id)) throw new Error("Tap a line, arc or circle");
+  if (e0.kind === "circle" || (e0.kind === "spline" && e0.closed && !e0.range) || (e0.kind === "ellipse" && !(e0.s && e0.e))) return { items: [{ id: e0.id, fwd: true }], closed: true };
   const constr = !!e0.construction;
-  const pool = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || (opts.splines && e.kind === "spline" && (!e.closed || !!e.range))) && !isSystem(e.id) && !!e.construction === constr);
+  const pool = sk.entities.filter((e) => (e.kind === "line" || e.kind === "arc" || (opts.splines && ((e.kind === "spline" && (!e.closed || !!e.range)) || (e.kind === "ellipse" && !!e.s && !!e.e)))) && !isSystem(e.id) && !!e.construction === constr);
   // map every endpoint to a canonical id so coincident-constrained ends join
   const canon = new Map<string, string>();
   for (const e of pool) for (const p of ends(e)!) if (!canon.has(p)) { const set = coincidentSet(sk, p); for (const q of set) canon.set(q, p); }
@@ -213,10 +248,11 @@ function joinPoint(A: OffCurve, B: OffCurve, near: V2): V2 | null {
 export function applySplineOffset(sk: Sk, eid: string, dist: number, flip = false): string[] {
   if (!(Math.abs(dist) > 1e-9)) throw new Error("The offset distance can't be zero");
   const e = entOf(sk, eid);
-  if (!e || e.kind !== "spline") throw new Error("Tap a spline");
-  const pts = e.pts.map((id) => ptOf(sk, id));
-  const closed = !!e.closed && pts.length >= 3 && !e.range; // a trimmed loop is an open stretch
-  const bs = entityBeziers(pts, !!e.closed && pts.length >= 3, e.range);
+  if (!e || (e.kind !== "spline" && e.kind !== "ellipse")) throw new Error("Tap a spline");
+  // (an ellipse too: its offset isn't an ellipse, so it comes out as a spline that follows it)
+  const cb = curveBeziers(e, (id) => ptOf(sk, id));
+  const closed = !!cb?.closed; // a trimmed loop is an open stretch
+  const bs = cb?.bs ?? [];
   if (!bs.length) throw new Error("That spline is too short to offset");
   let side = 1;
   if (closed) { const poly = splinePoly(bs, 16); let a = 0; for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i + 1) % poly.length]; a += p[0] * q[1] - q[0] * p[1]; } side = a > 0 ? -1 : 1; }
@@ -253,7 +289,7 @@ export function applySplineOffset(sk: Sk, eid: string, dist: number, flip = fals
 }
 
 export function applyOffset(sk: Sk, eid: string, dist: number, flip = false): string[] {
-  if (entOf(sk, eid)?.kind === "spline") return applySplineOffset(sk, eid, dist, flip);
+  if (entOf(sk, eid)?.kind === "spline" || entOf(sk, eid)?.kind === "ellipse") return applySplineOffset(sk, eid, dist, flip);
   if (!(Math.abs(dist) > 1e-9)) throw new Error("The offset distance can't be zero");
   const ch = chainFrom(sk, eid);
   const constr = !!entOf(sk, eid)!.construction;
@@ -374,7 +410,9 @@ export function applyMirror(sk: Sk, ids: string[], lineId: string): string[] {
     else if (e.kind === "point") made.push(addEnt(sk, { kind: "point", p: mp(e.p), construction: cons } as any));
     else if (e.kind === "circle") { const id = addEnt(sk, { kind: "circle", c: mp(e.c), r: e.r, construction: cons } as any); addCon(sk, "equal", [e.id, id]); made.push(id); }
     else if (e.kind === "arc") made.push(addEnt(sk, { kind: "arc", c: mp(e.c), s: mp(e.e), e: mp(e.s), r: e.r, construction: cons } as any)); // reflection flips the turning direction
-    else if (e.kind === "spline") made.push(addEnt(sk, { kind: "spline", pts: e.pts.map(mp), closed: !!e.closed, range: e.range, ends: e.ends?.map(mp), construction: cons } as any));
+    else if (e.kind === "spline") made.push(addEnt(sk, { kind: "spline", pts: e.pts.map(mp), closed: !!e.closed, range: e.range, ends: e.ends?.map(mp), cp: e.cp, construction: cons } as any));
+    // (a reflected part ellipse runs the other way round: its ends swap)
+    else if (e.kind === "ellipse") made.push(addEnt(sk, { kind: "ellipse", c: mp(e.c), a: mp(e.a), b: mp(e.b), ...(e.s && e.e ? { s: mp(e.e), e: mp(e.s) } : {}), construction: cons } as any));
   }
   return made;
 }
@@ -409,7 +447,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
     for (const e of ents) {
       const ne: any = { ...e, id: undefined, construction: !!e.construction };
       delete ne.id; delete ne.ref; delete ne.link;
-      for (const key of ["p1", "p2", "c", "s", "e", "p"]) if (ne[key]) ne[key] = map.get(ne[key]);
+      for (const key of ["p1", "p2", "c", "s", "e", "p", "a", "b"]) if (ne[key]) ne[key] = map.get(ne[key]);
       if (Array.isArray(ne.pts)) ne.pts = ne.pts.map((q: string) => map.get(q));
       if (Array.isArray(ne.ends)) ne.ends = ne.ends.map((q: string) => map.get(q));
       const id = addEnt(sk, ne);
@@ -422,6 +460,7 @@ export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
 }
 export function entPoints(e: SkEntity): string[] {
   if (e.kind === "spline") return [...e.pts, ...(e.ends ?? [])];
+  if (e.kind === "ellipse") return [e.c, e.a, e.b, ...(e.s && e.e ? [e.s, e.e] : [])];
   if (e.kind === "line") return [e.p1, e.p2];
   if (e.kind === "circle") return [e.c];
   if (e.kind === "arc") return [e.c, e.s, e.e];
@@ -550,7 +589,7 @@ export function syncSplineEnds(sk: Sk) {
     const pts = e.pts.map((id) => sk.points.find((q) => q.id === id)).filter(Boolean) as { x: number; y: number }[];
     if (pts.length !== e.pts.length || pts.length < 2) continue;
     const loop = !!e.closed && pts.length >= 3;
-    const full = splineBeziers(pts.map((p) => [p.x, p.y] as V2), loop);
+    const full = spanBeziers(pts.map((p) => [p.x, p.y] as V2), loop, e.cp);
     const next: [number, number] = [e.range[0], e.range[1]];
     for (const i of [0, 1] as const) {
       const by = e.cutBy?.[i];

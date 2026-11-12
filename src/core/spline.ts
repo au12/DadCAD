@@ -47,9 +47,9 @@ export function inRange(t: number, r?: [number, number]): boolean {
   if (!r) return true;
   return r[1] >= r[0] ? t >= r[0] - 1e-9 && t <= r[1] + 1e-9 : t >= r[0] - 1e-9 || t <= r[1] + 1e-9;
 }
-/** the spans of a sketch spline as drawn: the whole curve through `pts`, or just its `range` */
-export function entityBeziers(pts: V2[], closed: boolean, range?: [number, number]): Bez[] {
-  const full = splineBeziers(pts, closed);
+/** the spans of a sketch spline as drawn: the whole curve through `pts` (or pulled by them, `cp`), or just its `range` */
+export function entityBeziers(pts: V2[], closed: boolean, range?: [number, number], cp?: boolean): Bez[] {
+  const full = spanBeziers(pts, closed, cp);
   if (!range || !full.length) return full;
   const [a, b] = range;
   return b > a ? splineSub(full, a, b) : [...splineSub(full, a, 1), ...splineSub(full, 0, b)];
@@ -163,3 +163,139 @@ const lerp = (a: V2, b: V2, t: number): V2 => [a[0] + (b[0] - a[0]) * t, a[1] + 
 const sub = (a: V2, b: V2): V2 => [a[0] - b[0], a[1] - b[1]];
 const scale = (a: V2, s: number): V2 => [a[0] * s, a[1] * s];
 const dist = (a: V2, b: V2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+// ---------------------------------------------------------------- control-point splines and ellipses
+
+/** a spline's whole curve: through its points, or (`cp`) pulled by them as control points */
+export function spanBeziers(pts: V2[], closed = false, cp = false): Bez[] {
+  return cp ? bsplineBeziers(pts, closed) : splineBeziers(pts, closed);
+}
+
+/**
+ * A uniform B-spline pulled by control points, as cubic Bézier spans. Open: clamped, so it starts on the first point
+ * and ends on the last, heading towards the next one in (degree 3, or less with fewer than 4 points). Closed: a
+ * periodic cubic round all of them.
+ */
+export function bsplineBeziers(cps: V2[], closed = false): Bez[] {
+  const n = cps.length;
+  if (n < 2) return [];
+  if (closed && n >= 3) {
+    const out: Bez[] = [];
+    for (let i = 0; i < n; i++) {
+      const q0 = cps[i], q1 = cps[(i + 1) % n], q2 = cps[(i + 2) % n], q3 = cps[(i + 3) % n];
+      out.push([
+        [(q0[0] + 4 * q1[0] + q2[0]) / 6, (q0[1] + 4 * q1[1] + q2[1]) / 6], lerp(q1, q2, 1 / 3), lerp(q1, q2, 2 / 3),
+        [(q1[0] + 4 * q2[0] + q3[0]) / 6, (q1[1] + 4 * q2[1] + q3[1]) / 6],
+      ]);
+    }
+    return out;
+  }
+  const p = Math.min(3, n - 1);
+  // clamped uniform knots, then every inner knot inserted until the curve falls apart into Bézier pieces (Boehm)
+  const U: number[] = [];
+  for (let i = 0; i <= p; i++) U.push(0);
+  for (let i = 1; i < n - p; i++) U.push(i);
+  for (let i = 0; i <= p; i++) U.push(n - p);
+  let P = cps.map((q) => [q[0], q[1]] as V2);
+  for (let u = 1; u < n - p; u++) {
+    for (let mult = 1; mult < p; mult++) {
+      let k = 0; while (k + 1 < U.length && U[k + 1] <= u) k++;
+      const sMul = U.filter((x) => x === u).length;
+      const Q: V2[] = [];
+      for (let i = 0; i <= P.length; i++) {
+        if (i <= k - p) Q.push(P[i]);
+        else if (i <= k - sMul) { const a = (u - U[i]) / (U[i + p] - U[i]); Q.push([(1 - a) * P[i - 1][0] + a * P[i][0], (1 - a) * P[i - 1][1] + a * P[i][1]]); }
+        else Q.push(P[i - 1]);
+      }
+      P = Q; U.splice(k + 1, 0, u);
+    }
+  }
+  const out: Bez[] = [];
+  for (let j = 0; j + p < P.length; j += p) {
+    const q = P.slice(j, j + p + 1);
+    if (p === 3) out.push([q[0], q[1], q[2], q[3]]);
+    else if (p === 2) out.push([q[0], lerp(q[0], q[1], 2 / 3), lerp(q[2], q[1], 2 / 3), q[2]]);
+    else out.push([q[0], lerp(q[0], q[1], 1 / 3), lerp(q[0], q[1], 2 / 3), q[1]]);
+  }
+  return out;
+}
+
+/** an ellipse's frame: centre, unit direction of its first axis, the square one (anticlockwise of it), half-axes */
+export interface EllipseFrame { c: V2; u: V2; v: V2; A: number; B: number }
+export function ellipseFrame(c: V2, a: V2, b: V2): EllipseFrame | null {
+  const A = dist(c, a), B = dist(c, b);
+  if (!(A > 1e-9) || !(B > 1e-9)) return null;
+  const u: V2 = [(a[0] - c[0]) / A, (a[1] - c[1]) / A];
+  return { c, u, v: [-u[1], u[0]], A, B };
+}
+/** where on the ellipse: c + A·cos t·u + B·sin t·v */
+export function ellipsePoint(f: EllipseFrame, t: number): V2 {
+  const x = f.A * Math.cos(t), y = f.B * Math.sin(t);
+  return [f.c[0] + x * f.u[0] + y * f.v[0], f.c[1] + x * f.u[1] + y * f.v[1]];
+}
+/** the curve parameter t of the point of the ellipse in line with p from the centre (scaled to a circle) */
+export function ellipseParam(f: EllipseFrame, p: V2): number {
+  const dx = p[0] - f.c[0], dy = p[1] - f.c[1];
+  return Math.atan2((dx * f.v[0] + dy * f.v[1]) / f.B, (dx * f.u[0] + dy * f.u[1]) / f.A);
+}
+/** the point on the ellipse nearest p (and t), by Newton from the scaled guess */
+export function ellipseNearest(f: EllipseFrame, p: V2): { t: number; p: V2 } {
+  const dx = p[0] - f.c[0], dy = p[1] - f.c[1];
+  const x = dx * f.u[0] + dy * f.u[1], y = dx * f.v[0] + dy * f.v[1];
+  let t = Math.atan2(y * f.A, x * f.B);
+  for (let i = 0; i < 20; i++) {
+    const ct = Math.cos(t), st = Math.sin(t);
+    const g = (f.B * f.B - f.A * f.A) * ct * st + x * f.A * st - y * f.B * ct;
+    const dg = (f.B * f.B - f.A * f.A) * (ct * ct - st * st) + x * f.A * ct + y * f.B * st;
+    if (Math.abs(dg) < 1e-14) break;
+    const step = g / dg; t -= step;
+    if (Math.abs(step) < 1e-13) break;
+  }
+  return { t, p: ellipsePoint(f, t) };
+}
+/**
+ * An ellipse (or the part from t0 anticlockwise by `sweep`) as cubic Bézier spans: a circle's quarter-turn spans,
+ * stretched — eight to the full turn, within a few millionths of the size of the true curve.
+ */
+export function ellipseBeziers(f: EllipseFrame, t0 = 0, sweep = 2 * Math.PI): Bez[] {
+  const n = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 4) - 1e-9));
+  const h = sweep / n, k = (4 / 3) * Math.tan(h / 4);
+  const map = (x: number, y: number): V2 => [f.c[0] + f.A * x * f.u[0] + f.B * y * f.v[0], f.c[1] + f.A * x * f.u[1] + f.B * y * f.v[1]];
+  const out: Bez[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = t0 + h * i, b = a + h;
+    const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+    out.push([map(ca, sa), map(ca - k * sa, sa + k * ca), map(cb + k * sb, sb - k * cb), map(cb, sb)]);
+  }
+  return out;
+}
+/** where a (partial) ellipse starts on its curve and how far round it goes */
+export function ellipseSpan(f: EllipseFrame, s?: V2, e?: V2): { t0: number; sweep: number } {
+  if (!s || !e) return { t0: 0, sweep: 2 * Math.PI };
+  const t0 = ellipseParam(f, s);
+  let sw = ellipseParam(f, e) - t0;
+  while (sw <= 1e-9) sw += 2 * Math.PI;
+  while (sw > 2 * Math.PI) sw -= 2 * Math.PI;
+  return { t0, sweep: sw };
+}
+/**
+ * A sketch curve that's drawn as Bézier spans (a spline or an ellipse), as those spans: the same ones every consumer
+ * uses (drawing, regions, the kernel, export). `closed`: a whole loop. Null for anything else, or a degenerate one.
+ */
+export function curveBeziers(e: { kind: string; [k: string]: any }, P: (id: string) => V2 | undefined): { bs: Bez[]; closed: boolean } | null {
+  if (e.kind === "spline") {
+    const pts = (e.pts as string[]).map(P);
+    if (pts.some((q) => !q) || pts.length < 2) return null;
+    const closed = !!e.closed && pts.length >= 3;
+    return { bs: entityBeziers(pts as V2[], closed, e.range, e.cp), closed: closed && !e.range };
+  }
+  if (e.kind === "ellipse") {
+    const c = P(e.c), a = P(e.a), b = P(e.b);
+    if (!c || !a || !b) return null;
+    const f = ellipseFrame(c, a, b); if (!f) return null;
+    const s = e.s ? P(e.s) : undefined, en = e.e ? P(e.e) : undefined;
+    const sp = ellipseSpan(f, s, en);
+    return { bs: ellipseBeziers(f, sp.t0, sp.sweep), closed: !(s && en) };
+  }
+  return null;
+}

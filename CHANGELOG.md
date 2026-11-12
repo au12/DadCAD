@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.20.0 — 2026-11-12
+
+Sketching is laid out the way you reach for it, with every shape drawn every way you'd expect — 3-point rectangles, tangent circles, centre arcs, curved slots, ellipses and more — and on a phone, each tool hands you back to Select when it's done.
+
+### Added
+- **Every shape, every way you'd draw it.** Each shape is a family now, with its variants: Line (line, centerline, from its middle, Line + arc), Rectangle (2-corner, from the middle, 3-point at any angle, 3-point from the middle, parallelogram), Circle (centre, 2-point, 3-point, touching two or three lines or curves), Arc (3-point, tangent off the end of a line or arc, from its centre — round whichever way you go), Polygon (corners on a circle, flats on a circle so a nut's size across the flats is the dimension, or from one side), Slot (centre to centre, overall length, from its middle, curved through 3 points, curved round a centre), Ellipse (whole, or part of one) and Spline (through points, or pulled by control points). Each is made of ordinary lines, arcs, circles and constraints, so dimensions, trimming, mirroring and extruding treat them like anything else. A 3-point rectangle comes out with 5 ways to move (place, turn, two sizes), a polygon by its flats with 4, exactly as you'd expect.
+- **Ellipses.** Tap the centre, the end of one axis, and how wide it is the other way. Its axes are dashed lines through the centre: dimension them and it resizes. A part ellipse is drawn the same way, then from where it starts round to where it ends. They extrude, revolve, sweep along, offset, mirror, pattern and export to DXF / SVG; an extruded 40 × 16 ellipse 5 mm tall is within 0.2% of π·20·8·5.
+- **Line + arc.** Draw lines as usual; press on the last point and drag away for an arc that leaves it smoothly, then carry on with lines.
+- **Extend, Break and sketch Chamfer.** *Extend* runs the end of a line on to the next line or curve it meets and keeps it there. *Break* splits a line or arc where you tap (at a crossing if one's close), the halves kept in line. *Chamfer* cuts a corner off at an angle; the cut is a dimension you can change later.
+- **Constraints as tools.** Pick Horizontal, Tangent, Symmetric… and tap what it applies to; with things already selected it's added straight away. Fix works on a whole line (both ends pinned).
+
+### Changed
+- **Desktop: one row of tools, families showing the shape you used last.** Select, then Line, Rectangle, Circle, Arc, Polygon, Slot, Ellipse, Spline (each showing the shape you used last — click it for that, click its corner or right-click it for the others), Point; Constrain, Dimension, Trim (Extend, Break), Fillet (Chamfer), Offset, Mirror, Pattern, Project; Photo and More (DXF / SVG). The switches — Construction, Constraints, Snap, 3D view — moved up beside Finish. A tool stays on until you pick another, as before. `E` starts an ellipse; `R`, `C`, `A`… start the shape of that family you used last.
+- **Phone: Constrain · Dimension · Draw · Modify · More.** Five buttons along the bottom, each opening a menu like Create's. Draw shows the families: tap one and it starts the shape you used last, and shows the others to switch to. Modify has every editing tool in one tray; More has the switches, then Photo and DXF / SVG. The shape in use shows by its name in the top bar — tap it to change it.
+- **Phone: back to Select when a tool's done.** Drawing a shape, rounding a corner, adding a constraint or a dimension, importing a photo — each hands you back to Select, so the next tap selects rather than drawing something you didn't mean. Long-press a tool to keep it on for a run of the same thing; ✕ (grey while a tool's on) puts it down, and in Select ✕ leaves the sketch as before.
+- **Which shape a family starts with is the one you used last** (remembered on each device); until you've picked one, the first in its list.
+
+
 ## v0.19.1 — 2026-11-11
 
 The view keeps up with what you're doing: it follows a shape as it gets smaller, not only bigger, stays on what you just made when you confirm instead of jumping out to everything, and makes room when a panel or the keypad opens.

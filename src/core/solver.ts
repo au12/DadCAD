@@ -2,10 +2,10 @@
 // and constraints into parameters and rules, and the solver's answers back into positions, sizes and explanations.
 import { evaluate, type EvalCtx } from "./expr";
 import type { SketchFeature, SkConstraint, SkEntity, SkPoint } from "./types";
-import { nearestInRange, splineBeziers } from "./spline";
+import { nearestInRange, spanBeziers } from "./spline";
 import { System, type Report } from "./solve/system";
 import {
-  Angle, ArcMidpoint, Distance, EqualLength, LineDistance, Linear, Link, MirrorMid, MirrorSquare, OnCircle, OnSpline,
+  Angle, ArcMidpoint, Distance, EqualLength, LineDistance, Linear, Link, MirrorMid, MirrorSquare, OnCircle, OnEllipse, OnSpline,
   Parallel, Perpendicular, Pin, TangentAt, TangentCircles, TangentLine, type Rule, type TangentDef,
 } from "./solve/rules";
 
@@ -98,6 +98,14 @@ function build(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>, holdAlong?: 
     sys.add(new OnCircle(`${e.id}#rules`, en, c, r), true);
   }
   const len = (a: string, b: string) => { const p = pts.get(a), q = pts.get(b); return p && q ? Math.hypot(q.x - p.x, q.y - p.y) : 0; };
+  // an ellipse's own rules: its second axis square to the first, and a part ellipse's ends on the curve
+  for (const e of sk.entities) {
+    if (e.kind !== "ellipse") continue;
+    const c = P(e.c), a = P(e.a), b = P(e.b);
+    if (!c || !a || !b) continue;
+    sys.add(new Perpendicular(`${e.id}#rules`, c, a, c, b, Math.max(1e-3 * S, Math.min(S, Math.sqrt(len(e.c, e.a) * len(e.c, e.b))))), true);
+    for (const q of [e.s, e.e]) { const pq = q ? P(q) : null; if (pq) sys.add(new OnEllipse(`${e.id}#rules`, pq, c, a, b), true); }
+  }
   // a fixed length for angle-like rules: about the size of what they turn, so "how far off" reads as a distance
   // (the geometric mean of the sizes involved, kept between a thousandth of the sketch and the whole of it)
   const turnScale = (...ls: number[]) => {
@@ -128,6 +136,10 @@ function build(sk: SketchFeature, ctx: EvalCtx, keep?: Set<string>, holdAlong?: 
       const a = P(e.p1), b = P(e.p2);
       if (a && b && !tiny.has([e.p1, e.p2].sort().join("|"))) sys.guard([a[0], a[1], b[0], b[1]], min, e.id);
     } else if (e.kind === "circle" || e.kind === "arc") sys.guard([rad.get(e.id)!], min, e.id);
+    else if (e.kind === "ellipse") {
+      const c = P(e.c), a = P(e.a), b = P(e.b);
+      if (c && a && b) { sys.guard([c[0], c[1], a[0], a[1]], min, e.id); sys.guard([c[0], c[1], b[0], b[1]], min, e.id); }
+    }
   }
   return { sys, pt, rad, ids, along };
 }
@@ -229,12 +241,13 @@ function rulesFor(c: SkConstraint, val: number | undefined, X: Ctx): Rule[] {
       if (eb.kind === "line") { const l = lineEnds(eb); return l ? [new LineDistance(id, p, l[0], l[1], 0, true)] : []; }
       if (eb.kind === "circle" || eb.kind === "arc") { const cc = P(eb.c), r = radius(eb); return cc && r != null ? [new OnCircle(id, p, cc, r)] : []; }
       if (eb.kind === "point") { const q = P(eb.p); return q ? [new Link(id, p[0], q[0]), new Link(id, p[1], q[1])] : []; }
+      if (eb.kind === "ellipse") { const cc = P(eb.c), aa = P(eb.a), bb = P(eb.b); return cc && aa && bb ? [new OnEllipse(id, p, cc, aa, bb)] : []; }
       if (eb.kind === "spline") {
         const through = eb.pts.map((s) => P(s));
         if (through.some((t) => !t) || through.length < 2) return [];
         // where along the curve it sits: as remembered (so it doesn't hop to another nearest spot), else the nearest
         const here = pts.get(a)!, closed = !!eb.closed && eb.pts.length >= 3;
-        const bs = splineBeziers(eb.pts.map((s) => [pts.get(s)!.x, pts.get(s)!.y] as [number, number]), closed);
+        const bs = spanBeziers(eb.pts.map((s) => [pts.get(s)!.x, pts.get(s)!.y] as [number, number]), closed, eb.cp);
         const held = holdAlong?.get(id), t0 = held ?? c.along ?? nearestInRange(bs, [here.x, here.y], eb.range).t;
         // (measured along the curve in about mm: see OnSpline)
         let span = 0; for (let i = 1; i < eb.pts.length; i++) span += len(eb.pts[i - 1], eb.pts[i]);
@@ -242,7 +255,7 @@ function rulesFor(c: SkConstraint, val: number | undefined, X: Ctx): Rule[] {
         span = Math.max(span, 1e-6);
         const t = sys.addParam(t0 * span);
         along.push({ c, t, span, range: eb.range, closed });
-        const rules: Rule[] = [new OnSpline(id, p, t, through as P2[], closed, span)];
+        const rules: Rule[] = [new OnSpline(id, p, t, through as P2[], closed, span, !!eb.cp)];
         if (held != null) rules.push(new Pin(`${id}#end`, t, held * span));
         return rules;
       }
@@ -394,6 +407,7 @@ export function analyzeFreedom(sk: SketchFeature, ctx: EvalCtx = {}, _budgetMs =
     else if (e.kind === "line") { used.add(e.p1); used.add(e.p2); }
     else if (e.kind === "circle") used.add(e.c);
     else if (e.kind === "arc") { used.add(e.c); used.add(e.s); used.add(e.e); }
+    else if (e.kind === "ellipse") { for (const q of [e.c, e.a, e.b, e.s, e.e]) if (q) used.add(q); }
     else used.add(e.p);
   }
   for (const c of sk.constraints) for (const r of c.refs) used.add(r);

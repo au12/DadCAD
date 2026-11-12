@@ -238,3 +238,151 @@ I.cons = () => {
   tick(b, B, C, 0.5, 1.8, -0.6); tick(b, B, C, 0.5, 1.8, 0.6);
   return b;
 };
+
+// ------------------------------------------------ the sketch overhaul: shape variants and the new modify tools
+// (the plain Line, 3-point Arc, Corners-on-circle Polygon and Centre-to-centre Slot are the icons above)
+const rot = (pts: V2[], deg: number, c: V2 = [10, 10]): V2[] => {
+  const a = deg * D2R, cs = Math.cos(a), sn = Math.sin(a);
+  return pts.map(([x, y]) => [c[0] + (x - c[0]) * cs - (y - c[1]) * sn, c[1] + (x - c[0]) * sn + (y - c[1]) * cs] as V2);
+};
+const close = (p: V2[]) => [...p, p[0]];
+
+// ---------------------------------------------------------------- line family
+I.centerline = () => { const b = fit(); b.path("k", [[2.5, 16.5], [17.5, 3.5]], false, ' stroke-dasharray="4.2 1.6 0.8 1.6"'); return b; };
+I.lineMid = () => { const b = fit(); ink(b, [[3, 16.5], [17, 3.5]]); pt(b, [17, 3.5]); b.dot("k p", [10, 10], 2.4); inkDot(b, [10, 10], 1.1); return b; };
+I.lineArc = () => {
+  const b = fit(); ink(b, [[2.5, 15], [10, 15]]);
+  const a = arcPts(10, 9.5, 5.5, 90, -90, 20); ink(b, a);
+  pt(b, [2.5, 15]); pt(b, [10, 15], 1.35); pt(b, a[a.length - 1]);
+  return b;
+};
+// ---------------------------------------------------------------- rectangles
+I.rect3 = () => {
+  const b = fit(); const r = rot(rect(3.5, 6, 16.5, 14), -24);
+  shade(b, r); pt(b, r[0], 1.4); pt(b, r[1], 1.4); pt(b, r[2], 1.4);
+  return b;
+};
+I.rect3Center = () => {
+  const b = fit(); const r = rot(rect(3.5, 6, 16.5, 14), -24);
+  shade(b, r); inkDot(b, [10, 10], 1.4);
+  const m = rot([[16.5, 10]], -24)[0]; pt(b, m, 1.35); pt(b, r[2], 1.35);
+  return b;
+};
+I.parallelogram = () => {
+  const b = fit(); const p: V2[] = [[2.5, 15], [13, 15], [17.5, 5], [7, 5]];
+  shade(b, p); pt(b, p[0], 1.35); pt(b, p[1], 1.35); pt(b, p[2], 1.35);
+  return b;
+};
+// ---------------------------------------------------------------- circles
+I.circle2 = () => {
+  const b = fit(); shade(b, circ(10, 10, 7.6, 48));
+  ink(b, [[2.4, 10], [17.6, 10]], "k kw d"); pt(b, [2.4, 10]); pt(b, [17.6, 10]);
+  return b;
+};
+I.circle3 = () => {
+  const b = fit(); shade(b, circ(10, 10, 7.6, 48));
+  for (const a of [200, 315, 85]) pt(b, [10 + 7.6 * Math.cos(a * D2R), 10 + 7.6 * Math.sin(a * D2R)]);
+  return b;
+};
+I.circleTan2 = () => {
+  const b = fit();
+  ink(b, [[2, 18], [10, 2]]); ink(b, [[10, 2], [18, 18]]);
+  // circle tangent to both sides of the wedge
+  const c: V2 = [10, 12.4], r = 3.8; shade(b, circ(c[0], c[1], r, 40));
+  inkDot(b, [6.6, 10.7], 1); inkDot(b, [13.4, 10.7], 1);
+  return b;
+};
+I.circleTan3 = () => {
+  const b = fit(); const t: V2[] = [[2, 17], [18, 17], [10, 3]];
+  ink(b, close(t), "k kw");
+  const c: V2 = [10, 12.2], r = 4.6; shade(b, circ(c[0], c[1], r, 40));
+  inkDot(b, [10, 16.8], 0.95); inkDot(b, [6.1, 9.8], 0.95); inkDot(b, [13.9, 9.8], 0.95);
+  return b;
+};
+// ---------------------------------------------------------------- arcs
+I.arc3 = () => {
+  const b = fit(); const a = arcPts(10, 14, 8.2, 192, 348);
+  ink(b, a); pt(b, a[0]); pt(b, a[a.length - 1]); pt(b, a[Math.round(a.length / 2)], 1.35);
+  return b;
+};
+I.arcCenter = () => {
+  const b = fit(); const c: V2 = [7, 14]; const a = arcPts(c[0], c[1], 9.5, -80, 0, 22);
+  ink(b, [c, a[0]], "k kw d"); ink(b, [c, a[a.length - 1]], "k kw d");
+  ink(b, a); inkDot(b, c, 1.35); pt(b, a[0]); pt(b, a[a.length - 1]);
+  return b;
+};
+I.arcTangent = () => {
+  const b = fit(); ink(b, [[2.5, 15.5], [9, 15.5]]);
+  const a = arcPts(9, 9, 6.5, 90, -40, 22); ink(b, a);
+  pt(b, [2.5, 15.5], 1.35); pt(b, [9, 15.5]); pt(b, a[a.length - 1]);
+  return b;
+};
+// ---------------------------------------------------------------- polygons
+const hex = (r: number) => circ(10, 10, r, 6, 30 * D2R);
+I.polyIn = () => { const b = fit(); b.path("k kw d", circ(10, 10, 8.2, 40)); shade(b, hex(8.2)); inkDot(b, [10, 10], 1.05); return b; };
+I.polyOut = () => { const b = fit(); shade(b, hex(8.6)); b.path("k kw d", circ(10, 10, 8.6 * Math.cos(30 * D2R), 40)); inkDot(b, [10, 10], 1.05); return b; };
+I.polyEdge = () => {
+  const b = fit(); const h = hex(8.2); shade(b, h);
+  ink(b, [h[1], h[2]], "s"); pt(b, h[1], 1.4); pt(b, h[2], 1.4);
+  return b;
+};
+// ---------------------------------------------------------------- slots
+I.slotC2C = () => { const b = fit(); shade(b, stadium(5.5, 14.5, 10, 4.6)); inkDot(b, [5.5, 10], 1.15); inkDot(b, [14.5, 10], 1.15); return b; };
+I.slotOverall = () => { const b = fit(); shade(b, stadium(5.5, 14.5, 10, 4.6)); pt(b, [0.9, 10], 1.35); pt(b, [19.1, 10], 1.35); return b; };
+I.slotCenter = () => { const b = fit(); shade(b, stadium(5.5, 14.5, 10, 4.6)); inkDot(b, [10, 10], 1.2); inkDot(b, [14.5, 10], 1); return b; };
+const arcSlot = (b: Ic) => {
+  const c: V2 = [10, 19], R = 11.5, w = 3.2;
+  const end = (deg: number): V2 => [c[0] + R * Math.cos(deg * D2R), c[1] + R * Math.sin(deg * D2R)];
+  const outer = arcPts(c[0], c[1], R + w, 220, 320, 24), inner = arcPts(c[0], c[1], R - w, 320, 220, 24);
+  const capR = arcPts(...end(320), w, 320, 500, 12), capL = arcPts(...end(220), w, 40, 220, 12);
+  shade(b, [...outer, ...capR, ...inner, ...capL]);
+  return { c, R, end };
+};
+I.slotArc3 = () => {
+  const b = fit(); const { end } = arcSlot(b);
+  for (const a of [220, 270, 320]) pt(b, end(a), 1.2);
+  return b;
+};
+I.slotArcCenter = () => {
+  const b = fit(); const { c, end } = arcSlot(b);
+  ink(b, [c, end(220)], "k kw d"); inkDot(b, c, 1.2);
+  pt(b, end(220), 1.2); pt(b, end(320), 1.2);
+  return b;
+};
+// ---------------------------------------------------------------- ellipse, spline
+const ell = (a0 = 0, a1 = 360, n = 48): V2[] => Array.from({ length: n + 1 }, (_, i) => { const t = (a0 + (a1 - a0) * i / n) * D2R; return [10 + 8 * Math.cos(t), 10 + 5 * Math.sin(t)] as V2; });
+I.ellipse = () => { const b = fit(); shade(b, ell(0, 360).slice(0, 48)); ink(b, [[2, 10], [18, 10]], "k kw d"); inkDot(b, [10, 10], 1.15); return b; };
+I.ellipsePart = () => { const b = fit(); const e = ell(180, 360, 30); ink(b, e); ink(b, [[2, 10], [18, 10]], "k kw d"); pt(b, e[0]); pt(b, e[e.length - 1]); inkDot(b, [10, 10], 1.1); return b; };
+I.splineCP = () => {
+  const b = fit(); const p: V2[] = [[2.5, 15.5], [6, 3.5], [14, 16.5], [17.5, 4.5]];
+  ink(b, p, "k kw d");
+  // a cubic Bézier on those control points
+  const q: V2[] = Array.from({ length: 25 }, (_, i) => { const t = i / 24, u = 1 - t;
+    return [u * u * u * p[0][0] + 3 * u * u * t * p[1][0] + 3 * u * t * t * p[2][0] + t * t * t * p[3][0],
+      u * u * u * p[0][1] + 3 * u * u * t * p[1][1] + 3 * u * t * t * p[2][1] + t * t * t * p[3][1]] as V2; });
+  ink(b, q); for (const r of p) b.dot("kf", r, 1.05);
+  return b;
+};
+// ---------------------------------------------------------------- new modify tools
+I.extend = () => {
+  const b = fit(); ink(b, [[16.5, 2.5], [16.5, 17.5]]);
+  ink(b, [[2.5, 10], [9, 10]]); ink(b, [[9, 10], [16.5, 10]], "k kw d"); b.arrow([[11, 10], [15.6, 10]], 2.4, "", false);
+  pt(b, [2.5, 10], 1.35);
+  return b;
+};
+I.break = () => {
+  const b = fit(); ink(b, [[2.5, 13], [8.6, 9.4]]); ink(b, [[11.4, 7.8], [17.5, 4.2]]);
+  pt(b, [8.6, 9.4], 1.35); pt(b, [11.4, 7.8], 1.35);
+  ink(b, [[6.5, 4.5], [8.4, 7.2]], "k kw"); ink(b, [[13.5, 12.5], [11.6, 10]], "k kw");
+  return b;
+};
+I.sketchChamfer = () => {
+  const b = fit(); const p: V2[] = [[3, 17], [3, 9], [9, 3], [17, 3]]; ink(b, p);
+  ink(b, [[3, 9], [9, 3]], "s"); pt(b, [3, 9], 1.3); pt(b, [9, 3], 1.3);
+  return b;
+};
+I.sketchFillet = () => {
+  const b = fit(); ink(b, [[3, 17.5], [3, 10.5]]); ink(b, [[9.5, 4], [17.5, 4]]);
+  ink(b, arcPts(9.5, 10.5, 6.5, 180, 270, 16), "s"); pt(b, [3, 10.5], 1.3); pt(b, [9.5, 4], 1.3);
+  return b;
+};

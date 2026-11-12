@@ -1,7 +1,7 @@
 // 2D drawings in and out: DXF and SVG files ↔ simple primitives in millimetres (lines, circles, arcs, Bézier runs and
 // polylines), for importing laser / vinyl / drawing files into a sketch and exporting a sketch or a flat face.
 import { parseXml } from "./export";
-import { entityBeziers } from "../core/spline";
+import { curveBeziers } from "../core/spline";
 import type { SketchFeature } from "../core/types";
 
 export type V2 = [number, number];
@@ -562,10 +562,9 @@ export function sketchToPrims(sk: SketchFeature): VPrim[] {
     else if (e.kind === "arc") {
       const c = P.get(e.c), s = P.get(e.s), en = P.get(e.e); if (!c || !s || !en) continue;
       out.push({ k: "arc", c, r: Math.hypot(s[0] - c[0], s[1] - c[1]), a0: norm(Math.atan2(s[1] - c[1], s[0] - c[0])), a1: norm(Math.atan2(en[1] - c[1], en[0] - c[0])) });
-    } else if (e.kind === "spline") {
-      const pts = e.pts.map((id) => P.get(id)).filter(Boolean) as V2[]; if (pts.length < 2) continue;
-      const bs = entityBeziers(pts, !!e.closed, e.range) as Bez[];
-      if (bs.length) out.push({ k: "bez", b: bs, closed: !!e.closed && !e.range });
+    } else if (e.kind === "spline" || e.kind === "ellipse") {
+      const cb = curveBeziers(e, (id) => P.get(id));
+      if (cb?.bs.length) out.push({ k: "bez", b: cb.bs as Bez[], closed: cb.closed });
     } else if (e.kind === "point") { const p = P.get(e.p); if (p) out.push({ k: "point", p }); }
   }
   return out;
