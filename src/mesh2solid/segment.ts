@@ -21,6 +21,8 @@ class Ctx {
   private strip = new Map<number, boolean>();
   /** mostly flat faces, as CAD exports are: never given up on as "organic", however finely its curves are cut */
   cadLike = false;
+  /** a coplanar group this big is a flat face whatever its triangle count */
+  bigArea = Infinity;
   constructor(public topo: Topo, public tol: number, public types: fit.Analytic[], public smooth: number, public maxAngle: number,
     public threads: boolean, public budget: number) {
     // coplanar groups
@@ -38,8 +40,12 @@ class Ctx {
     this.gid = new Int32Array(nf);
     this.groups.forEach((g, i) => { for (const t of g) this.gid[t] = i; });
     this.garea = Float64Array.from(this.groups.map((g) => topo.area(g)));
+    let all = 0; for (const a of this.garea) all += a;
+    // (a flat face can be two triangles: CAD exporters cut a plain rectangle into just two, however finely they cut the
+    // rounds round it. Two triangles that make up a fair share of the part are a face, not a strip of a curve)
+    this.bigArea = 0.002 * all;
     // a CAD export has real flat faces (big coplanar groups); a sculpture or a scan has next to none
-    { let all = 0, flat = 0; this.groups.forEach((g, i) => { all += this.garea[i]; if (g.length >= 3) flat += this.garea[i]; }); this.cadLike = all > 0 && flat / all > 0.15; }
+    { let flat = 0; this.groups.forEach((g, i) => { if (g.length >= 3 || this.garea[i] >= this.bigArea) flat += this.garea[i]; }); this.cadLike = all > 0 && flat / all > 0.15; }
     this.gadj = this.groups.map(() => new Map());
     this.gshare = this.groups.map(() => new Map());
     for (let i = 0; i < topo.adjA.length; i++) {
@@ -55,7 +61,7 @@ class Ctx {
     let v = this.strip.get(g);
     if (v === undefined) {
       const grp = this.groups[g];
-      if (grp.length <= 2) v = true;
+      if (grp.length <= 2 && this.garea[g] < this.bigArea) v = true;
       else {
         const V = this.topo.pts(this.topo.verts(grp));
         const c = [0, 0, 0]; const n = V.length / 3;

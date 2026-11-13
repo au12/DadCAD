@@ -6,6 +6,7 @@ import { bodies, closeGaps, orientPieces } from "./repair";
 import { type Region, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
 import { mark } from "./prof";
+import { decimate } from "./thin";
 import { type V3, add, dot, scale, sub } from "./la";
 
 export { MeshError };
@@ -22,6 +23,8 @@ export interface Prepared {
   sliversDropped: number;
   /** share of the surface (by area) recognised as true planes, cylinders, cones, balls, tori or threads */
   recognised: number;
+  /** it was thinned from this many triangles first */
+  thinnedFrom?: number;
   meshVolume: number;
 }
 
@@ -36,14 +39,27 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress, to
 }
 
 /** the file read and welded: the same whatever tolerance or choice comes later, so a session reads it once */
-export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): RawMesh {
+export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): RawMesh & { thinnedFrom?: number } {
   progress?.("Reading the mesh", 0);
   mark("start");
-  const raw: RawMesh = weld(readTriangles(bytes, name));
+  let raw: RawMesh & { thinnedFrom?: number } = weld(readTriangles(bytes, name));
   mark("read+weld");
-  if (raw.F.length / 3 < 4) throw new MeshError("That file has too few triangles to make a solid");
+  const n = raw.F.length / 3;
+  if (n < 4) throw new MeshError("That file has too few triangles to make a solid");
+  // too dense to rebuild as it is: thinned first (flat areas most, sharp edges and small rounds least); the mesh itself
+  // still comes in whole if it stays a mesh
+  if (n > MAX_TRIS) {
+    progress?.("Thinning the mesh", 0.02);
+    raw = decimate(raw, THIN_TO);
+    raw.thinnedFrom = n;
+    mark("thin");
+  }
   return raw;
 }
+/** meshes denser than this are thinned to `THIN_TO` before they're rebuilt */
+export let MAX_TRIS = 400_000, THIN_TO = 250_000;
+/** (for tests: thin smaller meshes) */
+export function setThinning(max: number, to: number) { MAX_TRIS = max; THIN_TO = to; }
 
 export interface PrepareHooks {
   /** the mesh as it'll be worked on (repaired), before any face is found */
@@ -53,7 +69,7 @@ export interface PrepareHooks {
 }
 
 /** a read mesh, repaired and taken apart into faces, to `tolerance` (by default, from the part's size) */
-export function prepareMesh(read: RawMesh, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}): Prepared {
+export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}): Prepared {
   // (a copy: the read mesh is kept for the next tolerance, and repairs turn its triangles round in place)
   let raw: RawMesh = { V: read.V, F: read.F.slice() };
   fixWinding(raw);
@@ -95,7 +111,7 @@ export function prepareMesh(read: RawMesh, progress?: Progress, tolerance?: numb
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
-  return { topo, regions, tol, autoTol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)) };
+  return { topo, regions, tol, autoTol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom };
 }
 
 /**

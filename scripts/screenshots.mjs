@@ -178,24 +178,27 @@ async function exportSTL(page, def, name, quality = "Fine") {
   await page.evaluate(() => window.dadcad.exportDialog());
   await page.waitForTimeout(500);
   await page.locator(".modal .segmented .seg", { hasText: quality }).click();
-  const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 400000 }), page.locator(".modal .export-grid button", { hasText: "STL" }).first().click()]);
+  const got = page.waitForEvent("download", { timeout: 400000 });
+  await page.locator(".modal .export-grid button", { hasText: "STL" }).first().click();
+  // (the check before export may stop to say something: carry on)
+  const anyway = page.locator("button", { hasText: "Export anyway" });
+  const dl = await Promise.race([got, anyway.waitFor({ timeout: 400000 }).then(async () => { await anyway.click(); return got; })]);
   const file = join(mkdtempSync(join(tmpdir(), "dadcad-shots-")), name);
   await dl.saveAs(file);
   await page.evaluate(() => window.dadcad.closeModal?.());
   return file;
 }
-/** pick a file through the app's own Import, wait for the mesh import's review; then Import (unless `review`: the
- *  review stays open for its picture) */
+/** pick a file through the app's own Import, wait for the import in the view to finish its review; then Confirm
+ *  (unless `review`: the review stays open for its picture) */
 async function importMesh(page, file, review = false) {
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.evaluate(() => window.dadcad.importFile())]);
   await chooser.setFiles(file);
-  // (an STL doesn't say its units: millimetres, the first choice, is right for these)
-  await page.waitForFunction(() => document.querySelector(".unit-choices") || document.querySelector(".m2s"), null, { timeout: 60000 });
-  if (await page.locator(".unit-choices").count()) { await page.locator(".modal .btn.primary").last().click(); }
-  await page.waitForFunction(() => [...document.querySelectorAll(".m2s button")].some((x) => x.textContent === "Import"), null, { timeout: 240000 });
+  await page.waitForFunction(() => document.body.dataset.mode === "import" && document.querySelector(".imp-panel"), null, { timeout: 60000 });
+  // (done: the progress bar gone)
+  await page.waitForFunction(() => { const p = document.querySelector(".imp-progress"); return p && p.hidden; }, null, { timeout: 240000 });
   await page.waitForTimeout(800);
   if (review) return;
-  await page.locator(".m2s button", { hasText: "Import" }).click();
+  await page.locator(".btn.primary.confirm").click();
   await idle(page); await page.waitForTimeout(800);
 }
 
@@ -578,16 +581,24 @@ if (want("import")) {
   const stl = await exportSTL(page, bracket(), "shelf-bracket.stl");
   await page.evaluate(() => window.dadcad.newProject()); await idle(page);
   await importMesh(page, stl, true);
+  // (a step tapped: its faces light up)
+  await page.locator("button.imp-chip-step").first().click(); await page.waitForTimeout(500);
   await shot(page, "desk-mesh-review");
-  await page.locator(".m2s button", { hasText: "Import" }).click();
+  await page.locator(".btn.primary.confirm").click();
   await idle(page); await page.waitForTimeout(800);
   await shot(page, "desk-mesh-import");
   await page.context().close();
-  const ph = await open(PHONE);
   const pcase = enclosure(); pcase.features = pcase.features.slice(0, pcase.features.findIndex((f) => f.name === "Lid")); pcase.name = "Pi-hole case";
-  const stl2 = await exportSTL(ph, pcase, "pi-hole-case.stl");
+  // (exported from a desktop page: the file is the same, and a phone page's download is slow to come)
+  const dk = await open(SMALL);
+  const stl2 = await exportSTL(dk, pcase, "pi-hole-case.stl");
+  await dk.context().close();
+  const ph = await open(PHONE);
   await ph.evaluate(() => window.dadcad.newProject()); await idle(ph);
-  await importMesh(ph, stl2);
+  await importMesh(ph, stl2, true);
+  await shot(ph, "phone-mesh-review");
+  await ph.locator(".btn.primary.confirm").tap();
+  await idle(ph); await ph.waitForTimeout(800);
   await shot(ph, "phone-mesh-import");
   await ph.context().close();
 }

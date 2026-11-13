@@ -25,6 +25,8 @@ export class ImportSession {
   private raw: RawMesh | null = null;
   private prepared = new Map<string, Prepared>();
   private results = new Map<string, ConvertResult>();
+  /** how often it's read the file and found faces (each should happen once per file, and once per tolerance) */
+  readonly stats = { reads: 0, prepares: 0 };
   constructor(readonly key: string, private bytes: Uint8Array, readonly name: string) {}
 
   /** results already worked out for these options (null: not yet) */
@@ -65,7 +67,7 @@ export class ImportSession {
     const tk = tolerance ? tolerance.toPrecision(4) : "auto";
     const got = this.prepared.get(tk);
     if (got) { ev.onMesh?.(got.topo.V, got.topo.F); progress?.("Finding faces", 0.7); return got; }
-    this.raw ??= readMesh(this.bytes, this.name, progress);
+    if (!this.raw) { this.raw = readMesh(this.bytes, this.name, progress); this.stats.reads++; }
     // faces as they're found, for a picture that fills in (sent a few times a second, not for every face)
     let role: Uint8Array | null = null, last = 0;
     const hooks: PrepareHooks = {
@@ -78,6 +80,7 @@ export class ImportSession {
       },
     };
     const p = prepareMesh(this.raw, progress, tolerance, hooks);
+    this.stats.prepares++;
     this.prepared.set(tk, p);
     if (this.prepared.size > 2) this.prepared.delete(this.prepared.keys().next().value!);
     return p;

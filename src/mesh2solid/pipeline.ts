@@ -48,7 +48,8 @@ export type ConvertResult =
   /** `step`: the rebuilt solid as a STEP file. `tree`: the steps that make it (sketches, extrusions…), used instead
    *  of importing it when given */
   /** `stepKeys[i]`: what leaves `steps[i]` in the solid when passed back in `exclude` (null: it can't be left in) */
-  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport; stepKeys?: (StepKey | null)[] }
+  /** `stepLight[i]`: the step whose faces light up for step i (itself, or the step it goes with: a hole's chamfer) */
+  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport; stepKeys?: (StepKey | null)[]; stepLight?: number[] }
   | { kind: "mesh"; reason: string; report: ConvertReport };
 
 /** the features (by their regions) a step was made from: passed back in `exclude`, they stay part of the solid */
@@ -86,6 +87,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
   const warnings: string[] = [];
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
+  if (p.thinnedFrom) warnings.push(`It was thinned from ${p.thinnedFrom.toLocaleString("en")} triangles to ${p.topo.nf.toLocaleString("en")} first, to be rebuilt; as a mesh it comes in whole`);
   const report = (faces: number, steps: Feature[], kept: number): ConvertReport => ({
     triangles: p.topo.nf, faces, recognised: p.recognised, kinds: describeRegions(p.regions),
     steps: {
@@ -140,13 +142,14 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   }
   // a sculpture or a scan: almost nothing in it is a plane or a cylinder. Its freeform areas come back as a few
   // smooth patches when they can (a solid you can cut, drill and add to); a solid of thousands of facets helps nobody,
-  // so if the patches don't take, it stays a mesh
+  // so if the patches don't take, it stays a mesh. Nobody waits for the patches in the app — the mesh can be brought in
+  // at once and the solid swapped in when it's ready — so there they're tried on meshes twice the size
   let loose = 0; for (const r of p.regions) if (!r.model) loose += r.tris.length;
   if (p.recognised < 0.4 || loose > 20000) {
     const reason = p.recognised < 0.4 ? "organic" : "detailed";
-    if (p.topo.nf > 30000) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
+    if (p.topo.nf > (ev.onSolid ? 60000 : 30000)) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
     progress?.("Fitting smooth surfaces", 0.6);
-    const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 120_000);
+    const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, ev.onSolid ? 240_000 : 120_000, undefined, undefined, (f) => progress?.("Fitting smooth surfaces, region by region", 0.6 + 0.35 * f));
     if (!b || b.faces > 800) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
     warnings.push("The freeform areas came back as smooth surfaces, close to the mesh but not exact");
     return { kind: "solid", step: stepOf(b), steps: [], report: { ...report(b.faces, [], 0), view: view(null, b.discarded, null) } };
@@ -237,7 +240,13 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       infos.forEach(({ info, rec: r }, i) => { if (info.feature.type === "sketch") return; for (const x of regionsOf(info, r)) if (!stepOfRegion.has(x)) stepOfRegion.set(x, i); });
       rep.view = view(rec, [...knownBad, ...base.discarded], check, stepOfRegion);
       if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
-      return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep, stepKeys: infos.map(({ info, rec: r }) => keyOf(info, r)) };
+      // (a step made as part of another — the chamfer on a hole's far edge goes with the hole — can't be left in the
+      // solid on its own, and lights up with the step it goes with)
+      const keys: (StepKey | null)[] = infos.map(({ info, rec: r }) => keyOf(info, r));
+      const json = keys.map((k) => JSON.stringify(k));
+      const light = keys.map((_, i) => json.indexOf(json[i]));
+      light.forEach((j, i) => { if (j !== i) keys[i] = null; });
+      return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep, stepKeys: keys, stepLight: light };
     }
   // the plain solid first, checked against the mesh (one build and check): something to bring in now while the steps
   // are worked out. What's off on it is off on the steps' solid too — a kept face that has to be rebuilt from its
@@ -743,7 +752,7 @@ async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume:
   return null;
 }
 
-function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
+function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?: number, knownBad?: Iterable<number>, culprits?: Set<number>, onProgress?: (f: number) => void): Base | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
@@ -779,7 +788,7 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?:
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
   mark("base-prep");
-  const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchWork, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
+  const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchWork, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) }, onProgress);
   mark("brep");
   if (!res.shape || !res.solids) { res.shape?.delete(); return null; }
   return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };

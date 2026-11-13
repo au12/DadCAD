@@ -52,6 +52,9 @@ jobs:
       - name: Sketch double-click to size test (desktop + phone)
         run: npm run test:sketchdbl
 
+      - name: Files in without a menu: drop, paste, import in the view (desktop + phone)
+        run: npm run test:import
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

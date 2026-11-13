@@ -1,5 +1,34 @@
 # Changelog
 
+## v0.21.0 — 2026-11-13
+
+Bringing a mesh in feels instant now: drop it on the window and it's on screen at once, its faces colour in as they're found, and you can confirm whenever you like — the rest is worked out behind and offered as a swap. Pictures and SVGs paste straight into a sketch.
+
+### Added
+- **The import happens in the main view.** The mesh is on screen as soon as the file's read (before the import's worker has even started), where it'll go in your part. Its faces colour in as they're found — light for real faces, marigold for rounds, holes and pockets to be, teal for facets — and the steps appear as chips as they check out. One plain line on top says where it stands: "4 sketches, 2 steps" or "A solid of 61 faces, 3 steps, 2% left as facets".
+- **Confirm whenever you like; the rest catches up.** Confirm brings in the best result checked so far — the mesh, then the plain solid (it's checked and offered first, before the steps), then the steps. The work carries on, and when something better is ready a chip offers *Swap in*: one undoable step, as long as nothing's been built on the import since (otherwise it offers to open it as a new part). On the 23k-triangle SolidWorks storage unit the solid is in at 27 s and its steps swap in at 39 s.
+- **A review you can question.** Tap a step chip and its faces light up on the mesh, the rest dimmed; *Leave it in the solid* if you'd rather it weren't a step. *The mesh / What it became* flips between the file and the rebuilt part. Spots off the mesh are listed with how far off each is — tap one to fly to it. The tolerance (and, for an STL or OBJ, its units) are under *More*.
+- **The same file again is instant.** Finished results are kept on the device by the file's fingerprint (the last dozen), so importing a file you've brought in before comes back at once, marked *Remembered*.
+- **Drop a file on the window.** Any file DadCAD reads: a model comes into the part, a `.dadcad` opens, a picture goes to the photo tool and an SVG or DXF becomes sketch lines — in the open sketch, or a new one on the plane you picked (else the top plane).
+- **Paste a picture or an SVG.** Ctrl / ⌘ + V a screenshot or a picture copied from a web page and the photo tool opens with it; paste an SVG copied from a drawing program and it becomes sketch lines.
+- **Meshes over 400,000 triangles are thinned, not refused.** They're thinned to 250,000 first — flat areas most, edges and small rounds least, every corner kept one of the file's own — and the review says so; as a mesh, the file comes in whole.
+
+### Faster
+- **Volumes from triangles.** Every rebuilt candidate is meshed finely for the surface check anyway; its volume and area now come from those triangles in milliseconds, instead of SMLib's integral (1.2 s a time on the storage unit, twice a round). They're closer to the mesh, too: 546,611 mm³ against the mesh's 546,682, where the kernel said 546,997.
+- **Rings of corner rounds fixed in one go.** Where a corner round of a kept face had to be rebuilt from facets, the next one round, joined to it without a crease, went off on the next build — one ring per build and check (the storage unit's 30 corner tori took three). Rounds of the same kind joined smoothly now go together. **Storage unit 68 s → 39 s** on the same machine, 4 build-and-checks → 2, the same 264 faces and steps; desk clamp 7 s and USB-C insert 0.4 s as before.
+- **Nothing worked out twice.** The import's worker keeps each file's session: the mesh read and repaired once, its faces found once per tolerance, each result remembered. Switching Steps ↔ Solid, leaving a step in the solid or trying another tolerance starts from there. Finding faces doesn't wait for the geometry engine to load, either.
+- **Parts side by side.** On a desktop with cores to spare, the parts of a multi-part 3MF are worked on at once, up to three workers; a phone keeps to one.
+
+### Changed
+- **The same answer on every device.** How hard the import tries is counted (build-and-checks, triangles fitted, patch work), never timed, so a slower phone takes longer and gets the same part as a desktop — before, five clock cut-offs (15–90 s) could give a phone a worse result.
+- **A volume that's off is traced, not given up on.** The surface check now runs whatever the volume says, so the features that put the volume out stay in the solid and the rest stay steps — before, every step was dropped.
+- **Units are guessed, not asked.** An STL or OBJ comes in at the likeliest units (millimetres, unless it's tiny); the size each choice gives is under *More* to change.
+- **Smooth surfaces don't hold anything up.** Bring a sculpted mesh in as a mesh at once; its smooth patches are fitted meanwhile, region by region, and offered as a swap — and since nobody waits for them, they're tried on meshes up to 60,000 triangles (30,000 before).
+
+### Fixed
+- **Fine CAD exports came back as meshes.** Exporters cutting a flat face into just two triangles (SMLib's own, at fine settings) left the flat faces unread as faces, so the part looked sculpted: a rounded box cut that way (45k triangles) now comes back as one sketch pushed up and a fillet step on all 12 edges, in 3.8 s.
+- **A hole's chamfer no longer pretends to have a switch of its own.** It's made as part of the hole, so it lights up with the hole and goes with it.
+
 ## v0.20.1 — 2026-11-12
 
 Double-click a line, circle or arc while selecting in a sketch and you're straight into typing its size.

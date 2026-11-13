@@ -251,10 +251,27 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   part's true surface, so the built part (finely meshed by angle — a small face meshed coarsely is only its edges) is
   measured against them. What's off is fixed where it is (`offCauses`): a step there stays in the solid, a kept face
   there is rebuilt from its facets; corners where fillets meet get a fifth of the fillet's size. A fix never makes it
-  worse: if the next round won't build or a step fails, the last round that checked out is the result (`good`).
-- **Nothing goes into the part before the review** (`src/ui/meshimport.ts`, `meshpreview.ts`): the mesh shaded by each
-  triangle's part (`report.view`: steps / faces / facets, and the corners off the mesh), the tolerance (`tolerance`
-  option, Auto = `autoTolerance`), and steps / plain solid (`features: false`) / mesh. Adam's call, November 2026,
+  worse: if the next round won't build or a step fails, the last round that checked out is the result (`good`). The
+  surface check runs **whether or not the volume held** (a volume that's off is traced to its features, not answered by
+  dropping every step), and rounds of one kind joined smoothly to a round made facets go with it in the same round —
+  they'd go off one per build otherwise (v0.21).
+- **Volumes and areas come from triangles** (`measure.ts`): the built part is meshed for the surface check anyway, and
+  its signed volume is closer to the mesh than SMLib's integral, in milliseconds. Comparing two built solids, mesh both
+  at the same tolerance (`facetSlack` allows for their meshing apart). Don't bring kernel `volume()` back into the
+  import's checks.
+- **How hard it tries is counted, never timed** (Adam's goal: the same part on a phone as a desktop): build-and-checks
+  (`SURFACE_CHECKS`, `SPLIT_CHECKS`…), triangles fitted in segmenting (`budget`), patch work (`patchWork`).
+  `tests/meshmagic.test.ts` fails if a `Date.now()` cut-off comes back.
+- **The import is in the main view, and never makes you wait** (`src/ui/meshimport.ts`, mode `"import"`; v0.21): the mesh
+  on screen at once, faces colouring in (`onRoles`), the plain solid checked and offered first (`onSolid`), then the
+  steps. Confirm brings in the best checked so far; what's still being worked out is offered later as a swap — one undo,
+  only if nothing has been built on the import (`swapFeatures`). Its worker keeps a session per file (`session.ts`: read
+  once, faces once per tolerance, results remembered), and finished results are kept on the device by fingerprint
+  (`client.ts`). A new option must be part of `optionsKey`.
+- **Nothing goes into the part before you say so** (`src/ui/meshimport.ts`): the mesh shaded by each triangle's part
+  (`report.view`: steps / faces / facets, each step's triangles, the corners off the mesh and how far), the tolerance
+  (`tolerance` option, Auto = `autoTolerance`), steps / plain solid (`features: false`) / mesh, and any step left in the
+  solid (`exclude`, from the result's `stepKeys`). Adam's call, November 2026,
   instead of bringing Unfacet in as a plugin (its STEP of the storage unit was 10,269 flat facets out of 10,298 faces,
   written by OpenCascade).
 - **Turned parts go the turned way** (`turned.ts`): a mesh that's the same all the way round one axis is cut through
@@ -333,6 +350,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
+| `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

@@ -210,7 +210,8 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     if (st.show === "part" && v?.part) { preview.showPart(i, v.part); preview.setSpots(i, null); return; }
     preview.showPart(i, null);
     if (st.choice === "mesh") { preview.setRoles(i, null); preview.setSpots(i, null); return; }
-    if (v) { preview.setRoles(i, v.role, st.sel != null && v.step ? { step: v.step, sel: st.sel } : null); preview.setSpots(i, v); }
+    const res = resultOf(st), lit = st.sel != null && res?.kind === "solid" ? res.stepLight?.[st.sel] ?? st.sel : null;
+    if (v) { preview.setRoles(i, v.role, lit != null && v.step ? { step: v.step, sel: lit } : null); preview.setSpots(i, v); }
     else if (st.roles) preview.setRoles(i, st.roles);
   };
   /** the result the picture and summary are of, for the choice in hand */
@@ -332,7 +333,8 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
   const progressEl = h("div", { class: "imp-progress" }, h("div", { class: "m2s-bar", role: "progressbar" }, progressBar), progressText);
   const renderProgress = () => {
     const st = states[cur];
-    const busy = !!st.job || (st.choice === "solid" && !!st.plainJob);
+    // (working from the moment it opens: before the worker's job starts there's a look for a remembered result)
+    const busy = !!st.job || (st.choice === "solid" && !!st.plainJob) || (!st.res && !st.error);
     progressEl.hidden = !busy;
     progressBar.style.width = `${Math.round(Math.max(0.03, Math.min(1, st.f)) * 100)}%`;
     progressText.textContent = st.stage ? `${st.stage}…` : "";
@@ -372,7 +374,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     if (res?.kind === "solid" && st.sel != null) {
       const key = res.stepKeys?.[st.sel];
       selRow = h("div", { class: "imp-sel" },
-        h("span", null, key ? "Don't want this as a step?" : "This one's cut into the profile."),
+        h("span", null, key ? "Don't want this as a step?" : res.tree && res.report.tree?.kind === "revolve" ? "This one's cut into the profile." : "This one goes with the step it's lit up with."),
         key ? h("button", { class: "btn small", disabled: !!st.job, onclick: () => { st.exclude = mergeKeys(st.exclude, key); st.sel = null; void start(cur); render(); } }, "Leave it in the solid") : null);
     }
     // bring it in as
