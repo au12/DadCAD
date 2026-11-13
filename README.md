@@ -117,6 +117,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
   <img src="docs/screenshots/phone-loupe.png" width="24%" alt="Drawing a line on a phone: the finger drags its end onto a circle, and a magnifier beside the finger shows that spot three times bigger, so the finger never hides where the point lands">
 </p>
 - **Sizes of what you select:** select a line, circle or arc and its length, diameter or radius shows as a dashed tag — tap it to type the exact size and it becomes a dimension.
+- **Double-click to resize:** in Select, double-click (or double-tap) a line, circle or arc and the keypad opens on its size: its dimension if it has one (a rectangle side opens the rectangle's width or height), otherwise its length, diameter or radius as it is now — type a number and it becomes a dimension.
 
 ### Model
 
@@ -374,6 +375,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 | Zoom | pinch | wheel (zooms to cursor), trackpad pinch |
 | Select | tap (taps add to the selection) | click (Shift/Ctrl adds) |
 | Look square-on at a face or plane | double-tap it | double-click it |
+| Change a sketch line's or circle's size (Select) | double-tap it | double-click it |
 | Sketch on a face or plane | tap it, then *Sketch* | click it, then *Sketch* |
 | Body menu | long-press a body, or tap it in Bodies & Sketches | right-click a body, or click it in Bodies & Sketches |
 | Sketch menu (edit, extrude, hide, rename, delete) | long-press a sketch's shape or line | right-click a sketch's shape or line |
@@ -384,7 +386,7 @@ While a tool is open the top bar is its bar: the red **✕** cancels, the tool's
 
 **Model mode:** `S` search · `K` sketch · `X` X-ray · `E` extrude · `R` revolve · `Q` push/pull · `F` fillet · `C` chamfer · `H` hole · `T` thread · `M` measure · `P` print check · `Del` delete what's selected (bodies, or the sketches of selected shapes and lines) · `Esc` clear/cancel · `Ctrl+Z / Ctrl+Y` undo/redo · `Ctrl+S` save now.
 
-**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `E` ellipse · `N` spline (each starts the shape of that family you used last; right-click its button for the others) · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
+**Sketch mode:** `L` line · `R` rectangle · `C` circle · `A` arc · `P` polygon · `O` slot · `E` ellipse · `N` spline (each starts the shape of that family you used last; right-click its button for the others) · `D` dimension · `T` trim · `F` fillet · `M` mirror · `S` select · double-click a line, circle or arc to type its size · `X` construction toggle · after the last click the size box is ready — type, `Tab` between fields · `Enter` finish the shape · `Esc` cancel the pending shape / end a line chain / back to select · `Del` delete selection.
 
 ### Units
 Each part is millimetres or inches (Settings → This part → *New parts start in*). Units lock once a part has features so nothing changes size underneath you — but you can always type explicit units: `3/8in`, `12mm`, `1ft`. Thread sizes and print clearances are always in millimetres.

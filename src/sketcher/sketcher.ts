@@ -143,7 +143,7 @@ export class Sketcher {
   private regions: Region[] = [];
   private dark = false;
   private hoverId: string | null = null;
-  private lastTap = { t: 0, x: 0, y: 0 };
+  private lastTap: { t: number; x: number; y: number; id: string | null } = { t: 0, x: 0, y: 0, id: null };
   active = false;
   // editing tools (fillet / offset / mirror / pattern)
   private opTarget: string | null = null;              // fillet: corner point · offset: entity
@@ -881,12 +881,13 @@ export class Sketcher {
         this.render(); this.host.changed(); return;
       }
       if (d.moved && (d as any).still) { this.render(); this.host.changed(); return; }
-      const now = performance.now();
-      const dbl = now - this.lastTap.t < 350 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 20;
-      this.lastTap = { t: now, x: e.clientX, y: e.clientY };
+      // a double click / double tap on the same thing: open its dimension to change it
+      const now = performance.now(), last = this.lastTap;
+      const dbl = !!hit && last.id === hit && now - last.t < (touch ? 450 : 400) && Math.hypot(e.clientX - last.x, e.clientY - last.y) < (touch ? 30 : 20);
+      // (a third tap starts over rather than counting as another double)
+      this.lastTap = dbl ? { t: 0, x: 0, y: 0, id: null } : { t: now, x: e.clientX, y: e.clientY, id: hit };
       if (hit) {
-        const c = this.sk.constraints.find((x) => x.id === hit);
-        if (c && DIMENSIONAL.includes(c.type) && dbl) { this.editDimension(c); return; }
+        if (dbl && this.openDimensionOf(hit)) return;
         if (this.selection.has(hit)) this.selection.delete(hit); else this.selection.add(hit);
       } else this.selection.clear();
       this.render(); this.host.changed();
@@ -1558,6 +1559,37 @@ export class Sketcher {
     // you tapped the dimension to change it: straight to the keypad — with it and what it sizes in view above it
     (this.pill as any)?.openPad?.(0);
     this.revealCon(c);
+  }
+  /** a line's length, a circle's diameter, an arc's radius — what a dimension on it alone would hold (null: none) */
+  private sizeOf(e: SkEntity): { kind: SkConstraintType; v: number } | null {
+    if (e.kind === "line") return { kind: "distance", v: d2(this.pv(e.p1), this.pv(e.p2)) };
+    if (e.kind === "circle") return { kind: "diameter", v: e.r * 2 };
+    if (e.kind === "arc") return { kind: "radius", v: e.r };
+    return null;
+  }
+  /** double click / double tap in Select: straight to the keypad on this thing's dimension — the one on it alone (a
+   *  length, Ø, R), or between a line's two ends (a rectangle's width) — or, with none, on its size as drawn (typing it
+   *  makes the dimension). Something with no size of its own (an ellipse) opens a dimension that holds it, if any.
+   *  False when there's nothing to size (a point, a spline…). */
+  private openDimensionOf(id: string): boolean {
+    const open = (c: SkConstraint) => { this.selection.clear(); this.selection.add(c.id); this.render(); this.host.changed(); this.editDimension(c); return true; };
+    const dims = this.sk.constraints.filter((c) => DIMENSIONAL.includes(c.type));
+    const hit = dims.find((c) => c.id === id);
+    if (hit) return open(hit);
+    const e = this.ent(id); if (!e || isSystem(id) || e.ref) return false;
+    const own = dims.find((c) => c.type !== "angle" && c.refs.length === 1 && c.refs[0] === id)
+      ?? (e.kind === "line" ? dims.find((c) => c.type !== "angle" && c.refs.length === 2 && c.refs.includes(e.p1) && c.refs.includes(e.p2)) : undefined);
+    if (own) return open(own);
+    const size = this.sizeOf(e);
+    if (size && size.v > 1e-9) {
+      this.selection.clear(); this.selection.add(id); this.render(); this.host.changed();
+      this.sizeIt(size.kind, id, size.v, this.dimAnchor({ id: "ghost", type: size.kind, refs: [id] }));
+      return true;
+    }
+    if (size) return false;
+    const pts = this.entityPoints(e);
+    const near = dims.find((c) => c.refs.includes(id)) ?? dims.find((c) => c.refs.length > 1 && c.refs.every((r) => pts.includes(r)));
+    return near ? open(near) : false;
   }
   /** a size shown for what's selected was tapped: type it, and it becomes a dimension */
   private sizeIt(kind: SkConstraintType, id: string, now: number, at: V2) {
@@ -2797,12 +2829,9 @@ export class Sketcher {
       for (const id of this.selection) {
         const e = this.ent(id); if (!e || isSystem(id) || e.ref) continue;
         const has = (t: SkConstraintType[]) => this.sk.constraints.some((c) => t.includes(c.type) && c.refs.length === 1 && c.refs[0] === id);
-        let kind: SkConstraintType | null = null, v = 0;
-        if (e.kind === "line" && !has(["distance"])) { kind = "distance"; v = d2(this.pv(e.p1), this.pv(e.p2)); }
-        else if (e.kind === "circle" && !has(["diameter", "radius"])) { kind = "diameter"; v = e.r * 2; }
-        else if (e.kind === "arc" && !has(["radius", "diameter"])) { kind = "radius"; v = e.r; }
-        if (!kind || !(v > 1e-9)) continue;
-        const k = kind;
+        const size = this.sizeOf(e);
+        if (!size || !(size.v > 1e-9) || has(e.kind === "line" ? ["distance"] : ["diameter", "radius"])) continue;
+        const k = size.kind, v = size.v;
         const at = this.dimAnchor({ id: "ghost", type: k, refs: [id] });
         const txt = (k === "diameter" ? "Ø" : k === "radius" ? "R" : "") + fmtBare(v, units);
         const el = h("button", { class: "dim-label ghost", title: `Tap to set the ${k === "distance" ? "length" : k} exactly` }, txt);

@@ -79,7 +79,7 @@ export const MODIFY: SkTool[] = [
 
 export const DIMENSION: SkTool = { id: "dimension", label: "Dimension", icon: "dimension", key: "D", hint: "Tap a line, circle or two points · tap where the size goes · key it in" };
 export const PHOTO: SkTool = { id: "photo", label: "Photo", icon: "photo", hint: "Put a photo behind the sketch to trace over, and scale it to a known size" };
-export const SELECT_HINT = "Tap lines, points and dimensions to select them · drag a point to move it";
+export const SELECT_HINT = "Tap lines, points and dimensions to select them · double-tap one to change its size · drag a point to move it";
 
 /** the desktop bar's families of editing tools (the rest of Modify are buttons of their own) */
 export const DESK_MODIFY: SkFamily[] = [

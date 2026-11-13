@@ -49,6 +49,9 @@ jobs:
       - name: Automatic framing test (desktop + phone)
         run: npm run test:viewfit
 
+      - name: Sketch double-click to size test (desktop + phone)
+        run: npm run test:sketchdbl
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

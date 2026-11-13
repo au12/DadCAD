@@ -105,6 +105,9 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   unless the geometry needs one, as the ellipse did), with a case in `tests/sketchshapes.test.ts`.
 - A shape starts with a **press-drag for the first point** (live coordinates + snapping). After the last click
   the size box stays focused (desktop only), and the shape finishes on **Enter / ✓**.
+- **Double-click / double-tap in Select opens a size** (`openDimensionOf`): a line, circle or arc opens its dimension on
+  the keypad (a line also by one between its two ends — a rectangle side), else its size as drawn, which becomes a
+  dimension. Same thing twice, inside 400 ms (mouse) / 450 ms (touch); `tests/sketchdbl.mjs` checks it.
 - **Snapping** is on globally with a switch per target (Settings → Snapping). What's snapped is kept as
   constraints; a suggested constraint that would clash is dropped, not forced.
 - **Momentary snap override:** Alt / Ctrl / ⌘ on desktop; on touch, the **hold-to-disable Snap button** (small
@@ -329,6 +332,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
 | `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
+| `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

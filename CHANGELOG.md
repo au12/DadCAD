@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.20.1 — 2026-11-12
+
+Double-click a line, circle or arc while selecting in a sketch and you're straight into typing its size.
+
+### Added
+- **Double-click to change a size.** In Select, double-click (on a phone, double-tap) a line, circle or arc and the keypad opens on its dimension, ready to type — no more selecting it, finding its tag and tapping that. A rectangle's side opens the rectangle's width or height. With no dimension on it yet, the keypad opens on its length, diameter or radius as drawn (a 20 mm line shows 20), and what you type becomes a dimension, as tapping the dashed size tag does. A single click still just selects, and a double-click on a dimension's number opens it as before.
+
 ## v0.20.0 — 2026-11-12
 
 Sketching is laid out the way you reach for it, with every shape drawn every way you'd expect — 3-point rectangles, tangent circles, centre arcs, curved slots, ellipses and more — and on a phone, each tool hands you back to Select when it's done.
