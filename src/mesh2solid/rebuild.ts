@@ -6,6 +6,7 @@
 import type { Feature, SketchFeature, SkEntity, SkPoint, Vec3 } from "../core/types";
 import type { Units } from "../core/expr";
 import { K, type Edge, type Face, type Shape, type Surface, type Wire } from "../kernel/geom";
+import { stepBytes } from "../kernel/geom/wasmlib";
 import { type V3, add, cross, dot, len, scale, sub, unit } from "./la";
 import { lenExpr } from "./timeline";
 import { defineSketch, originFor } from "../core/define";
@@ -23,6 +24,9 @@ export interface Tree {
   sketches: number;
   /** pockets cut down into it, and chamfers round its ends (also steps of the tree) */
   cuts?: number; chamfers?: number;
+  /** pieces that aren't a sketch pushed or turned (a dome, a freeform grip), brought in as rebuilt solids and joined
+   *  on (or cut away): part of a tree beats none */
+  pieces?: number;
 }
 
 // ------------------------------------------------------------------ reading the faces
@@ -367,7 +371,7 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3):
   const faces = shape.faces;
   if (!faces.length || faces.length > 200) return [];
   const infos = faces.map((f) => faceInfo(f));
-  if (infos.some((f) => f.type === "other")) return [];
+  // (faces of no kind the steps make — a ball, a smooth patch — can be in the pieces left over, never the main body)
   const size = sizeOf(shape);
   const eps = Math.max(1e-6, size * 1e-7);
   const areas = faces.map((f) => f.area()), total = areas.reduce((a, b) => a + b, 0);
@@ -375,13 +379,18 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3):
   const dirs: V3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
   [...infos.keys()].filter((i) => infos[i].type === "plane").sort((a, b) => areas[b] - areas[a]).slice(0, 3).forEach((i) => { const n = infos[i].n!; if (!dirs.some((x) => Math.abs(dot(x, n)) > PAR)) dirs.push(unit(n)); });
   const out: Tree[] = [];
-  for (const d of dirs) {
+  // (with faces no sketch makes, the pieces that need them cost booleans and a STEP each: only the two directions
+  // most of the part runs along are tried)
+  const share = (d: V3) => infos.reduce((s, f, i) => s + ((f.type === "plane" && (Math.abs(dot(f.n!, d)) > PAR || Math.abs(dot(f.n!, d)) < PERP)) || (f.type === "cylinder" && Math.abs(dot(f.axis!, d)) > PAR) ? areas[i] : 0), 0);
+  const tryDirs = infos.some((f) => f.type === "other") ? dirs.map((d, k) => ({ d, k, s: share(d) })).sort((a, b) => b.s - a.s || a.k - b.k).slice(0, 2).map((x) => x.d) : dirs;
+  for (const d of tryDirs) {
     try {
       const t = mainAndPieces(shape, faces, infos, areas, total, vol, d, size, eps, units, body);
       if (t) { D("mixed along", d.join(","), "→", t.sketches, "sketches"); out.push(t); }
     } catch (e: any) { D("mixed along", d.join(","), "threw", e?.message ?? e); }
   }
-  return out.sort((a, b) => a.sketches - b.sketches).slice(0, limit);
+  // (fewest sketches first; a piece brought in as a solid counts for more than a sketch)
+  return out.sort((a, b) => a.sketches + 3 * (a.pieces ?? 0) - (b.sketches + 3 * (b.pieces ?? 0))).slice(0, limit);
 }
 
 function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: number[], total: number, vol: number, d: V3, size: number, eps: number, units: Units, body: string): Tree | null {
@@ -411,17 +420,35 @@ function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: nu
   D("  along", d.join(","), "adds", adds.length, "cuts", cuts.length);
   if (adds.length + cuts.length > 8) return null;
   const feats = [...main.features];
-  let sketches = main.sketches;
+  let sketches = main.sketches, pieceCount = 0, pieceVol = 0;
   for (const [list, op] of [[adds, "join"], [cuts, "cut"]] as const) for (const p of list) {
     const t = pieceTree(p, units, body, op);
-    if (!t) {
-      D("  a piece to", op, "isn't one sketch pushed along or turned:", p.faces.map((f) => { const i = faceInfo(f); return `${i.type}${i.n ? "n" + i.n.map((x) => +x.toFixed(2)).join(",") : ""}${i.axis ? "a" + i.axis.map((x) => +x.toFixed(2)).join(",") : ""}`; }).join(" "), "vol", p.volume().toFixed(2));
-      return null;
-    }
-    feats.push(...t.features); sketches += t.sketches;
+    if (t) { feats.push(...t.features); sketches += t.sketches; continue; }
+    D("  a piece to", op, "isn't one sketch pushed along or turned:", p.faces.map((f) => { const i = faceInfo(f); return `${i.type}${i.n ? "n" + i.n.map((x) => +x.toFixed(2)).join(",") : ""}${i.axis ? "a" + i.axis.map((x) => +x.toFixed(2)).join(",") : ""}`; }).join(" "), "vol", p.volume().toFixed(2));
+    // part of a tree beats none: the piece as a rebuilt solid, joined on (or cut away) — while the sketches still
+    // make most of the part
+    pieceVol += p.volume();
+    if ((globalThis as any).M2S_NOPIECES || ++pieceCount > MAX_PIECES || pieceVol > 0.5 * vol) return null;
+    feats.push(...solidPiece(p, op, body, pieceCount));
   }
-  return { features: feats, kind: "layers", sketches, cuts: feats.filter((f: any) => f.type === "extrude" && f.op === "cut").length, chamfers: 0 };
+  // (no sketch at all for the pieces: not "part of a tree", just the solid in parts)
+  if (pieceCount && !main.sketches) return null;
+  return { features: feats, kind: "layers", sketches, cuts: feats.filter((f: any) => f.type === "extrude" && f.op === "cut").length, chamfers: 0, ...(pieceCount ? { pieces: pieceCount } : {}) };
 }
+
+/** at most this many pieces of a part come in as solids rather than sketches */
+const MAX_PIECES = 3;
+
+/** a leftover piece as a rebuilt solid (its own import step, as STEP) and a Combine that joins it on or cuts it away */
+function solidPiece(p: Shape, op: "join" | "cut", body: string, n: number): Feature[] {
+  const id = fid("p");
+  const data = b64(stepBytes(p, "piece"));
+  return [
+    { id, name: `Piece ${n}`, type: "import", format: "step", fileName: `piece-${n}.step`, data } as Feature,
+    { id: fid("j"), name: op === "join" ? `Join piece ${n}` : `Cut piece ${n}`, type: "combine", target: body, tools: [id], op, keepTools: false } as Feature,
+  ];
+}
+function b64(u8: Uint8Array): string { let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); }
 
 /** a piece added to the part or cut out of it: one direction it runs along (fewest layers), or an axis it turns round */
 function pieceTree(piece: Shape, units: Units, body: string, op: "join" | "cut"): Tree | null {

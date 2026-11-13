@@ -34,7 +34,8 @@ export interface ConvertReport {
   gapsFilled: number;
   warnings: string[];
   /** the base came back as sketches and extrusions (or a revolve) instead of an imported solid */
-  tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number; /** of them, fully defined (constraints and dimensions) */ defined?: number };
+  tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number; /** of them, fully defined (constraints and dimensions) */ defined?: number;
+    /** pieces brought in as rebuilt solids and joined on (part of a tree beats none) */ pieces?: number };
   /** the tolerance it was rebuilt to (mm), and the one it would pick for itself */
   tol: number; autoTol: number;
   /** it's tilted: the turn that stands it square (pass it back as the `square` option), and how far that is */
@@ -268,7 +269,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       // (a pocket's sketch goes with its cut: the cut is the step the review lights up)
       infos.forEach(({ info, rec: r }, i) => { if (info.feature.type === "sketch") return; for (const x of regionsOf(info, r)) if (!stepOfRegion.has(x)) stepOfRegion.set(x, i); });
       rep.view = view(rec, [...knownBad, ...base.discarded], check, stepOfRegion);
-      if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0 }; rep.steps.chamfers += tree.chamfers ?? 0; }
+      if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0, ...(tree.pieces ? { pieces: tree.pieces } : {}) }; rep.steps.chamfers += tree.chamfers ?? 0; }
       // (a step made as part of another — the chamfer on a hole's far edge goes with the hole — can't be left in the
       // solid on its own, and lights up with the step it goes with)
       const keys: (StepKey | null)[] = infos.map(({ info, rec: r }) => keyOf(info, r));
@@ -453,7 +454,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const tree = opts.only ? null : await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
   rep.view = view(null, plain.discarded, null);
-  if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0 }; rep.steps.chamfers += tree.chamfers ?? 0; }
+  if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0, ...(tree.pieces ? { pieces: tree.pieces } : {}) }; rep.steps.chamfers += tree.chamfers ?? 0; }
   return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
 

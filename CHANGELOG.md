@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.22.0 — 2026-11-13
+
+Imported parts come back with sketches you can actually drive — fully defined, in round numbers — and holes that know what they're for. A part saved tilted can be stood square in one tap, and a round or hole the import left in the solid can be made a step later, just by tapping it.
+
+### Added
+- **Sketches you can drive.** Every sketch the import recovers is fully defined now: lines horizontal and vertical, arcs tangent where they meet, equal holes equal, symmetric outlines symmetric, and dimensions in round numbers wherever the mesh allows (40, not 39.9987). Its origin sits somewhere that means something — the centre of symmetry, or the main hole — and the sketches of one part share it, so they stay lined up. The solver confirms each sketch is fixed and still makes the same part, or it comes in as drawn. Double-click a size, type 45, and the part follows. The desk clamp's 4 sketches, the USB-C insert's 4 and a rounded box's 1 all come in fully defined, in about 50 ms.
+- **Holes named for what they're for, as the Hole tool's presets.** An M3 clearance hole comes back as *M3 clearance hole*, drawn Ø3 with a sliding fit — not "Hole Ø3.4". Likewise *Heat-set insert M3*, *Counterbore for M4 cap screw*, *Countersunk hole M3*, *Magnet pocket 6 × 3*, *Bearing seat 608* (its 0.1 mm press fit kept, not rounded away) and *Pilot hole M3*, each with its preset picked in the Hole panel, so changing M3 to M4 changes every size. A hex pocket over a bolt hole is a *Nut trap M3*: one Hole step, where it used to be a pocket cut into the sketch and a separate hole. Only what the measurements bear out is read; anything else stays the size it measures. On the USB-C insert its two holes are now *M2.5 clearance holes ×2*; on the Pi case, its screw posts' holes are *Pilot holes M3* — and those four come back as steps now, where they stayed part of the solid before (9.1 → 7.0 s).
+- **Stand it square.** A part saved tilted — turned to print without supports, or exported at an angle — is offered *Stand it square* in the review. One tap turns it so its main faces lie on the axes (a plate tilted 30° and 10° comes back as one sketch on the top plane), and *Put back* undoes it. It's turned as a mesh too, if you bring it in as one.
+- **Make this a step.** Tap a round, hole or pocket still part of an imported solid (left there by the import, or in a STEP file) and the action bar offers *Make this a step*. DadCAD tries just that one: the solid without it plus the step that puts it back, checked against the solid the way every import is. If it checks out, the import becomes the solid without it and the step goes in right after it — one undo, and *Undo* is on the message too. If it would change anything you've built on the import since, it's put back. A bearing seat on a plate: about 3.5 s in the browser; the USB-C insert's hole, 0.9 s.
+- **Part of a tree beats none.** A part that's mostly a sketch pushed up but has a piece that isn't (a dome, a freeform grip) comes back as its sketches with that piece brought in as a solid and joined on, instead of all of it as one imported solid — the sketches still change the rest. Up to three pieces, while the sketches make at least half the part. A plate with a dome: one sketch and one solid piece, where it was a plain solid (7 s → 11 s, the extra spent checking the sketches build the same part).
+
+### Fixed
+- **A long import review squeezed its own switches.** With more step chips than fit on a phone, *The mesh / What it became* was squashed until its labels hid behind the next row; the review scrolls instead now.
+
+### Changed
+- **The import's worker can take a solid as well as a mesh.** *Make this a step* meshes the solid and takes its faces as the kernel has them — exact surfaces, nothing to search for — so the 377-face storage unit is taken apart in about a second instead of 30. Reading its STEP is most of what's left (4.7 s), and a second tap on the same import skips that.
+
 ## v0.21.0 — 2026-11-13
 
 Bringing a mesh in feels instant now: drop it on the window and it's on screen at once, its faces colour in as they're found, and you can confirm whenever you like — the rest is worked out behind and offered as a swap. Pictures and SVGs paste straight into a sketch.

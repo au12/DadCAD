@@ -173,6 +173,21 @@ const edit = async (page, name) => { await page.evaluate((n) => { const a = wind
 const params = async (page) => { if (!(await page.evaluate(() => window.dadcad.paramsOpen))) await page.click(".topbar .params-btn"); await page.waitForTimeout(600); };
 const tapAt = async (page, p) => { const q = await scr(page, p); await page.touchscreen.tap(q[0], q[1]); await page.waitForTimeout(400); };
 /** a part exported as an STL through the app's own Export, saved to a temporary file */
+/** a mounting plate: M3 clearance holes, two heat-set inserts and a nut trap, the Hole tool's presets */
+function mountPlate() {
+  const T = { standard: "ISO", label: "M3x0.5", major: "3", pitch: "0.5", clearance: "0.15", leftHand: false };
+  const hole = (name, pts, o) => ({ id: id("f"), name, type: "hole", plane: { origin: [0, 0, 6], xDir: [1, 0, 0], normal: [0, 0, 1] }, points: pts, kind: "simple", fit: "exact", diameter: "3", depth: "6", through: true, flat: false, cbDiameter: "6", cbDepth: "3", csDiameter: "6", csAngle: "90", tapped: false, thread: T, targets: ["plate"], ...o });
+  return {
+    name: "Mount plate", params: [],
+    features: [
+      prim("Plate", "box", { width: "80", depth: "50", height: "6" }, { id: "plate", off: ["0", "0", "0"] }),
+      hole("Screws", [["-32", "-17"], ["32", "-17"], ["-32", "17"], ["32", "17"]], { fit: "sliding" }),
+      hole("Inserts", [["-12", "0"], ["12", "0"]], { kind: "insert", insertSize: "M3", diameter: "4", depth: "5", through: false }),
+      hole("Nut trap", [["0", "12"]], { kind: "nutTrap", nutSize: "M3", diameter: "3.4", nutAF: "5.5", nutDepth: "2.6", fit: "snug" }),
+    ],
+  };
+}
+
 async function exportSTL(page, def, name, quality = "Fine") {
   await part(page, def);
   await page.evaluate(() => window.dadcad.exportDialog());
@@ -587,6 +602,16 @@ if (want("import")) {
   await page.locator(".btn.primary.confirm").click();
   await idle(page); await page.waitForTimeout(800);
   await shot(page, "desk-mesh-import");
+  // a mounting plate drilled with the Hole tool's presets, as an STL, brought back in: its sketch fully defined, in
+  // round numbers, and its holes named for what they're for
+  const plateSTL = await exportSTL(page, mountPlate(), "mount-plate.stl");
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page);
+  await importMesh(page, plateSTL);
+  await page.evaluate(() => { const a = window.dadcad, sk = a.doc.features.find((f) => f.type === "sketch"); if (sk) a.editFeature(sk); });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => { const a = window.dadcad; a.vp.setView([0, 0, 1], [0, 1, 0], false); a.vp.fit(false); });
+  await page.waitForTimeout(800);
+  await shot(page, "desk-mesh-sketch");
   await page.context().close();
   const pcase = enclosure(); pcase.features = pcase.features.slice(0, pcase.features.findIndex((f) => f.name === "Lid")); pcase.name = "Pi-hole case";
   // (exported from a desktop page: the file is the same, and a phone page's download is slow to come)

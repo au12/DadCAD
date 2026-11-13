@@ -389,7 +389,11 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     const chips = h("div", { class: "imp-chips" });
     const res = st.choice === "steps" ? st.res : null;
     if (res?.kind === "solid") {
-      if (res.tree) chips.append(h("span", { class: "imp-chip-step base" }, icon(res.report.tree?.kind === "revolve" ? "revolve" : "sketch", 16), res.report.tree?.kind === "revolve" ? "Profile, spun round" : `${res.report.tree?.sketches ?? 0} sketch${res.report.tree?.sketches === 1 ? "" : "es"}`));
+      if (res.tree) {
+        const tr = res.report.tree, pc = tr?.pieces ?? 0;
+        chips.append(h("span", { class: "imp-chip-step base", title: pc ? "Sketches for most of it; the odd piece that isn't a sketch pushed up comes in as a solid, joined on" : "" }, icon(tr?.kind === "revolve" ? "revolve" : "sketch", 16),
+          tr?.kind === "revolve" ? "Profile, spun round" : `${tr?.sketches ?? 0} sketch${tr?.sketches === 1 ? "" : "es"}${pc ? ` + ${pc} solid piece${pc === 1 ? "" : "s"}` : ""}`));
+      }
       res.steps.forEach((s, i) => {
         if (s.type === "sketch") return;
         chips.append(h("button", { class: `imp-chip-step${st.sel === i ? " on" : ""}`, "aria-pressed": String(st.sel === i), onclick: () => { st.sel = st.sel === i ? null : i; paint(cur); render(); } }, icon(stepIcon(s), 16), s.name));
@@ -512,7 +516,8 @@ function lineFor(st: PartState): string {
   const v = r.report.view;
   const facets = v ? v.role.reduce((n: number, x: number) => n + (x === 2 ? 1 : 0), 0) / Math.max(1, v.role.length) : 0;
   const bits: string[] = [];
-  if (st.choice === "steps" && r.tree) bits.push(r.report.tree?.kind === "revolve" ? "a profile spun round" : `${r.report.tree?.sketches} sketch${r.report.tree?.sketches === 1 ? "" : "es"}`);
+  const pc = r.report.tree?.pieces ?? 0;
+  if (st.choice === "steps" && r.tree) bits.push(r.report.tree?.kind === "revolve" ? "a profile spun round" : `${r.report.tree?.sketches} sketch${r.report.tree?.sketches === 1 ? "" : "es"}${pc ? ` and ${pc === 1 ? "a solid piece" : `${pc} solid pieces`}` : ""}`);
   else bits.push(`a solid of ${r.report.faces} face${r.report.faces === 1 ? "" : "s"}`);
   const n = st.choice === "steps" ? r.steps.filter((s) => s.type !== "sketch").length : 0;
   if (n) bits.push(`${n} step${n === 1 ? "" : "s"}`);
@@ -525,7 +530,8 @@ function notesFor(st: PartState, r: ConvertResult | null): string[] {
   const out: string[] = [];
   const s = r.report;
   if (st.choice === "steps" && s.tree) out.push(s.tree.kind === "revolve" ? "Rebuilt the way it was made: a profile sketch spun round its axis. Change the sketch and the part follows."
-    : `Rebuilt the way it was made: ${s.tree.sketches - (s.tree.cuts ?? 0) === 1 ? "a sketch pushed up into a solid" : `${s.tree.sketches - (s.tree.cuts ?? 0)} sketches pushed up in layers`}${s.tree.cuts ? `, ${s.tree.cuts === 1 ? "a pocket" : `${s.tree.cuts} pockets`} cut into it` : ""}.`);
+    : `Rebuilt the way it was made: ${s.tree.sketches - (s.tree.cuts ?? 0) === 1 ? "a sketch pushed up into a solid" : `${s.tree.sketches - (s.tree.cuts ?? 0)} sketches pushed up in layers`}${s.tree.cuts ? `, ${s.tree.cuts === 1 ? "a pocket" : `${s.tree.cuts} pockets`} cut into it` : ""}.`
+      + (s.tree.pieces ? ` ${s.tree.pieces === 1 ? "One piece isn't" : `${s.tree.pieces} pieces aren't`} a sketch pushed up, so ${s.tree.pieces === 1 ? "it comes" : "they come"} in as a solid joined on — the sketches still change the rest.` : ""));
   if (st.choice === "steps" && s.kept) out.push(`${s.kept} rounded or drilled spot${s.kept > 1 ? "s" : ""} couldn't come back cleanly as a step, so ${s.kept > 1 ? "they're" : "it's"} part of the solid.`);
   const v = s.view;
   if (v?.off.length) out.push(`The red spots are where it differs from the mesh by more than ${fmtTol(Math.max(0.05, 6 * s.tol))}.`);

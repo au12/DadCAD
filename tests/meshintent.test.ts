@@ -18,6 +18,7 @@ const meshToSolid = (...a: Parameters<typeof convert>) => withWasmlib(() => conv
   check("intent: a Ø3.9 hole through clears no screw: just a hole", it({ diameter: 3.9 }) === null);
   const ins = it({ diameter: 4.0, through: false, flat: true, depth: 6.7 });
   check("intent: a flat Ø4 hole 6.7 deep is a heat-set insert M3", ins?.kind === "insert" && ins.insertSize === "M3" && ins.depth === 6.7, JSON.stringify(ins));
+  check("intent: …5 deep it's a short one, still an insert", it({ diameter: 4.0, through: false, flat: true, depth: 5 })?.kind === "insert");
   check("intent: …but 2 mm deep it's too shallow for one", it({ diameter: 4.0, through: false, flat: true, depth: 2 })?.kind !== "insert");
   const mag = it({ diameter: 6.1, through: false, flat: true, depth: 3.1 });
   check("intent: a flat Ø6.1 pocket 3.1 deep is a 6 × 3 magnet's, a press fit", mag?.kind === "magnet" && mag.magnetSize === "6 × 3" && mag.fit === "press" && mag.diameter === 6, JSON.stringify(mag));

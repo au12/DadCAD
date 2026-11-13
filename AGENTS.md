@@ -274,6 +274,28 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   solid (`exclude`, from the result's `stepKeys`). Adam's call, November 2026,
   instead of bringing Unfacet in as a plugin (its STEP of the storage unit was 10,269 flat facets out of 10,298 faces,
   written by OpenCascade).
+- **Recovered sketches are fully defined, in round numbers** (`src/core/define.ts`, `defineTree` in `rebuild.ts`): inferred
+  constraints, then dimensions picked greedily by what drops the degrees of freedom, sizes rounded within the mesh's
+  slack; the sketches of one frame share one origin shift and one snap, or a union of rounded layers stops lining up.
+  The solver confirms dof 0 and that nothing moved more than the slack, and the tree is built and checked again
+  defined; if it doesn't hold, the sketch comes in as drawn. `core/define.ts` is the workings *Finish defining* will use.
+- **Holes are read for what they're for** (`intent.ts`): matched to the Hole tool's presets (`core/fasteners`, ISO 273
+  clearances, `ISO` heads in `core/library`) only when the measurement is within a few hundredths of the preset and its
+  fit, and a depth that suits it; sizes chosen so the engine makes exactly what was measured (a preset plus a fit, or
+  the measured size). A hex pocket over a hole is a nut trap found by the hole finder (`hexPocket` in `features.ts`);
+  the hole plane's x runs along a flat, as the Hole tool draws the hexagon. Never round a press fit away (a 608 seat is
+  22.1, not 22): carried sizes round within half the matching slack only.
+- **Stand it square** (`square.ts`): offered from the flat faces found (the biggest direction to its nearest axis,
+  up when it's a near thing; the biggest square to it to the next). The turn is an option (`square`, part of
+  `optionsKey` and the session's faces key), applied to the read mesh — never to the file's bytes.
+- **Make this a step** (`makestep.ts`, `only` in `pipeline.ts`): the solid's own mesh with its faces as the kernel has them
+  (`KnownFaces` in `convert.ts`: exact surfaces when the triangles lie on them, else fitted by kind), the feature under
+  the tap (a round with the same-size rounds it runs into) and nothing else, at most two build-and-checks, no tree.
+  Refused when the solid has freeform faces (it would rebuild them from the mesh). The app puts it in only if nothing
+  built after the import breaks; else it's undone.
+- **Part of a tree beats none** (`mainAndPieces` in `rebuild.ts`): a leftover piece that isn't a sketch pushed or turned
+  comes in as its own import step (STEP) and a Combine, at most three, while the sketches make half the part; with
+  freeform faces only the two directions most of the part runs along are tried (each costs booleans and a STEP).
 - **Turned parts go the turned way** (`turned.ts`): a mesh that's the same all the way round one axis is cut through
   the axis and drawn as one sketch (lines, arcs, splines), revolved, with its threads as steps — tried before the
   face-by-face rebuild, checked the same way. Threads the finder misses are found as the outline's zigzag; the hand from
@@ -350,7 +372,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
-| `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; desktop + phone | CI runs it |
+| `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; a hole tapped on an imported solid made a step; a tilted file stood square; desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

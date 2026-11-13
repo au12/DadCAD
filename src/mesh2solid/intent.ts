@@ -122,9 +122,10 @@ export function holeIntent(h0: MeasuredHole, slack = 0.04): HoleIntent | null {
   }
   if (h.kind !== "simple") return null;
   if (!h.through) {
-    // ---- a flat-bottomed hole a heat-set insert's size, about as deep as the insert or a little more
+    // ---- a flat-bottomed hole a heat-set insert's size, as deep as a standard insert or a little more (or a short
+    // one: they come down to about 0.6 of the standard length)
     if (h.flat) {
-      const i = INSERTS.find((x) => Math.abs(d - x.hole) <= Math.max(slack, 0.1) && h.depth >= x.length - 0.5 && h.depth <= x.length + 3);
+      const i = INSERTS.find((x) => Math.abs(d - x.hole) <= Math.max(slack, 0.1) && h.depth >= 0.6 * x.length && h.depth <= x.length + 3);
       if (i) return { kind: "insert", one: `Heat-set insert ${i.label}`, many: `Heat-set inserts ${i.label}`, fit: "exact", insertSize: i.label, diameter: d, depth: h.depth };
       // ---- a shallow flat pocket a disc magnet's size (a press or snug fit), a hair deeper than it
       let mag: { m: (typeof MAGNETS)[number]; fit: Fit; err: number } | null = null;

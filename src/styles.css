@@ -736,6 +736,8 @@ body[data-mode="import"] .hist-btns, body[data-mode="import"] .tl-toggle, body[d
 @media (max-width: 560px) { body[data-mode="import"] .topbar { gap: 4px; padding-left: 6px; padding-right: 6px; } }
 @media (min-width: 820px) { body[data-mode="import"] .stage { grid-column: 1 / -1; } }
 .panel.imp-panel { gap: 10px; }
+/* (a long review scrolls: nothing in it is squeezed to fit — a squeezed switch hid its own labels) */
+.panel.imp-panel > * { flex-shrink: 0; }
 .imp-line { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; }
 .imp-progress { display: flex; flex-direction: column; gap: 5px; }
 .imp-progress[hidden] { display: none; }
