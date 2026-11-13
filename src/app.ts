@@ -7,7 +7,7 @@ import { evaluate, fmt, fmtBare, paramCtx, trimNum, wrapDeg, wrapTurn, type Eval
 import { findRegions, pointInRegion } from "./core/regions";
 import {
   activeFeatures, BODY_COLORS, stampToday, CONSTRUCT_SHAPE, constructsUsedBy, FEATURE_LABEL, MATERIALS, newDoc, sketchesUsedBy, STD_PLANES, uid,
-  type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type PlaneDef, type PrintLoad, type SketchFeature, type V2, type Vec3,
+  type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type ImportFeature, type PlaneDef, type PrintLoad, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
@@ -32,10 +32,10 @@ import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
-import { importMeshes, type ImportView, type MeshPart, type UnitsQuestion } from "./ui/meshimport";
+import { importMeshes, stepsOnto, type ImportView, type MeshPart, type UnitsQuestion } from "./ui/meshimport";
 import { runScad, scadParams } from "./core/scad";
 import { ScadUnsupported } from "./core/scadcsg";
-import { warmMeshImport } from "./mesh2solid/client";
+import { makeStepAt, warmMeshImport } from "./mesh2solid/client";
 import { brepImportsToStep } from "./io/brep";
 import type { HandleGeom } from "./kernel/handles";
 
@@ -4197,6 +4197,58 @@ export class App {
     this.commit(label);
     return true;
   }
+  /** the import step that made this body, when it's a solid (a STEP file, or one rebuilt from a mesh) */
+  private importedSolid(body: string): ImportFeature | null {
+    const f = this.feature(body);
+    return f && f.type === "import" && f.format === "step" && !f.suppressed ? f : null;
+  }
+  /**
+   * Make this a step: the round, hole or pocket tapped on an imported solid, tried on its own in the import's worker.
+   * When it checks out, the import becomes the solid without it and the step goes in straight after — one undo. If
+   * that changes anything built on the import since, it's put back.
+   */
+  private async makeThisAStep(face: Extract<Pick, { kind: "face" }>) {
+    const imp = this.importedSolid(face.body);
+    if (!imp) return;
+    const was = JSON.stringify(imp);
+    // (a chip while it works — seconds on a small part, longer on a big one — with a way to stop)
+    const text = h("span", { class: "imp-chip-text" }, "Trying that as a step…");
+    let job: ReturnType<typeof makeStepAt> | null = null;
+    const busy = h("div", { class: "imp-chip", role: "status" }, h("span", { class: "busy" }), text,
+      h("button", { class: "icon-btn", "aria-label": "Stop", title: "Stop trying", onclick: () => job?.cancel() }, icon("close", 18)));
+    this.el.stage.append(busy);
+    let r;
+    try {
+      const bytes = Uint8Array.from(atob(imp.data), (c) => c.charCodeAt(0));
+      job = makeStepAt(bytes, imp.fileName, this.doc.units, face.point, (stage, f) => { text.textContent = `Trying that as a step — ${stage.toLowerCase()}… ${Math.round(Math.max(0, Math.min(1, f)) * 100)}%`; });
+      r = await job.promise;
+    } catch (e: any) { busy.remove(); if (e?.message !== "cancelled") this.toast(`Couldn't try that (${e?.message ?? e})`, "warn"); return; }
+    busy.remove();
+    if (r.kind !== "solid" || !r.steps.length) {
+      const why = r.kind === "mesh" && r.reason === "nothing" ? "There's no round, hole or pocket there to make a step of"
+        : r.kind === "mesh" && r.reason === "freeform" ? "This solid has freeform faces DadCAD would have to rebuild, so it's left as it is"
+        : "That one wouldn't go back on as a step on its own, so it's left part of the solid";
+      this.toast(why, "warn");
+      return;
+    }
+    // (still the same import, untouched meanwhile)
+    const i = this.doc.features.findIndex((f) => f.id === imp.id);
+    if (i < 0 || JSON.stringify(this.doc.features[i]) !== was) return;
+    const steps = stepsOnto(imp.id, r.steps);
+    const errorsAfter = () => new Set(this.doc.features.slice(i + 1).filter((f) => this.status.get(f.id)?.error).map((f) => f.id));
+    const before = errorsAfter();
+    const b64 = (u8: Uint8Array) => { let bin = ""; for (let k = 0; k < u8.length; k += 0x8000) bin += String.fromCharCode(...u8.subarray(k, k + 0x8000)); return btoa(bin); };
+    const next: ImportFeature = { ...imp, data: b64(r.step), ...(imp.rebuilt ? { rebuilt: { ...imp.rebuilt, faces: r.report.faces, steps: imp.rebuilt.steps + steps.length, kept: Math.max(0, (imp.rebuilt.kept ?? 0) - 1) } } : {}) };
+    this.doc.features[i] = next;
+    this.doc.features.splice(i + 1, 0, ...steps);
+    if (this.doc.rollback != null && this.doc.rollback > i) this.doc.rollback += steps.length;
+    this.commit("Make this a step", false);
+    await this.rebuild();
+    const broke = [...errorsAfter()].filter((id) => !before.has(id) && !steps.some((s) => s.id === id));
+    if (broke.length) { this.undo(); this.toast("That changed the steps built on it, so it's put back", "warn"); return; }
+    this.selection = []; this.updateSelectionHighlight(); this.renderContext();
+    this.toast(`${steps[steps.length - 1].name} — a step now`, "info", [{ label: "Undo", run: () => this.undo() }]);
+  }
   /** steps named after their size (as a mesh import names them: "Fillet 3 mm") keep the name true when it changes */
   private renameSized(f: Feature) {
     if (f.type === "thread") {
@@ -5437,6 +5489,9 @@ export class App {
         acts.push({ label: "Extrude", icon: "extrude", primary: true, run: () => this.startFeature("extrude") }, { label: "Revolve", icon: "revolve", run: () => this.startFeature("revolve") });
         if (sk) acts.push({ label: "Edit sketch", icon: "sketch", run: () => { this.selection = []; this.editFeature(sk); } });
       }
+      // a round or hole still part of an imported solid: tried on its own as a step
+      if (sel.length === 1 && faces.length === 1 && faces[0].faceType !== "PLANE" && !this.readOnly && this.importedSolid(faces[0].body))
+        acts.push({ label: "Make this a step", icon: "magic", primary: true, run: () => void this.makeThisAStep(faces[0]) });
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") },
         { label: "DXF / SVG", icon: "export", run: () => void this.exportFaceOutline(faces[0]) });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
@@ -5794,13 +5849,14 @@ export class App {
   }
   closeModal() { document.querySelectorAll(".modal").forEach((m) => m.remove()); }
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
-  toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[]) {
+  toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[]): HTMLElement {
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
       ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
     this.el.toasts.append(t);
     const life = actions?.length ? 8000 : kind === "error" ? 6000 : 3800;
     setTimeout(() => t.classList.add("out"), life);
     setTimeout(() => t.remove(), life + 500);
+    return t;
   }
 }
 

@@ -79,8 +79,15 @@ export interface PrepareHooks {
   onFace?(tris: number[], fitted: boolean): void;
 }
 
+/**
+ * Faces known already (a solid's own mesh, for Make this a step): each triangle's face, and what kind of surface each
+ * face is ("plane", "cylinder"… or null: work it out). They're taken as found instead of being looked for — as long as
+ * the mesh needed no repair that changed its triangles.
+ */
+export interface KnownFaces { face: Int32Array; kinds: (fit.Analytic | null)[]; sag: number; /** the exact surface, when the kernel says what it is */ models?: (fit.Model | null)[] }
+
 /** a read mesh, repaired and taken apart into faces, to `tolerance` (by default, from the part's size) */
-export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}): Prepared {
+export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}, known?: KnownFaces): Prepared {
   // (a copy: the read mesh is kept for the next tolerance, and repairs turn its triangles round in place)
   let raw: RawMesh = { V: read.V, F: read.F.slice() };
   fixWinding(raw);
@@ -113,16 +120,49 @@ export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?:
   hooks.onMesh?.(topo.V, topo.F);
   progress?.("Finding faces", 0.1);
   // screw threads first: their helical flanks aren't any primitive, and would otherwise shatter into thousands of bits
-  const fixed: Region[] = findThreads(topo, tol).map((th, i) => ({ id: -1 - i, tris: th.tris, model: th.model, kind: "thread", groups: 1000 }));
+  const fixed: Region[] = (known ? [] : findThreads(topo, tol)).map((th, i) => ({ id: -1 - i, tris: th.tris, model: th.model, kind: "thread", groups: 1000 }));
   mark("threads");
   for (const th of fixed) hooks.onFace?.(th.tris, true);
-  const regions = segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f), onFace: hooks.onFace });
+  // (a gap closed adds triangles after the mesh's own, which keep their order: those go with the face beside them)
+  const regions = known && !sliversDropped && topo.nf >= known.face.length && topo.nf - known.face.length < 0.02 * topo.nf
+    ? knownRegions(topo, known, tol)
+    : segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f), onFace: hooks.onFace });
   alignAxes(topo, regions, tol);
   if (!(globalThis as any).SNAPOFF) snapCoaxial(topo, regions, tol);
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
   return { topo, regions, tol, autoTol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom };
+}
+
+/** a solid's own faces as regions: its triangles grouped by face, each fitted as the kind of surface it is */
+function knownRegions(topo: Topo, known: KnownFaces, tol: number): Region[] {
+  fit.setSagCap(Math.min(0.3, Math.max(2 * tol, 3 * known.sag)));
+  const face = new Int32Array(topo.nf).fill(-1);
+  face.set(known.face.subarray(0, Math.min(known.face.length, topo.nf)));
+  // triangles closing a gap: the face of a neighbour, spreading in from the mesh's own
+  for (let more = true, pass = 0; more && pass < 50; pass++) {
+    more = false;
+    for (let t = known.face.length; t < topo.nf; t++) {
+      if (face[t] >= 0) continue;
+      for (let j = topo.nbrStart[t]; j < topo.nbrStart[t + 1]; j++) { const u = topo.nbrList[j]; if (face[u] >= 0) { face[t] = face[u]; more = true; break; } }
+    }
+  }
+  const byFace = new Map<number, number[]>();
+  for (let t = 0; t < topo.nf; t++) { const f = face[t]; (byFace.get(f) ?? byFace.set(f, []).get(f)!).push(t); }
+  const out: Region[] = [];
+  let id = 0;
+  for (const [f, tris] of byFace) {
+    const d = topo.regionData(tris);
+    const k = f >= 0 ? known.kinds[f] : null;
+    // (its exact surface, when the kernel gave it and the triangles lie on it; else its own kind fitted; a face the
+    // kernel calls freeform may still be flat or round)
+    const exact = f >= 0 ? known.models?.[f] : null;
+    const model = (exact && fit.maxDist(exact, d.V) <= Math.max(3 * tol, 0.03) ? exact : null) ?? (k ? fit.bestFit(d.V, d.C, d.N, tol, (35 * Math.PI) / 180, [k]) : null) ?? fit.bestFit(d.V, d.C, d.N, tol, (35 * Math.PI) / 180, fit.ORDER);
+    if ((globalThis as any).PIPEDBG && !model) console.log(`[m2s]   face ${f} (${k ?? "freeform"}): ${tris.length} triangles, area ${topo.area(tris).toFixed(1)} — no surface fits`);
+    out.push({ id: id++, tris, model, kind: model ? model.type : "freeform", groups: 1 });
+  }
+  return out;
 }
 
 /**

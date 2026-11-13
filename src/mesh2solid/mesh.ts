@@ -49,7 +49,8 @@ function readOBJ(text: string): Float64Array {
 export interface RawMesh { V: Float64Array; F: Int32Array }
 
 /** weld vertices on a grid relative to the model size, drop degenerate and duplicate triangles */
-export function weld(soup: Float64Array): RawMesh {
+/** `kept`: filled with the soup's triangle each of the mesh's triangles came from */
+export function weld(soup: Float64Array, kept?: number[]): RawMesh {
   let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (let i = 0; i < soup.length; i += 3) for (let k = 0; k < 3; k++) { const x = soup[i + k]; if (x < lo[k]) lo[k] = x; if (x > hi[k]) hi[k] = x; }
   const scl = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1;
@@ -80,6 +81,7 @@ export function weld(soup: Float64Array): RawMesh {
     const lo3 = Math.min(a, b, c), hi3 = Math.max(a, b, c), mid = a + b + c - lo3 - hi3;
     if (seen.getOrSet(lo3, mid, hi3, 1) >= 0) continue;
     F.push(a, b, c);
+    kept?.push(t);
   }
   return compact({ V: Float64Array.from(V), F: Int32Array.from(F) });
 }

@@ -19,7 +19,7 @@ export interface MeshJobEvents {
   /** steps as they check out */
   onSteps?(steps: { type: string; name: string }[]): void;
 }
-export interface MeshJobOptions { tolerance?: number; features?: boolean; exclude?: StepKey }
+export interface MeshJobOptions { tolerance?: number; features?: boolean; exclude?: StepKey; square?: number[] }
 
 const IDLE_MS = 90_000;
 interface Slot { w: Worker; busy: boolean; queue: (() => void)[]; keys: Set<string>; idle: ReturnType<typeof setTimeout> | null }
@@ -68,15 +68,8 @@ export function warmMeshImport() {
   try { const s = slots[0] ?? newSlot(); idleLater(s); } catch { /* it'll start when it's needed */ }
 }
 
-/** a quick fingerprint of a file's bytes (not cryptographic: it only has to tell files apart) */
-export function fingerprint(bytes: Uint8Array): string {
-  let h1 = 0x811c9dc5 | 0, h2 = 0x9747b28c | 0;
-  const n4 = bytes.length >>> 2;
-  const words = bytes.byteOffset % 4 === 0 ? new Uint32Array(bytes.buffer, bytes.byteOffset, n4) : new Uint32Array(bytes.slice(0, n4 * 4).buffer);
-  for (let i = 0; i < n4; i++) { const w = words[i]; h1 = Math.imul(h1 ^ w, 0x01000193); h2 = Math.imul(h2 + w, 0x5bd1e995) ^ (h2 >>> 15); }
-  for (let i = n4 * 4; i < bytes.length; i++) { h1 = Math.imul(h1 ^ bytes[i], 0x01000193); h2 = Math.imul(h2 + bytes[i], 0x5bd1e995); }
-  return `${(h1 >>> 0).toString(36)}${(h2 >>> 0).toString(36)}${bytes.length.toString(36)}`;
-}
+import { fingerprint } from "./keys";
+export { fingerprint };
 
 /**
  * Turn a mesh into an editable part in a worker. `opts.tolerance`: how closely faces follow the mesh (mm; its own pick
@@ -142,6 +135,15 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
       settle.reject(new Error("cancelled"));
     },
   };
+}
+
+/**
+ * Make this a step: the round, hole or pocket at `at` on an imported solid (its STEP file), tried on its own — the
+ * solid without it and the step that puts it back, checked against the solid; or a "mesh" result saying why not
+ */
+export function makeStepAt(step: Uint8Array, name: string, units: "mm" | "in", at: [number, number, number], onProgress: (stage: string, f: number) => void = () => {}): MeshJob {
+  // (a key of its own: the solid is sent every time, nothing about it kept)
+  return convertMesh(step, name, units, onProgress, { type: "at", at } as MeshJobOptions, {}, `at:${Date.now().toString(36)}:${++seq}`);
 }
 
 // ------------------------------------------------------------------ results remembered on this device

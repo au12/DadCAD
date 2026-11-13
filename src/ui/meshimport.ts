@@ -67,6 +67,19 @@ function asSTL(p: MeshPart, R?: number[]): Uint8Array {
 }
 const meshImport = (p: MeshPart, R?: number[]): ImportFeature => ({ id: uid("f"), name: `Import ${stem(p.name)}`, type: "import", format: "stl", fileName: p.name, data: b64(asSTL(p, R)) });
 
+/** steps worked out on an imported solid, put onto the body `id` (fresh ids; a hole's cut aimed at it) — Make this a step */
+export function stepsOnto(id: string, steps: Feature[]): Feature[] {
+  const ids = new Map(steps.map((s) => [s.id, uid("f")]));
+  const swap = (o: any): any => {
+    if (Array.isArray(o)) return o.map(swap);
+    if (o && typeof o === "object") { const c: any = {}; for (const k of Object.keys(o)) c[k] = swap(o[k]); return c; }
+    return o === BODY_PLACEHOLDER ? id : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
+  };
+  const out = steps.map((s) => ({ ...swap(s), id: ids.get(s.id)! }) as Feature);
+  for (const s of out) if (s.type === "hole") s.targets = [id];
+  return out;
+}
+
 /** the features a conversion result becomes: the rebuilt solid (or the sketches that make it), then its steps on it */
 export function featuresFor(p: MeshPart, r: ConvertResult, plain = false): Feature[] {
   if (r.kind === "mesh") return [meshImport(p)];

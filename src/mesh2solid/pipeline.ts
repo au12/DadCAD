@@ -67,6 +67,9 @@ export interface ConvertOptions {
   exclude?: StepKey;
   /** turn the mesh first (3×3 row-major): Stand it square, from the report's `square` */
   square?: number[];
+  /** Make this a step: just the round, hole or pocket at this point (on the mesh) — everything else stays part of the
+   *  solid, which stays a solid (no sketches) */
+  only?: [number, number, number];
 }
 /** what the conversion tells as it goes, besides its progress */
 export interface ConvertEvents {
@@ -129,7 +132,9 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   };
   // a turned part (the same all the way round one axis, threads aside): its profile spun round the axis, straight from
   // the mesh, the threads put back as steps — when it matches the mesh
-  if (opts.features !== false && !(globalThis as any).M2S_NOTURN) {
+  // (Make this a step works on a solid of true faces: freeform ones it would have to rebuild from the mesh)
+  if (opts.only && p.recognised < 0.995) return { kind: "mesh", reason: "freeform", report: report(0, [], 0) };
+  if (opts.features !== false && !opts.only && !(globalThis as any).M2S_NOTURN) {
     const t = await turnedPart(p, recognise(p.topo, p.regions, p.tol), opts.units, L);
     mark("turned");
     if (t) {
@@ -175,9 +180,28 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     for (const b of r.blends) if (keepFirst(b)) exclude.blends.add(b.rid);
     return { ...r, blends: r.blends.filter((b) => !keepFirst(b)) };
   };
+  let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
+  const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
   mark("misc");
   let rec = find();
   mark("recognise");
+  // Make this a step: the round (with the rounds it runs on into, the same size), hole, pocket or thread under the
+  // point; the rest stay part of the solid
+  if (opts.only) {
+    const target = onlyAt(p, rec, opts.only, adj);
+    L(`only: ${target ? `${target.blends.size} blends${target.hole ? ", a hole" : ""}${target.pocket ? ", a pocket" : ""}${target.thread ? ", a thread" : ""}` : "nothing there"} (found ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.pockets.length} pockets)`);
+    if (!target) return { kind: "mesh", reason: "nothing", report: report(0, [], 0) };
+    // (until nothing else is found: a countersink left in the solid can be found next time as a chamfer)
+    for (let k = 0; k < 4; k++) {
+      let more = 0;
+      for (const b of rec.blends) if (!target.blends.has(b.rid)) { exclude.blends.add(b.rid); more++; }
+      for (const h of rec.holes) if (h.remove[0] !== target.hole?.remove[0]) { exclude.holes.add(h.remove[0]); more++; }
+      for (const pk of rec.pockets) if (pk.floor !== target.pocket?.floor) { exclude.pockets.add(pk.floor); more++; }
+      for (const t of rec.threads) if (t.rid !== target.thread?.rid) { exclude.threads.add(t.rid); more++; }
+      if (!more) break;
+      rec = find();
+    }
+  }
   const found = rec.blends.length + rec.holes.length + rec.pockets.length;
   ev.onFound?.([...rec.blends.map((b) => b.rid), ...rec.corners, ...rec.holes.flatMap((h) => h.remove), ...rec.pockets.flatMap((k) => k.remove), ...rec.threads.map((t) => t.rid)]);
   progress?.("Building the solid", 0.72);
@@ -191,8 +215,6 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const solo = new Set<number>();
   const knownBad = new Set<number>();
   const hasThreads = p.regions.some((r) => r.model?.type === "thread");
-  let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
-  const adj = () => (adjMemo ??= regionAdjacency(p.topo, triLabels(p.topo, p.regions)));
   let lastSig = "", lastBase: Base | null = null;
   let surfaceMemo: SurfaceCheck | null = null;
   const surface = (): SurfaceCheck => {
@@ -222,14 +244,14 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       let infos: { info: StepInfo; rec: Recognised }[] = steps.map((info) => ({ info, rec }));
       let kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
       progress?.("Working out how it was drawn", 0.97);
-      let tree = await treeFor(base.shape, feats, opts.units, check.volume, p.tol, mt);
+      let tree = opts.only ? null : await treeFor(base.shape, feats, opts.units, check.volume, p.tol, mt);
       mark("tree");
       L(`tree: ${tree ? tree.kind + ", " + tree.sketches + " sketches" : "none"}`);
       // fillets still in the solid (ones that weren't found, or wouldn't go back on, with the rest there) block the
       // sketches it was drawn from: take them off the rebuilt solid itself and put them back as steps of their own,
       // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
       let cur = base, curP = p, curVolume = check.volume;
-      for (let level = 0; !tree && opts.features !== false && level < 3 && checks < STRIP_CHECKS; level++) {
+      for (let level = 0; !tree && opts.features !== false && !opts.only && level < 3 && checks < STRIP_CHECKS; level++) {
         const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface(), mt, asked.blends);
         checks += 2;
         mark("strip");
@@ -285,6 +307,8 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   // doesn't build, this is the result — a fix to the surface never makes it worse)
   let good: { base: Base; steps: StepInfo[]; check: CheckResult; rec: Recognised } | null = null;
   for (let round = 0; round < 8; round++) {
+    // (Make this a step tries the one feature, and gives up rather than going round again on a big part)
+    if (opts.only && (checks >= 2 || !(rec.blends.length || rec.holes.length || rec.pockets.length || rec.threads.length))) break;
     const culprits = new Set<number>();
     // (the same features taken out as last round — only their steps split up to find one that failed — make the
     // same solid: it isn't built again)
@@ -422,14 +446,48 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     return finish(base, steps, check, rec);
   }
   if (good) return finish(good.base, good.steps, good.check, good.rec);
+  if (opts.only) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
   // last resort: the plain rebuilt solid
   const plain = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
   if (!plain) return { kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), null) } };
-  const tree = await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
+  const tree = opts.only ? null : await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
   rep.view = view(null, plain.discarded, null);
   if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0 }; rep.steps.chamfers += tree.chamfers ?? 0; }
   return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
+}
+
+/**
+ * What's under a point on the mesh, for Make this a step: a hole, pocket or thread, or a round — with the rounds of the
+ * same kind and size it runs on into smoothly (a round along an edge is one round however many faces it took), and
+ * with the rounds round a corner scrap tapped. Null when the point isn't on the mesh or nothing found is there.
+ */
+function onlyAt(p: Prepared, rec: Recognised, at: [number, number, number], adj: () => ReturnType<typeof regionAdjacency>):
+  { blends: Set<number>; hole?: Recognised["holes"][number]; pocket?: Recognised["pockets"][number]; thread?: Recognised["threads"][number] } | null {
+  const hit = new Nearest({ V: p.topo.V, F: p.topo.F }).nearest(at, Math.max(0.05, 10 * p.tol));
+  if (!hit || hit.t < 0 || !(hit.d <= Math.max(0.05, 10 * p.tol))) return null;
+  const rid = triLabels(p.topo, p.regions)[hit.t];
+  const hole = rec.holes.find((h) => h.remove.includes(rid));
+  if (hole) return { blends: new Set(), hole };
+  const pocket = rec.pockets.find((k) => k.remove.includes(rid));
+  if (pocket) return { blends: new Set(), pocket };
+  const thread = rec.threads.find((t) => t.rid === rid);
+  if (thread) return { blends: new Set(), thread };
+  const A = adj();
+  const start = rec.blends.filter((b) => b.rid === rid || (rec.corners.includes(rid) && A.get(rid)?.has(b.rid)));
+  if (!start.length) return null;
+  // (the chain: same kind, same size, side by side)
+  const blends = new Set(start.map((b) => b.rid));
+  const queue = [...start];
+  while (queue.length) {
+    const b = queue.pop()!;
+    for (const o of rec.blends) {
+      if (blends.has(o.rid) || o.kind !== b.kind || Math.abs(o.size - b.size) > Math.max(2 * p.tol, 0.01 * b.size)) continue;
+      const touching = A.get(b.rid)?.has(o.rid) || rec.corners.some((k) => A.get(k)?.has(b.rid) && A.get(k)?.has(o.rid));
+      if (touching) { blends.add(o.rid); queue.push(o); }
+    }
+  }
+  return { blends };
 }
 
 /**
@@ -818,7 +876,12 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?:
   return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
 }
 /** the rebuilt solid as a STEP file (written once) */
-function stepOf(b: Base): Uint8Array { return (b.step ??= stepBytes(b.shape, "import")); }
+function stepOf(b: Base): Uint8Array {
+  if (!b.step) { b.step = stepBytes(b.shape, "import"); builtShapes.set(b.step, b.shape); }
+  return b.step;
+}
+/** a result's solid as built, by its STEP bytes (while they're held): Make this a step starts from it next time */
+export const builtShapes = new WeakMap<Uint8Array, Shape>();
 
 /** how far the farthest of a few hundred points spread over a's surface lies from b's */
 function farthest(a: Shape, b: Shape): number {

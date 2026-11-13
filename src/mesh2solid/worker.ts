@@ -8,6 +8,7 @@ import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
 import { useKernel } from "../kernel/geom";
 import { loadWasmlib } from "../kernel/geom/wasmlib";
 import { ImportSession } from "./session";
+import { stepAt } from "./makestep";
 import type { ConvertResult, StepKey } from "./pipeline";
 
 let kernelReady: Promise<void> | null = null;
@@ -37,10 +38,20 @@ function copyOut(r: ConvertResult): { r: ConvertResult; transfer: Transferable[]
 }
 
 self.onmessage = async (ev: MessageEvent) => {
-  const msg = ev.data as { type?: "warm"; id?: number; key: string; bytes?: Uint8Array; name: string; units: "mm" | "in"; features?: boolean; tolerance?: number; exclude?: StepKey };
+  const msg = ev.data as { type?: "warm" | "at"; id?: number; key: string; bytes?: Uint8Array; name: string; units: "mm" | "in"; features?: boolean; tolerance?: number; exclude?: StepKey; square?: number[]; at?: [number, number, number] };
   if (msg.type === "warm") return;
-  const { id, key, bytes, name, units, features, tolerance, exclude } = msg;
+  const { id, key, bytes, name, units, features, tolerance, exclude, square } = msg;
   const post = (m: any, transfer: Transferable[] = []) => (self as any).postMessage({ ...m, id }, transfer);
+  // Make this a step: an imported solid (a STEP file) and the point tapped on it
+  if (msg.type === "at") {
+    try {
+      await loadKernel();
+      const res = await stepAt(bytes!, name, units, msg.at!, (stage, f) => post({ type: "progress", stage, f }));
+      const c = copyOut(res);
+      post({ type: "done", result: c.r }, c.transfer);
+    } catch (e: any) { post({ type: "error", error: String(e?.message ?? e) }); }
+    return;
+  }
   try {
     const s = session(key, bytes, name);
     if (!s) { post({ type: "error", error: "lost" }); return; }
@@ -48,7 +59,7 @@ self.onmessage = async (ev: MessageEvent) => {
     loadKernel().then(() => { kernelDone = true; });
     // (only says so when it actually has to wait)
     const ready = async () => { if (!kernelDone) post({ type: "progress", stage: "Getting ready", f: 0.7 }); await loadKernel(); };
-    const res = await s.run({ units, features, tolerance, exclude }, ready, (stage, f) => post({ type: "progress", stage, f }), {
+    const res = await s.run({ units, features, tolerance, exclude, square }, ready, (stage, f) => post({ type: "progress", stage, f }), {
       onMesh: (V, F) => { const v = Float32Array.from(V), f = Uint32Array.from(F); post({ type: "mesh", V: v, F: f }, [v.buffer, f.buffer]); },
       onRoles: (role, final) => post({ type: "roles", role, final }, [role.buffer]),
       onSolid: (r) => { const c = copyOut(r); post({ type: "solid", result: c.r }, c.transfer); },
