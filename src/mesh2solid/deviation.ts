@@ -65,9 +65,11 @@ export class Nearest {
     return false;
   }
   /** distance from p to the mesh, exact up to `limit` (beyond it, just "more than limit") */
-  distance(p: number[], limit = Infinity): number {
+  distance(p: number[], limit = Infinity): number { return this.nearest(p, limit).d; }
+  /** the nearest triangle to p and how far it is, exact up to `limit` (beyond it, t is -1 or the nearest seen) */
+  nearest(p: number[], limit = Infinity): { d: number; t: number } {
     const c = p.map((x, k) => this.idx(x, k));
-    let best = Infinity;
+    let best = Infinity, bt = -1;
     const seen = new Set<number>();
     for (let r = 0; ; r++) {
       // (every cell r rings out: once the nearest found is within r cells, nothing farther can beat it)
@@ -75,9 +77,13 @@ export class Nearest {
         if (Math.max(Math.abs(x - c[0]), Math.abs(y - c[1]), Math.abs(z - c[2])) !== r) continue;
         if (x < 0 || y < 0 || z < 0 || x >= this.n[0] || y >= this.n[1] || z >= this.n[2]) continue;
         const l = this.grid.get((x * this.n[1] + y) * this.n[2] + z);
-        if (l) for (const t of l) { if (seen.has(t)) continue; seen.add(t); best = Math.min(best, pointTri(p, this.m.V, this.m.F[3 * t], this.m.F[3 * t + 1], this.m.F[3 * t + 2])); }
+        if (l) for (const t of l) {
+          if (seen.has(t)) continue; seen.add(t);
+          const d = pointTri(p, this.m.V, this.m.F[3 * t], this.m.F[3 * t + 1], this.m.F[3 * t + 2]);
+          if (d < best) { best = d; bt = t; }
+        }
       }
-      if (best <= r * this.cell || r * this.cell > limit || r > Math.max(...this.n)) return best;
+      if (best <= r * this.cell || r * this.cell > limit || r > Math.max(...this.n)) return { d: best, t: bt };
     }
   }
 }

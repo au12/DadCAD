@@ -14,6 +14,8 @@ import { toSteps, type StepInfo } from "./timeline";
 import { threadVolumeDelta } from "./threads";
 import { mark } from "./prof";
 import { Nearest } from "./deviation";
+import { facetSlack, measure } from "./measure";
+import * as fit from "./fit";
 import { turnedAxis, turnedProfile, turnedTree } from "./turned";
 import { TripleMap, type V3, add, dot, scale, sub, unit } from "./la";
 import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
@@ -39,7 +41,9 @@ export interface ConvertReport {
 }
 /** each triangle's part in the result: a face of the solid, a step (fillet, chamfer, hole, pocket, thread), or facets */
 export const enum Role { Face = 0, Step = 1, Facet = 2 }
-export interface MeshView { V: Float32Array; F: Uint32Array; role: Uint8Array; off: Uint32Array }
+/** `off`: mesh corners where the part misses the mesh (or stands for a spot where it strays from it), `offDist` how far
+ *  each; `part`: the built part's own triangles */
+export interface MeshView { V: Float32Array; F: Uint32Array; role: Uint8Array; off: Uint32Array; offDist: Float32Array; part?: { V: Float32Array; F: Uint32Array } }
 export type ConvertResult =
   /** `step`: the rebuilt solid as a STEP file. `tree`: the steps that make it (sketches, extrusions…), used instead
    *  of importing it when given */
@@ -68,7 +72,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     kept, gapsFilled: p.gapsFilled, warnings, tol: p.tol, autoTol: p.autoTol,
   });
   /** the review's picture: each triangle's part, from what was taken out as steps and what came back as facets */
-  const view = (rec: Recognised | null, facets: Iterable<number>, off: number[]): MeshView => {
+  const view = (rec: Recognised | null, facets: Iterable<number>, check: { off: number[]; offDist?: Map<number, number>; strays?: [number, number][]; part?: { V: Float32Array; F: Uint32Array } } | null): MeshView => {
     const role = new Uint8Array(p.topo.nf);
     const step = new Set<number>(), bad = new Set(facets);
     if (rec) {
@@ -79,7 +83,11 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     const models = new Map(p.regions.map((r) => [r.id, r.model]));
     const Lb = triLabels(p.topo, p.regions);
     for (let t = 0; t < p.topo.nf; t++) role[t] = step.has(Lb[t]) ? Role.Step : bad.has(Lb[t]) || !models.get(Lb[t]) ? Role.Facet : Role.Face;
-    return { V: Float32Array.from(p.topo.V), F: Uint32Array.from(p.topo.F), role, off: Uint32Array.from(off) };
+    // (the corners off the mesh, and those standing for where the part strays from it, with how far)
+    const offMap = new Map<number, number>();
+    for (const v of check?.off ?? []) offMap.set(v, check?.offDist?.get(v) ?? 0);
+    for (const [v, d] of check?.strays ?? []) offMap.set(v, Math.max(offMap.get(v) ?? 0, d));
+    return { V: Float32Array.from(p.topo.V), F: Uint32Array.from(p.topo.F), role, off: Uint32Array.from(offMap.keys()), offDist: Float32Array.from(offMap.values()), part: check?.part };
   };
   // a turned part (the same all the way round one axis, threads aside): its profile spun round the axis, straight from
   // the mesh, the threads put back as steps — when it matches the mesh
@@ -90,7 +98,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
       const rep = report(t.faces, t.steps, 0);
       rep.tree = { kind: "revolve", sketches: 1 };
       // (every bit of it is the sketch's, curves included; the threads are steps)
-      rep.view = view(null, [], t.off);
+      rep.view = view(null, [], { off: t.off, offDist: t.offDist, part: t.part });
       for (let k = 0; k < rep.view.role.length; k++) rep.view.role[k] = t.threadTris.has(k) ? Role.Step : Role.Face;
       for (const s of t.steps) delete (s as any).threadRid;
       return { kind: "solid", step: t.step, steps: t.steps, tree: t.tree, report: rep };
@@ -102,12 +110,12 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   let loose = 0; for (const r of p.regions) if (!r.model) loose += r.tris.length;
   if (p.recognised < 0.4 || loose > 20000) {
     const reason = p.recognised < 0.4 ? "organic" : "detailed";
-    if (p.topo.nf > 30000) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), []) } };
+    if (p.topo.nf > 30000) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
     progress?.("Fitting smooth surfaces", 0.6);
-    const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 6000);
-    if (!b || b.faces > 800) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), []) } };
+    const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, 120_000);
+    if (!b || b.faces > 800) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
     warnings.push("The freeform areas came back as smooth surfaces, close to the mesh but not exact");
-    return { kind: "solid", step: stepOf(b), steps: [], report: { ...report(b.faces, [], 0), view: view(null, b.discarded, []) } };
+    return { kind: "solid", step: stepOf(b), steps: [], report: { ...report(b.faces, [], 0), view: view(null, b.discarded, null) } };
   }
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
@@ -129,6 +137,10 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
   if ((globalThis as any).PIPEDBG) for (const b of rec.blends) L(`  blend ${b.rid} ${b.kind} ${b.size.toFixed(2)} supports ${b.supports.join(",")} (${b.supports.map((x) => p.regions.find((r) => r.id === x)?.model?.type).join(",")})`);
   let plainVolume: number | undefined;
+  // (how finely built parts are meshed to be measured; and how many build-and-checks it's had — how hard it tries is
+  // counted in checks, not seconds, so a phone gets the same part as a desktop, only later)
+  const mt = meshTolFor(p.tol);
+  let checks = 0;
   const solo = new Set<number>();
   const knownBad = new Set<number>();
   const hasThreads = p.regions.some((r) => r.model?.type === "thread");
@@ -140,22 +152,27 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     if (surfaceMemo) return surfaceMemo;
     const skip = new Set<number>();
     for (const r of p.regions) if (r.model?.type === "thread") for (const v of p.topo.verts(r.tris)) skip.add(v);
-    return (surfaceMemo = { topo: p.topo, skip, tol: p.tol, limit: Math.max(0.05, 6 * p.tol) });
+    let nearMemo: Nearest | null = null;
+    return (surfaceMemo = {
+      topo: p.topo, skip, tol: p.tol, limit: Math.max(0.05, 6 * p.tol),
+      labels: triLabels(p.topo, p.regions), models: new Map(p.regions.map((r) => [r.id, r.model])), near: () => (nearMemo ??= new Nearest({ V: p.topo.V, F: p.topo.F })),
+    });
   };
   /** the result from a checked round: the steps on their solid, and the sketches that make it if they can be found */
-  async function finish(base: Base, steps: StepInfo[], check: Awaited<ReturnType<typeof validate>>, rec: Recognised): Promise<ConvertResult> {
+  async function finish(base: Base, steps: StepInfo[], check: CheckResult, rec: Recognised): Promise<ConvertResult> {
       let feats = steps.map((s) => s.feature);
       let kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
       progress?.("Working out how it was drawn", 0.97);
-      let tree = await treeFor(base.shape, feats, opts.units, check.volume, p.tol);
+      let tree = await treeFor(base.shape, feats, opts.units, check.volume, p.tol, mt);
       mark("tree");
       L(`tree: ${tree ? tree.kind + ", " + tree.sketches + " sketches" : "none"}`);
       // fillets still in the solid (ones that weren't found, or wouldn't go back on, with the rest there) block the
       // sketches it was drawn from: take them off the rebuilt solid itself and put them back as steps of their own,
       // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
       let cur = base, curP = p, curVolume = check.volume;
-      for (let level = 0; !tree && opts.features !== false && level < 3 && Date.now() - T0 < STRIP_MS; level++) {
-        const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface());
+      for (let level = 0; !tree && opts.features !== false && level < 3 && checks < STRIP_CHECKS; level++) {
+        const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface(), mt);
+        checks += 2;
         mark("strip");
         if (!s) break;
         L(`level ${level + 2}: ${s.rec.blends.length} more blends off, ${s.base.faces} faces, tree ${s.tree ? s.tree.kind : "none"}`);
@@ -165,13 +182,13 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
         cur = s.base; curP = s.p; curVolume = s.volume; tree = s.tree;
       }
       const rep = report(cur.faces, feats, kept);
-      rep.view = view(rec, [...knownBad, ...base.discarded], check.off);
+      rep.view = view(rec, [...knownBad, ...base.discarded], check);
       if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
       return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
     }
   // (the last round that checked out, before a face was made facets to bring the part onto the mesh: if that
   // doesn't build, this is the result — a fix to the surface never makes it worse)
-  let good: { base: Base; steps: StepInfo[]; check: Awaited<ReturnType<typeof validate>>; rec: Recognised } | null = null;
+  let good: { base: Base; steps: StepInfo[]; check: CheckResult; rec: Recognised } | null = null;
   for (let round = 0; round < 8; round++) {
     const culprits = new Set<number>();
     // (the same features taken out as last round — only their steps split up to find one that failed — make the
@@ -220,20 +237,21 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     if (hasThreads) {
       // the solid with every face as found (its thread too, as its crest) is what the steps have to give back; an
       // estimate of the crest's volume from the facets when that can't be built
-      plainVolume ??= buildBase(p, { ...none, threads: [] })?.shape.volume() ?? NaN;
+      if (plainVolume == null) { const b = buildBase(p, { ...none, threads: [] }); plainVolume = b ? measure(b.shape, mt).volume : NaN; }
       if (Number.isFinite(plainVolume)) expected = plainVolume;
       else for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
     }
     mark("steps");
-    const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, { ...surface(), loose: cornerSlack(p, rec) });
+    const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
+    checks++;
     mark("validate");
     if (good && (check.failed.size || !check.volumeOk)) { L("steps failed after making faces facets: keeping the last round"); return finish(good.base, good.steps, good.check, good.rec); }
-    L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}, ${check.off.length} corners off the surface; steps ${steps.map((s) => s.feature.name).join(", ")}`);
+    L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}, ${check.off.length} corners off the surface, ${check.offRegions.size} faces astray; steps ${steps.map((s) => s.feature.name).join(", ")}`);
     if ((globalThis as any).PIPEDBG && check.off.length) {
       const L2 = triLabels(p.topo, p.regions), cnt = new Map<number, number>();
       const offV = new Set(check.off);
       const worst = new Map<number, number>();
-      for (let t = 0; t < p.topo.nf; t++) for (let k = 0; k < 3; k++) if (offV.has(p.topo.F[3 * t + k])) { cnt.set(L2[t], (cnt.get(L2[t]) ?? 0) + 1); worst.set(L2[t], Math.max(worst.get(L2[t]) ?? 0, offDist.get(p.topo.F[3 * t + k]) ?? 0)); }
+      for (let t = 0; t < p.topo.nf; t++) for (let k = 0; k < 3; k++) if (offV.has(p.topo.F[3 * t + k])) { cnt.set(L2[t], (cnt.get(L2[t]) ?? 0) + 1); worst.set(L2[t], Math.max(worst.get(L2[t]) ?? 0, check.offDist.get(p.topo.F[3 * t + k]) ?? 0)); }
       const role = (r: number) => rec.blends.some((b) => b.rid === r) ? "blend" : rec.corners.includes(r) ? "corner" : rec.holes.some((h) => h.remove.includes(r)) ? "hole" : rec.pockets.some((k) => k.remove.includes(r)) ? "pocket" : "kept";
       L(`  off by region: ${[...cnt].sort((a, b) => b[1] - a[1]).slice(0, 60).map(([r, n]) => `${r}:${role(r)}:${p.regions.find((x) => x.id === r)?.model?.type ?? "free"}:${n}:${(worst.get(r) ?? 0).toFixed(2)}`).join(" ")}`);
     }
@@ -250,7 +268,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
       // (on a part that's quick to check, the edges are tried one by one first: on a slow one, a second round costs as
       // much as the first, for a few tenths of a millimetre)
       const tried = bad.every((s) => s.blends.length === 1 || s.blends.every((b) => solo.has(b)));
-      if (blendOnly && lost <= 0.001 * p.meshVolume && (tried || Date.now() - T0 > 15000)) {
+      if (blendOnly && lost <= 0.001 * p.meshVolume && (tried || checks >= SOLO_CHECKS)) {
         const n = bad.reduce((k, s) => k + s.blends.length, 0);
         warnings.push(`${n === 1 ? "One small rounded or bevelled edge" : `${n} small rounded or bevelled edges`} wouldn't go back on as a step, so ${n === 1 ? "it's" : "they're"} left sharp`);
         L(`dropping ${n} small blends that failed (about ${lost.toFixed(2)} mm³)`);
@@ -269,7 +287,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
         if (parts.length > 1 && parts.some((b) => !solo.has(b))) { parts.forEach((b) => solo.add(b)); split++; }
       }
       // (not on a part that's taken long already: there, the whole step stays in the solid)
-      if (split && Date.now() - T0 < 45000) { L(`${split} steps failed: trying their edges one by one`); continue; }
+      if (split && checks < SPLIT_CHECKS) { L(`${split} steps failed: trying their edges one by one`); continue; }
       for (const s of steps) if (check.failed.has(s.feature.id)) {
         s.blends.forEach((b) => exclude.blends.add(b));
         s.holes.forEach((i) => exclude.holes.add(rec.holes[i].remove[0]));
@@ -280,19 +298,14 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
       mark("recognise");
       continue;
     }
-    if (!check.volumeOk && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
-      warnings.push("Couldn't make the fillets, chamfers and holes editable without changing the shape, so they're part of the solid");
-      rec = { ...none, threads: rec.threads };
-      continue;
-    }
-    // off the mesh's surface somewhere (the volume can hold while a corner is wrong both ways): a feature taken out
-    // there, or beside a kept face that's off, stays in the solid; a kept face that's off with nothing taken out
-    // beside it is rebuilt from the mesh's own facets, there and nowhere else — the part never comes back worse than
-    // the mesh it came from
-    if (check.off.length >= 2 && round < 7 && Date.now() - T0 < SURFACE_MS) {
-      const fix = offCauses(p, rec, check.off, adj());
+    // off the mesh's surface somewhere (the volume can hold while a corner is wrong both ways — and when it doesn't,
+    // the surface says where): a feature taken out there, or beside a kept face that's off, stays in the solid; a kept
+    // face that's off with nothing taken out beside it is rebuilt from the mesh's own facets, there and nowhere else —
+    // the part never comes back worse than the mesh it came from
+    if ((check.off.length >= 2 || check.offRegions.size) && round < 7 && checks < SURFACE_CHECKS) {
+      const fix = offCauses(p, rec, check.off, adj(), check.offRegions);
       if (fix.blends.size || fix.holes.size || fix.pockets.size || fix.regions.size) {
-        L(`${check.off.length} points off the mesh: leaving ${fix.blends.size + fix.holes.size + fix.pockets.size} features in, ${fix.regions.size} faces as facets`);
+        L(`${check.off.length} points off the mesh, ${check.offRegions.size} faces astray: leaving ${fix.blends.size + fix.holes.size + fix.pockets.size} features in, ${fix.regions.size} faces as facets`);
         fix.blends.forEach((b) => exclude.blends.add(b));
         fix.holes.forEach((h) => exclude.holes.add(h));
         fix.pockets.forEach((k) => exclude.pockets.add(k));
@@ -300,20 +313,25 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
         if (fix.regions.size) lastSig = "";
         // (fewer points off than this round, or it's not kept: a round that checks out but sits a little off the mesh
         // beats none)
-        if (!good || check.off.length < good.check.off.length) good = { base, steps, check, rec };
+        if (check.volumeOk && (!good || offCount(check) < offCount(good.check))) good = { base, steps, check, rec };
         rec = find();
         continue;
       }
+    }
+    if (!check.volumeOk && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+      warnings.push("Couldn't make the fillets, chamfers and holes editable without changing the shape, so they're part of the solid");
+      rec = { ...none, threads: rec.threads };
+      continue;
     }
     return finish(base, steps, check, rec);
   }
   if (good) return finish(good.base, good.steps, good.check, good.rec);
   // last resort: the plain rebuilt solid
   const plain = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
-  if (!plain) return { kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), []) } };
-  const tree = await treeFor(plain.shape, [], opts.units, NaN, p.tol);
+  if (!plain) return { kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), null) } };
+  const tree = await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
-  rep.view = view(null, plain.discarded, []);
+  rep.view = view(null, plain.discarded, null);
   if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
   return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
@@ -323,7 +341,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
  * DadCAD's own engine, alone and then with the fillets, holes and threads on top (`withSteps`: the volume those gave
  * on the imported solid).
  */
-async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: number, tol: number) {
+async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: number, tol: number, mt: number) {
   const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
   try {
     const one = rebuildTree(shape, units, BODY);
@@ -339,13 +357,14 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
       const r = await eng.evaluate(doc);
       const bad = r.status.filter((s) => s.error || s.warning);
       if (bad.length) { D("steps failed", bad.map((b) => `${b.id}: ${b.error ?? b.warning}`).join("; ")); return false; }
-      const made = (eng as any).state.get(BODY)?.shape as Shape | undefined;
+      const made = bodyShape(eng);
       if (!made) { D("no body"); return false; }
-      const v0 = shape.volume(), v1 = made.volume();
+      // (both measured from their triangles, meshed alike: milliseconds, where the kernel takes seconds on a big part)
+      const m0 = measure(shape, mt), v0 = m0.volume, v1 = measure(made, mt).volume;
       // the steps make the ideal shape; the imported solid's edges were fitted to the mesh, within its tolerance (a few
       // of them, where the faces were fitted to a coarsely cut mesh — SMLib's own exports — or the section came back
       // as a spline: the surface check below is what says it's the same part)
-      const tolV = Math.max(1e-5 * v0, 2 * tol * shape.area(), 1e-3);
+      const tolV = Math.max(1e-5 * v0, 2 * tol * m0.area, 1e-3) + facetSlack(m0.area, mt);
       if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); return false; }
       // the very same solid, not just as much of it (a mirrored sketch would hold as much): every bit of each surface
       // lies on the other. (Not by booleans: on faces that lie on one another they're unreliable.)
@@ -356,7 +375,7 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
         doc.features = [...tree.features, ...solidSteps];
         const r2 = await eng.evaluate(doc);
         if (r2.status.some((s) => s.error || s.warning)) { D("steps on it failed", r2.status.filter((s) => s.error || s.warning).map((s) => s.error ?? s.warning).join("; ")); return false; }
-        const v2 = bodyVolume(eng);
+        const v2 = bodyVolume(eng, mt);
         if (Number.isFinite(withSteps) && !(Math.abs(v2 - withSteps) <= Math.max(1e-4 * withSteps, tolV * 2))) { D("with steps", v2, "vs", withSteps); return false; }
         if (steps.some(isThreaded)) {
           doc.features = [...tree.features, ...steps];
@@ -454,10 +473,10 @@ async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: str
   for (const th of rec.threads) { const reg = p.regions.find((x) => x.id === th.rid); if (reg && reg.model?.type === "thread") expected += threadVolumeDelta(p.topo, reg.tris, reg.model); }
   // (a thread found in the profile: its teeth fill about half the ring between its crests and roots)
   for (const th of prof.threads) expected += 0.5 * Math.PI * (th.rmax ** 2 - th.rmin ** 2) * (th.h1 - th.h0 + th.pitch);
-  const v = bodyVolume(eng);
-  const shape = (eng as any).state.get(BODY)?.shape as Shape | undefined;
+  const mt = meshTolFor(p.tol);
+  const shape = bodyShape(eng);
   if (!shape) return null;
-  const area = shape.area();
+  const { volume: v, area } = measure(shape, mt);
   if ((globalThis as any).PIPEDBG) L(`turned faces: ${shape.faces.map((f) => f.geomType).join(",")}; thread at ${crestThreads.map((t) => { const d = sub(t.point, ax.o), h = dot(d, ax.a); return `${h.toFixed(2)},${Math.hypot(...sub(d, scale(ax.a, h))).toFixed(3)}`; }).join(" ")}`);
   const slack = Math.max(5e-3 * expected, 2 * Math.max(2 * p.tol, 0.01) * area);
   if (!(Math.abs(v - expected) <= slack)) { L(`turned: volume ${v.toFixed(1)} vs ${expected.toFixed(1)}`); return null; }
@@ -474,7 +493,8 @@ async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: str
     for (let k = 0; k < p.topo.nf; k++) if (skip.has(p.topo.F[3 * k]) && skip.has(p.topo.F[3 * k + 1]) && skip.has(p.topo.F[3 * k + 2])) threadTris.add(k);
   }
   for (const reg of p.regions) if (reg.model?.type === "thread") for (const k of reg.tris) threadTris.add(k);
-  const off = offMesh(eng, { topo: p.topo, skip, tol: p.tol, limit: Math.max(0.05, 6 * p.tol) });
+  const { off, dist: offDist } = offMesh(shape, { topo: p.topo, skip, tol: p.tol, limit: Math.max(0.05, 6 * p.tol) }, mt);
+  const ms = measure(shape, mt);
   if (off.length > Math.max(2, 1e-3 * p.topo.V.length / 3)) {
     if ((globalThis as any).PIPEDBG) { const c = new Map<string, number>(); for (const v of off) { const d = sub(p.topo.vertex(v) as V3, ax.o), h = dot(d, ax.a); const k = `${h.toFixed(1)},${Math.hypot(...sub(d, scale(ax.a, h))).toFixed(1)}`; c.set(k, (c.get(k) ?? 0) + 1); } L(`turned off at (along, out): ${[...c].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([k, n]) => `${k}:${n}`).join(" ")}`); }
     L(`turned: ${off.length} points off the mesh`); return null;
@@ -489,7 +509,8 @@ async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: str
   return {
     // (its faces as a person counts them: one for each piece of the profile off the axis — the kernel cuts each swept
     // face into a few)
-    tree: tree.features, faces: profileFaces(tree.features[0] as any), step: stepBytes(shape, "import"), off, threadTris,
+    tree: tree.features, faces: profileFaces(tree.features[0] as any), step: stepBytes(shape, "import"), off, offDist, threadTris,
+    part: { V: Float32Array.from(ms.V), F: Uint32Array.from(ms.F) },
     steps: ok.map((t) => ({ ...t.feature, threadRid: t.threads[0] }) as unknown as Feature),
   };
 }
@@ -500,8 +521,14 @@ function profileFaces(sk: { points: { id: string; x: number; y: number }[]; enti
   return sk.entities.filter((e) => !(e.kind === "line" && Math.abs(P.get(e.p1)!.y) < 1e-6 && Math.abs(P.get(e.p2)!.y) < 1e-6)).length;
 }
 
-/** how long into a conversion another round to bring a part that's off the mesh's surface back onto it is worth starting */
-const SURFACE_MS = 90000;
+/**
+ * How hard it tries, counted in build-and-checks rather than seconds (a slower device takes longer and gets the same
+ * part): another round to bring a part that's off the mesh's surface back onto it; trying failed steps' edges one by
+ * one; leaving small failed rounds sharp without trying them one by one; stripping leftover fillets off the solid.
+ */
+const SURFACE_CHECKS = 6, SPLIT_CHECKS = 4, SOLO_CHECKS = 2, STRIP_CHECKS = 5;
+/** how far off a check found the part: corners off the mesh, and the built part's triangles astray */
+const offCount = (c: CheckResult) => c.off.length + [...c.offRegions.values()].reduce((a, b) => a + b, 0);
 
 /**
  * What to change where the built part is off the mesh's surface (`off`: the mesh's corners it misses). A corner that
@@ -510,7 +537,7 @@ const SURFACE_MS = 90000;
  * few scraps of facets, say): it's rebuilt from the facets, and any feature taken out beside it (which moved its edge)
  * stays in. A face or feature needs two corners off to count.
  */
-function offCauses(p: Prepared, rec: Recognised, off: number[], adj: ReturnType<typeof regionAdjacency>) {
+function offCauses(p: Prepared, rec: Recognised, off: number[], adj: ReturnType<typeof regionAdjacency>, astray: Map<number, number> = new Map()) {
   const L = triLabels(p.topo, p.regions);
   const offV = new Set(off);
   const hits = new Map<number, Set<number>>();
@@ -528,8 +555,10 @@ function offCauses(p: Prepared, rec: Recognised, off: number[], adj: ReturnType<
   for (const pk of rec.pockets) for (const r of pk.remove) own(r, { pocket: pk.floor });
   const out = { blends: new Set<number>(), holes: new Set<number>(), pockets: new Set<number>(), regions: new Set<number>() };
   const take = (o: { blend?: number; hole?: number; pocket?: number }) => { if (o.blend != null) out.blends.add(o.blend); if (o.hole != null) out.holes.add(o.hole); if (o.pocket != null) out.pockets.add(o.pocket); };
-  for (const [r, vs] of hits) {
-    if (vs.size < 2) continue;
+  // (a face the built part strays from, found the other way round, counts as much as two corners off it)
+  const bad = new Set<number>(astray.keys());
+  for (const [r, vs] of hits) if (vs.size >= 2) bad.add(r);
+  for (const r of bad) {
     const mine = owner.get(r);
     if (mine) { mine.forEach(take); continue; }
     if (p.regions.find((x) => x.id === r)?.model?.type === "thread") continue;
@@ -538,11 +567,24 @@ function offCauses(p: Prepared, rec: Recognised, off: number[], adj: ReturnType<
     [...(adj.get(r)?.keys() ?? [])].flatMap((n) => owner.get(n) ?? []).forEach(take);
     out.regions.add(r);
   }
+  // a ring of rounds that meet smoothly (the doubly-curved corners where rounds run into each other) goes off one
+  // face at a time: once one is made facets, the next one round, joined to it without a crease, goes off on the next
+  // build, and so on — a build and check each (the storage unit's 30 corner tori took three). They're made facets
+  // together, now: the rounds of the same kind joined smoothly to one made facets this time, and those joined to them
+  if (out.regions.size) {
+    const kind = new Map(p.regions.map((x) => [x.id, x.model?.type]));
+    const doubly = (r: number) => kind.get(r) === "torus" || kind.get(r) === "sphere";
+    const SMOOTH = (20 * Math.PI) / 180;
+    const queue = [...out.regions].filter(doubly);
+    for (let i = 0; i < queue.length; i++) for (const [n, [ang]] of adj.get(queue[i]) ?? []) {
+      if (out.regions.has(n) || kind.get(n) !== kind.get(queue[i]) || owner.has(n) || ang > SMOOTH) continue;
+      out.regions.add(n); queue.push(n);
+      [...(adj.get(n)?.keys() ?? [])].flatMap((x) => owner.get(x) ?? []).forEach(take);
+    }
+  }
   return out;
 }
 
-/** how long into a conversion stripping leftover fillets off the rebuilt solid is still worth starting */
-const STRIP_MS = 60000;
 
 /** the rebuilt solid's mesh (its features taken out) as a mesh to recognise features on again, its faces as they were */
 function fromBase(p: Prepared, b: Base): Prepared {
@@ -565,7 +607,7 @@ function fromBase(p: Prepared, b: Base): Prepared {
  * exactly), taken out, the solid built again without them, and put back as steps ahead of `after`. Only if all of
  * that gives back the very same part (`volume`: what the solid and `after` made); null otherwise.
  */
-async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>, surface: SurfaceCheck) {
+async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>, surface: SurfaceCheck, mt: number) {
   const p2 = fromBase(p, base);
   // (faces that came back as facets then would again)
   const bad0 = new Set([...knownBad, ...base.discarded]);
@@ -577,7 +619,7 @@ async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume:
   const solo = new Set<number>();
   let adjMemo: ReturnType<typeof regionAdjacency> | null = null;
   const adj = () => (adjMemo ??= regionAdjacency(p2.topo, triLabels(p2.topo, p2.regions)));
-  const v1 = base.shape.volume();
+  const v1 = measure(base.shape, mt).volume;
   for (let round = 0; round < 4; round++) {
     const rec: Recognised = { ...recognise(p2.topo, p2.regions, p2.tol, ex), holes: [], threads: [], pockets: [] };
     if (!rec.blends.length) { L("strip: nothing more found"); return null; }
@@ -600,7 +642,7 @@ async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume:
     const feats = steps.map((s) => s.feature);
     // first just these fillets on the new solid, which has to give back the old one (quick: a few steps), then
     // every step after them too
-    const quick = await validate(b2, feats, units, name, v1);
+    const quick = await validate(b2, feats, units, name, v1, mt);
     L(`strip: ${rec.blends.length} blends, ${quick.failed.size} failed, volume ${quick.volume.toFixed(2)} vs ${v1.toFixed(2)}`);
     if (quick.failed.size) {
       for (const s of steps) {
@@ -612,16 +654,16 @@ async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume:
     }
     if (!(Math.abs(quick.volume - v1) <= Math.max(1e-3 * v1, 0.5))) return null;
     // (and on the original mesh's surface, as the first build was)
-    const check = await validate(b2, [...feats, ...after], units, name, volume, surface);
+    const check = await validate(b2, [...feats, ...after], units, name, volume, mt, surface);
     if (check.failed.size || !(Math.abs(check.volume - volume) <= Math.max(1e-3 * volume, 0.5))) { L("strip: the steps after them won't go on"); return null; }
-    if (check.off.length >= 2) { L(`strip: ${check.off.length} points off the mesh`); return null; }
-    const tree = await treeFor(b2.shape, [...feats, ...after], units, check.volume, p2.tol);
+    if (check.off.length >= 2 || check.offRegions.size) { L(`strip: ${check.off.length} points off the mesh, ${check.offRegions.size} faces astray`); return null; }
+    const tree = await treeFor(b2.shape, [...feats, ...after], units, check.volume, p2.tol, mt);
     return { base: b2, p: p2, steps: feats, rec, tree, volume: check.volume };
   }
   return null;
 }
 
-function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
+function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?: number, knownBad?: Iterable<number>, culprits?: Set<number>): Base | null {
   let V = p.topo.V, F = p.topo.F, L = triLabels(p.topo, p.regions);
   if (rec.blends.length || rec.holes.length || rec.pockets.length) {
     mark("misc");
@@ -657,7 +699,7 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchMs?: n
   let looseTris = 0;
   for (let t = 0; t < L.length; t++) if (!models.get(L[t])) looseTris++;
   mark("base-prep");
-  const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchMs, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
+  const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchWork, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) });
   mark("brep");
   if (!res.shape || !res.solids) { res.shape?.delete(); return null; }
   return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
@@ -728,8 +770,22 @@ export function b64(u8: Uint8Array): string {
   return btoa(s);
 }
 
-/** put the steps on the rebuilt solid with DadCAD's own engine: which fail, and does the result match the mesh? */
-async function validate(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number, surface?: SurfaceCheck): Promise<{ failed: Set<string>; volumeOk: boolean; volume: number; off: number[] }> {
+/** what a check found: steps that failed, whether the volume held, and where the part is off the mesh's surface */
+export interface CheckResult {
+  failed: Set<string>; volumeOk: boolean; volume: number;
+  /** the mesh's corners the part misses (by more than the limit), and how far each is off */
+  off: number[]; offDist: Map<number, number>;
+  /** regions the built part strays from, found the other way round (its own surface against the mesh), and how many
+   *  of its triangles each */
+  offRegions: Map<number, number>;
+  /** for the review: mesh corners standing in for the spots the built part strays, and how far */
+  strays: [number, number][];
+  /** the built part's own triangles (for the review's mesh / part flip) */
+  part?: { V: Float32Array; F: Uint32Array };
+}
+
+/** put the steps on the rebuilt solid with DadCAD's own engine: which fail, does the result match the mesh, and where not? */
+async function validate(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number, mt: number, surface?: SurfaceCheck): Promise<CheckResult> {
   const eng = new Engine("preview"); eng.meshes = false;
   const doc = newDoc("check", units);
   const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)) };
@@ -746,7 +802,8 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
     failed.add(s.id);
     if ((globalThis as any).PIPEDBG) console.log("   step failed:", steps.find((x) => x.id === s.id)?.name, s.error ?? s.warning, JSON.stringify((steps.find((x) => x.id === s.id) as any)?.edges ?? "").slice(0, 200));
   }
-  if (r.status.find((s) => s.id === BODY)?.error) return { failed: new Set(steps.map((s) => s.id)), volumeOk: false, volume: NaN, off: [] };
+  const none: CheckResult = { failed: new Set(steps.map((s) => s.id)), volumeOk: false, volume: NaN, off: [], offDist: new Map(), offRegions: new Map(), strays: [] };
+  if (r.status.find((s) => s.id === BODY)?.error) return none;
   // a fillet that won't go on where its round runs on past the edges found for it (round a clip, on down its neck):
   // tried again with the edges it runs into at its ends, along the same face
   if (await extendFailedBlends(eng, doc, imp, solidSteps, failed)) {
@@ -755,66 +812,117 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
     failed.clear();
     for (const s of r2.status) if ((s.error || s.warning) && s.id !== BODY) failed.add(s.id);
   }
-  let volumeOk = true, volume = NaN;
-  {
-    // (with any steps that failed left off: the engine leaves the part as it was before them)
-    const v = bodyVolume(eng);
-    volume = v;
-    volumeOk = Math.abs(v - meshVolume) <= Math.max(0.004 * meshVolume, 0.5);
-    if ((globalThis as any).DBG || (globalThis as any).PIPEDBG) {
-      console.log("validate: volume", v, "mesh", meshVolume, volumeOk);
-      if (!volumeOk) for (let k = 0; k <= solidSteps.length; k++) {
-        doc.features = [imp, ...solidSteps.slice(0, k)];
-        await eng.evaluate(doc);
-        console.log("   after", k, k ? solidSteps[k - 1].name : "base", bodyVolume(eng).toFixed(2), JSON.stringify(solidSteps[k - 1] ?? {}).slice(0, 400));
-      }
+  // (with any steps that failed left off: the engine leaves the part as it was before them). The volume comes from
+  // the triangles the surface check meshes anyway: milliseconds, not the kernel's seconds
+  const shape = bodyShape(eng);
+  if (!shape) return none;
+  const ms = measure(shape, mt);
+  const volume = ms.volume;
+  const volumeOk = Math.abs(volume - meshVolume) <= Math.max(0.004 * meshVolume, 0.5);
+  if ((globalThis as any).DBG || (globalThis as any).PIPEDBG) {
+    console.log("validate: volume", volume, "mesh", meshVolume, volumeOk);
+    if (!volumeOk) for (let k = 0; k <= solidSteps.length; k++) {
+      doc.features = [imp, ...solidSteps.slice(0, k)];
+      await eng.evaluate(doc);
+      console.log("   after", k, k ? solidSteps[k - 1].name : "base", bodyShape(eng) ? measure(bodyShape(eng)!, mt).volume.toFixed(2) : "-", JSON.stringify(solidSteps[k - 1] ?? {}).slice(0, 400));
     }
   }
-  // the surface, not just the volume: a corner rebuilt wrong both ways holds as much as the mesh does
-  const off = surface && volumeOk && !(globalThis as any).M2S_NOSURFACE ? offMesh(eng, surface) : [];
+  // the surface, not just the volume: a corner rebuilt wrong both ways holds as much as the mesh does — and when the
+  // volume is off, the surface says where, so only what's wrong stays in the solid
+  // (the other way round only to say where, when something's off: when nothing is, it's the same answer)
+  const sc: OffResult = surface && !(globalThis as any).M2S_NOSURFACE ? offMesh(shape, surface, mt, !volumeOk) : { off: [], dist: new Map(), regions: new Map(), strays: [] };
+  if (surface && volumeOk && sc.off.length >= 2 && !(globalThis as any).M2S_NOSURFACE) {
+    const two = offMesh(shape, surface, mt, true);
+    sc.regions = two.regions; sc.strays = two.strays;
+  }
   const threads = steps.filter(isThreaded);
   if (threads.length) {
     doc.features = [imp, ...steps.filter((s) => !failed.has(s.id))];
     const r2 = await eng.evaluate(doc);
     for (const s of r2.status) if (s.error && threads.some((t) => t.id === s.id)) failed.add(s.id);
   }
-  return { failed, volumeOk, volume, off };
+  return { failed, volumeOk, volume, off: sc.off, offDist: sc.dist, offRegions: sc.regions, strays: sc.strays, part: { V: Float32Array.from(ms.V), F: Uint32Array.from(ms.F) } };
 }
 
 /** what the surface check measures: the mesh's own corners (on the part's true surface), and how far off counts */
-interface SurfaceCheck { topo: Topo; skip: Set<number>; limit: number; tol: number; loose?: Map<number, number> }
+interface SurfaceCheck {
+  topo: Topo; skip: Set<number>; limit: number; tol: number; loose?: Map<number, number>;
+  /** for the check the other way round (the built part's surface against the mesh): each triangle's region, the
+   *  regions' surfaces, and the mesh ready to measure against */
+  labels?: Int32Array; models?: Map<number, fit.Model | null>; near?: () => Nearest;
+}
+interface OffResult { off: number[]; dist: Map<number, number>; regions: Map<number, number>; strays: [number, number][] }
+/** the tolerance the built part is meshed to for the surface check: a third of the limit, which the limit allows for */
+const meshTolFor = (tol: number) => Math.max(tol, Math.max(0.05, 6 * tol) / 3);
 /**
- * The mesh's corners farther from the built part than `limit`. The corners lie on the surface the part was drawn
- * with; the built part is meshed finely and measured against them (its own triangles cut across rounds by up to its
- * meshing tolerance, which the limit allows for). Corners on a thread are skipped: a thread drawn by DadCAD differs
- * from the file's by a little everywhere, and its volume is checked instead.
+ * Where the built part and the mesh part ways, both ways round, in one look:
+ *  - the mesh's corners farther from the built part than `limit`. The corners lie on the surface the part was drawn
+ *    with; the built part is meshed finely and measured against them (its own triangles cut across rounds by up to its
+ *    meshing tolerance, which the limit allows for);
+ *  - the built part's own surface farther than that from the mesh — each of its triangles measured against the mesh's
+ *    triangles and the true surface of the face under it. This finds a face built wrong even where a wrong face beside
+ *    it happens to pass by the corners (which used to cost a whole build and check per face uncovered).
+ * Corners on a thread are skipped: a thread drawn by DadCAD differs from the file's by a little everywhere, and its
+ * volume is checked instead. Freeform patches are only close to the mesh, so they aren't measured the second way.
  */
-const offDist = new Map<number, number>();
-function offMesh(eng: Engine, s: SurfaceCheck): number[] {
-  const shape = (eng as any).state.get(BODY)?.shape as Shape | undefined;
-  if (!shape) return [];
+function offMesh(shape: Shape, s: SurfaceCheck, mt: number, other = true): OffResult {
   const t0 = Date.now();
-  // (meshed to a third of the limit, which the limit then allows for, and finely by angle: a small face meshed coarsely
-  // is only its edges, which are right where its middle isn't)
-  const mt = Math.max(s.tol, s.limit / 3);
-  const m = shape.mesh({ tolerance: mt, angularTolerance: 0.15 });
+  const ms = measure(shape, mt);
   const t1 = Date.now();
-  const near = new Nearest({ V: m.vertices, F: m.triangles });
+  const near = new Nearest({ V: ms.V, F: ms.F });
   const t2 = Date.now();
-  const out: number[] = [];
+  const off: number[] = [], dist = new Map<number, number>();
   const T = s.topo;
   for (let v = 0; v < T.V.length / 3; v++) {
     if (s.skip.has(v)) continue;
-    if (!near.within(T.vertex(v), Math.max(s.limit, s.loose?.get(v) ?? 0) + mt)) { out.push(v); if ((globalThis as any).PIPEDBG) offDist.set(v, near.distance(T.vertex(v), 10)); }
+    const p = T.vertex(v);
+    if (!near.within(p, Math.max(s.limit, s.loose?.get(v) ?? 0) + mt)) { off.push(v); dist.set(v, near.distance(p, 20 * s.limit)); }
   }
-  if ((globalThis as any).PIPEDBG) console.log(`   surface check: mesh ${t1 - t0} ms (${m.triangles.length / 3} triangles), grid ${t2 - t1} ms, ${T.V.length / 3} corners ${Date.now() - t2} ms`);
-  return out;
+  const t3 = Date.now();
+  const regions = new Map<number, number>(), strays: [number, number][] = [];
+  if (other && s.labels && s.models && s.near) {
+    const mesh = s.near(), V = ms.V, F = ms.F, lim = s.limit + mt;
+    const c = [0, 0, 0];
+    const seen = new Set<number>();
+    for (let t = 0; t < F.length; t += 3) {
+      for (let k = 0; k < 3; k++) c[k] = (V[3 * F[t] + k] + V[3 * F[t + 1] + k] + V[3 * F[t + 2] + k]) / 3;
+      if (mesh.within(c, lim)) continue;
+      const hit = mesh.nearest(c, 20 * s.limit);
+      if (hit.t < 0) continue;
+      const r = s.labels[hit.t], m = s.models.get(r);
+      if (!m || m.type === "thread") continue;
+      let slack = 0, skip = false, nv = -1, nd = Infinity;
+      for (let k = 0; k < 3; k++) {
+        const v = T.F[3 * hit.t + k];
+        if (s.skip.has(v)) skip = true;
+        slack = Math.max(slack, s.loose?.get(v) ?? 0);
+        const q = T.vertex(v), d = Math.hypot(q[0] - c[0], q[1] - c[1], q[2] - c[2]);
+        if (d < nd) { nd = d; nv = v; }
+      }
+      if (skip) continue;
+      // (the mesh's triangles cut across its own rounds: a point on the true surface lies off the triangle by up to its
+      // sag, which is about half as much again as its middle lies off the face's surface. Not "on the face's surface"
+      // alone: a face trimmed to the wrong part of its cylinder or torus is on its surface, and nowhere near the mesh)
+      const tc = [T.TC[3 * hit.t], T.TC[3 * hit.t + 1], T.TC[3 * hit.t + 2]];
+      const sag = 1.5 * Math.abs(fit.distance1(m, tc[0], tc[1], tc[2]));
+      const d = hit.d;
+      if (d <= lim + sag + slack) continue;
+      regions.set(r, (regions.get(r) ?? 0) + 1);
+      if (!seen.has(nv)) { seen.add(nv); strays.push([nv, d]); }
+    }
+    // (a stray triangle or two is the mesher's, not a face built wrong)
+    for (const [r, n] of regions) if (n < 3) regions.delete(r);
+  }
+  if ((globalThis as any).PIPEDBG) console.log(`   surface check: mesh ${t1 - t0} ms (${ms.F.length / 3} triangles), grid ${t2 - t1} ms, ${T.V.length / 3} corners ${t3 - t2} ms, the other way ${Date.now() - t3} ms: ${off.length} corners off, ${regions.size} faces astray (${[...regions].map(([r, n]) => `${r}:${n}`).join(" ")})`);
+  return { off, dist, regions, strays };
 }
 
-/** the rebuilt body's volume as the engine left it (just that: no area or centre of mass, which cost as much again) */
-function bodyVolume(eng: Engine): number {
-  const s = (eng as any).state.get(BODY)?.shape as Shape | undefined;
-  try { return s ? s.volume() : 0; } catch { return NaN; }
+/** the rebuilt body as the engine left it */
+function bodyShape(eng: Engine): Shape | undefined { return (eng as any).state.get(BODY)?.shape as Shape | undefined; }
+/** the rebuilt body's volume, from its triangles (see measure.ts) */
+function bodyVolume(eng: Engine, mt: number): number {
+  const s = bodyShape(eng);
+  try { return s ? measure(s, mt).volume : 0; } catch { return NaN; }
 }
 
 /** what a recognition takes out, as a key: the same key, the same rebuilt solid */

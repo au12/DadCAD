@@ -69,7 +69,10 @@ class Ctx {
     return v;
   }
   trisOf(gs: number[]): number[] { const out: number[] = []; for (const g of gs) for (const t of this.groups[g]) out.push(t); return out; }
+  /** how much fitting growth has done (triangles fitted, summed over every fit): how hard it's tried */
+  work = 0;
   fit(tris: number[], types: readonly fit.Analytic[] | null = null, minGroups = 99): Model | null {
+    this.work += tris.length;
     const { V, C, N } = this.topo.regionData(tris);
     let tys = fit.ORDER.filter((t) => (types ?? this.types).includes(t));
     if (minGroups < 3) tys = tys.filter((t) => t === "plane" || t === "cylinder");
@@ -145,7 +148,8 @@ function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
     const recent = sizes.slice(-20);
     // (a finely cut CAD part — FreeCAD at its finest, say — fits its fillets a little loosely too: not organic)
     const organic = !ctx.cadLike && recent.length === 20 && [...recent].sort((a, b) => a - b)[10] > 0.25;
-    if (tinyRun > 80 || organic || now() - t0 > ctx.budget) {
+    // (how hard it tries is counted in triangles fitted, not seconds: a phone gets the same faces as a desktop)
+    if (tinyRun > 80 || organic || ctx.work > ctx.budget) {
       if ((globalThis as any).DBG) console.log("STOP growing:", { tinyRun, organic, ms: now() - t0, recent: recent.map((x) => +x.toFixed(2)), left: gs.filter((g) => !regionOf.has(g)).length, at: qi, of: queue.length });
       out.push([gs.filter((g) => !regionOf.has(g)), null]);
       break;
@@ -276,7 +280,8 @@ function segmentPatch(ctx: Ctx, patch: number[]): [number[], Model | null][] {
   return [...out, ...curved];
 }
 
-export interface SegmentOptions { /** regions found beforehand (threads): left as they are */ fixed?: Region[]; tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; budgetMs?: number; progress?: (f: number) => void }
+export interface SegmentOptions { /** regions found beforehand (threads): left as they are */ fixed?: Region[]; tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; /** how much fitting to do before what's left is called freeform, in triangles fitted (the CAD parts tested take up to
+ *  150,000; the default is about 30 seconds' worth on a laptop) */ budget?: number; progress?: (f: number) => void }
 
 /**
  * The chord sag the exporter worked to: across a smooth crease between two facets, a strip of width h whose normal
@@ -316,7 +321,7 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   fit.setSagCap(Math.min(0.3, Math.max(3 * estimateSag(topo, o.smoothDeg ?? 40, o.fixed?.length ? fixedTris : undefined), 2 * o.tol)));
   if ((globalThis as any).DBG) console.log("cap", fit.centroidCap(o.tol));
   const types = (o.types ?? [...fit.ORDER]) as fit.Analytic[];
-  const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budgetMs ?? 30000);
+  const ctx = new Ctx(topo, o.tol, types, ((o.smoothDeg ?? 40) * Math.PI) / 180, ((o.normalDeg ?? 35) * Math.PI) / 180, o.threads !== false, o.budget ?? 1_500_000);
   const patches = smoothPatches(ctx).map((p) => p.filter((g) => !ctx.groups[g].some((t) => fixedTris[t]))).filter((p) => p.length).sort((a, b) => b.length - a.length);
   const T = (globalThis as any).DBG || (globalThis as any).SEGT ? (label: string) => { const t = now(); console.log("  t", label, (t - tl).toFixed(0)); tl = t; } : () => {};
   let tl = now();

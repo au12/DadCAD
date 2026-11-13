@@ -37,8 +37,9 @@ export interface BuildInput {
   curveFree?: Set<number>;
   /** the part's size (mm), for how closely a patch must follow the mesh */
   scale?: number;
-  /** how long to spend fitting smooth patches, ms */
-  patchMs?: number;
+  /** how much smooth-patch fitting to do, in triangles fitted (counted, not timed: a phone gets the same patches as a
+   *  desktop); past it, what's left comes back as facets */
+  patchWork?: number;
   /** regions known not to make a face: facets from the start */
   discarded?: Iterable<number>;
 }
@@ -77,8 +78,8 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
   // neighbouring freeform regions are one surface: start from the biggest pieces and cut them only where needed
   if (inp.patches !== false) { L = mergeFreeform(inp.F, L, models); }
   const cache = new Map<string, any>();
-  // smooth patches get a time budget; past it, what's left comes back as facets
-  (cache as any).until = Date.now() + (inp.patchMs ?? 20000);
+  // smooth patches get a budget of work; past it, what's left comes back as facets
+  (cache as any).left = inp.patchWork ?? 400_000;
   let splits = 0;
   const curveFree = new Set<number>();
   if (inp.patches !== false) {
@@ -470,7 +471,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
         const okKey = `${key}|${hashStr(at)}`;
         // (and from an earlier build of this part: the same face, with the same boundary, takes the same patch)
         const anyKey = `${r}:${tris.length}:${curved ? "c" : "s"}|${hashStr(at)}`;
-        patch = cache.get(okKey) ?? cache.get(key) ?? patchesMade.get(anyKey) ?? (Date.now() > ((cache as any).until ?? Infinity) ? { why: "fail" as const } : patchFace(loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, curved ? cv : undefined));
+        patch = cache.get(okKey) ?? cache.get(key) ?? patchesMade.get(anyKey) ?? (((cache as any).left ?? Infinity) <= 0 ? { why: "fail" as const } : ((cache as any).left -= tris.length, patchFace(loops.get(r) ?? [], heA, heB, segmentEdge, P, tris, F, tol, inp.scale ?? 0, baseMove, curved ? cv : undefined)));
         if (patch && "why" in patch) cache.set(key, patch);
         else if (patch) { cache.set(okKey, patch); patchesMade.set(anyKey, patch); }
       }
