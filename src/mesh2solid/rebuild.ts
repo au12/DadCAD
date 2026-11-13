@@ -8,6 +8,8 @@ import type { Units } from "../core/expr";
 import { K, type Edge, type Face, type Shape, type Surface, type Wire } from "../kernel/geom";
 import { type V3, add, cross, dot, len, scale, sub, unit } from "./la";
 import { lenExpr } from "./timeline";
+import { defineSketch, originFor } from "../core/define";
+import { isSystem } from "../core/solver";
 
 let seq = 0;
 const fid = (k: string) => `m2t${Date.now().toString(36)}${k}${(++seq).toString(36)}`;
@@ -620,4 +622,48 @@ function revolveTree(shape: Shape, o: V3, a: V3, size: number, units: Units, bod
     features: [s.sk, { id: op === "new" ? body : fid("r"), name: op === "cut" ? "Turned cut" : "Revolve", type: "revolve", profile: { sketch: s.sk.id, seeds: s.seeds }, axis: "X", angle: "360", op, targets: op === "new" ? [] : [body] } as Feature],
     kind: "revolve", sketches: 1,
   };
+}
+
+// ------------------------------------------------------------------ defined sketches
+/**
+ * The tree's sketches fully defined (see core/define.ts): their constraints and round-number dimensions, the origin
+ * moved somewhere meaningful (the profile seeds and the sketch's plane move with it; along its x axis only for a sketch
+ * something is revolved round). A sketch that won't define cleanly stays as it was drawn. Returns the new features and
+ * how far it got (sketches fully fixed, dimensions added).
+ */
+export function defineTree(features: Feature[], units: Units, tol: number): { features: Feature[]; defined: number; sketches: number; dimensions: number } {
+  const out = JSON.parse(JSON.stringify(features)) as Feature[];
+  let defined = 0, sketches = 0, dimensions = 0;
+  // sketches drawn in one frame (a part's layers: the same axes and in-plane origin, at different heights) share one
+  // origin and one rounding, so an edge two layers share is still shared once they're rounded
+  const frameKey = (f: SketchFeature) => {
+    const pl = f.plane, n = pl.normal as V3, o = pl.origin as V3, inPlane = sub(o, scale(n, dot(o, n)));
+    return [...n, ...(pl.xDir as V3), ...inPlane].map((v) => (Math.abs(v) < 1e-9 ? 0 : v).toFixed(6)).join(",");
+  };
+  const groups = new Map<string, SketchFeature[]>();
+  for (const f of out) if (f.type === "sketch") (groups.get(frameKey(f)) ?? groups.set(frameKey(f), []).get(frameKey(f))!).push(f);
+  for (const group of groups.values()) {
+    const revolved = group.some((f) => out.some((g) => g.type === "revolve" && (g as any).profile?.sketch === f.id));
+    const free = revolved ? "x" : "xy";
+    const shift = originFor(group[0], free, Math.max(tol, 1e-5));
+    for (const f of group) {
+      sketches++;
+      const users = out.filter((g) => (g as any).profile?.sketch === f.id);
+      const r = defineSketch(f, { units, tol, originFree: free, shift, snap: true });
+      if (!r) { D("sketch", f.name, "wouldn't define"); continue; }
+      const [sx, sy] = r.shift;
+      if (sx || sy) {
+        const pl = f.plane, x = pl.xDir as V3, n = pl.normal as V3, y = cross(n, x);
+        r.sk.plane = { ...pl, origin: add(add(pl.origin as V3, scale(x, sx)), scale(y, sy)) as Vec3 };
+        for (const g of users) { const p = (g as any).profile; p.seeds = p.seeds.map((s: [number, number]) => [+(s[0] - sx).toFixed(6), +(s[1] - sy).toFixed(6)]); }
+      }
+      // (system geometry is added by the sketcher itself: leave the stored sketch as plain as it came)
+      r.sk.points = r.sk.points.filter((p) => !isSystem(p.id));
+      r.sk.entities = r.sk.entities.filter((e) => !isSystem(e.id));
+      Object.assign(f, r.sk);
+      if (r.dof === 0) defined++;
+      dimensions += r.dimensions;
+    }
+  }
+  return { features: out, defined, sketches, dimensions };
 }

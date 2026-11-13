@@ -18,7 +18,7 @@ import { facetSlack, measure } from "./measure";
 import * as fit from "./fit";
 import { turnedAxis, turnedProfile, turnedTree } from "./turned";
 import { TripleMap, type V3, add, dot, scale, sub, unit } from "./la";
-import { type Tree, mixedTrees, rebuildTree } from "./rebuild";
+import { type Tree, defineTree, mixedTrees, rebuildTree } from "./rebuild";
 import { K, type Edge, type Shape } from "../kernel/geom";
 import { stepBytes } from "../kernel/geom/wasmlib";
 export const BODY = "__mesh_import__";
@@ -33,7 +33,7 @@ export interface ConvertReport {
   gapsFilled: number;
   warnings: string[];
   /** the base came back as sketches and extrusions (or a revolve) instead of an imported solid */
-  tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number };
+  tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number; /** of them, fully defined (constraints and dimensions) */ defined?: number };
   /** the tolerance it was rebuilt to (mm), and the one it would pick for itself */
   tol: number; autoTol: number;
   /** for the review: the mesh (welded), what each triangle came back as, and the mesh's corners the part misses */
@@ -127,7 +127,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     mark("turned");
     if (t) {
       const rep = report(t.faces, t.steps, 0);
-      rep.tree = { kind: "revolve", sketches: 1 };
+      rep.tree = { kind: "revolve", sketches: 1, defined: t.defined };
       // (every bit of it is the sketch's, curves included; the threads are steps)
       // (a turned part's threads are cut into its revolved profile: there's no solid for them to stay part of)
       const keys = t.steps.map(() => null);
@@ -239,7 +239,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       // (a pocket's sketch goes with its cut: the cut is the step the review lights up)
       infos.forEach(({ info, rec: r }, i) => { if (info.feature.type === "sketch") return; for (const x of regionsOf(info, r)) if (!stepOfRegion.has(x)) stepOfRegion.set(x, i); });
       rep.view = view(rec, [...knownBad, ...base.discarded], check, stepOfRegion);
-      if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
+      if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0 }; rep.steps.chamfers += tree.chamfers ?? 0; }
       // (a step made as part of another — the chamfer on a hole's far edge goes with the hole — can't be left in the
       // solid on its own, and lights up with the step it goes with)
       const keys: (StepKey | null)[] = infos.map(({ info, rec: r }) => keyOf(info, r));
@@ -421,7 +421,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const tree = await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
   rep.view = view(null, plain.discarded, null);
-  if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
+  if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0 }; rep.steps.chamfers += tree.chamfers ?? 0; }
   return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
 
@@ -437,7 +437,14 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
     const candidates = one ? [one] : mixedTrees(shape, units, BODY);
     if (!candidates.length) { D("no decomposition"); return null; }
-    for (const tree of candidates) if (await treeHolds(tree)) return tree;
+    // each with its sketches fully defined (constraints, round-number dimensions) when that still makes the same part;
+    // else as drawn
+    for (const tree of candidates) {
+      const d = defineTree(tree.features, units, tol);
+      if (d.dimensions && await treeHolds({ ...tree, features: d.features })) return { ...tree, features: d.features, defined: d.defined };
+      D("defined sketches didn't hold: as drawn");
+      if (await treeHolds(tree)) return { ...tree, defined: 0 };
+    }
     return null;
     async function treeHolds(tree: Tree): Promise<boolean> {
       const eng = new Engine("preview"); eng.meshes = false;
@@ -534,8 +541,18 @@ async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: str
   if (!ax) return null;
   const prof = turnedProfile(p.topo, p.regions, ax, p.tol);
   if (!prof) { L("turned: no profile"); return null; }
-  const tree = turnedTree(prof, p.tol, units, BODY);
-  if (!tree) { L("turned: no sketch"); return null; }
+  const drawn = turnedTree(prof, p.tol, units, BODY);
+  if (!drawn) { L("turned: no sketch"); return null; }
+  // the profile fully defined (constraints, round-number sizes) when that makes the same part; else as drawn
+  const def = defineTree(drawn.features, units, p.tol);
+  for (const tree of def.dimensions ? [{ ...drawn, features: def.features, defined: def.defined }, { ...drawn, defined: 0 }] : [{ ...drawn, defined: 0 }]) {
+    const t = await turnedCheck(p, rec, units, L, tree, prof, ax);
+    if (t) return t;
+    L("turned: the defined profile didn't hold: as drawn");
+  }
+  return null;
+}
+async function turnedCheck(p: Prepared, rec: Recognised, units: Units, L: (m: string) => void, tree: Tree & { pieces: number; splines: number; defined: number }, prof: NonNullable<ReturnType<typeof turnedProfile>>, ax: NonNullable<ReturnType<typeof turnedAxis>>) {
   L(`turned: ${prof.loops.length} loops, ${tree.pieces} pieces (${tree.splines} splines)`);
   // (each thread picked on its crest, where the profile now has it: the mesh's own point can be down a tooth)
   const crestThreads = rec.threads.map((th) => {
@@ -598,7 +615,7 @@ async function turnedPart(p: Prepared, rec: Recognised, units: Units, L: (m: str
   return {
     // (its faces as a person counts them: one for each piece of the profile off the axis — the kernel cuts each swept
     // face into a few)
-    tree: tree.features, faces: profileFaces(tree.features[0] as any), step: stepBytes(shape, "import"), off, offDist, threadTris,
+    tree: tree.features, defined: tree.defined, faces: profileFaces(tree.features[0] as any), step: stepBytes(shape, "import"), off, offDist, threadTris,
     part: { V: Float32Array.from(ms.V), F: Uint32Array.from(ms.F) },
     steps: ok.map((t) => ({ ...t.feature, threadRid: t.threads[0] }) as unknown as Feature),
   };
