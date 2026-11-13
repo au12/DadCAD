@@ -722,6 +722,62 @@ button.tl-gap:active i { transform: scale(1.9); }
 .m2s-busy { display: flex; flex-direction: column; gap: 6px; }
 .m2s-busy[hidden] { display: none; }
 .modal-card.m2s { max-height: calc(100dvh - 24px); overflow-y: auto; }
+
+/* ---------------------------------------------------------------- mesh import, in the main view */
+/* the top bar is a tool's (✕, the import's name, Confirm); the review is the side panel; the rest of the chrome steps
+   back so the mesh and its review have the room */
+body[data-mode="import"] .topbar .brand, body[data-mode="import"] .topbar .doc-name, body[data-mode="import"] .topbar .search-btn { display: none; }
+body[data-mode="import"] .topbar .tool-cancel { display: inline-grid; }
+body[data-mode="import"] .topbar .tool-title { display: inline-flex; flex: 0 1 auto; }
+body[data-mode="import"] .topbar .confirm { display: inline-flex; }
+body[data-mode="import"] .topbar { gap: 6px; position: relative; }
+body[data-mode="import"] .bottom, body[data-mode="import"] .context-bar, body[data-mode="import"] .layers-btn,
+body[data-mode="import"] .hist-btns, body[data-mode="import"] .tl-toggle, body[data-mode="import"] .empty-state { display: none !important; }
+@media (max-width: 560px) { body[data-mode="import"] .topbar { gap: 4px; padding-left: 6px; padding-right: 6px; } }
+@media (min-width: 820px) { body[data-mode="import"] .stage { grid-column: 1 / -1; } }
+.panel.imp-panel { gap: 10px; }
+.imp-line { margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; }
+.imp-progress { display: flex; flex-direction: column; gap: 5px; }
+.imp-progress[hidden] { display: none; }
+.imp-stage { font-size: 13px; color: var(--muted); }
+.imp-tag { font-size: 12px; font-weight: 700; padding: 3px 8px; border-radius: 999px; background: var(--chip); color: var(--ink-2); }
+.imp-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.imp-chip-step { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 4px 12px 4px 9px; border-radius: 999px; background: var(--chip); font-weight: 650; font-size: 14px; line-height: 1.2; text-align: left; }
+.imp-chip-step svg { flex: none; }
+button.imp-chip-step:hover { filter: brightness(0.97); }
+.imp-chip-step.on { background: var(--marigold); color: var(--marigold-ink); }
+.imp-chip-step.base { background: color-mix(in srgb, var(--teal) 14%, var(--surface)); }
+.imp-chip-step.pending { color: var(--muted); animation: imp-in .25s ease-out; }
+.imp-chip-step.off { background: transparent; border: 1.5px dashed var(--line); color: var(--ink-2); }
+@keyframes imp-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .imp-chip-step.pending { animation: none; } }
+.imp-sel { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 8px 12px; border-radius: var(--r-md); background: var(--paper-2); font-size: 14px; }
+.segmented.small .seg { min-height: 32px; font-size: 13px; }
+.imp-spots { display: flex; flex-direction: column; gap: 4px; }
+.imp-spot { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 10px; font-size: 14px; font-weight: 700; text-align: left; }
+.imp-spot:hover { background: var(--chip); }
+.imp-spot i { width: 10px; height: 10px; border-radius: 50%; background: var(--red); flex: none; }
+.imp-spot span { font-family: var(--mono); font-weight: 500; }
+.imp-spot small { margin-left: auto; color: var(--muted); font-weight: 500; }
+.imp-more { border-top: 1px solid var(--line); padding-top: 8px; }
+.imp-more summary { cursor: pointer; font-weight: 700; font-size: 14px; padding: 4px 0; color: var(--ink-2); }
+.imp-more[open] { display: flex; flex-direction: column; gap: 10px; }
+.imp-units { width: 100%; min-height: 40px; border-radius: 10px; padding: 0 10px; background: var(--chip); color: var(--fg); border: 0; font: inherit; font-size: 14px; }
+.imp-panel .btn.small { min-height: 34px; padding: 0 12px; font-size: 14px; }
+/* Confirm came before the end: the rest is worked out behind, and offered as a swap when it's ready */
+.imp-chip { position: absolute; z-index: 30; top: calc(10px + var(--banner-h, 0px)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
+  max-width: calc(100% - 24px); padding: 6px 6px 6px 14px; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow); font-size: 14px; font-weight: 650; animation: imp-fade .18s ease-out; }
+@keyframes imp-fade { from { opacity: 0; } }
+.imp-chip .busy { opacity: 1; flex: none; width: 16px; height: 16px; border-width: 2px; animation: spin .8s linear infinite; }
+.imp-chip > svg { color: var(--marigold); flex: none; }
+.imp-chip-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.imp-chip .btn.small { min-height: 34px; padding: 0 14px; font-size: 14px; }
+.imp-chip .icon-btn { width: 34px; height: 34px; flex: none; }
+/* files dragged over the window: one quiet frame that says it'll take them */
+.drop-zone { position: fixed; inset: 8px; z-index: 200; border: 3px dashed var(--marigold); border-radius: var(--r-lg); background: color-mix(in srgb, var(--marigold) 10%, transparent);
+  display: none; place-items: center; pointer-events: none; }
+.drop-zone.on { display: grid; }
+.drop-zone span { padding: 12px 20px; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow); font-size: 17px; font-weight: 700; }
 .menu-list { gap: 2px !important; }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 10px; border-radius: var(--r-md); font-weight: 700; text-align: left; }
 .menu-item:hover { background: var(--chip); }

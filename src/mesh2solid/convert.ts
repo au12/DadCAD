@@ -32,12 +32,30 @@ export function autoTolerance(scale: number) { return Math.min(0.01, Math.max(0.
 
 /** `tolerance`: how closely faces must follow the mesh (mm); by default, from the part's size */
 export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number): Prepared {
+  return prepareMesh(readMesh(bytes, name, progress), progress, tolerance);
+}
+
+/** the file read and welded: the same whatever tolerance or choice comes later, so a session reads it once */
+export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): RawMesh {
   progress?.("Reading the mesh", 0);
   mark("start");
-  let raw: RawMesh = weld(readTriangles(bytes, name));
+  const raw: RawMesh = weld(readTriangles(bytes, name));
   mark("read+weld");
   if (raw.F.length / 3 < 4) throw new MeshError("That file has too few triangles to make a solid");
-  if (raw.F.length / 3 > 400_000) throw new MeshError("That mesh is too dense to rebuild here (over 400,000 triangles)");
+  return raw;
+}
+
+export interface PrepareHooks {
+  /** the mesh as it'll be worked on (repaired), before any face is found */
+  onMesh?(V: Float64Array, F: Int32Array): void;
+  /** faces as they're found: these triangles were found to be one face (`fitted`: a true plane, cylinder…) */
+  onFace?(tris: number[], fitted: boolean): void;
+}
+
+/** a read mesh, repaired and taken apart into faces, to `tolerance` (by default, from the part's size) */
+export function prepareMesh(read: RawMesh, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}): Prepared {
+  // (a copy: the read mesh is kept for the next tolerance, and repairs turn its triangles round in place)
+  let raw: RawMesh = { V: read.V, F: read.F.slice() };
   fixWinding(raw);
   let topo = new Topo(raw);
   mark("topo");
@@ -65,11 +83,13 @@ export function prepare(bytes: Uint8Array, name: string, progress?: Progress, to
     solidOfPiece[b] = depth % 2 === 1 ? x : b;
   }
   mark("repair");
+  hooks.onMesh?.(topo.V, topo.F);
   progress?.("Finding faces", 0.1);
   // screw threads first: their helical flanks aren't any primitive, and would otherwise shatter into thousands of bits
   const fixed: Region[] = findThreads(topo, tol).map((th, i) => ({ id: -1 - i, tris: th.tris, model: th.model, kind: "thread", groups: 1000 }));
   mark("threads");
-  const regions = segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f) });
+  for (const th of fixed) hooks.onFace?.(th.tris, true);
+  const regions = segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f), onFace: hooks.onFace });
   alignAxes(topo, regions, tol);
   if (!(globalThis as any).SNAPOFF) snapCoaxial(topo, regions, tol);
   mark("segment");

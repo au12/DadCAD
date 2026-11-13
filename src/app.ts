@@ -32,14 +32,14 @@ import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
 import { openPalette, type Command } from "./ui/palette";
-import { importMeshes, type MeshPart } from "./ui/meshimport";
+import { importMeshes, type ImportView, type MeshPart, type UnitsQuestion } from "./ui/meshimport";
 import { runScad, scadParams } from "./core/scad";
 import { ScadUnsupported } from "./core/scadcsg";
 import { warmMeshImport } from "./mesh2solid/client";
 import { brepImportsToStep } from "./io/brep";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports" | "thin";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports" | "thin" | "import";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -1523,6 +1523,7 @@ export class App {
         return;
       }
       if (this.mode === "print" && (this.printState.picking || this.printState.loadPick)) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.printState.loadPick = null; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
+      if (this.mode === "import") { if (!inField) { e.preventDefault(); if (e.key === "Escape") this.importView?.cancel(); else this.importView?.confirm(); } return; }
       if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports" || this.mode === "thin") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
@@ -1563,6 +1564,7 @@ export class App {
     if (m === "sketch") this.finishSketch(false);
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); this.vp.setGuides([]); this.vp.showPlanes(false); this.vp.filter = "any"; }
     if (m === "measure") { this.clearMeasure(); }
+    if (m === "import") { const v = this.importView; this.importView = null; v?.cancel(); }
     if (m === "section") { this.vp.setSection(null); this.vp.handles?.clear(); this.sectionUI = null; }
     if (m === "thin") { this.thinState.run++; this.vp.setTint(null); }
     if (m === "supports") {
@@ -1593,7 +1595,7 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports" && m !== "thin") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports" && m !== "thin" && m !== "import") this.rebuild();
     else this.renderSketchDisplays();
   }
   private setMode(m: Mode) {
@@ -2414,6 +2416,8 @@ export class App {
   private swallowTap = false;
   private lastModelKeys = "";
   private selOpen = false;
+  /** the import open in the main view (Confirm, ✕ and the keys go to it) */
+  private importView: ImportView | null = null;
   private renderSheet() { this.renderTool(); }
   private renderTool() {
     const f = this.draft; if (!f) return;
@@ -2702,6 +2706,7 @@ export class App {
     const show = () => {
       let text: string;
       if (this.mode === "sketch") { const id = this.sketcher?.toolId ?? "select"; text = SKETCH_HELP[id] ?? toolInfo(id)?.hint ?? SKETCH_HELP.select; }
+      else if (this.mode === "import") { if (!this.importView) return; text = this.importView.help; }
       else { const f = this.draft; if (!f) return; text = f.type === "construct" ? constructTool(f.kind).help : FEATURES[f.type].help; }
       clear(help);
       help.append(h("strong", null, t.querySelector(".tt-name")?.textContent ?? ""), h("p", null, text));
@@ -3647,45 +3652,112 @@ export class App {
   importDrawing() {
     if (this.mode !== "sketch" || this.readOnly) return;
     const inp = h("input", { type: "file", accept: ".dxf,.svg,image/svg+xml", style: "display:none" }) as HTMLInputElement;
-    inp.onchange = async () => {
-      const file = inp.files?.[0]; inp.remove(); if (!file) return;
-      if (file.size > 20e6) { this.toast("That drawing is over 20 MB — too big to bring in", "error"); return; }
-      const svg = /\.svg$/i.test(file.name);
-      let d;
-      try { d = svg ? parseSVG(await file.text()) : parseDXF(await file.text()); }
-      catch (e: any) { this.toast("Couldn't read that drawing: " + e.message, "error"); return; }
-      let prims = d.prims.filter((p) => p.k !== "point" || d!.prims.length < 50);
-      if (!prims.length) { this.toast("Nothing to bring in — no lines, arcs or curves in that file", "warn"); return; }
-      let [lo, hi] = primsBox(prims);
-      // the file doesn't say its units: ask, with the size each would give
-      if (!d.unitsKnown) {
-        const dims = [hi[0] - lo[0], hi[1] - lo[1]];
-        const PX = 25.4 / 96;
-        const choices = svg
-          ? [{ label: "96 pixels to the inch", note: "Inkscape, Illustrator, browsers", scale: 1 }, { label: "72 pixels to the inch", note: "Cricut, older Illustrator", scale: 96 / 72 }, { label: "Millimetres", note: "one unit = 1 mm", scale: 1 / PX }]
-          : [{ label: "Millimetres", scale: 1 }, { label: "Inches", scale: 25.4 }, { label: "Centimetres", scale: 10 }];
-        const big = Math.max(...dims);
-        const pick = svg ? 0 : big < 12 ? 1 : 0;
-        const k = await askUnits("What units is this drawing in?", `${file.name} doesn't say. Pick the one that gives the size you expect:`, dims, choices, pick);
-        if (k == null) return;
-        if (k !== 1) { prims = prims.map((p) => scalePrim(p, k)); [lo, hi] = primsBox(prims); }
-      }
-      // where it lands: as drawn when it's near the sketch's origin (a DXF from CAD); otherwise centred on it
-      const w = hi[0] - lo[0], hgt = hi[1] - lo[1];
-      const near0 = lo[0] <= Math.max(w, 10) && hi[0] >= -Math.max(w, 10) && lo[1] <= Math.max(hgt, 10) && hi[1] >= -Math.max(hgt, 10);
-      if (svg || !near0) prims = prims.map((p) => scalePrim(p, 1, [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2]));
-      if (prims.length > 4000) this.toast("That's a big drawing — this can take a moment…");
-      this.sketcher.setTool("select");
-      const n = this.sketcher.addDrawing(prims, `Import ${file.name}`);
-      const u = this.doc.units;
-      this.toast(`Brought in ${n} piece${n === 1 ? "" : "s"} — ${fmtBare(w, u)} × ${fmtBare(hgt, u)} ${u}${d.unitsKnown ? ` (the file is in ${d.unitName})` : ""}`);
-      // frame what came in, looking at the sketch as you are
-      const [a, b] = primsBox(prims), pl = this.sketcher.sk.plane;
-      const box = new THREE.Box3().setFromPoints([[a[0], a[1]], [b[0], a[1]], [a[0], b[1]], [b[0], b[1]]].map(([x, y]) => new THREE.Vector3(...toWorld(pl, x, y))));
-      requestAnimationFrame(() => this.vp.frameBox(box, { fill: 0.7 }));
-    };
+    inp.onchange = () => { const file = inp.files?.[0]; inp.remove(); if (file) void this.bringInDrawing(file); };
     document.body.append(inp);
     inp.click();
+  }
+  /** a DXF or SVG (picked, dropped or pasted) into the open sketch, at true size */
+  private async bringInDrawing(file: File) {
+    if (this.mode !== "sketch" || this.readOnly) return;
+    if (file.size > 20e6) { this.toast("That drawing is over 20 MB — too big to bring in", "error"); return; }
+    const svg = /\.svg$/i.test(file.name);
+    let d;
+    try { d = svg ? parseSVG(await file.text()) : parseDXF(await file.text()); }
+    catch (e: any) { this.toast("Couldn't read that drawing: " + e.message, "error"); return; }
+    let prims = d.prims.filter((p) => p.k !== "point" || d!.prims.length < 50);
+    if (!prims.length) { this.toast("Nothing to bring in — no lines, arcs or curves in that file", "warn"); return; }
+    let [lo, hi] = primsBox(prims);
+    // the file doesn't say its units: ask, with the size each would give
+    if (!d.unitsKnown) {
+      const dims = [hi[0] - lo[0], hi[1] - lo[1]];
+      const PX = 25.4 / 96;
+      const choices = svg
+        ? [{ label: "96 pixels to the inch", note: "Inkscape, Illustrator, browsers", scale: 1 }, { label: "72 pixels to the inch", note: "Cricut, older Illustrator", scale: 96 / 72 }, { label: "Millimetres", note: "one unit = 1 mm", scale: 1 / PX }]
+        : [{ label: "Millimetres", scale: 1 }, { label: "Inches", scale: 25.4 }, { label: "Centimetres", scale: 10 }];
+      const big = Math.max(...dims);
+      const pick = svg ? 0 : big < 12 ? 1 : 0;
+      const k = await askUnits("What units is this drawing in?", `${file.name} doesn't say. Pick the one that gives the size you expect:`, dims, choices, pick);
+      if (k == null) return;
+      if (k !== 1) { prims = prims.map((p) => scalePrim(p, k)); [lo, hi] = primsBox(prims); }
+    }
+    // where it lands: as drawn when it's near the sketch's origin (a DXF from CAD); otherwise centred on it
+    const w = hi[0] - lo[0], hgt = hi[1] - lo[1];
+    const near0 = lo[0] <= Math.max(w, 10) && hi[0] >= -Math.max(w, 10) && lo[1] <= Math.max(hgt, 10) && hi[1] >= -Math.max(hgt, 10);
+    if (svg || !near0) prims = prims.map((p) => scalePrim(p, 1, [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2]));
+    if (prims.length > 4000) this.toast("That's a big drawing — this can take a moment…");
+    this.sketcher.setTool("select");
+    const n = this.sketcher.addDrawing(prims, `Import ${file.name}`);
+    const u = this.doc.units;
+    this.toast(`Brought in ${n} piece${n === 1 ? "" : "s"} — ${fmtBare(w, u)} × ${fmtBare(hgt, u)} ${u}${d.unitsKnown ? ` (the file is in ${d.unitName})` : ""}`);
+    // frame what came in, looking at the sketch as you are
+    const [a, b] = primsBox(prims), pl = this.sketcher.sk.plane;
+    const box = new THREE.Box3().setFromPoints([[a[0], a[1]], [b[0], a[1]], [a[0], b[1]], [b[0], b[1]]].map(([x, y]) => new THREE.Vector3(...toWorld(pl, x, y))));
+    requestAnimationFrame(() => this.vp.frameBox(box, { fill: 0.7 }));
+  }
+
+  // ================================================================ files dropped on the window, or pasted
+  /**
+   * Drag any file DadCAD reads onto the window, or paste one (a screenshot, a picture copied from a web page, an SVG
+   * copied from a drawing program): a part opens, a model comes in, a picture goes to the photo tool to trace and a
+   * drawing becomes sketch lines — in the open sketch, or a new one on the plane picked (else the top plane).
+   */
+  private wireDropAndPaste() {
+    const label = h("span");
+    const zone = h("div", { class: "drop-zone", "aria-hidden": "true" }, label);
+    document.body.append(zone);
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes("Files");
+    window.addEventListener("dragenter", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (depth++ === 0) {
+        // (only the kind of file is known until it's dropped, not its name)
+        const types = Array.from(e.dataTransfer!.items ?? []).map((i) => i.type);
+        const pic = types.some((t) => t.startsWith("image/") && !t.includes("svg")), svg = types.some((t) => t.includes("svg"));
+        label.textContent = pic ? (this.mode === "sketch" ? "Drop to trace this picture" : "Drop to sketch over this picture") : svg ? "Drop to draw it in a sketch" : "Drop to bring it in";
+        zone.classList.add("on");
+      }
+    });
+    window.addEventListener("dragover", (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = "copy"; });
+    window.addEventListener("dragleave", (e) => { if (!hasFiles(e)) return; if (--depth <= 0) { depth = 0; zone.classList.remove("on"); } });
+    window.addEventListener("drop", (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth = 0; zone.classList.remove("on");
+      const files = Array.from(e.dataTransfer!.files);
+      if (files.length) void this.takeFiles(files);
+    });
+    document.addEventListener("paste", (e) => {
+      // (a size being typed, or a window open, keeps paste for itself)
+      const t = e.target as HTMLElement | null;
+      if (t?.closest?.("input, textarea, select, [contenteditable]") || document.querySelector(".modal")) return;
+      const dt = e.clipboardData; if (!dt) return;
+      const files = Array.from(dt.files);
+      if (!files.length) for (const it of Array.from(dt.items)) if (it.kind === "file") { const f = it.getAsFile(); if (f) files.push(f); }
+      if (files.length) { e.preventDefault(); void this.takeFiles(files); return; }
+      // an SVG copied from a drawing program arrives as text
+      const text = dt.getData("image/svg+xml") || dt.getData("text/plain");
+      if (/<svg[\s>]/i.test(text)) { e.preventDefault(); void this.takeFiles([new File([text], "Pasted drawing.svg", { type: "image/svg+xml" })]); }
+    });
+  }
+  /** files dropped or pasted, each to where it belongs */
+  async takeFiles(files: File[]) {
+    const f = files[0];
+    if (files.length > 1) this.toast(`One file at a time — bringing in ${f.name}`, "info");
+    const kind = fileKind(f);
+    if (kind === "other") { this.toast(`DadCAD doesn't open ${f.name.includes(".") ? `.${f.name.split(".").pop()} files` : "that"}: models (STL, 3MF, OBJ, STEP, SCAD), parts (.dadcad), pictures and drawings (SVG, DXF)`, "warn"); return; }
+    if (kind === "model") { await this.openFile(f); return; }
+    if (this.readOnly) { this.toast("This part is shared with you to look at — copy it to your parts to change it", "info"); return; }
+    // a picture or a drawing goes in a sketch: the open one, or a new one on the plane picked (else the top plane)
+    if (this.mode !== "sketch") {
+      if (this.mode !== "model") { this.toast("Finish what's open first, then drop it again", "info"); return; }
+      const pl = this.selectedPlane();
+      this.createSketch(pl ?? { ...STD_PLANES.XY });
+      // (the photo tool says what to do with a picture: a drawing only needs to say where it went)
+      if (!pl && kind === "drawing") this.toast("Sketching on the top plane");
+    }
+    if (kind === "picture") { this.sketcher.photo.withFile = f; this.pickSkTool("photo"); }
+    else await this.bringInDrawing(f);
   }
   /** a flat face's outline (outer edge and holes) as a DXF or SVG */
   private async exportFaceOutline(p: Extract<Pick, { kind: "face" }>) {
@@ -4005,80 +4077,125 @@ export class App {
   }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {
-    const inp = h("input", { type: "file", accept: ".step,.stp,.stl,.3mf,.obj,.scad,.dadcad,.json" }) as HTMLInputElement;
-    inp.onchange = async () => {
-      const file = inp.files?.[0]; if (!file) return;
-      const ext = file.name.split(".").pop()!.toLowerCase();
-      if (ext === "dadcad" || ext === "json") {
-        try {
-          const doc = JSON.parse(await file.text()) as CadDoc;
-          if (doc.format !== "dadcad") throw new Error("Not a DadCAD file");
-          doc.id = uid("d"); doc.modified = Date.now();
-          await this.store.save(doc); this.loadDoc(doc); this.toast(`Opened ${doc.name}`);
-        } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
-        return;
-      }
-      if (!["stl", "step", "stp", "3mf", "obj", "scad"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF, OBJ, OpenSCAD and .dadcad files", "warn"); return; }
-      const buf = new Uint8Array(await file.arrayBuffer());
-      if (buf.length > 25e6) { this.toast("That file is over 25 MB — too big to import here", "error"); return; }
-      const partName = file.name.replace(/\.[^.]+$/, "");
-      const openNew = async () => {
-        await this.saveNow();
-        this.loadDoc(newDoc(partName, this.settings.units));
-      };
-      if (ext === "scad") { await this.importScad(new TextDecoder().decode(buf), file.name, asNewPart ? openNew : null); return; }
-      if (ext === "step" || ext === "stp") {
-        // STEP is already a real solid: straight in
-        const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
-        if (asNewPart) await openNew();
-        this.insertFeatures([{ id: uid("f"), name: `Import ${partName}`, type: "import", format: "step", fileName: file.name, data: b64(buf) } as Feature], "Import");
-        this.toast("Imported STEP");
-        return;
-      }
-      // meshes are rebuilt into editable solids on the way in
-      let parts: MeshPart[];
-      try {
-        parts = ext === "3mf" ? read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, bytes: p.stl })) : [{ name: file.name, bytes: buf }];
-      } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
-      // STL and OBJ don't say what units they're in (3MF does): ask, with the size each would give
-      if (ext !== "3mf") {
-        let soup: Float64Array;
-        try { soup = readTriangles(buf, file.name); } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
-        if (!soup.length) { this.toast("That file has no triangles in it", "error"); return; }
-        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-        for (let i = 0; i < soup.length; i++) { const a = i % 3; if (soup[i] < lo[a]) lo[a] = soup[i]; if (soup[i] > hi[a]) hi[a] = soup[i]; }
-        const dims = [0, 1, 2].map((a) => hi[a] - lo[a]);
-        const { choices, pick } = meshUnitChoices(Math.max(...dims));
-        const k = await askUnits("What units is this file in?", `${ext.toUpperCase()} files don't say. Pick the one that gives the size you expect:`, dims, choices, pick);
-        if (k == null) return;
-        if (k !== 1 || ext === "obj") parts = [{ name: ext === "obj" ? file.name.replace(/\.obj$/i, ".stl") : file.name, bytes: soupToSTL(soup, k) }];
-      }
-      let lastIds: string[] = [];
-      await importMeshes({
-        units: this.doc.units === "in" ? "in" : "mm",
-        toast: (m, k) => this.toast(m, k),
-        insert: (feats, label) => {
-          lastIds = feats.map((f) => f.id);
-          // a blank part takes the file's name
-          if (!this.doc.features.length && /^Untitled/i.test(this.doc.name)) { this.doc.name = partName; this.renderTop(); }
-          this.insertFeatures(feats, label);
-        },
-        replaceLast: (feats, label) => {
-          const ids = new Set(lastIds);
-          const at = this.doc.features.findIndex((f) => ids.has(f.id));
-          const before = this.doc.rollback;
-          this.doc.features = this.doc.features.filter((f) => !ids.has(f.id));
-          if (before != null) this.doc.rollback = Math.max(0, before - ids.size);
-          this.insertFeatures(feats, label, at < 0 ? undefined : at);
-          lastIds = feats.map((f) => f.id);
-        },
-        fit: () => {},
-        newPart: async () => openNew(),
-      }, parts, { newPart: asNewPart ? partName : undefined });
-    };
-    // a mesh is rebuilt with its own OpenCascade: start loading it while the file is picked
+    const inp = h("input", { type: "file", accept: IMPORT_ACCEPT }) as HTMLInputElement;
+    inp.onchange = () => { const file = inp.files?.[0]; if (file) void this.openFile(file, { asNewPart }); };
+    // a mesh is rebuilt in a worker with its own kernel: start loading it while the file is picked
     warmMeshImport();
     inp.click();
+  }
+  /** any file DadCAD reads, however it came (picked, dropped on the window, pasted): a part opens, a model file comes
+   *  into this part (or a new one), a picture goes to the photo tool, a drawing into the sketch */
+  async openFile(file: File, o: { asNewPart?: boolean } = {}) {
+    const asNewPart = !!o.asNewPart;
+    const ext = file.name.split(".").pop()!.toLowerCase();
+    if (ext === "dadcad" || ext === "json") {
+      try {
+        const doc = JSON.parse(await file.text()) as CadDoc;
+        if (doc.format !== "dadcad") throw new Error("Not a DadCAD file");
+        doc.id = uid("d"); doc.modified = Date.now();
+        await this.saveNow();
+        await this.store.save(doc); this.loadDoc(doc); this.toast(`Opened ${doc.name}`);
+      } catch (e: any) { this.toast("Couldn't open that file: " + e.message, "error"); }
+      return;
+    }
+    if (!["stl", "step", "stp", "3mf", "obj", "scad"].includes(ext)) { this.toast("DadCAD opens STEP, STL, 3MF, OBJ, OpenSCAD and .dadcad files", "warn"); return; }
+    if (this.readOnly) { this.toast("This part is shared with you to look at — copy it to your parts to change it", "info"); return; }
+    if (this.mode === "import") { this.toast("Finish the import that's open first", "info"); return; }
+    if (this.mode !== "model") this.exitMode();
+    const buf = new Uint8Array(await file.arrayBuffer());
+    if (buf.length > 60e6) { this.toast("That file is over 60 MB — too big to import here", "error"); return; }
+    const partName = file.name.replace(/\.[^.]+$/, "");
+    const openNew = async () => {
+      await this.saveNow();
+      this.loadDoc(newDoc(partName, this.settings.units));
+    };
+    if (ext === "scad") { await this.importScad(new TextDecoder().decode(buf), file.name, asNewPart ? openNew : null); return; }
+    if (ext === "step" || ext === "stp") {
+      // STEP is already a real solid: straight in
+      const b64 = (u8: Uint8Array) => { let bin = ""; for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(bin); };
+      if (asNewPart) await openNew();
+      this.insertFeatures([{ id: uid("f"), name: `Import ${partName}`, type: "import", format: "step", fileName: file.name, data: b64(buf) } as Feature], "Import");
+      this.toast("Imported STEP");
+      return;
+    }
+    // meshes are rebuilt into editable solids on the way in
+    warmMeshImport();
+    let parts: MeshPart[];
+    try {
+      parts = ext === "3mf" ? read3MF(buf).slice(0, 32).map((p) => ({ name: p.name, bytes: p.stl })) : [{ name: file.name, bytes: buf }];
+      // (one object in a 3MF is the file itself: it goes by the file's name, not "Object 1")
+      if (ext === "3mf" && parts.length === 1) parts[0].name = `${partName}.stl`;
+    } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+    // STL and OBJ don't say what units they're in (3MF does): the likeliest reading is taken, and the review offers
+    // the others with the size each would give
+    let units: UnitsQuestion | undefined;
+    if (ext !== "3mf") {
+      let soup: Float64Array;
+      try { soup = readTriangles(buf, file.name); } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+      if (!soup.length) { this.toast("That file has no triangles in it", "error"); return; }
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (let i = 0; i < soup.length; i++) { const a = i % 3; if (soup[i] < lo[a]) lo[a] = soup[i]; if (soup[i] > hi[a]) hi[a] = soup[i]; }
+      const dims = [0, 1, 2].map((a) => hi[a] - lo[a]);
+      const { choices, pick } = meshUnitChoices(Math.max(...dims));
+      const name = ext === "obj" ? file.name.replace(/\.obj$/i, ".stl") : file.name;
+      const reread = (k: number): MeshPart => ({ name, bytes: k === 1 && ext !== "obj" ? buf : soupToSTL(soup, k) });
+      units = { dims, choices, pick, reread };
+      parts = [reread(choices[pick].scale)];
+    }
+    if (asNewPart) await openNew();
+    await importMeshes(this.meshImportHost(partName), parts, { units });
+  }
+  /** what an import in the main view works with */
+  private meshImportHost(partName: string) {
+    return {
+      units: (this.doc.units === "in" ? "in" : "mm") as "mm" | "in",
+      vp: this.vp, panel: this.el.panel, stage: this.el.stage,
+      toast: (m: string, k?: "info" | "warn" | "error") => this.toast(m, k),
+      enter: (v: ImportView) => {
+        this.setMode("import");
+        this.importView = v;
+        this.vp.filter = "none";
+        const t = this.el.toolTitle; clear(t);
+        t.append(h("span", { class: "tt-icon" }, icon("import", 20)), h("span", { class: "tt-name" }, v.title));
+        t.title = `${v.title} — hold for help`;
+        this.el.confirm.querySelector("span")!.textContent = "Confirm";
+      },
+      // (✕ or Confirm: the import closes itself and hands the top bar back; leaving import mode any other way cancels it
+      // first — then there's nothing left to hand back)
+      leave: () => { if (this.importView) { this.importView = null; if (this.mode === "import") this.exitMode(false); } },
+      insert: (feats: Feature[], label: string) => {
+        // a blank part takes the file's name
+        if (!this.doc.features.length && /^Untitled/i.test(this.doc.name)) { this.doc.name = partName; this.renderTop(); }
+        this.insertFeatures(feats, label);
+      },
+      swap: (old: Feature[], feats: Feature[], label: string) => this.swapFeatures(old, feats, label),
+      updateInsets: () => requestAnimationFrame(() => this.updateInsets()),
+      openAsNewPart: async (name: string, feats: Feature[]) => {
+        await this.saveNow();
+        this.loadDoc(newDoc(name, this.settings.units));
+        this.insertFeatures(feats, "Import");
+      },
+    };
+  }
+  /**
+   * Put `feats` where `old` are, as one undoable step — only if `old` are all still there and unchanged, and nothing
+   * after them uses what they made (an imported mesh swapped for the solid, or the solid for its steps).
+   */
+  swapFeatures(old: Feature[], feats: Feature[], label: string): boolean {
+    const F = this.doc.features;
+    const at = old.map((o) => F.findIndex((f) => f.id === o.id));
+    if (at.some((i) => i < 0) || old.some((o, k) => JSON.stringify(F[at[k]]) !== JSON.stringify(o))) return false;
+    const last = Math.max(...at), ids = old.map((o) => o.id);
+    if (F.slice(last + 1).some((f) => { const j = JSON.stringify(f); return ids.some((id) => j.includes(`"${id}"`)); })) return false;
+    const first = Math.min(...at);
+    const rb = this.doc.rollback;
+    if (rb != null && rb <= last) return false;
+    this.doc.features = F.filter((f) => !ids.includes(f.id));
+    this.doc.features.splice(first, 0, ...feats);
+    if (rb != null) this.doc.rollback = rb - old.length + feats.length;
+    this.fitOnNextResult = false;
+    this.commit(label);
+    return true;
   }
   /** steps named after their size (as a mesh import names them: "Fillet 3 mm") keep the name true when it changes */
   private renameSized(f: Feature) {
@@ -4750,6 +4867,7 @@ export class App {
     // (with the keypad up, ✕ puts the keypad away first — the tool stays)
     E.toolCancel = h("button", { class: "icon-btn tool-cancel", "aria-label": "Cancel", title: "Cancel (Esc)", onclick: () => {
       if (keypadOpen()) { closeKeypad(false); return; }
+      if (this.mode === "import") { this.importView?.cancel(); return; }
       // on a phone, with a sketch tool on, ✕ just puts the tool down (back to Select); in Select it leaves the sketch
       if (this.mode === "sketch" && this.skPhone() && (this.sketcher.toolId !== "select" || this.sketcher.busy)) { this.closeSkMenus(); this.sketcher.cancelTool(); return; }
       if (this.mode === "sketch") this.cancelSketch(); else this.cancelFeature();
@@ -4757,7 +4875,7 @@ export class App {
     E.toolTitle = h("button", { class: "tool-title", "aria-describedby": "tool-help" });
     E.toolHelp = h("div", { class: "tool-help", id: "tool-help", role: "tooltip" });
     E.paramsBtn = h("button", { class: "icon-btn params-btn", "aria-label": "Parameters", title: "Parameters", "aria-expanded": "false", onclick: () => (this.paramsOpen ? this.closeParams() : this.toggleParams(true)) }, icon("tune", 28));
-    E.confirm = h("button", { class: "btn primary confirm", title: "Confirm (Enter)", onclick: () => this.okFeature() }, icon("check", 18), h("span", null, "Confirm"));
+    E.confirm = h("button", { class: "btn primary confirm", title: "Confirm (Enter)", onclick: () => (this.mode === "import" ? this.importView?.confirm() : this.okFeature()) }, icon("check", 18), h("span", null, "Confirm"));
     this.wireToolTitle();
     E.top = h("header", { class: "topbar" },
       // the logo is the File menu (your parts, new, import / export, share, tutorials)
@@ -4828,6 +4946,7 @@ export class App {
       h("div", { class: "tl-row" }, E.timeline, E.endBtn));
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.tlSection, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
+    this.wireDropAndPaste();
   }
   private renderTop() {
     const E = this.el;
@@ -5687,6 +5806,16 @@ export class App {
 
 // ================================================================ small helpers
 /** a triangle soup (x y z × 3 per triangle), scaled, as a binary STL */
+/** every file DadCAD opens or brings in */
+const IMPORT_ACCEPT = ".step,.stp,.stl,.3mf,.obj,.scad,.dadcad,.json";
+/** what a dropped or pasted file is: a model or part to open, a picture to trace, a drawing for a sketch */
+function fileKind(f: File): "model" | "picture" | "drawing" | "other" {
+  const ext = (f.name.split(".").pop() ?? "").toLowerCase();
+  if (["stl", "3mf", "obj", "step", "stp", "scad", "dadcad", "json"].includes(ext)) return "model";
+  if (ext === "svg" || ext === "dxf" || f.type === "image/svg+xml") return "drawing";
+  if (f.type.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif"].includes(ext)) return "picture";
+  return "other";
+}
 function soupToSTL(soup: Float64Array, k: number): Uint8Array {
   const n = soup.length / 9, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
   dv.setUint32(80, n, true);

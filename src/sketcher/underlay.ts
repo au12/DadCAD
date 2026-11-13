@@ -69,10 +69,14 @@ export class UnderlayEditor {
   get u(): Underlay | undefined { return this.host.sk()?.underlay; }
 
   // -------------------------------------------------------------- tool lifecycle
+  /** a picture to open with (dropped on the window or pasted) instead of asking for one */
+  withFile: File | null = null;
   open() {
     this.active = true;
     this.mode = "adjust"; this.marks = [];
-    if (!this.u) this.pickFile();
+    const f = this.withFile; this.withFile = null;
+    if (f) void this.addPhoto(f);
+    else if (!this.u) this.pickFile();
     this.sync(true);
   }
   close() {

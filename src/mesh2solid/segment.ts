@@ -281,7 +281,9 @@ function segmentPatch(ctx: Ctx, patch: number[]): [number[], Model | null][] {
 }
 
 export interface SegmentOptions { /** regions found beforehand (threads): left as they are */ fixed?: Region[]; tol: number; smoothDeg?: number; normalDeg?: number; types?: fit.Analytic[]; threads?: boolean; /** how much fitting to do before what's left is called freeform, in triangles fitted (the CAD parts tested take up to
- *  150,000; the default is about 30 seconds' worth on a laptop) */ budget?: number; progress?: (f: number) => void }
+ *  150,000; the default is about 30 seconds' worth on a laptop) */ budget?: number; progress?: (f: number) => void;
+  /** each face as growth finds it (before the clean-up that follows), for a picture that fills in */
+  onFace?: (tris: number[], fitted: boolean) => void }
 
 /**
  * The chord sag the exporter worked to: across a smooth crease between two facets, a strip of width h whose normal
@@ -331,6 +333,7 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
     for (const [gs, model] of segmentPatch(ctx, patch)) {
       const tris = ctx.trisOf(gs);
       found.push([tris, model, gs.length]);
+      o.onFace?.(tris, !!model);
       done += tris.length;
     }
     o.progress?.(done / topo.nf);

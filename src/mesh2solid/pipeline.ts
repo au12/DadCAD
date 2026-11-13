@@ -43,20 +43,46 @@ export interface ConvertReport {
 export const enum Role { Face = 0, Step = 1, Facet = 2 }
 /** `off`: mesh corners where the part misses the mesh (or stands for a spot where it strays from it), `offDist` how far
  *  each; `part`: the built part's own triangles */
-export interface MeshView { V: Float32Array; F: Uint32Array; role: Uint8Array; off: Uint32Array; offDist: Float32Array; part?: { V: Float32Array; F: Uint32Array } }
+export interface MeshView { V: Float32Array; F: Uint32Array; role: Uint8Array; off: Uint32Array; offDist: Float32Array; part?: { V: Float32Array; F: Uint32Array }; step?: Int16Array }
 export type ConvertResult =
   /** `step`: the rebuilt solid as a STEP file. `tree`: the steps that make it (sketches, extrusions…), used instead
    *  of importing it when given */
-  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport }
+  /** `stepKeys[i]`: what leaves `steps[i]` in the solid when passed back in `exclude` (null: it can't be left in) */
+  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport; stepKeys?: (StepKey | null)[] }
   | { kind: "mesh"; reason: string; report: ConvertReport };
+
+/** the features (by their regions) a step was made from: passed back in `exclude`, they stay part of the solid */
+export interface StepKey { blends?: number[]; holes?: number[]; threads?: number[]; pockets?: number[] }
+export interface ConvertOptions {
+  units: Units;
+  /** false: a plain solid, no steps */
+  features?: boolean;
+  /** how closely faces must follow the mesh (mm; its own pick by default) */
+  tolerance?: number;
+  /** steps to leave in the solid (the review's switches) */
+  exclude?: StepKey;
+}
+/** what the conversion tells as it goes, besides its progress */
+export interface ConvertEvents {
+  /** the plain solid, checked against the mesh, while the steps are still being worked out: something to bring in now */
+  onSolid?(r: ConvertResult): void;
+  /** steps as they check out (after each build and check) */
+  onSteps?(steps: { type: string; name: string }[]): void;
+  /** the regions found to be rounds, holes, pockets and threads — steps to be, before any is checked */
+  onFound?(regions: number[]): void;
+}
 
 export type Progress = (stage: string, f: number) => void;
 
-export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units: Units; features?: boolean; tolerance?: number }, progress?: Progress): Promise<ConvertResult> {
-  const T0 = Date.now();
+export async function meshToSolid(bytes: Uint8Array, name: string, opts: ConvertOptions, progress?: Progress, ev: ConvertEvents = {}): Promise<ConvertResult> {
   forgetPatches();
+  return convertPrepared(prepare(bytes, name, progress, opts.tolerance), name, opts, progress, ev);
+}
+
+/** a mesh already read and taken apart into faces (see convert.ts: a session keeps it for the next choice) as a part */
+export async function convertPrepared(p: Prepared, name: string, opts: ConvertOptions, progress?: Progress, ev: ConvertEvents = {}): Promise<ConvertResult> {
+  const T0 = Date.now();
   const L = (globalThis as any).DBG || (globalThis as any).PIPEDBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
-  const p = prepare(bytes, name, progress, opts.tolerance);
   L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
   const warnings: string[] = [];
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
@@ -72,7 +98,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     kept, gapsFilled: p.gapsFilled, warnings, tol: p.tol, autoTol: p.autoTol,
   });
   /** the review's picture: each triangle's part, from what was taken out as steps and what came back as facets */
-  const view = (rec: Recognised | null, facets: Iterable<number>, check: { off: number[]; offDist?: Map<number, number>; strays?: [number, number][]; part?: { V: Float32Array; F: Uint32Array } } | null): MeshView => {
+  const view = (rec: Recognised | null, facets: Iterable<number>, check: { off: number[]; offDist?: Map<number, number>; strays?: [number, number][]; part?: { V: Float32Array; F: Uint32Array } } | null, stepOfRegion?: Map<number, number>): MeshView => {
     const role = new Uint8Array(p.topo.nf);
     const step = new Set<number>(), bad = new Set(facets);
     if (rec) {
@@ -87,7 +113,10 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     const offMap = new Map<number, number>();
     for (const v of check?.off ?? []) offMap.set(v, check?.offDist?.get(v) ?? 0);
     for (const [v, d] of check?.strays ?? []) offMap.set(v, Math.max(offMap.get(v) ?? 0, d));
-    return { V: Float32Array.from(p.topo.V), F: Uint32Array.from(p.topo.F), role, off: Uint32Array.from(offMap.keys()), offDist: Float32Array.from(offMap.values()), part: check?.part };
+    // (which step each triangle went to, for the review's "tap a step, see its faces")
+    let stepIdx: Int16Array | undefined;
+    if (stepOfRegion?.size) { stepIdx = new Int16Array(p.topo.nf).fill(-1); for (let t = 0; t < p.topo.nf; t++) stepIdx[t] = stepOfRegion.get(Lb[t]) ?? -1; }
+    return { V: Float32Array.from(p.topo.V), F: Uint32Array.from(p.topo.F), role, off: Uint32Array.from(offMap.keys()), offDist: Float32Array.from(offMap.values()), part: check?.part, step: stepIdx };
   };
   // a turned part (the same all the way round one axis, threads aside): its profile spun round the axis, straight from
   // the mesh, the threads put back as steps — when it matches the mesh
@@ -98,10 +127,15 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
       const rep = report(t.faces, t.steps, 0);
       rep.tree = { kind: "revolve", sketches: 1 };
       // (every bit of it is the sketch's, curves included; the threads are steps)
-      rep.view = view(null, [], { off: t.off, offDist: t.offDist, part: t.part });
+      // (a turned part's threads are cut into its revolved profile: there's no solid for them to stay part of)
+      const keys = t.steps.map(() => null);
+      rep.view = view(null, [], { off: t.off, offDist: t.offDist, part: t.part }, new Map(t.steps.flatMap((s: any, i) => (s.threadRid >= 0 ? [[s.threadRid, i] as [number, number]] : []))));
       for (let k = 0; k < rep.view.role.length; k++) rep.view.role[k] = t.threadTris.has(k) ? Role.Step : Role.Face;
+      // (a thread found in the profile rather than by the thread finder has no region: its band is its step's)
+      const bandStep = t.steps.findIndex((s: any) => s.threadRid < 0);
+      if (bandStep >= 0 && rep.view.step) for (let k = 0; k < rep.view.role.length; k++) if (t.threadTris.has(k) && rep.view.step[k] < 0) rep.view.step[k] = bandStep;
       for (const s of t.steps) delete (s as any).threadRid;
-      return { kind: "solid", step: t.step, steps: t.steps, tree: t.tree, report: rep };
+      return { kind: "solid", step: t.step, steps: t.steps, tree: t.tree, report: rep, stepKeys: keys };
     }
   }
   // a sculpture or a scan: almost nothing in it is a plane or a cylinder. Its freeform areas come back as a few
@@ -119,7 +153,9 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   }
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
-  const exclude = { blends: new Set<number>(), holes: new Set<number>(), threads: new Set<number>(), pockets: new Set<number>() };
+  // (steps the review asked to leave in the solid start out excluded)
+  const asked = opts.exclude ?? {};
+  const exclude = { blends: new Set<number>(asked.blends), holes: new Set<number>(asked.holes), threads: new Set<number>(asked.threads), pockets: new Set<number>(asked.pockets) };
   // (for tests: blends to leave in the solid the first time round, as if they wouldn't go back on with the rest there)
   const keepFirst = (globalThis as any).M2S_KEEP_FIRST as ((b: { kind: string; size: number }) => boolean) | undefined;
   const find = (): Recognised => {
@@ -133,6 +169,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   let rec = find();
   mark("recognise");
   const found = rec.blends.length + rec.holes.length + rec.pockets.length;
+  ev.onFound?.([...rec.blends.map((b) => b.rid), ...rec.corners, ...rec.holes.flatMap((h) => h.remove), ...rec.pockets.flatMap((k) => k.remove), ...rec.threads.map((t) => t.rid)]);
   progress?.("Building the solid", 0.72);
   L(`recognised: ${rec.blends.length} blends, ${rec.holes.length} holes, ${rec.threads.length} threads`);
   if ((globalThis as any).PIPEDBG) for (const b of rec.blends) L(`  blend ${b.rid} ${b.kind} ${b.size.toFixed(2)} supports ${b.supports.join(",")} (${b.supports.map((x) => p.regions.find((r) => r.id === x)?.model?.type).join(",")})`);
@@ -161,6 +198,18 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
   /** the result from a checked round: the steps on their solid, and the sketches that make it if they can be found */
   async function finish(base: Base, steps: StepInfo[], check: CheckResult, rec: Recognised): Promise<ConvertResult> {
       let feats = steps.map((s) => s.feature);
+      // (each step's regions — what the review lights up for it — and what leaves it in the solid)
+      const keyOf = (s: StepInfo, r: Recognised): StepKey => ({ blends: [...s.blends], holes: s.holes.map((i) => r.holes[i].remove[0]), threads: [...s.threads], pockets: [...(s.pockets ?? [])] });
+      const regionsOf = (s: StepInfo, r: Recognised): number[] => {
+        const out = [...s.blends, ...s.threads];
+        for (const i of s.holes) out.push(...r.holes[i].remove);
+        for (const f of s.pockets ?? []) out.push(...(r.pockets.find((k) => k.floor === f)?.remove ?? []));
+        // (a corner where rounds meet goes with them)
+        const A = adj();
+        for (const k of r.corners) if ([...(A.get(k)?.keys() ?? [])].some((n) => s.blends.includes(n))) out.push(k);
+        return out;
+      };
+      let infos: { info: StepInfo; rec: Recognised }[] = steps.map((info) => ({ info, rec }));
       let kept = found - rec.blends.length - rec.holes.length - rec.pockets.length;
       progress?.("Working out how it was drawn", 0.97);
       let tree = await treeFor(base.shape, feats, opts.units, check.volume, p.tol, mt);
@@ -171,7 +220,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
       // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
       let cur = base, curP = p, curVolume = check.volume;
       for (let level = 0; !tree && opts.features !== false && level < 3 && checks < STRIP_CHECKS; level++) {
-        const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface(), mt);
+        const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface(), mt, asked.blends);
         checks += 2;
         mark("strip");
         if (!s) break;
@@ -179,13 +228,43 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
         kept = Math.max(0, kept - s.rec.blends.filter((b) => exclude.blends.has(b.rid)).length);
         s.rec.blends.forEach((b) => exclude.blends.delete(b.rid));
         feats = [...s.steps, ...feats];
+        infos = [...s.infos.map((info) => ({ info, rec: s.rec })), ...infos];
         cur = s.base; curP = s.p; curVolume = s.volume; tree = s.tree;
       }
       const rep = report(cur.faces, feats, kept);
-      rep.view = view(rec, [...knownBad, ...base.discarded], check);
+      const stepOfRegion = new Map<number, number>();
+      // (a pocket's sketch goes with its cut: the cut is the step the review lights up)
+      infos.forEach(({ info, rec: r }, i) => { if (info.feature.type === "sketch") return; for (const x of regionsOf(info, r)) if (!stepOfRegion.has(x)) stepOfRegion.set(x, i); });
+      rep.view = view(rec, [...knownBad, ...base.discarded], check, stepOfRegion);
       if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers }; rep.steps.chamfers += tree.chamfers ?? 0; }
-      return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep };
+      return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep, stepKeys: infos.map(({ info, rec: r }) => keyOf(info, r)) };
     }
+  // the plain solid first, checked against the mesh (one build and check): something to bring in now while the steps
+  // are worked out. What's off on it is off on the steps' solid too — a kept face that has to be rebuilt from its
+  // facets here, with nothing taken out beside it, would have to be there as well — so that carries over, and the
+  // steps' first round doesn't find it out again: the plain solid costs about what it saves
+  if (opts.features !== false && ev.onSolid && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+    progress?.("Building the solid", 0.72);
+    const removed = new Set<number>([...rec.blends.map((b) => b.rid), ...rec.corners, ...rec.holes.flatMap((h) => h.remove), ...rec.pockets.flatMap((k) => k.remove)]);
+    const besideRemoved = (r: number) => removed.has(r) || [...(adj().get(r)?.keys() ?? [])].some((n) => removed.has(n));
+    const b = buildBase(p, none, undefined, undefined, knownBad);
+    if (b) {
+      // (a thread is built at its crest in the plain solid: it's measured against itself there, and by its surface —
+      // and that's the volume the steps have to give back, as the solid in hand, not as read back)
+      if (hasThreads) plainVolume = measure(b.shape, mt).volume;
+      const c = await validate(b, [], opts.units, name, hasThreads ? plainVolume! : p.meshVolume, mt, surface());
+      checks++;
+      if (c.volumeOk) {
+        const rep = report(b.faces, [], found);
+        rep.view = view(null, b.discarded, c);
+        if (c.off.length) rep.warnings = [...rep.warnings, "The rounds and holes are worked out next: this is the plain solid meanwhile"];
+        ev.onSolid({ kind: "solid", step: stepOf(b), steps: [], report: rep });
+        L(`plain solid: ${b.faces} faces, ${c.off.length} corners off`);
+        const fix = c.off.length >= 2 || c.offRegions.size ? offCauses(p, none, c.off, adj(), c.offRegions) : null;
+        for (const r of [...b.discarded, ...(fix?.regions ?? [])]) if (!besideRemoved(r)) knownBad.add(r);
+      }
+    }
+  }
   // (the last round that checked out, before a face was made facets to bring the part onto the mesh: if that
   // doesn't build, this is the result — a fix to the surface never makes it worse)
   let good: { base: Base; steps: StepInfo[]; check: CheckResult; rec: Recognised } | null = null;
@@ -245,6 +324,7 @@ export async function meshToSolid(bytes: Uint8Array, name: string, opts: { units
     const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
     checks++;
     mark("validate");
+    ev.onSteps?.(steps.filter((s) => !check.failed.has(s.feature.id)).map((s) => ({ type: s.feature.type, name: s.feature.name })));
     if (good && (check.failed.size || !check.volumeOk)) { L("steps failed after making faces facets: keeping the last round"); return finish(good.base, good.steps, good.check, good.rec); }
     L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}, ${check.off.length} corners off the surface, ${check.offRegions.size} faces astray; steps ${steps.map((s) => s.feature.name).join(", ")}`);
     if ((globalThis as any).PIPEDBG && check.off.length) {
@@ -607,13 +687,13 @@ function fromBase(p: Prepared, b: Base): Prepared {
  * exactly), taken out, the solid built again without them, and put back as steps ahead of `after`. Only if all of
  * that gives back the very same part (`volume`: what the solid and `after` made); null otherwise.
  */
-async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>, surface: SurfaceCheck, mt: number) {
+async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume: number, excluded: Excluded, units: Units, name: string, L: (m: string) => void, knownBad: Set<number>, surface: SurfaceCheck, mt: number, keep: number[] = []) {
   const p2 = fromBase(p, base);
   // (faces that came back as facets then would again)
   const bad0 = new Set([...knownBad, ...base.discarded]);
   // fillets and chamfers only: threads are put back already, and holes and pockets that wouldn't go on wouldn't now
   const ex: Excluded = {
-    blends: new Set(), holes: new Set(excluded.holes), pockets: new Set(excluded.pockets),
+    blends: new Set(keep), holes: new Set(excluded.holes), pockets: new Set(excluded.pockets),
     threads: new Set(p2.regions.filter((r) => r.model?.type === "thread").map((r) => r.id)),
   };
   const solo = new Set<number>();
@@ -658,7 +738,7 @@ async function stripLeftovers(p: Prepared, base: Base, after: Feature[], volume:
     if (check.failed.size || !(Math.abs(check.volume - volume) <= Math.max(1e-3 * volume, 0.5))) { L("strip: the steps after them won't go on"); return null; }
     if (check.off.length >= 2 || check.offRegions.size) { L(`strip: ${check.off.length} points off the mesh, ${check.offRegions.size} faces astray`); return null; }
     const tree = await treeFor(b2.shape, [...feats, ...after], units, check.volume, p2.tol, mt);
-    return { base: b2, p: p2, steps: feats, rec, tree, volume: check.volume };
+    return { base: b2, p: p2, steps: feats, infos: steps, rec, tree, volume: check.volume };
   }
   return null;
 }
