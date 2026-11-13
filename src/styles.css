@@ -752,6 +752,8 @@ button.imp-chip-step:hover { filter: brightness(0.97); }
 @keyframes imp-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .imp-chip-step.pending { animation: none; } }
 .imp-sel { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 8px 12px; border-radius: var(--r-md); background: var(--paper-2); font-size: 14px; }
+.imp-square { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 8px 12px; border-radius: var(--r-md); border: 1.5px solid var(--marigold); font-size: 14px; }
+.imp-square.on { border-color: var(--line); background: var(--paper-2); }
 .segmented.small .seg { min-height: 32px; font-size: 13px; }
 .imp-spots { display: flex; flex-direction: column; gap: 4px; }
 .imp-spot { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 10px; font-size: 14px; font-weight: 700; text-align: left; }

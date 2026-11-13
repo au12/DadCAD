@@ -34,8 +34,19 @@ export type Progress = (stage: string, f: number) => void;
 export function autoTolerance(scale: number) { return Math.min(0.01, Math.max(0.001, scale * 5e-5)); }
 
 /** `tolerance`: how closely faces must follow the mesh (mm); by default, from the part's size */
-export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number): Prepared {
-  return prepareMesh(readMesh(bytes, name, progress), progress, tolerance);
+export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number, square?: number[]): Prepared {
+  const read = readMesh(bytes, name, progress);
+  return prepareMesh(square ? turnMesh(read, square) : read, progress, tolerance);
+}
+
+/** the mesh turned (3×3 row-major: p' = R p) — Stand it square */
+export function turnMesh<M extends RawMesh>(m: M, R: number[]): M {
+  const V = new Float64Array(m.V.length);
+  for (let i = 0; i < V.length; i += 3) {
+    const x = m.V[i], y = m.V[i + 1], z = m.V[i + 2];
+    V[i] = R[0] * x + R[1] * y + R[2] * z; V[i + 1] = R[3] * x + R[4] * y + R[5] * z; V[i + 2] = R[6] * x + R[7] * y + R[8] * z;
+  }
+  return { ...m, V };
 }
 
 /** the file read and welded: the same whatever tolerance or choice comes later, so a session reads it once */

@@ -1,12 +1,12 @@
 // One file's import, kept in the worker for whatever's asked of it next. The file is read and welded once; its faces
 // are found once per tolerance; each finished result is remembered. So switching Steps ↔ Solid, leaving a step in the
 // solid or trying another tolerance starts from what's already known, never from reading the file again.
-import { type Prepared, type PrepareHooks, prepareMesh, readMesh } from "./convert";
+import { type Prepared, type PrepareHooks, prepareMesh, readMesh, turnMesh } from "./convert";
 import type { RawMesh } from "./mesh";
 import { type ConvertEvents, type ConvertOptions, type ConvertResult, convertPrepared } from "./pipeline";
 import { triLabels } from "./segment";
 import { forgetPatches } from "./brep";
-import { optionsKey } from "./keys";
+import { optionsKey, squareKey } from "./keys";
 export { optionsKey };
 
 export type Progress = (stage: string, f: number) => void;
@@ -39,7 +39,7 @@ export class ImportSession {
     const key = optionsKey(o);
     const hit = this.results.get(key);
     if (hit) return hit;
-    const p = this.prepare(o.tolerance, progress, ev);
+    const p = this.prepare(o.tolerance, o.square, progress, ev);
     const L = triLabels(p.topo, p.regions);
     const roles = (stepRegions: Set<number>): Uint8Array => {
       const models = new Map(p.regions.map((r) => [r.id, r.model]));
@@ -62,9 +62,9 @@ export class ImportSession {
     return r;
   }
 
-  /** the faces at this tolerance (worked out once; the two most recent tolerances kept) */
-  private prepare(tolerance: number | undefined, progress?: Progress, ev: SessionEvents = {}): Prepared {
-    const tk = tolerance ? tolerance.toPrecision(4) : "auto";
+  /** the faces at this tolerance, turned square or not (worked out once; the two most recent kept) */
+  private prepare(tolerance: number | undefined, square: number[] | undefined, progress?: Progress, ev: SessionEvents = {}): Prepared {
+    const tk = `${tolerance ? tolerance.toPrecision(4) : "auto"}|${squareKey(square)}`;
     const got = this.prepared.get(tk);
     if (got) { ev.onMesh?.(got.topo.V, got.topo.F); progress?.("Finding faces", 0.7); return got; }
     if (!this.raw) { this.raw = readMesh(this.bytes, this.name, progress); this.stats.reads++; }
@@ -79,7 +79,7 @@ export class ImportSession {
         if (now - last > 120) { last = now; ev.onRoles?.(role.slice(), false); }
       },
     };
-    const p = prepareMesh(this.raw, progress, tolerance, hooks);
+    const p = prepareMesh(square ? turnMesh(this.raw, square) : this.raw, progress, tolerance, hooks);
     this.stats.prepares++;
     this.prepared.set(tk, p);
     if (this.prepared.size > 2) this.prepared.delete(this.prepared.keys().next().value!);

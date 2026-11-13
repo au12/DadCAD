@@ -52,15 +52,20 @@ const b64 = (u8: Uint8Array) => { let s = ""; for (let i = 0; i < u8.length; i +
 const stem = (n: string) => n.replace(/\.[^.]+$/, "");
 
 /** the triangles as a binary STL (OBJ files are kept as meshes this way too) */
-function asSTL(p: MeshPart): Uint8Array {
-  if (!/\.obj$/i.test(p.name)) return p.bytes;
+/** the part as a binary STL (an OBJ read into one), turned square if it was stood square */
+function asSTL(p: MeshPart, R?: number[]): Uint8Array {
+  if (!/\.obj$/i.test(p.name) && !R) return p.bytes;
   const soup = readTriangles(p.bytes, p.name), n = soup.length / 9;
+  if (R) for (let i = 0; i < soup.length; i += 3) {
+    const x = soup[i], y = soup[i + 1], z = soup[i + 2];
+    soup[i] = R[0] * x + R[1] * y + R[2] * z; soup[i + 1] = R[3] * x + R[4] * y + R[5] * z; soup[i + 2] = R[6] * x + R[7] * y + R[8] * z;
+  }
   const buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
   dv.setUint32(80, n, true);
   for (let t = 0; t < n; t++) for (let k = 0; k < 9; k++) dv.setFloat32(84 + 50 * t + 12 + 4 * k, soup[9 * t + k], true);
   return new Uint8Array(buf);
 }
-const meshImport = (p: MeshPart): ImportFeature => ({ id: uid("f"), name: `Import ${stem(p.name)}`, type: "import", format: "stl", fileName: p.name, data: b64(asSTL(p)) });
+const meshImport = (p: MeshPart, R?: number[]): ImportFeature => ({ id: uid("f"), name: `Import ${stem(p.name)}`, type: "import", format: "stl", fileName: p.name, data: b64(asSTL(p, R)) });
 
 /** the features a conversion result becomes: the rebuilt solid (or the sketches that make it), then its steps on it */
 export function featuresFor(p: MeshPart, r: ConvertResult, plain = false): Feature[] {
@@ -103,6 +108,10 @@ interface PartState {
   choice: Choice;
   exclude: StepKey;
   tol?: number;
+  /** stood square (Stand it square): the turn, and how far it turned it */
+  square?: { R: number[]; degrees: number };
+  /** frame the picture again when the next mesh comes (it's been turned) */
+  reframe?: boolean;
   job: MeshJob | null; plainJob: MeshJob | null;
   steps: { type: string; name: string }[];
   sel: number | null;
@@ -117,6 +126,7 @@ const TOL_MIN = 0.001, TOL_MAX = 0.2;
 const toSlider = (t: number) => Math.round(1000 * Math.log(t / TOL_MIN) / Math.log(TOL_MAX / TOL_MIN));
 const fromSlider = (x: number) => TOL_MIN * Math.pow(TOL_MAX / TOL_MIN, x / 1000);
 const fmtTol = (t: number) => `${t < 0.01 ? t.toFixed(4) : t.toFixed(3)} mm`;
+const fmtDeg = (d: number) => `${d >= 10 ? Math.round(d) : +d.toFixed(1)}°`;
 const fmtDist = (d: number) => (d >= 1 ? d.toFixed(1) : d >= 0.1 ? d.toFixed(2) : d.toFixed(3)) + " mm";
 
 const css = (name: string, fallback: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
@@ -145,7 +155,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
   preview.frame();
 
   // ---- the work
-  const optsOf = (st: PartState, features = true) => ({ units: host.units, features, tolerance: st.tol, exclude: features ? st.exclude : undefined });
+  const optsOf = (st: PartState, features = true) => ({ units: host.units, features, tolerance: st.tol, exclude: features ? st.exclude : undefined, ...(st.square ? { square: st.square.R } : {}) });
   const start = async (i: number) => {
     const st = states[i];
     st.res = null; st.error = undefined; st.steps = []; st.sel = null; st.remembered = false;
@@ -160,7 +170,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     }
     st.job?.cancel();
     const job = convertMesh(st.part.bytes, st.part.name, host.units, (stage, f) => { st.stage = stage; st.f = f; if (st.placed) chip.render(); else if (i === cur) renderProgress(); }, o, {
-      onMesh: (V, F) => { st.mesh = { V, F }; st.roles = null; preview.setMesh(i, V, F); },
+      onMesh: (V, F) => { st.mesh = { V, F }; st.roles = null; preview.setMesh(i, V, F); if (st.reframe) { st.reframe = false; preview.frame(); } },
       onRoles: (role) => { st.roles = role; if (st.show === "mesh" || !st.res) preview.setRoles(i, role); },
       onSolid: (r) => { st.solid = r; if (i === cur && !st.placed) render(); else chip.render(); },
       onSteps: (s) => { st.steps = s; if (i === cur && !st.placed) render(); },
@@ -201,6 +211,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     if (r.kind === "mesh") st.choice = st.choice === "steps" ? "mesh" : st.choice;
     else if (!r.steps.length && !r.tree && st.choice === "steps") st.choice = "solid";
     if (r.report.view) { preview.setMesh(i, r.report.view.V, r.report.view.F); st.mesh = { V: r.report.view.V, F: r.report.view.F }; }
+    if (st.reframe) { st.reframe = false; preview.frame(); }
     paint(i);
   };
   /** what the picture shows for a part: its roles (or its rebuilt part), its selected step lit, its spots */
@@ -222,15 +233,15 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
   /** the best checked so far, for the choice in hand, and whether something better is still to come */
   const best = (st: PartState): { feats: Feature[]; was: "mesh" | "solid" | "steps"; pending: boolean } => {
     const working = !!st.job;
-    if (st.choice === "mesh") return { feats: [meshImport(st.part)], was: "mesh", pending: false };
+    if (st.choice === "mesh") return { feats: [meshImport(st.part, st.square?.R)], was: "mesh", pending: false };
     if (st.choice === "solid") {
       const s = resultOf(st);
       if (s && s.kind === "solid") return { feats: featuresFor(st.part, s, true), was: "solid", pending: false };
-      return { feats: [meshImport(st.part)], was: "mesh", pending: working || !!st.plainJob };
+      return { feats: [meshImport(st.part, st.square?.R)], was: "mesh", pending: working || !!st.plainJob };
     }
-    if (st.res) return st.res.kind === "solid" ? { feats: featuresFor(st.part, st.res), was: "steps", pending: false } : { feats: [meshImport(st.part)], was: "mesh", pending: false };
+    if (st.res) return st.res.kind === "solid" ? { feats: featuresFor(st.part, st.res), was: "steps", pending: false } : { feats: [meshImport(st.part, st.square?.R)], was: "mesh", pending: false };
     if (st.solid) return { feats: featuresFor(st.part, st.solid, true), was: "solid", pending: working };
-    return { feats: [meshImport(st.part)], was: "mesh", pending: working };
+    return { feats: [meshImport(st.part, st.square?.R)], was: "mesh", pending: working };
   };
   const confirm = async () => {
     if (!open) return;
@@ -354,6 +365,13 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     const tabs = states.length > 1 ? h("div", { class: "m2s-tabs" }, ...states.map((s, i) => h("button", { class: `chip${i === cur ? " on" : ""}`, onclick: () => { cur = i; preview.focus(i); render(); } }, stem(s.part.name), s.job ? h("span", { class: "busy" }) : null))) : null;
     const head = h("header", { class: "panel-head" }, icon("import", 20), h("h2", null, stem(st.part.name)), st.remembered ? h("span", { class: "imp-tag", title: "Worked out the last time this file came in" }, "Remembered") : null);
     const line = h("p", { class: "imp-line" }, lineFor(st));
+    // saved tilted (turned to print, or exported at an angle): stand it square, its main faces on the axes
+    const tilt = (st.res ?? st.solid)?.report.square;
+    const squareRow = st.square
+      ? h("div", { class: "imp-square on" }, h("span", null, `Stood square — turned ${fmtDeg(st.square.degrees)}`),
+        h("button", { class: "btn ghost small", onclick: () => setSquare(st, undefined) }, "Put back"))
+      : tilt ? h("div", { class: "imp-square" }, h("span", null, `It's sitting ${fmtDeg(tilt.degrees)} off square`),
+        h("button", { class: "btn small", title: "Turn it so its main faces lie on the axes", onclick: () => setSquare(st, tilt) }, "Stand it square")) : null;
     // steps, as chips: tap one and its faces light up
     const chips = h("div", { class: "imp-chips" });
     const res = st.choice === "steps" ? st.res : null;
@@ -403,7 +421,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     }
     // more: tolerance, units, notes
     const more = h("details", { class: "imp-more", open: st.more, ontoggle: (e: Event) => { st.more = (e.target as HTMLDetailsElement).open; host.updateInsets(); } }, h("summary", null, "More"), ...moreBody(st));
-    panel.append(...[tabs, head, line, progressEl, chips.childNodes.length ? chips : null, selRow, legend.childNodes.length ? legend : null, flip,
+    panel.append(...[tabs, head, line, squareRow, progressEl, chips.childNodes.length ? chips : null, selRow, legend.childNodes.length ? legend : null, flip,
       h("div", { class: "m2s-section" }, h("div", { class: "m2s-label" }, "Bring it in as"), choiceRow, choiceNote),
       spotList, more].filter(Boolean) as HTMLElement[]);
     renderProgress();
@@ -445,6 +463,14 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     st.key = fingerprint(st.part.bytes);
     st.res = null; st.solid = null; st.plain = null; st.exclude = {};
     try { const soup = readTriangles(st.part.bytes, st.part.name); st.mesh = { V: Float32Array.from(soup), F: null }; preview.setMesh(cur, st.mesh.V, null); preview.frame(); } catch { /* */ }
+    void start(cur);
+    render();
+  };
+  /** stand it square (or put it back as it was): the same file, turned, worked out again */
+  const setSquare = (st: PartState, sq: { R: number[]; degrees: number } | undefined) => {
+    st.job?.cancel(); st.plainJob?.cancel(); st.job = null; st.plainJob = null;
+    st.square = sq; st.reframe = true;
+    st.res = null; st.solid = null; st.plain = null; st.exclude = {}; st.sel = null; st.show = "mesh";
     void start(cur);
     render();
   };

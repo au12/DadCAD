@@ -19,6 +19,7 @@ import * as fit from "./fit";
 import { turnedAxis, turnedProfile, turnedTree } from "./turned";
 import { TripleMap, type V3, add, dot, scale, sub, unit } from "./la";
 import { type Tree, defineTree, mixedTrees, rebuildTree } from "./rebuild";
+import { type Square, squareUp } from "./square";
 import { K, type Edge, type Shape } from "../kernel/geom";
 import { stepBytes } from "../kernel/geom/wasmlib";
 export const BODY = "__mesh_import__";
@@ -36,6 +37,8 @@ export interface ConvertReport {
   tree?: { kind: "extrude" | "layers" | "revolve"; sketches: number; cuts?: number; chamfers?: number; /** of them, fully defined (constraints and dimensions) */ defined?: number };
   /** the tolerance it was rebuilt to (mm), and the one it would pick for itself */
   tol: number; autoTol: number;
+  /** it's tilted: the turn that stands it square (pass it back as the `square` option), and how far that is */
+  square?: Square;
   /** for the review: the mesh (welded), what each triangle came back as, and the mesh's corners the part misses */
   view?: MeshView;
 }
@@ -62,6 +65,8 @@ export interface ConvertOptions {
   tolerance?: number;
   /** steps to leave in the solid (the review's switches) */
   exclude?: StepKey;
+  /** turn the mesh first (3×3 row-major): Stand it square, from the report's `square` */
+  square?: number[];
 }
 /** what the conversion tells as it goes, besides its progress */
 export interface ConvertEvents {
@@ -77,7 +82,7 @@ export type Progress = (stage: string, f: number) => void;
 
 export async function meshToSolid(bytes: Uint8Array, name: string, opts: ConvertOptions, progress?: Progress, ev: ConvertEvents = {}): Promise<ConvertResult> {
   forgetPatches();
-  return convertPrepared(prepare(bytes, name, progress, opts.tolerance), name, opts, progress, ev);
+  return convertPrepared(prepare(bytes, name, progress, opts.tolerance, opts.square), name, opts, progress, ev);
 }
 
 /** a mesh already read and taken apart into faces (see convert.ts: a session keeps it for the next choice) as a part */
@@ -88,6 +93,8 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const warnings: string[] = [];
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
   if (p.thinnedFrom) warnings.push(`It was thinned from ${p.thinnedFrom.toLocaleString("en")} triangles to ${p.topo.nf.toLocaleString("en")} first, to be rebuilt; as a mesh it comes in whole`);
+  // (tilted? the turn that stands it square, offered in the review)
+  const square = squareUp(p);
   const report = (faces: number, steps: Feature[], kept: number): ConvertReport => ({
     triangles: p.topo.nf, faces, recognised: p.recognised, kinds: describeRegions(p.regions),
     steps: {
@@ -97,7 +104,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       threads: steps.filter((s) => s.type === "thread").length,
       pockets: steps.filter((s) => s.type === "extrude").length,
     },
-    kept, gapsFilled: p.gapsFilled, warnings, tol: p.tol, autoTol: p.autoTol,
+    kept, gapsFilled: p.gapsFilled, warnings, tol: p.tol, autoTol: p.autoTol, ...(square ? { square } : {}),
   });
   /** the review's picture: each triangle's part, from what was taken out as steps and what came back as facets */
   const view = (rec: Recognised | null, facets: Iterable<number>, check: { off: number[]; offDist?: Map<number, number>; strays?: [number, number][]; part?: { V: Float32Array; F: Uint32Array } } | null, stepOfRegion?: Map<number, number>): MeshView => {

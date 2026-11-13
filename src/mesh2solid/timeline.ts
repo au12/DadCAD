@@ -4,6 +4,7 @@ import type { Units } from "../core/expr";
 import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
 import { type PocketRec, type Recognised, blendLevels, niceSize } from "./features";
+import { holeIntent } from "./intent";
 
 let seq = 0;
 const fid = () => `m2s${Date.now().toString(36)}${(++seq).toString(36)}`;
@@ -16,6 +17,14 @@ export function lenExpr(mm: number, units: Units): string {
 const fmt = (mm: number, units: Units) => (units === "in" ? `${+(mm / 25.4).toFixed(3)} in` : `${+mm.toFixed(2)} mm`);
 
 export interface StepInfo { feature: Feature; /** the recognised blends (region ids), holes (indices), threads (region ids) and pockets (floor ids) this step stands for */ blends: number[]; holes: number[]; threads: number[]; pockets?: number[] }
+
+/** which way a nut trap's flats face round its axis, in degrees (0–60: a hexagon is the same every 60°) */
+function flatTurn(n: V3, f: V3): number {
+  const t: V3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const u = unit(sub(t, [n[0] * dot(t, n), n[1] * dot(t, n), n[2] * dot(t, n)])), v = cross(n, u);
+  const a = (Math.atan2(dot(f, v), dot(f, u)) * 180) / Math.PI;
+  return ((a % 60) + 60) % 60;
+}
 
 /** `solo`: blends (region ids) that get a step each — one of their group's step failed, and this finds which */
 export function toSteps(body: string, rec: Recognised, units: Units, tol: number, solo?: Set<number>): StepInfo[] {
@@ -59,6 +68,7 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
   };
   const key = (h: Recognised["holes"][number]) => [JSON.stringify(tapSpec(h)), h.kind, h.through, h.blocked, h.flat, niceSize(h.diameter, tol), h.through && !h.blocked ? 0 : niceSize(h.depth, tol),
     h.cbDiameter && niceSize(h.cbDiameter, tol), h.cbDepth && niceSize(h.cbDepth, tol), h.csDiameter && niceSize(h.csDiameter, tol), h.csAngle && Math.round(h.csAngle),
+    h.nutAF && niceSize(h.nutAF, tol), h.nutDepth && niceSize(h.nutDepth, tol), h.flatDir && flatTurn(h.normal, h.flatDir).toFixed(1),
     h.normal.map((x) => x.toFixed(4)).join(","), dot(h.origin, h.normal).toFixed(3)].join("|");
   const hg = new Map<string, number[]>();
   rec.holes.forEach((h, i) => { const k = key(h); (hg.get(k) ?? hg.set(k, []).get(k)!).push(i); });
@@ -68,19 +78,29 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     const t: V3 = Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
     let xDir = unit(sub(t, [n[0] * dot(t, n), n[1] * dot(t, n), n[2] * dot(t, n)]));
     if (Math.abs(n[2]) > 0.9) xDir = unit([1 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]]);
+    // (a nut trap's flats face along the plane's x, as the Hole tool draws them)
+    if (h0.flatDir) xDir = unit(sub(h0.flatDir, [n[0] * dot(h0.flatDir, n), n[1] * dot(h0.flatDir, n), n[2] * dot(h0.flatDir, n)]));
     const yDir = cross(n, xDir);
     const plane: PlaneDef = { origin: h0.origin as Vec3, xDir: xDir as Vec3, normal: n as Vec3 };
     const points = idx.map((i) => { const d = sub(rec.holes[i].origin, h0.origin); return [lenExpr(dot(d, xDir), units), lenExpr(dot(d, yDir), units)] as [string, string]; });
     const d = niceSize(h0.diameter, tol);
     const tap = tapSpec(h0);
-    const label = tap ? `Tapped hole ${tap.label ? tap.label.replace(/ fine$/, "") : `Ø${tap.major} × ${tap.pitch}`}` : h0.kind === "counterbore" ? "Counterbored hole" : h0.kind === "countersink" ? "Countersunk hole" : "Hole";
+    // what it's for (an M3 clearance hole, a heat-set insert…), matched to the Hole tool's presets
+    const it = tap ? null : holeIntent({ ...h0, through: h0.through && !h0.blocked, tapped: false }, Math.min(0.08, Math.max(0.03, 2 * tol)));
+    const label = tap ? `Tapped hole ${tap.label ? tap.label.replace(/ fine$/, "") : `Ø${tap.major} × ${tap.pitch}`}` : h0.kind === "counterbore" ? "Counterbored hole" : h0.kind === "countersink" ? "Countersunk hole" : h0.kind === "nutTrap" ? "Nut trap" : "Hole";
+    const many = idx.length > 1 ? ` ×${idx.length}` : "";
+    const name = it ? `${idx.length > 1 ? it.many : it.one}${many}` : tap ? `${label}${many}` : `${label}${idx.length > 1 ? "s" : ""} Ø${fmt(d, units)}${many}`;
     const f: HoleFeature = {
-      id: fid(), name: tap ? `${label}${idx.length > 1 ? ` ×${idx.length}` : ""}` : `${label}${idx.length > 1 ? "s" : ""} Ø${fmt(d, units)}${idx.length > 1 ? ` ×${idx.length}` : ""}`, type: "hole", plane, points, kind: h0.kind, fit: "exact",
-      diameter: lenExpr(d, units), depth: lenExpr(niceSize(h0.depth, tol), units), through: h0.through && !h0.blocked, flat: h0.blocked || (!h0.through && h0.flat),
+      id: fid(), name, type: "hole", plane, points, kind: it?.kind ?? h0.kind, fit: it?.fit ?? "exact",
+      diameter: lenExpr(it?.diameter ?? d, units), depth: lenExpr(it?.depth ?? niceSize(h0.depth, tol), units), through: h0.through && !h0.blocked, flat: h0.blocked || (!h0.through && h0.flat),
       cbDiameter: lenExpr(h0.cbDiameter ? niceSize(h0.cbDiameter, tol) : d * 1.8, units), cbDepth: lenExpr(h0.cbDepth ? niceSize(h0.cbDepth, tol) : 3, units),
       csDiameter: lenExpr(h0.csDiameter ? niceSize(h0.csDiameter, tol) : d * 2, units), csAngle: `${h0.csAngle ? Math.round(h0.csAngle) : 90}`,
       tapped: !!tap, thread: tap ?? { standard: units === "in" ? "UNC" : "ISO", label: units === "in" ? "1/4-20 UNC" : "M6x1", major: "6", pitch: "1", clearance: "0.15", leftHand: false }, targets: [body],
     };
+    if (it?.cbDiameter != null) f.cbDiameter = lenExpr(it.cbDiameter, units);
+    if (it?.cbDepth != null) f.cbDepth = lenExpr(it.cbDepth, units);
+    if (h0.kind === "nutTrap") { f.nutAF = lenExpr(it?.nutAF ?? niceSize(h0.nutAF!, tol), units); f.nutDepth = lenExpr(it?.nutDepth ?? niceSize(h0.nutDepth!, tol), units); }
+    for (const k of ["insertSize", "nutSize", "magnetSize", "bearingSize", "screwSize"] as const) if (it?.[k]) f[k] = it[k];
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }
   // ---- chamfered far rims of through holes: a chamfer on the hole's edge, after the hole, one step per size

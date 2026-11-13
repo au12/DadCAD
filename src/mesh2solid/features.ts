@@ -28,9 +28,12 @@ export interface HoleRec {
   blocked?: boolean;
   /** its wall is an internal thread: a tapped hole (the thread's region, as found) */
   tapped?: ThreadRec;
-  kind: "simple" | "counterbore" | "countersink";
+  /** nutTrap: a hex pocket for a nut, from the face down, over the bolt's hole */
+  kind: "simple" | "counterbore" | "countersink" | "nutTrap";
   diameter: number; depth: number; through: boolean; flat: boolean;
   cbDiameter?: number; cbDepth?: number; csDiameter?: number; csAngle?: number;
+  /** a nut trap's pocket: across its flats, how deep, and the way one flat faces (out from the axis, across the face) */
+  nutAF?: number; nutDepth?: number; flatDir?: V3;
   /** on the axis where it enters, and the direction out of the hole there */
   origin: V3; normal: V3;
   /** a through hole's chamfered far rim: put back as a chamfer after the hole (`size` across the face, `size2` down the
@@ -587,8 +590,17 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   let kind: HoleRec["kind"] = "simple";
   let opening: Region | null = null, hTop = axialAt(top, H.id);
   let cbDiameter: number | undefined, cbDepth: number | undefined, csDiameter: number | undefined, csAngle: number | undefined;
+  let nutAF: number | undefined, nutDepth: number | undefined, flatDir: V3 | undefined;
   const stepUp = (R: Region) => { const o2 = nbOf(R).filter((n) => n !== H.id); return o2.length === 1 && c.byId.get(o2[0])!.model?.type === "cylinder" && isInternal(c, c.byId.get(o2[0])!); };
-  if (isOpening(T, a) && !stepUp(T)) opening = T;
+  const hex = isOpening(T, a) ? hexPocket(c, T, H, a, o) : null;
+  if (hex) {
+    // a nut trap: six flat walls round the hole's top, a nut's width across, up to the face
+    opening = hex.top; kind = "nutTrap";
+    nutAF = hex.af; flatDir = hex.flatDir;
+    const hStep = hTop; hTop = axialAt(hex.top.id, hex.walls[0]);
+    nutDepth = hTop - hStep;
+    remove.push(T.id, ...hex.walls);
+  } else if (isOpening(T, a) && !stepUp(T)) opening = T;
   else if (T.model?.type === "plane" && perpTo(T.model.normal, a) && dot(outward(c, T), a) > 0.99) {
     // a step: the annulus up to a wider coaxial bore → counterbore
     const step = T;
@@ -656,13 +668,51 @@ function classifyHole(c: Ctx, H: Region, a: V3, o: V3, top: number, bottom: numb
   else if (Bt.model?.type === "cone" && nbOf(Bt).length === 1 && Math.abs(dot(Bt.model.axis, a)) > 0.9995 && Math.abs(Bt.model.angle / DEG - 59) < 4) {
     flat = false; depth = hTop - hBot; remove.push(Bt.id);
   } else return null;
-  if (kind === "counterbore") depth = hTop - hBot; // DadCAD's depth runs from the face for every kind
+  if (kind === "counterbore" || kind === "nutTrap") depth = hTop - hBot; // DadCAD's depth runs from the face for every kind
   const origin = addScaled(o, a, hTop);
   const holeKind = kind;
   return {
     remove, openings: through ? [opening.id, farOpening.id] : [opening.id], kind: holeKind, diameter: 2 * r, depth, through, blocked, flat,
-    cbDiameter, cbDepth, csDiameter, csAngle, origin, normal: a, rimChamfer,
+    cbDiameter, cbDepth, csDiameter, csAngle, nutAF, nutDepth, flatDir, origin, normal: a, rimChamfer,
   };
+}
+
+/**
+ * Six flat walls standing round a hole's top (the floor `T` they rise from), each the same distance from the hole's
+ * axis and turned 60° from the next, all up to one face: a hex pocket — a nut trap. Its width across the flats, the
+ * face it opens on, and the way one flat faces.
+ */
+function hexPocket(c: Ctx, T: Region, H: Region, a: V3, o: V3): { af: number; top: Region; walls: number[]; flatDir: V3 } | null {
+  const walls = [...(c.nbrs.get(T.id) ?? [])].filter((n) => n !== H.id).map((n) => c.byId.get(n)!);
+  if (walls.length !== 6 || walls.some((w) => w.model?.type !== "plane" || Math.abs(dot(w.model.normal, a)) > 0.02)) return null;
+  // each wall's direction out from the axis, and how far it stands from it
+  const ws = walls.map((w) => {
+    const m = w.model as Extract<Model, { type: "plane" }>;
+    let n = unit(sub(m.normal, scale(a, dot(m.normal, a))));
+    const off = dot(sub(m.origin, o), n);
+    if (off < 0) n = scale(n, -1) as V3;
+    return { w, n, d: Math.abs(off) };
+  });
+  // walls face the axis (it's a pocket, not a boss)
+  if (ws.some(({ w, n }) => dot(outward(c, w), n) > -0.99)) return null;
+  const d0 = ws.reduce((s, x) => s + x.d, 0) / 6;
+  if (ws.some((x) => Math.abs(x.d - d0) > Math.max(4 * c.tol, 0.02 * d0)) || d0 <= (H.model as any).radius) return null;
+  const [u, v] = perpBasis(a);
+  const ang = ws.map((x) => Math.atan2(dot(x.n, v), dot(x.n, u))).sort((p, q) => p - q);
+  for (let i = 0; i < 6; i++) {
+    const gap = (i < 5 ? ang[i + 1] - ang[i] : ang[0] + 2 * Math.PI - ang[5]) / DEG;
+    if (Math.abs(gap - 60) > 1.5) return null;
+  }
+  // all up to one face, the opening
+  let top: Region | null = null;
+  for (const { w } of ws) {
+    const up = [...(c.nbrs.get(w.id) ?? [])].map((n) => c.byId.get(n)!).filter((r) => r.id !== T.id && !walls.includes(r));
+    if (up.length !== 1) return null;
+    if (top && top.id !== up[0].id) return null;
+    top = up[0];
+  }
+  if (!top || top.model?.type !== "plane" || Math.abs(dot(top.model.normal, a)) < 0.9995 || dot(outward(c, top), a) < 0.99) return null;
+  return { af: 2 * d0, top, walls: walls.map((w) => w.id), flatDir: ws[0].n };
 }
 
 /** does the mesh lie anywhere along the ray from p (direction d), within `rad` of it (three parallel rays)? */
