@@ -1,39 +1,282 @@
 # DadCAD roadmap
 
-A living list of where DadCAD is heading: ideas waiting their turn, ones deliberately put off, and what has
-already shipped from this list. Every idea is judged against one goal — **get from an idea to a physical
-print as fast as possible, on whatever device is closest.**
+Where DadCAD is heading: what's next, ideas waiting their turn, ones deliberately put off, and what has shipped.
+Every idea is judged against one goal — **get from an idea to a physical print as fast as possible, on whatever
+device is closest.**
 
 How to read it:
 
-- **Kernel improvements** — work on the geometry kernel itself: where it's still slower, and what it takes to drop
-  OpenCascade altogether.
-- **Next up** — likely in the next release or two.
-- **Ideas** — worth doing; not scheduled yet. New ideas land here first.
-- **Deferred** — decided against *for now*, with the reason, so the decision isn't re-litigated from scratch.
-- **Shipped** — moved here (with the version) once released.
+- **[Next up](#next-up)** — the ranked short list for the next few releases.
+- **[Mesh import](#mesh-import)** — its own section: where it stands, what holds it back, and the plan.
+- **[Ideas](#ideas)** — worth doing; not scheduled. New ideas land here first, most useful first in each group.
+- **[To fix](#to-fix)** — things that don't work well enough today.
+- **[Kernel improvements](#kernel-improvements)** — work on the geometry kernel itself.
+- **[Deferred](#deferred)** — decided against *for now*, with the reason, so it isn't argued again from scratch.
+- **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
+  [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.20.1 (November 2026: double-click or double-tap a line, circle or arc in sketch Select to type its size. v0.20.0: the sketch tools overhauled — every shape variant (3-point and centre rectangles, parallelograms, 2-point, 3-point and tangent circles, tangent and centre arcs, polygons by their flats or a side, five kinds of slot, ellipses, control-point splines, centerlines, Line + arc), Extend, Break and sketch Chamfer, the constraints as tools; a desktop row of family buttons showing the shape used last, a phone dock of Constrain · Dimension · Draw · Modify · More whose tools go back to Select when done (long-press to keep one on). v0.19.1: the view follows a tool's work as it shrinks, not only as it grows; Confirm stays on what was just made instead of fitting everything; panels and the keypad make room for a part that was all in view and give it back as they close. v0.19.0: turned parts import as one profile sketch spun round its axis, curves as splines, threads as steps — found from the outline where the thread finder misses them; revolved cylinders and cones are cylinders and cones to every tool. v0.18.0: mesh import shows what it found before it goes in — the mesh shaded by steps, faces and facets, with the spots that miss it — and lets you set its tolerance and bring it in as steps, a plain solid or the mesh; the rebuilt part is checked against the mesh's surface, not just its volume, and countersunk holes with a chamfered back edge come back as Hole steps. v0.17.8: an imported part's fillet steps build in the timeline, not only during import — balls read from a STEP keep their seams where the file put them. v0.17.7: mesh import takes rounds that meet at a corner out together and puts them back as steps in the order they were made; the SolidWorks storage unit comes in in 27 s instead of 46, as 268 faces instead of 442, and fillets on big parts build several times faster. v0.17.6: with every step showing, a tap anywhere outside the timeline puts it away; rolled back, only its button does. v0.17.5: lofts between different shapes run straight — a rectangle to a circle isn't twisted. v0.17.4: drag the view cube to turn the view. v0.17.3: "Round all edges" and "Bevel all edges" from a body's menu go in again. v0.17.2: a shape revolved round a line through its middle works — a circle round its diameter makes a ball. v0.17.1: threads draw smoothly again, sampled on a grid instead of going through the kernel's mesher, which folded them. Before that, v0.17.0: OpenCascade is gone from the app — STEP assemblies, offset surfaces and files that don't quite close are read by DadCAD itself, mesh import rebuilds solids on WASMLib, and older projects' rebuilt bodies turn into STEP as they open; bolts, many holes at once and shells build faster. What's left on the kernel is under [Kernel improvements](#kernel-improvements)). The research pass on what trips people up when designing for FDM (v0.11.2) is in
-[Research notes](#research-notes) at the end.
+Last updated: after v0.20.1 (12 November 2026).
+
+---
+
+## Next up
+
+Ranked. The first two are the mesh import plan's opening moves; the rest are small jobs that remove daily friction,
+then the printing ideas from the November 2026 research pass.
+
+| # | Idea | The problem it solves | Shape of it |
+|---|---|---|---|
+| 1 | **Mesh import you can watch, and never wait for twice** | Nothing shows until the import has finished, and changing one setting starts it again from reading the file | Plan steps 1–4 under [Mesh import](#the-plan): the part on screen in under a second, filling in as it's worked out; bring it in now and let the steps catch up; nothing worked out twice; the same result on a phone as on a desktop |
+| 2 | **Imported sketches worth having** | A recovered sketch has no constraints or sizes, so the first drag pulls it out of shape; and one stubborn face keeps a whole part from coming back as sketches | Plan steps 6–7: constraints and round-number dimensions on every recovered sketch; pushed-up parts drawn straight from the mesh, the way turned parts already are |
+| 3 | **Files in and out without a menu** | Getting a file into DadCAD is always *logo → Import → pick*; getting a print file out of a phone is a download you then have to go and find | Drop a file on the window; paste a picture straight into the photo tool; *Open with DadCAD* for STL / 3MF / STEP / OBJ / SCAD; *Share* an export to the slicer app. See [Files in and out](#files-in-and-out) |
+| 4 | **Phone basics that bite** | Android's Back gesture leaves the app in the middle of a sketch; a browser can clear a site's saved data when it's short of space | Back closes the keypad, then the panel, then puts the tool down; DadCAD asks the browser to keep its storage. See [On a phone or tablet](#on-a-phone-or-tablet) |
+| 5 | **Test-print a feature** (fit coupons and tolerance ladders) | The biggest frustration in every thread: hours of printing between iterations, and a whole part reprinted because one clip or hole was wrong | Select a feature (or drag a box round an area) → *Test print*: DadCAD cuts out just that region with a thin base, in the orientation the real part prints, and exports it. Optional **ladder**: 3–5 copies side by side at −0.1 … +0.2 mm offsets, each engraved with its value; whichever fits, tap it and the offset goes into the design |
+| 6 | **My printer: calibration gauge** | Export can adjust every round hole and thread by one measured amount each — but how much a hole shrinks depends on its size, the material and whether it prints sideways | Settings → *My printer* prints a small gauge (holes and pegs 2–12 mm, vertical and sideways, labelled); you type what you measured, or tap the smallest peg that fit. DadCAD fits a curve per printer + material and uses it in place of the single number — for holes, inserts, nut traps, fits and threads. Profiles per material / nozzle, picked when exporting |
+| 7 | **Fixes from the thin-wall check** | Inspect → *Thin walls & details* finds walls too thin, one-line walls and gaps that will close — but leaves the fixing to you | Each finding offers a fix: thicken to 2 / 3 perimeters, deepen an engraving, widen a gap; also flag letter strokes too fine and heights that fall between layers |
+| 8 | **Snap-fits that check the layers** | A snap-fit beam printed standing up snaps at a layer line the first time it's used | The snap-fit generator warns when its beam would bend across the layers, and offers the orientation that doesn't (uses the load checks) |
+
+---
+
+## Mesh import
+
+The aim: drop in any realistic STL or 3MF and get back the steps a person would have used to make it — quickly enough
+to feel instant, right enough to trust. Only general improvements belong here: nothing that fixes one file.
+
+### Where it stands
+
+The last numbers measured for each part (release notes v0.17.0 – v0.19.0; Node, one laptop core,
+`node bench/meshimport.mjs`). A phone is slower.
+
+| Part | Time | Comes back as |
+|---|---|---|
+| USB-C insert (812 triangles) | 0.4 s | 4 sketches pushed out, 4 fillets, 2 holes |
+| Desk clamp (26k) | 6.6 s | 4 sketches, 10 fillets, a tapped M22 × 2 hole |
+| Turned inlet / funnel holder, with threads | 4 s / 8 s | One profile sketch spun round its axis, threads as steps |
+| SolidWorks storage unit (23k) | about 55 s | An imported solid with 30 rounded and bevelled edges and 4 countersunk holes as steps — no sketches |
+| Rounded box cut very finely (118k) | 11 s | A 26-face solid |
+| Very fine CAD export (150k) | about 2 min | A solid; fillets stay part of it |
+| Sculpted or scanned shapes | seconds | Stays a mesh |
+
+**What's solid.** Every result is built with DadCAD's own steps and measured against the mesh's surface before it's
+offered, so it's never quietly wrong. Simple pushed-up parts and turned parts come back properly editable in seconds.
+Threads come back as real sizes. The review shows what was found before anything goes in.
+
+**What holds it back**, biggest first:
+
+1. **Recovered sketches aren't really editable.** They're drawn at raw coordinates with no constraints and no
+   dimensions (`sketchOf` in `rebuild.ts` and the turned profile both write an empty constraint list). Drag one corner
+   of an imported rectangle and it stops being a rectangle; there's no "40" to change to "45". This is the gap between
+   "it found the sketch" and "I can use the sketch".
+2. **Sketches are found last, and all or nothing.** The part is stitched together face by face into a solid first, and
+   only then read for sketches — and every face has to fit. One round that won't come off, or one face that won't
+   stitch, and the whole part stays an imported solid (the storage unit). Turned parts skip the stitching since v0.19.0
+   and are the quickest, most dependable path; pushed-up parts, which are most printed parts, don't yet.
+3. **Most of the time goes on building and checking again.** Each round rebuilds the whole solid and puts every step
+   back on; a hard part takes three or four rounds, and each one asks the kernel for a volume twice (about 2 s a time
+   on a 250-face solid).
+4. **How hard it tries depends on the clock.** Five cut-offs (15, 45, 60 and 90 seconds into an import, and 20 seconds
+   for smooth patches) decide whether another attempt is worth starting. A phone is slower, reaches them sooner,
+   and so can give a worse result than a desktop for the same file.
+5. **Nothing shows until it's finished.** A progress bar in a window and no picture. Changing the tolerance or choosing
+   *Solid* starts again from reading the file, though reading, welding and repairing don't depend on either.
+6. **It doesn't read intent.** Six holes in a ring come back as six points, not a count you can change; a mirrored part
+   is drawn whole; a part tilted for printing comes in tilted; a hole is "Ø3.4", not "M3 clearance".
+7. **It's tested on three files**, and the open problems are listed part by part, which invites fixing parts rather
+   than kinds of part.
+
+### The plan
+
+Ranked by how much closer each gets to "magic" for the work it takes.
+
+**A. Feel instant** — mostly interface, no new geometry.
+
+| # | Idea | Shape of it |
+|---|---|---|
+| 1 | **See it at once, watch it fill in** | The mesh is on screen in under a second, in the main view rather than a window. Faces colour in as they're found; step chips appear as each one checks out. *Use it as it is* at any moment brings in the best result checked so far (the import already keeps one) |
+| 2 | **Bring it in now, let the steps catch up** | The plain solid arrives in a few seconds and you carry on. When the steps and sketches are ready, a quiet chip offers to swap them in, as one undoable step, as long as nothing has been built on the import yet. Makes a 55-second import feel like a 5-second one |
+| 3 | **Never work anything out twice** | The import's worker keeps the mesh as read, welded and repaired, and the faces it found. *Solid* ↔ *Steps* needs only the faces already found, not a fresh start; a new tolerance repeats only from finding faces. A finished result is remembered by the file's fingerprint, so the same file again is instant |
+| 4 | **The same answer on every device** | Count attempts instead of seconds. A slow device takes longer (behind step 2, so nobody waits) and gets the same part |
+| 5 | **A review you can question** | Tap a step chip and its faces light up; switch a step off to leave it in the solid; flip between the mesh and the rebuilt part; the red spots become a short list you tap to fly to, each with how far off it is. One plain line on top: "3 sketches, 14 steps, 2% left as facets." Tolerance moves under *More* — Auto is right nearly every time |
+
+**B. Sketches worth having** — the heart of "proper reverse engineering".
+
+| # | Idea | Shape of it |
+|---|---|---|
+| 6 | **Constraints and sizes on every recovered sketch** | Horizontal and vertical lines, tangent arcs, shared centres, equal sizes, symmetry; dimensions in round numbers wherever the mesh allows (40, not 39.9987 — fillets and holes already do this); the sketch's origin somewhere meaningful (the centre of symmetry, the main hole). The solver confirms the sketch is fully fixed and still gives the same shape; a constraint that clashes is dropped. Shares its workings with *Finish defining* under [Sketching](#sketching) |
+| 7 | **Pushed-up parts drawn straight from the mesh** | What turned parts do, for prisms. Once rounds and holes are taken out, if every face is a flat cap or an upright wall, slice the mesh at each level and draw the outline from the fitted walls — a flat wall is a line, a round wall an arc, corners where they cross. No stitching into a solid first. Build it with ordinary Extrude steps and check it against the mesh as now. A stubborn face then costs its own step, not the whole part. Face-by-face stitching stays as the fallback. To become the default it has to win on the test set (see [How it's measured](#how-its-measured)) |
+| 8 | **Part of a tree beats none** | When a part isn't wholly one of the known kinds, still give its biggest pushed-up or turned body as sketches, and join the rest on as rebuilt pieces. Today one piece that doesn't fit sends everything back to an imported solid |
+| 9 | **Read the intent** | Equal features in a row, grid or ring become one feature and a count; a symmetric part becomes half a sketch and a Mirror when that's shorter; holes are named for what they are and matched to the Hole tool's presets (M3 clearance, heat-set insert, counterbore for an M4 cap screw, a hex pocket as a nut trap). *Stand it square*, offered in the review: a part tilted for printing set flat, main faces on the axes |
+| 10 | **Make this a step** | Tap a round or a hole still left in an imported solid → DadCAD tries just that one, checks it, and adds the step. Your tap is the hint it lacked; the check is the same as ever. The way out for whatever the import left behind |
+
+**C. More kinds of step** — the open cases below, as kinds of shape rather than files.
+
+| # | Idea | Shape of it |
+|---|---|---|
+| 11 | **Two outlines crossed** | A side view pushed across, cut by a top view pushed down, then rounded (a boat cleat's arched bar). Each view is one sketch |
+| 12 | **Swept shapes** | One cross-section carried along a path — hooks, handles, tubes, a curled arm — as a sketch, a path and a Sweep |
+| 13 | **Every kind of round** | Variable fillets from other programs (a varying-radius ball rolled along the chain of thin cylinders); rounds that ease into their faces, taken as a fillet within a few percent; a round that has rounded a face away altogether |
+| 14 | **Printed-part shapes by name** | Gear teeth as a Gear step, knurls, teardrop holes. Lettering and logos fenced off as detail, so the rest of the part still gets its steps |
+| 15 | **Threads checked by their shape** | A thread step is checked against the mesh's own thread (depth and profile), and its profile fitted when it differs — not just that it builds |
+| 16 | **Freeform, without the wait** | Smooth patches fitted in the background after the import, region by region; meshes over 400,000 triangles thinned first instead of refused |
+
+**D. Faster underneath** — cuts across all of the above.
+
+| Idea | Shape of it |
+|---|---|
+| **Volume from triangles** | The check already meshes the rebuilt part finely to measure it against the mesh; take the volume from those triangles (milliseconds) instead of asking the kernel (about 2 s, twice a round) |
+| **Find every off face in one check; re-check only near what changed** | Today a wrong face hides the ones beside it, and each fix is a whole build and check |
+| **Thin out flat regions before merging** | A very fine CAD mesh spends most of its two minutes merging regions of triangles that all lie on one plane |
+| **Collapse needle-thin fans before finding faces** | SMLib's own fine STL exports split a rounded corner into fans that stop its rounds being found |
+| **Try the ways side by side** | On a device with cores to spare, the turned, straight-from-the-mesh and face-by-face ways each run in their own worker; the first to check out wins. A phone stays on one |
+
+### Known cases
+
+What's open today, and where in the plan it goes.
+
+| Case | What goes wrong | Plan |
+|---|---|---|
+| Rounds left in the base block its sketches | Some rounds still stay and keep the base an imported solid: one that has rounded a face away altogether (the phone holder's lip ends), the hook's curl, and on the storage unit every compartment but the first. On `wip/storage-sketches` all 84 of its rounds are found (28 on main); still open: taking a top round off where it runs round a vertical round that stays opens the wall top | 7, 8, 13 |
+| Big storage-unit exports (SolidWorks, 20k+ triangles) | Matches its mesh with all 30 rounded and bevelled edges and its countersunk holes as steps, but takes about 55 s: three or four rounds of build and check | 2, 4, D |
+| Variable fillets from other CAD | DadCAD's own come back; one made elsewhere is seen as many cylinders and stays in the solid | 13 |
+| Rounds that ease into their faces | A blend that isn't a circle in section (the pinning tray's pocket rims) is found as freeform, so the tray comes in as a solid of facets with no steps | 13 |
+| Very finely cut CAD meshes | Come back as solids, slowly (about 2 minutes for 150k triangles); fillets stay in the solid; freeform corner blends come in as facets | D, 16 |
+| Shapes drawn from two outlines | The boat cleat's arched bar still comes in as a mesh | 11 |
+| A thread a little unlike DadCAD's | The threaded nut's M32.5 × 2 comes back as a tapped hole and a thread step, but the built nut is 7% lighter than the mesh | 15 |
+| Big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes stay meshes | 16 |
+| STLs cut finely by SMLib | A rounded box cut at 0.002 mm (133k triangles) comes back as a solid, but its rounds don't come back as steps | D |
+
+### How it's measured
+
+- **There and back.** Every template and test part DadCAD can make is exported as an STL at three finenesses and
+  imported again; it should come back as the same kinds of steps. The right answer is known, the supply is endless, and
+  it runs on every push.
+- **A wider set of real downloads** — thirty or more, spread across where they came from (Fusion, SolidWorks, FreeCAD,
+  Onshape, OpenSCAD, Tinkercad — the last two cut rounds into a few dozen flats) and what they are (bracket, enclosure,
+  knob, hook, bin, gear, threaded jar, clip), cut coarse and fine. Kept outside the repo where a licence needs it
+  (`M2S_DIR` already points the benchmark at another folder).
+- **One scoreboard per release**, on a laptop and a mid-range phone: seconds to a picture and to a finished part; how
+  much of the surface came back as sketches and steps, as plain faces, as facets; the furthest it sits from the mesh.
+- **Targets to aim at:** a picture in under a second; a typical part (under 30,000 triangles) ready to use in 5 s on a
+  laptop and 15 s on a phone; four in five CAD exports in the set with their base as sketches.
+
+---
+
+## Ideas
+
+### Files in and out
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| **Drop a file on the window** | The quickest way in on a desktop, and there's no drop handling at all today | Any file DadCAD reads. A picture dropped while sketching goes straight to the photo tool |
+| **Paste a picture or an SVG** | Tracing a screenshot or a product photo is the top use of the photo tool; saving it to a file first is a detour | Ctrl / ⌘ + V in a sketch: a picture opens the photo tool, an SVG becomes sketch lines |
+| **Open with DadCAD** | Double-click a download, or share it from the phone's Files app, and it opens | The installed app registers for `.dadcad` only today: add STL, 3MF, STEP, OBJ and SCAD, and become a share target on Android |
+| **Share an export** | On a phone or tablet a download lands in a folder you then have to find | *Export → Share* hands the 3MF to the system's share sheet: the slicer app, AirDrop, Files. The first step of slicer hand-off, with no slicer in the container |
+| **Export again** | Print, tweak, print again is the daily loop | One tap (and a shortcut) repeats the last export: same bodies, format and printer adjustment |
+| **Printed versions** | "Which one did I print on Tuesday?" | Each export keeps a snapshot of the part with a note ("too tight"). Go back to any of them; pairs with test-print ladders |
+
+### On a phone or tablet
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| **Back does what you'd expect** | Nothing handles Android's Back gesture, so it leaves the app mid-sketch | Back closes the keypad, then a panel, then puts the tool down, and asks before leaving a sketch with changes |
+| **Keep what's saved** | A browser may clear a site's stored data when the device runs low, and Safari can after a week unused when the app isn't installed | Ask the browser for persistent storage on first save; show "on this device only" by the cloud icon whenever the server hasn't got the latest |
+| **Pick what's under your finger** | A small edge next to a face is hard to hit | Tap again, or hold still, to step through face → edge → body under the finger, as overlapping snaps already do in a sketch; the magnifier for small edges |
+| **Pen draws, fingers move the view** | Apple Pencil and S Pen users expect it | A pen picks and draws precisely (no magnifier needed, a preview while it hovers); fingers always orbit, pan and zoom |
+| **Stay awake while working** | The screen dims in the middle of a long import or while you're measuring the real thing | Hold a wake lock during imports, long builds and while the keypad is open |
+| **Sync keeps both** | Editing a part on two devices offline keeps whichever saved last, and the other edit is gone | Keep the other one as a copy ("Bracket — from phone") and say so |
+
+### Everyday speed
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| **Repeat the last tool** | Four fillets of different sizes are four trips to the action bar | Enter or Space on a desktop; an *Again* chip after Confirm on touch |
+| **Box select in a sketch** | Picking twenty lines one at a time | Desktop: drag on empty space (left to right takes what's inside, right to left what it touches). Touch: long-press, then drag |
+| **Timeline you can rearrange and read** | Steps can't be moved, and it's hard to see what a step made | Drag a step to move it (says what would break first); pointing at a step lights up what it made; *Fix next* walks through failed steps one at a time |
+| **Isolate a body** | Working on one part of several means hiding the others one by one | *Isolate* in the body menu and a shortcut; again brings them back |
+| **Search that does things** | Command search finds tools, not sizes or names | "fillet 2" or "hole m4" starts the tool with the size; search also finds steps, bodies and variables by name |
+| **Say what's building** | The spinner doesn't say which step is slow | Over half a second, name the step being built and offer to stop it |
+| **Your parts: search, sort, duplicate, bin** | The parts grid is a flat list, and Delete can't be undone | A search box, sort by recent or name, *Duplicate*, and a bin that keeps deleted parts for 30 days |
+| **Trace a photo from the start screen** | The start screen offers Sketch, Open and Templates — and a greyed-out Tutorial — but not the photo tool | Put *Trace a photo* and *Import a file* where the paused Tutorial button is |
+| **Hints that can't go stale** | Tutorials are paused because every change means recording them again | The first few times a tool opens, one line from the help text it already has. Nothing to re-record |
+
+### Sketching
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| **Finish defining** | A sketch that's nearly fixed leaves you hunting for the last loose corner | One tap proposes the dimensions and constraints that fix what's still free, shown for a yes before they go in. The same workings give imported sketches their constraints ([plan step 6](#the-plan)) |
+| Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
+| Tangent to a spline or ellipse | A line leaving a curve smoothly | A tangent rule on the curve's direction where the point sits (the solver already knows where along the curve that is) |
+| Ellipses as exact curves, trimmed in pieces | Ellipses are eight close Bézier pieces (a few millionths of their size off); Tangent, Break and partial Trim don't know them | Rational curves through the kernel's `bezier` |
+| Break and Trim that cut a circle or spline in pieces | Break takes lines and arcs; Trim takes a whole circle away | Circle → two arcs between the nearest crossings, as a spline's range already does |
+| Edge tracing from the photo | Turn a high-contrast outline straight into sketch geometry | Contour detection → spline fit; always editable afterwards |
+| Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
+
+### Modeling
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline. Until then: *Count* and *Spacing* right in the Hole tool |
+| Quick previews for the remaining steps | Fillet, chamfer, shell, draft, thread and knurl drags still rebuild exactly every step | These change faces rather than combine solids, so a mesh boolean can't stand in; the knurl and thread bands could show the quick-look lines while dragging |
+| Faster drawing of faces with many holes | Turning the exact part into triangles is a big part of a rebuild on a plate with many holes | Triangulate flat faces ourselves (as thread flanks already are) instead of the kernel's mesher |
+| Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
+| Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap |
+| Ribs, gussets and screw bosses | The everyday stiffening features of enclosures and brackets, fiddly to sketch each time | Draw a line on a face → rib; pick two faces → gusset; pick a point → boss with a pilot or insert hole and a fillet at the root |
+| Vents and grilles | Every enclosure needs airflow or a speaker grille | Fill a sketch region on a face with slots, hexes or circles at a set bar width. (Not for saving plastic — holes add perimeters, so they usually add material and time) |
+| Lid joints | A lid that lines up and seals needs a lip, a groove and a gap — easy to get wrong | On a split box: lip and groove with your clearance, an optional second lip, and a shadow-line gap so the seam looks deliberate |
+| Standard bottle and jar threads | Caps, adapters and funnels for real containers are a top functional print | Presets alongside ISO / UNC: PCO-1881 / 1810 soda bottles, GL45, mason jars, garden-hose thread |
+| Living hinges and flexures | Compliant parts replace pins and springs, but only work printed flat at the right thickness | Generator: thickness per material, length, hard stops; warns if it wouldn't lie flat on the bed |
+| Springs and coils | Common functional printed parts | Helix generator with pitch, turns and wire profile; reuses the thread machinery |
+| Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
+| Text on cones and spheres | Labels on tapered cups and domes | Cylinders are done; cones need the letters to taper |
+| Variable fillets on the model | Organic transitions | A ball at each end for the two radii (the second is only in Parameters today). Niche for printing |
+
+### On-model controls
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| A Cut / Join chip beside Extrude's tag | Switching one is a trip to Parameters today | Small; the Auto choice is usually right |
+| Make a variable from the keypad | The moment you want a variable is while typing a size | A *＋ Variable* key: names the value you're typing and puts the name in its place |
+| Tap a line in a Parameters picture on the model too | The picture's lines and the model's shapes are the same sizes | Would light up the matching line in the picture |
+| A band for text wrapped round a cylinder | Its size and place read better as a band than an arrow along the axis | Reuses the knurl / thread band |
+| A wall caliper for a tube | Some people think in wall thickness, not inner Ø | An option beside the inner ring |
+
+### Snapping
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Line up a joined shape by its own corners | A box joined onto a part lines up only by its middle while it's moved | Mesh the placed shape on its own for the drag (the quick-preview tool shape is already there) |
+| Snap turning to other bodies | Squaring a part up to another means typing an angle | Snap the angle where one of its edges runs parallel to another body's edge |
+
+### Fit, strength and printing
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| **Strength modifiers in 3MF** | Walls matter far more than infill, and a boss or clip often wants more of both than the rest of the part | Mark a body or a region *strong*; the 3MF carries more walls / infill for just that region (per-object settings PrusaSlicer, Bambu Studio and OrcaSlicer read) |
+| **Sacrificial bridges and stepped counterbores** | A counterbore or hole in a ceiling needs support — or a trick most people don't know | New Avoid-supports fixes: a one-layer bridge you drill out, or the stepped-bridge counterbore that needs no clean-up |
+| **Mouse ears** | Thin corners lift; a full brim is a chore to clean off | One tap adds small one-layer discs under sharp corners that touch the bed |
+| **Measure with digital calipers** | Measuring the real thing is half of every repair or mount | A Bluetooth caliper in keyboard mode types straight into the size box (DadCAD's keypad mustn't block it). Later, Web Bluetooth for calipers that stream values |
+| Flush multi-colour text and logos | Text inlaid flush in another colour is one of the most asked-for prints | Text / SVG as its own body sunk flush in whole layers, exported as a separate coloured part of the same 3MF object |
+| Image → relief or lithophane | Photo gifts are a favourite first print | Image to height map on a flat or curved panel; lithophane with frame and stand |
+| Estimated print time and filament | Decide before slicing | Rough estimate from volume, walls and layer height |
+
+### Files and workflow
+
+| Idea | Why it matters | Notes |
+|---|---|---|
+| Insert a part from another part | Reuse a bracket or a knob without redrawing it | A linked body that updates when the source part changes |
+| Configurations (size tables) | One design, several sizes | Rows of variable values; export any row, or several side by side (which is how tolerance ladders are built) |
+| Folders and notes in the timeline | Long parts get hard to follow | Group steps, add a note to a step |
+| More templates | Every template removes a blank-screen moment | Hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
+| Select a whole sketch from the Bodies & Sketches list | Picks every shape of a sketch at once, ready to extrude | Tapping a sketch's name edits it today |
+| Region picks on face sketches follow edits | A picked shape stays picked after its sketch is edited | Picks are dropped today when the sketch is redrawn |
 
 ---
 
 ## To fix
 
-Things that don't work well enough today, most important first.
-
-| Problem | What goes wrong | Direction |
-|---|---|---|
-| Mesh import: variable fillets from other CAD | DadCAD's own variable fillets come back, but one made in another program is a canal surface the recognition sees as many cylinders, so it stays part of the solid | Fit a varying-radius rolling ball along the chain of thin cylinders |
-| Mesh import: rounds left in the base block its sketches | Rounds that meet in a ball, and a round carried on round an inside-corner fillet, now come off together (v0.17.7), but some still stay and keep the base an imported solid: a round that has rounded a face away altogether (the phone holder's lip ends, where a small bevel meets them too), the hook's curl, and on the storage unit every compartment but the first. Its "drawer lips" turned out not to exist: SolidWorks cut each long 0.75 mm wall-top round into a few facets the length of the compartment, so the round came back as tilted strips and scraps, and the corner pieces at its two ends joined up along them into one "corner" the compartment's length | On `wip/storage-sketches`: the strips are joined back into the round and the corners split, so all 84 rounds are found (28 now). Still to do before it ships: taking out the top round where it runs round a vertical round that stays (the box's outer corners) sends the points to the sharp corner and opens the wall top — those points belong on the arc where the vertical round meets the top |
-| Mesh import: big storage-unit exports (SolidWorks, 20k+ triangles) | The storage unit matches its mesh now (v0.18.0), with all 30 rounded and bevelled edges and its countersunk holes as steps, but it takes about 55 s instead of 25: each round of making an off face into facets is a whole build and check, and it takes three or four | Find every off face in one check (a wrong face nearby hides some); check only the faces near what changed; then the base as a box with its compartments cut down into it |
-| Mesh import: very finely cut CAD meshes | They now come back as solids, but slowly (about 2 minutes for 150k triangles, most of it in region merging), their fillets stay part of the solid, and freeform corner blends come in as facets | Decimate flat regions before merging; extract fillets on the coarse base; curved patches for corner blends |
-| Mesh import: big freeform areas on CAD parts | Turned ones are done (v0.19.0: the inlet and the holder come back as a revolve). What's left is shapes drawn from two outlines: the boat cleat's arched bar is its side outline pushed across, cut by its top outline pushed down, then rounded — it still comes in as a mesh | Rebuild a part as two outlines intersected (side and top view, each one sketch), the rounds put back as fillet steps, checked against the mesh; lofts through sections for what that doesn't cover |
-| Mesh import: curvature-continuous rounds | A round that isn't a circle in section (the pinning tray's pocket rims: a smooth blend that eases into the faces) is found as freeform, so the tray comes in as a closed solid of facets with no steps | Recognise conic / G2 blends as their own kind of step, or as a fillet within a few percent |
-| Mesh import: a thread a little unlike DadCAD's | The threaded nut's M32.5 × 2 comes back as a tapped hole and a thread step, but built from them the nut is 7% lighter than the mesh: the thread step's profile or start doesn't match the file's, and only its building is checked, not its shape | Check a thread step against the mesh's thread (its depth and profile), and fit the profile when it differs |
-| Mesh import: big sculpted meshes | Smooth patches cover modest freeform areas; heavily sculpted or scanned meshes still stay meshes (patching them would take too long on a phone) | Patch in a background pass after the import, region by region |
-| Mesh import: STLs cut by SMLib, finely | A rounded box cut at 0.002 mm (133k triangles) now comes back as a solid (v0.17.7), but SMLib's fans of needle-thin facets at its corner balls split its rounds into extra faces, so they don't come back as fillet steps (OpenCascade's cut of the same box does) | Collapse the needle-thin fans before finding faces |
-| Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
+Mesh import's open cases are under [Known cases](#known-cases); the kernel's under
+[Kernel improvements](#kernel-improvements); the rest of what doesn't work yet is in the README's
+[Honest limitations](README.md#honest-limitations).
 
 ## Kernel improvements
 
@@ -74,182 +317,48 @@ here):
 | **Each curved edge split to its own size** | SMLib splits a body's edges by one angle (it ignores the chord height on edges), so since v0.16.2 DadCAD picks the angle that keeps the body's biggest curve as accurate as its surfaces, and small curves on the same body get split finer than they need: a 60 mm disc with 12 pins draws in 100 ms instead of 65 | Pass the chord height to the edge split in SMLib's own source (`ConvertToPolyBrep`, `TessellateBoundaries`), so each edge is split by its own radius; then go back to the plain angle in `curveDeg` |
 | **A fillet over a ball's pole** | SMLib can't round an edge that runs over the point at a ball's top or bottom where its surface's angles meet. DadCAD's balls are made turned so the planes people cut on miss their poles (v0.16.4), but a cut through a pole on purpose (a plane tilted to hit it), or a ball from a STEP file, still fails there | Find where SMLib's fillet tracing gives up at the pole (replay natively) and fix it in WASMLib's `smlib/` |
 
-## Next up
-
-The strongest ideas from the November 2026 research pass, ranked. Each one goes after a problem that comes up
-again and again in design guides and forums, and none of them is something a slicer can fix after the fact.
-
-| # | Idea | The problem it solves | Shape of it |
-|---|---|---|---|
-| 1 | **Test-print a feature** (fit coupons and tolerance ladders) | The biggest frustration in every thread: hours of printing between iterations, and a whole part reprinted because one clip or hole was wrong | Select a feature (or drag a box round an area) → *Test print*: DadCAD cuts out just that region with a thin base, in the orientation the real part prints, and exports it. Optional **ladder**: 3–5 copies side by side at −0.1 … +0.2 mm offsets, each engraved with its value; whichever fits, tap it and the offset goes into the design |
-| 2 | **My printer: calibration gauge** | Export can now adjust every round hole and thread by one measured amount each — but how much a hole shrinks depends on its size, the material and whether it prints sideways | Settings → *My printer* prints a small gauge (holes and pegs 2–12 mm, vertical and sideways, labelled); you type what you measured, or tap the smallest peg that fit. DadCAD fits a curve per printer + material and uses it in place of the single number — for holes, inserts, nut traps, fits and threads. Profiles per material / nozzle, picked when exporting |
-| 3 | **Fixes from the thin-wall check** | Inspect → *Thin walls & details* now finds walls too thin, one-line walls and gaps that will close — but leaves the fixing to you | Each finding offers a fix: thicken to 2 / 3 perimeters, deepen an engraving, widen a gap; also flag letter strokes too fine and heights that fall between layers |
-| 4 | **Snap-fits that check the layers** | A snap-fit beam printed standing up snaps at a layer line the first time it's used | The snap-fit generator warns when its beam would bend across the layers, and offers the orientation that doesn't (uses the new load checks) |
-
-## Ideas
-
-Rough order within each group: most useful for printing first.
-
-### On-model controls
-
-The shapes ranked in v0.9.8 all shipped in v0.10.0. What's left from that comparison, roughly in order:
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Tap a line in a Parameters picture on the model too | The picture's lines and the model's shapes are the same sizes | Tapping a ring, band or tab's tag already types it; this would light up the matching line in the picture |
-| A band for text wrapped round a cylinder | Its size and place read better as a band than an arrow along the axis | Reuses the knurl / thread band |
-| Variable-radius fillets: a ball at each end | Both radii on the model | The second radius is only in Parameters today |
-| A wall caliper for a tube | Some people think in wall thickness, not inner Ø | An option beside the inner ring |
-| A Cut / Join chip beside Extrude's tag | Switching one is a trip to Parameters today | Small; the Auto choice is usually right |
-
-### Snapping
-
-v0.13.0 rebuilt sketch snapping and v0.15.0 added its follow-ups (see Shipped). What's left:
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Line up a joined shape by its own corners | A box joined onto a part lines up only by its middle while it's moved, because its corners are part of the body by then | Mesh the placed shape on its own for the drag (the quick-preview tool shape is already there) |
-| Snap turning to other bodies | Turning with Move steps by the angle step only; squaring a part up to another means typing | Snap the angle where one of its edges runs parallel to another body's edge |
-| Tangent to a spline | Points stay on splines, but a line can't be kept touching one smoothly | A tangent rule in the sketch solver: the curve's direction where the point sits (it already solves where along the curve that is) |
-
-### Fit, strength and printing tricks
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| **Strength modifiers in 3MF** | Walls matter far more than infill (CNC Kitchen), and a boss or clip often wants more of both than the rest of the part | Mark a body or a region *strong*; the 3MF carries more walls / infill for just that region as a modifier (per-object settings that PrusaSlicer, Bambu Studio and OrcaSlicer read from their 3MFs) |
-| **Sacrificial bridges and stepped counterbores** | A counterbore or hole in a ceiling (printed upside down) needs support — or a trick most people don't know | New Avoid-supports fixes: a one-layer sacrificial bridge you drill out, or the stepped-bridge counterbore (two one-layer steps of crossing bridges) that needs no clean-up at all |
-| **Mouse ears** | Thin corners lift; a full brim is a chore to clean off | One tap adds small one-layer discs under sharp corners that touch the bed, easy to snap off |
-| **Measure with digital calipers** | Measuring the real thing is half of every repair or mount | Make sure a Bluetooth caliper in keyboard (HID) mode types straight into the size box on every device — DadCAD's own keypad mustn't block it. Later, Web Bluetooth for calipers that stream values (Chrome on desktop and Android; iOS Safari has no Web Bluetooth) |
-
-### Modeling
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Quick previews for the remaining steps | Fillet, chamfer, shell, draft, thread and knurl drags still rebuild exactly every step | These change faces rather than combine solids, so a mesh boolean can't stand in; the knurl and thread bands could show the quick-look lines while dragging |
-| Faster drawing of faces with many holes | Turning the exact part into triangles is a big part of a rebuild on a plate with many holes, nearly all of it on the two faces the holes go through (measured on OpenCascade: 963 of 1,490 ms with 192 holes; SMLib's mesher is a little quicker) | Triangulate flat faces ourselves (as thread flanks already are) instead of the kernel's mesher |
-| Pattern features, not just bodies | Rows of holes, slots and ribs are the most common pattern in printed parts | Pattern a hole or cut across a face (linear, grid, circular, along a path) and keep it live in the timeline |
-| Gridfinity bins and baseplates | Hugely popular storage system for printed organisers | A generator: grid size, height units, dividers, label tab, magnet holes |
-| Multiboard / openGrid / Multiconnect mounts | The wall-storage systems everyone prints holders for | Add the snap or connector profile to the back of any body in one tap, so any design becomes a mount |
-| Ribs, gussets and screw bosses | The everyday stiffening features of enclosures and brackets, fiddly to sketch each time | Draw a line on a face → rib (thickness, height, draft); pick two faces → gusset; pick a point → boss with a pilot or insert hole and a fillet at the root |
-| Vents and grilles | Every enclosure needs airflow or a speaker grille | Fill a sketch region on a face with slots, hexes or circles at a set bar width. (Not for saving plastic — holes add perimeters, so they usually add material and time) |
-| Living hinges and flexures | Compliant parts replace pins and springs, but only work if printed flat with the right thickness | Generator: thickness per material (PP / PETG / TPU), length, with hard stops; warns if it wouldn't lie flat on the bed |
-| Standard bottle and jar threads | Caps, adapters and funnels for real containers are a top functional print | Presets alongside ISO / UNC: PCO-1881 / 1810 soda bottles, GL45 lab bottles, regular and wide-mouth mason jars, garden-hose thread |
-| Lid joints | A lid that lines up and seals needs a lip, a groove and a gap — easy to get wrong | On a split box: lip and groove with your clearance, an optional second lip for a labyrinth seal, and a shadow-line gap so the seam looks deliberate |
-| Springs and coils | Common functional printed parts | Helix generator with pitch, turns and wire profile; reuse the thread machinery |
-| Variable fillets | Organic transitions | Niche for printing; tricky to show on a phone |
-| Text on cones and spheres | Labels on tapered cups and domes | Cylinders (inside and out) are done; cones need the letters to taper |
-| Sweep with twist and scale; lofts with guide rails | Handles, horns, ducts | Extends the existing Sweep and Loft |
-
-### Sketching
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
-| Ellipses as exact curves, tangent to lines and circles, trimmed in pieces | Ellipses are eight close Bézier pieces (a few millionths of their size off); Tangent, Break and partial Trim don't know them | Rational curves through the kernel's `bezier`; a tangent rule on the ellipse's own frame |
-| Break and Trim that cut a circle or spline in pieces | Break takes lines and arcs; Trim takes a whole circle away | Circle → two arcs between the nearest crossings, as a spline's range already does |
-| Tangent to a spline or ellipse | A line leaving a curve smoothly | A tangent rule on Bézier spans (the curve's derivative at the point's place along it) |
-| Edge tracing from the photo | Turn a high-contrast outline straight into sketch geometry | Contour detection → spline fit; always editable afterwards |
-
-### Printing
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Flush multi-colour text and logos | Text inlaid flush in another colour — on the bed face or the top — is one of the most asked-for prints | Text / imported SVG as its own body sunk flush to a depth in whole layers, exported as a separate coloured part of the same 3MF object |
-| Image → relief or lithophane | Photo gifts are a favourite first print | Image to height map on a flat or curved panel; lithophane with frame and stand |
-| Estimated print time and filament | Decide before slicing | Rough estimate from volume, walls and layer height; exact numbers come with slicer hand-off |
-
-### Files and workflow
-
-| Idea | Why it matters | Notes |
-|---|---|---|
-| Insert a part from another part | Reuse a bracket or a knob without redrawing it | Bring in as a linked body that updates when the source part changes |
-| Configurations (size tables) | One design, several sizes (small/medium/large) | Rows of variable values; export any row — and export several rows side by side, which is how tolerance ladders are built |
-| Folders and notes in the timeline | Long parts get hard to follow | Group steps, add a note to a step |
-| More templates | Every template removes a blank-screen moment | Candidates: hinge box, phone stand, drawer divider, pegboard hook, battery holder, plant pot with drainage, label tag |
-| Select a whole sketch from the Bodies & Sketches list | Picks every shape of a sketch at once, ready to extrude | Tapping a sketch's name edits it today; would need a separate select affordance |
-| Region picks on face sketches follow edits | A picked shape stays picked after its sketch is edited | Picks are dropped today when the sketch is redrawn |
-| Make a variable from the keypad | Variables are found only in Settings, the search or the bottom of Bodies & Sketches; the moment you want one is while typing a size | A *＋ Variable* key on the keypad: names the value you're typing and puts the name in its place |
-| A count and spacing in the Hole tool | A row of holes is one tap per hole today, and exact positions need the move dot | Until patterns take features: *Count* and *Spacing* (or a grid) right in Hole |
-
 ## Deferred
 
 | Idea | Deferred because | Revisit when |
 |---|---|---|
-| Running real OpenSCAD (its WebAssembly build) for files DadCAD can't make itself (BOSL2 and other libraries, unusual `minkowski()` sums) | OpenSCAD is GPL and DadCAD is MIT, and it adds 10–15 MB to an app that works offline; `hull()`, `offset()`, `text()`, `minkowski()` and `resize()` are native since v0.11.1–v0.11.2 | People bring files that need them; or as a separate, downloaded-on-demand add-on |
-| Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles. Not the priority for v0.3 | After v0.3 — start with "open in slicer" links before any direct-to-printer printing |
-| Plate arrangement in Print check | Bundled with the slicer hand-off work (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside the slicer hand-off |
-| Guided tutorials | Built, but every change to the tools means re-checking and re-recording them, which slows everything else down; paused (greyed out, *Coming soon*) while the rest of DadCAD settles | When the tools and layout are stable |
-| Sketch solver: following the answer in small steps from where the sketch is (continuation) when a solve gets stuck | Built and measured on ~5,000 test solves (random sketches, constraints added one at a time, shaken known answers, big dimension edits): it never rescued one that the other fallbacks didn't, and it doubled the time to report a clash. Solves that need part of the sketch flipped over (the mirror-image answer) still fail, and this doesn't reach them either | A real sketch that should solve and doesn't — then try a path that lets a line turn through 180° |
-| Multithreaded OpenCascade (its threaded build, on the phone's other cores) | Measured in November 2026 on DadCAD's 13 benchmark parts: rebuilds were no faster with threads on (192-hole plate 1,069 → 1,071 ms) and some slower (a box with every edge filleted 120 → 182 ms). replicad meshes on one thread whatever OpenCascade could do, and a face with many holes can't be split across cores. Fine STL/3MF exports were 1.1–1.7× faster, but not enough for two server headers, a 22 MB kernel swapped in every offline cache and a fallback for plain-HTTP setups | Moot since v0.16.0 (SMLib is the kernel; OpenCascade only reads imports). For SMLib: when exports become the slow part people notice |
-| SMLib: several tools in one boolean (WASMLib's `mergeDisjoint`, behind `DADCAD_WASMLIB_MANY=1`) | Built and measured in November 2026: it works, but 48 holes cut in one boolean took 220–290 ms against 161–170 ms one at a time, and batches of 2–16 were no better. SMLib's cost is each intersection (imprinting every circle and dropping it onto its cylinder: ~60%), not each boolean, so batching saves nothing | SMLib's imprinting gets quicker (WASMLib's derivative patch already made each one cheaper — not enough to change the order); re-measure with `DADCAD_WASMLIB_MANY=1 node bench/run.mjs --kernels wasmlib` |
-| Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | When multi-part mechanisms come up often |
+| Global Beginner / Advanced switch that hides advanced tools everywhere | Paused by Adam, November 2026 | He brings it back |
+| Bringing Unfacet in as an import plugin | Decided against, November 2026: DadCAD's own importer with its review is the way (Unfacet's STEP of the storage unit was 10,269 flat facets out of 10,298 faces) | Not expected |
+| Guided tutorials | Built, but every change to the tools means re-checking and re-recording them; paused (greyed out, *Coming soon*) while the rest settles | The tools and layout are stable. *Hints that can't go stale* (Ideas) covers some of the ground meanwhile |
+| Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles | After *Share an export* (Ideas) — then "open in slicer" links before any direct-to-printer printing |
+| Plate arrangement in Print check | Bundled with slicer hand-off (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside slicer hand-off |
+| Native apps (Mac, Windows, Android, iOS), local-first, possibly sold direct | Being weighed; the code stays portable (everything runs on the device) so the door stays open | Adam decides |
+| Running real OpenSCAD (its WebAssembly build) for files DadCAD can't make itself (BOSL2 and other libraries, unusual `minkowski()` sums) | OpenSCAD is GPL, and it adds 10–15 MB to an app that works offline | People bring files that need them; or as a separate add-on downloaded on demand |
+| Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | Multi-part mechanisms come up often |
+| Sketch solver: following the answer in small steps when a solve gets stuck (continuation) | Built and measured on ~5,000 test solves: it never rescued one the other fallbacks didn't, and it doubled the time to report a clash. Solves that need part of the sketch flipped over still fail, and this doesn't reach them either | A real sketch that should solve and doesn't — then try a path that lets a line turn through 180° |
+| SMLib: several tools in one boolean (WASMLib's `mergeDisjoint`, behind `DADCAD_WASMLIB_MANY=1`) | Built and measured in November 2026: 48 holes cut in one boolean took 220–290 ms against 161–170 ms one at a time. SMLib's cost is each intersection (~60%), not each boolean, so batching saves nothing | SMLib's imprinting gets quicker; re-measure with `DADCAD_WASMLIB_MANY=1 node bench/run.mjs --kernels wasmlib` |
+| Building the kernel to use a phone's other cores | Measured on OpenCascade in November 2026: rebuilds were no faster, some slower, for two server headers and a bigger download. OpenCascade has since left the app | Exports become the slow part people notice on SMLib |
 
 ## Shipped
 
-| Idea | Version |
+By release, newest first. Patch releases are in brackets. Everything here is described in full in
+[CHANGELOG.md](CHANGELOG.md).
+
+| Version | What shipped |
 |---|---|
-| Sketch Select: double-click / double-tap a line, circle or arc to open its dimension on the keypad (its size, which becomes a dimension, when it has none) | v0.20.1 |
-| The sketch overhaul: every shape variant (centerline, midpoint line, Line + arc; 3-point, 3-point centre rectangles and parallelograms; 2-point, 3-point, 2- and 3-tangent circles; tangent and centre arcs; polygons by their flats or one side; slots by overall length, from the middle, 3-point and centre arc slots; ellipses whole or part; control-point splines), Extend, Break and sketch Chamfer, the 12 constraints as tools; desktop: one row of family buttons showing each family's last-used shape, the rest in a list off it, Photo before More, the switches by Finish; phone: Constrain · Dimension · Draw · Modify · More menus, back to Select after each job, long-press to keep a tool on, ✕ puts the tool down | v0.20.0 |
-| Mesh import: rounds that meet in a ball or run on round a corner fillet come off together (corner fillet back on first); a wall's flat top rounded both sides found again; seams only stitched onto their own face; SMLib-cut meshes (a turned cap as a revolve, a finely cut rounded box as a solid); fillets and chamfers on big parts checked from their topology instead of their volume (2 s → a few ms); edge picking on big parts skips far-off edges; face finding a fifth quicker. The storage unit 46 → 27 s, 442 → 268 faces, 12 → 26 edges as steps | v0.17.7 |
-| Mesh import: a review before it goes in (mesh shaded by steps / faces / facets, spots off the mesh in red), a tolerance slider, and steps / plain solid / mesh; the rebuilt part checked against the mesh's surface (faces that are off rebuilt from facets, steps that move it left in the solid); countersunk holes with a chamfered back edge as Hole steps; open patches rebuilt as facets; hopeless solids given up on before stitching (inlet 259 → 8 s) | v0.18.0 |
-| Turned parts import as one profile sketch (lines, arcs, splines) revolved round the axis, threads as steps — threads found from the outline's zigzag where the finder misses them; revolved cylinders, cones and balls report as such to every tool (Thread on a revolved shaft works); no false thread warning with clearance | v0.19.0 |
-| Imported parts' fillets checked on the solid as the timeline reads it back, and balls keep their file's frame: the storage unit's bump rounds build in the app (were failed steps) | v0.17.8 |
-| Tap anywhere outside the timeline to put it away while every step shows; rolled back, only its button hides it | v0.17.6 |
-| Automatic framing that keeps up: zooms back in on a shrinking preview before Confirm, Confirm stays on the new work (no Fit all), slides before it zooms, panels / keypad / turning the phone make room and give it back | v0.19.1 |
-| Lofts untwisted: outlines matched corner to corner, or cut on rays through every sketch's corners (OpenCascade's polar method), wound the same way, before WASMLib skins them | v0.17.5 |
-| Drag the view cube to turn the view (a tap still jumps to a view) | v0.17.4 |
-| "Round / Bevel all edges" from a body's menu: Confirm counts a whole body (or faces) as the pick, not only edges | v0.17.3 |
-| Revolve across the axis: the shape is cut at the axis and folded (all the way round) or each side swept and joined (part way); a ring's hollow cut out | v0.17.2 |
-| Threads drawn smoothly (no stripes, no line down the crest) and several times sooner: big twisted faces sampled on a grid for the view, in WASMLib | v0.17.1 |
-| OpenCascade out of the app (23 MB less to download and cache): mesh import rebuilds solids on WASMLib; older projects' rebuilt bodies read without it and kept as STEP; STEP assemblies, offset surfaces, and files that don't quite close read by DadCAD; a bolt's thread, many holes in one boolean and shells faster | v0.17.0 |
-| Every edge of a notch cut in a ball rounds: balls made turned, and two fillet bugs fixed in WASMLib's SMLib (a fillet surface not run on past an edge's start; a seam at a fillet's end) | v0.16.4 |
-| An arc the kernel split at a ball's pole picks, lights up and measures as one edge | v0.16.3 |
-| Curved edges drawn and exported to the chord height again (the new kernel split them by angle alone: a selected arc lit up as a polygon) | v0.16.2 |
-| The new kernel's gaps closed: two-distance chamfers on curved edges and in inside corners (built as a solid swept or lofted along the edge, then cut off or added on), and a profile drawn off the path swept along a spline | v0.16.1 |
-| WASMLib (SMLib built from source, Apache-2.0) as the geometry kernel: a third the size of OpenCascade, ahead on knurls, text, gears, nuts and meshing; STEP read by DadCAD itself; sweeps along paths of lines, arcs and splines with mitred corners; smooth edge chains rounded whole; OpenCascade loaded only for imports | v0.16.0 |
-| Snapping follow-ups: moving bodies (and placed shapes and holes) line up with other bodies' corners, centers and edge middles; points snap along splines and stay on them as they're reshaped; Tab (or holding still on a phone) steps through snaps on one spot; a magnifier beside the finger on phones | v0.15.0 |
-| Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger on the drawn meshes (Manifold), the exact part built when you let go | v0.14.0 |
-| The view stops drawing when nothing moves; an edit sends only the parts that changed (less battery, faster edits) | v0.13.2 |
-| A Snap button to hold on a phone (Alt for touch): nothing snaps while it's held, sketching and placing on a face | v0.13.1 |
-| Snapping rebuilt: intersections, quadrants, tangents, parallel / perpendicular to any line, 15° steps, lining up with points and along extensions (dashed guides), equal lengths and sizes, squares, sizes rounded from the shape's start, the part's edges and projected points, snaps that hold steady, Alt to place freely, a Snap button in the sketch toolbar, and snapping when placing holes, shapes and text on a face | v0.13.0 |
-| Mesh import: a second pass takes fillets left in the rebuilt solid off it and puts them back as steps; rounds meeting along a seam come out; smooth patches reused across builds | v0.12.2 |
-| Mesh import: mixed-direction parts as a main body plus pieces, fillets extended along their face, ball caps, about twice as fast on big exports | v0.12.1 |
-| Mesh import rebuilds parts as the steps that made them: sketches and extrusions (with pockets and chamfers) or a revolve; tapped holes; whole tori from sliced meshes; run-out threads | v0.12.0 |
-| Fine CAD meshes (FreeCAD exports) rebuilt as solids; keep-as-mesh 3× faster for big meshes | v0.11.3 |
-| OpenSCAD `minkowski()` (exact with a sphere or an upright cylinder, and for convex shapes) and `resize()` made natively | v0.11.2 |
-| OpenSCAD `offset()`, `text()` and `hull()` made natively (exact arcs and round faces where the hull allows) | v0.11.1 |
-| OpenSCAD import: DadCAD's own interpreter runs the file and the kernel builds real solids; its Customizer becomes the step's sliders, menus and switches | v0.11.0 |
-| On-model controls shaped like what they change: rings for every diameter, a band for knurls and threads, a ball on the rounding for fillets and chamfers (sketch corners too), − n + chips for counts, a grip on the last copy of a pattern, tabs on planes (Mirror, Split, offset plane, Section), a caliper for Shell, arcs for Revolve, Draft, Teardrop and circular patterns, corner grips for Text and Scale; pictures in Parameters for Knurl, Thread, Gear, Hinge and Snap-fit; a touch test for every control | v0.10.0 |
-| One layout for every on-model control (arrows slide clear with a leader, finger-sized targets, tags clear of controls and buttons); the Hole tool shows Ø and depth on the model and the rest as a picture in Parameters | v0.9.8 |
-| A beta-test pass over every tool: long-press menus, Confirm with nothing picked, undo after reload, unit maths, shell / thread / fillet robustness, hangs and crashes on odd values and files, the phone action bar and Parameters sheet, landscape keypad, Mirror plane and Revolve axis on the model, shortcuts list, new-failure notices | v0.9.7 |
-| Deleted construction geometry kept for what's built on it; Restore, and Restore what it's built on for failing steps | v0.9.6 |
-| On a phone, closing Parameters opens the keypad on the tool's first size tag | v0.9.5 |
-| Parameters open with each tool; on a phone a tap on the model tucks them into the sliders button | v0.9.4 |
-| View cube highlights the face, edge or corner a click will use | v0.9.3 |
-| Orbit setting: Object Oriented (round what you grab) or Classic (round the middle of the view) | v0.9.2 |
-| Thread Tolerance Adjustment in the export's printer adjustment (renamed *Automatically Adjust Tolerances for My Printer*) | v0.9.1 |
-| Export check (closed, overlaps, thin walls, supports, size, bed fit, tiny text) with fixes; layer lines and pull / bend / twist loads checked against them, with strength in best orientation; Paint and multi-colour 3MF (colour groups plus PrusaSlicer / Bambu / Orca paint); dovetail keys, screws into inserts and Fit to bed across a split; lobed, square and block-magnet holes; Avoid supports redone, with pillars, 45° slopes and chamfered rounds; DXF / SVG in and out; Scale; the photo underlay finds the paper and corrects lens bulge; mesh import asks for units, keeps 3MF plate positions, patches freeform areas and finds pockets, slots and unequal chamfers; Split Face lines kept by pattern and mirror copies; tests in CI | v0.9.0 |
-| Constraint badges for every constraint (tap to see what it does and remove it), drag to connect, "why won't this move?", Disconnect, clash and repeat checks; named snaps and snapping to the model's holes, corners, edge midpoints and face centers; sizes of what's selected; Extrude on Auto; fillets and chamfers next to earlier ones; the keypad's Next key and the view keeping the value in sight; a camera that frames the work, orbit round what you grab; double-click to look square-on; deleting a sketch keeps its bodies | v0.8.1 |
-| Fit calibration at export (widen every round hole by a measured amount); thin walls & details check; Round for printing; crush-rib, hex-press, self-tap, magnet, bearing, dowel and slot holes; pegs or dowel holes across a split; embedded hardware with a print pause in the 3MF; reference (non-printing) bodies; a hardware and board library; a version stamp; sketch constraint status (fixed geometry green, how many ways it can still move) | v0.8.0 |
-| Double-click (double-tap) a flat face or construction plane to sketch on it; the timeline starts hidden | v0.7.2 |
-| Show / hide the timeline from a history-clock button at the bottom right of the view | v0.7.1 |
-| Construction planes, axes and points (offset, angled, mid, 3-point and tangent planes; axes along edges, holes, through points, square to faces, where planes meet; points and midpoints) to sketch on, mirror, split, pattern, move and revolve round, and project into sketches; points as Move's pivot and a circular pattern's centre; the File menu under the logo | v0.7.0 |
-| Meshes rebuilt into editable solids on import (Unfacet's recognition, ported), with their fillets, chamfers, holes and threads as steps — threads matched to the nearest ISO / UNC / UNF size; flat-bottomed holes; much faster hole patterns | v0.6.0 |
-| Move arrows drawn as they really lie in space (foreshortened, darker pointing away, fading end-on); the move dot is the rotate button, with Done / Esc to finish a move in other tools; a smooth rotate arrow while orbiting, coloured for its axis with its circle and axis drawn in 3D | v0.5.2 |
-| A labelled, polished timeline with dots to tap between steps, jump-to-end, and ◀ ▶ (and ← →) stepping while rolled back; undo on a freshly opened part | v0.5.1 |
-| Command search; see-through bodies, X-ray and per-body section hatching; UI size setting; print-in-place gap check; text wrapped round cylinders; fillet / chamfer a whole face or body; heat-set insert, nut-trap and fit presets; teardrop holes and Avoid supports | v0.5.0 |
-| Much faster real geometry (threads, knurls, gears), results kept between sessions, instant undo / redo; delete sketches from the model and a sketch menu; undo / redo at the bottom left of the view | v0.4.1 |
-| Shapr3D-style tool controls (tool name and Confirm in the top bar, Parameters, Selections, banner), move / rotate controls on the model, value tags, DadCAD's own number keypad everywhere; interactive tutorials; spline and model-edge sweeps; spline trim / offset; sketches that follow their face; no page zoom | v0.4.0 |
-| Split Face, Modify / File / Inspect menus in the touch layout, Variables in Settings | v0.3.4 |
-| Drag arrows in true perspective, always outside the part, red for negative; camera-lit shadows; smooth seamless round faces; click-to-jump timeline with fit all | v0.3.3 |
-| Create menu categories (desktop fly-outs), Templates, cancel sketch from the rail, arrow shadows and fading, 25 mm origin planes | v0.3.2 |
-| Sketch shapes selectable in the model (fills, hover, nested/overlapping regions); Cancel sketch | v0.3.1 |
-| Photo underlay for tracing: two-point scale, four-corner perspective straightening, magnifier | v0.3.0 |
-| Sketch splines | v0.3.0 |
-| Linked (parametric) projected edges | v0.3.0 |
-| "Make a…" starter parts | v0.3.0 |
-| Drag arrows on the model, navigable timeline, global snapping | v0.2.2 – v0.2.3 |
-| Sketch fillet / offset / project / mirror / pattern, push/pull, draft, sweep, loft, print check, knurl, gears, hinges, snap-fits, thumbnails, share links | v0.2.0 |
+| v0.20 | The sketch tools overhauled: every shape variant, Extend, Break and sketch Chamfer, constraints as tools; a desktop row of family buttons and a five-button phone dock. Double-click a line, circle or arc to type its size (.1) |
+| v0.19 | Turned parts import as one profile sketch revolved, threads as steps; revolved cylinders, cones and balls are what they are to every tool. Framing that keeps up: follows shrinking work, Confirm stays on the new work, panels make room (.1) |
+| v0.18 | Mesh import review before anything goes in (steps / faces / facets, spots off the mesh), a tolerance slider, Steps / Solid / Mesh; the rebuilt part checked against the mesh's surface; countersunk holes with a chamfered back edge |
+| v0.17 | OpenCascade out of the app (23 MB lighter): DadCAD's own STEP reader, mesh import on WASMLib. Threads drawn smoothly (.1); revolve across the axis (.2); Round / Bevel all edges (.3); drag the view cube (.4); lofts untwisted (.5); tap outside the timeline to put it away (.6); mesh import takes rounds that meet off together, the storage unit 46 → 27 s (.7); imported fillets build in the timeline (.8) |
+| v0.16 | WASMLib (SMLib built from source) as the geometry kernel, a third the size of OpenCascade. Two-distance chamfers on curved edges and off-path sweeps (.1); curved edges to the chord height (.2); an arc split at a ball's pole is one edge (.3); every edge of a notch in a ball rounds (.4) |
+| v0.15 | Snapping follow-ups: bodies line up while they're moved, points snap along splines, Tab or holding still steps through overlapping snaps, a magnifier on phones |
+| v0.14 | Quick previews while dragging: cuts, joins, holes, patterns, Combine and text follow your finger |
+| v0.13 | Snapping rebuilt (intersections, tangents, extensions, equal sizes, the model's edges, Alt to place freely). A hold-to-disable Snap button on phones (.1); the view stops drawing when nothing moves, edits send only what changed (.2) |
+| v0.12 | Mesh import rebuilds parts as the steps that made them: sketches, extrusions, pockets, a revolve, tapped holes. Mixed-direction parts, twice as fast on big exports (.1); leftover fillets taken off in a second pass (.2) |
+| v0.11 | OpenSCAD import with DadCAD's own interpreter; the Customizer becomes the step's settings. `offset`, `text`, `hull` (.1); `minkowski`, `resize` (.2); fine CAD meshes rebuilt as solids (.3) |
+| v0.10 | On-model controls shaped like what they change: rings, bands, a ball on the rounding, count chips, tabs on planes, a caliper for Shell, arcs; pictures in Parameters |
+| v0.9 | Export check with fixes, load checks against the layers, Paint and multi-colour 3MF, dovetail keys, more hole kinds, Avoid supports redone, DXF / SVG, Scale, the photo tool finds the paper. Thread tolerance at export (.1); orbit setting (.2); view cube highlight (.3); Parameters open with each tool (.4–.5); restore deleted construction geometry (.6); a beta-test pass over every tool (.7); one layout for every on-model control (.8) |
+| v0.8 | Fit calibration at export, thin walls check, Round for printing, press-fit, insert, magnet and bearing holes, embedded hardware with a print pause, reference bodies, a hardware library, sketch constraint status. Constraint badges, "why won't this move?", named snaps, a camera that frames the work (.1) |
+| v0.7 | Construction planes, axes and points; the File menu under the logo. Show / hide the timeline (.1); double-click a face to sketch on it (.2) |
+| v0.6 | Meshes rebuilt into editable solids on import, with fillets, chamfers, holes and threads as steps |
+| v0.5 | Command search, see-through and X-ray, section hatching, UI size, text round cylinders, insert / nut-trap / fit presets, teardrop holes. A labelled timeline (.1); move arrows drawn as they lie in space (.2) |
+| v0.4 | Shapr3D-style tool controls, move / rotate on the model, value tags, DadCAD's own keypad. Much faster threads, knurls and gears, results kept between sessions (.1) |
+| v0.3 | Photo underlay for tracing, sketch splines, linked projected edges, starter parts. Selectable sketch shapes (.1); Create categories and Templates (.2); perspective arrows, click-to-jump timeline (.3); Split Face, Variables (.4) |
+| v0.2 | Sketch fillet / offset / project / mirror / pattern, push/pull, draft, sweep, loft, print check, knurl, gears, hinges, snap-fits, thumbnails, share links. Drag arrows on the model, navigable timeline, global snapping (.2–.3) |
 
 ## Research notes
 
