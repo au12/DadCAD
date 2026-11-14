@@ -74,6 +74,11 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   tool if it shows the new work whole and at a workable size, else stay on the work as the tool left it. Cancel
   restores the previous view. Undo / redo / the timeline slider move only if the model left the view or shrank to a
   speck, and then by the least move.
+- **The floor grid is the printer's bed** (Settings → Printer & bed), centred on the origin, its edge drawn whole; only
+  the squares follow the part's size. The **build-volume button** sits under Home: a lightly shaded box the size of the
+  printer's whole space, only its far walls tinted (`side: BackSide`) so it never veils the part, in `helpers` (never
+  picked, framed or in product shots), hidden with the grid in sketches, remembered per device. Adam's call, v0.22.1.
+  `tests/buildvolume.mjs` checks it.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
 - **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
@@ -373,6 +378,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
 | `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; a hole tapped on an imported solid made a step; a tilted file stood square; desktop + phone | CI runs it |
+| `npm run test:buildvolume` | The floor grid covers the bed; the build-volume box follows the printer's size, lights its button, hides in sketches, is remembered; desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

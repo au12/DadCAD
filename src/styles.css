@@ -213,7 +213,8 @@ body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 .stage > .layers-btn { position: absolute; top: 8px; left: 8px; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .view-btns { position: absolute; top: 100px; right: 24px; display: flex; flex-direction: column; gap: 8px; z-index: 5; }
 .view-btns .icon-btn { background: color-mix(in srgb, var(--bg) 88%, transparent); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
-body[data-mode="sketch"] .view-btns .home-btn { display: none; }
+body[data-mode="sketch"] .view-btns .home-btn, body[data-mode="sketch"] .view-btns .vol-btn { display: none; }
+.view-btns .icon-btn.vol-btn.on { background: var(--marigold); color: var(--marigold-ink); }
 
 .hint {
   position: absolute; top: 12px; left: 50%; transform: translate(-50%, -8px); display: flex; align-items: center; gap: 10px;

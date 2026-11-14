@@ -55,6 +55,9 @@ jobs:
       - name: Files in without a menu: drop, paste, import in the view (desktop + phone)
         run: npm run test:import
 
+      - name: Bed grid and build volume test (desktop + phone)
+        run: npm run test:buildvolume
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

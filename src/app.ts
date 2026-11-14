@@ -88,6 +88,8 @@ export class App {
     bed: "256x256x256",
     /** which printer that bed is ("" works it out from the size; "custom" for a size typed in) */
     printer: "" as string,
+    /** show the printer's build volume as a shaded box in the view (the button under Home) */
+    buildVolume: false,
     /** the Settings tab last open */
     settingsTab: "printer" as string,
     /** run the quick checklist before exporting STL / 3MF */
@@ -157,6 +159,8 @@ export class App {
     this.applyTheme();
     this.applyUiSize(false);
     this.setTimelineShown(!!this.settings.timeline, false); // hidden until asked for (the history-clock button)
+    this.vp.setBed(this.bedSize()); // the floor grid is the printer's bed
+    this.setBuildVolumeShown(!!this.settings.buildVolume, false);
     this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
@@ -4624,7 +4628,7 @@ export class App {
   setOrbitMode(m: "object" | "classic") {
     this.settings.orbit = m; this.vp.orbitMode = m; this.saveSettings();
   }
-  private saveSettings() { this.store.setSetting("settings", this.settings); }
+  private saveSettings() { this.store.setSetting("settings", this.settings); this.vp?.setBed(this.bedSize()); this.labelVolBtn(); }
   /**
    * A point tapped on a flat face (a hole, a shape, text), snapped like a sketch point: to a hole's or arc's centre,
    * a corner, an edge's middle or the face's centre near it on screen — else to the grid. In the plane's own mm.
@@ -4816,6 +4820,23 @@ export class App {
   }
   private histTimer = 0;
   private histRO: ResizeObserver | null = null;
+  /** show or hide the printer's build volume in the view (remembered on this device) */
+  setBuildVolumeShown(on: boolean, save = true) {
+    this.settings.buildVolume = on;
+    this.vp.setBuildVolumeVisible(on);
+    if (save) this.saveSettings(); else this.labelVolBtn();
+  }
+  /** the build-volume button: lit while it's shown, its label giving the bed's size */
+  private labelVolBtn() {
+    const b = this.el.volBtn, on = !!this.settings.buildVolume;
+    if (!b) return;
+    const [x, y, z] = this.bedSize();
+    const t = `${on ? "Hide" : "Show"} the build volume (${x} × ${y} × ${z} mm)`;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.setAttribute("aria-label", t);
+    b.title = t;
+  }
   /** show or hide the timeline along the bottom (the 3D view takes the room) */
   setTimelineShown(on: boolean, save = true) {
     this.settings.timeline = on;
@@ -4956,7 +4977,9 @@ export class App {
     E.params = h("aside", { class: "params-panel", "aria-label": "Parameters" });
     E.viewBtns = h("div", { class: "view-btns" },
       h("button", { class: "icon-btn big", title: "Fit to what you're working on — tap again for everything (Shift+F)", "aria-label": "Fit to view", onclick: () => this.fitSmart() }, icon("fit", 28)),
-      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 28)));
+      h("button", { class: "icon-btn big home-btn", title: "Home view", "aria-label": "Home view", onclick: () => this.vp.home() }, icon("home", 28)),
+      // the printer's whole printable space as a shaded box (Settings → Printer & bed sets its size)
+      E.volBtn = h("button", { class: "icon-btn big vol-btn", "aria-pressed": "false", onclick: () => this.setBuildVolumeShown(!this.settings.buildVolume) }, icon("buildVolume", 28)));
     E.sheet = h("section", { class: "sheet", "aria-label": "Feature options" });
     E.panel = h("aside", { class: "panel", "aria-label": "Inspect" });
     E.browser = h("aside", { class: "browser", "aria-label": "Bodies and sketches" });
@@ -5186,6 +5209,7 @@ export class App {
     view("Right view", "3", "box", "side right", () => this.vp.setView([1, 0, 0]));
     view("Top view", "7", "box", "top plan", () => this.vp.setView([0, 0, 1], [0, 1, 0]));
     view("Bodies & Sketches", undefined, "layers", "list hide show bodies sketches", () => this.toggleBrowser());
+    view(this.settings.buildVolume ? "Hide build volume" : "Show build volume", undefined, "buildVolume", "printer bed size print area build plate box", () => this.setBuildVolumeShown(!this.settings.buildVolume));
     view(this.settings.timeline ? "Hide timeline" : "Show timeline", undefined, "timeline", "history steps bottom bar", () => this.setTimelineShown(!this.settings.timeline));
     view(this.xray ? "X-ray off" : "X-ray", "X", "xray", "see through transparent ghost inside hidden translucent", () => this.setXray(!this.xray));
     const one = this.selectedBodies();

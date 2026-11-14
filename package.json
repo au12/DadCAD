@@ -1,6 +1,6 @@
 {
   "name": "dadcad",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "description": "Quick, touch-first parametric CAD for busy tinkerers",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "test:timeline": "node tests/timeline.mjs",
     "test:viewfit": "node tests/viewfit.mjs",
     "test:sketchdbl": "node tests/sketchdbl.mjs",
-    "test:import": "node tests/import.mjs"
+    "test:import": "node tests/import.mjs",
+    "test:buildvolume": "node tests/buildvolume.mjs"
   },
   "keywords": [],
   "author": "",

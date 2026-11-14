@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.22.1 — 2026-11-13
+
+The floor grid is your printer's bed now, and one tap under Home shows the whole space it can print in.
+
+### Added
+- **See your printer's build volume.** A new button under Home shows the printer's whole printable space as a lightly shaded box standing on the bed — 256 × 256 × 256 mm for a Bambu A1, 250 × 210 × 220 for a Prusa MK4 — so you can see at a glance whether a part fits, and how much room is left. Only the box's far walls are tinted, so it never dims the part in front, and you can't tap it by mistake. The button lights up while it's on, its label gives the size, it's under *Show build volume* in command search, and the choice is remembered on the device. It steps out of the way in a sketch.
+
+### Changed
+- **The floor grid is the bed.** The grid used to grow with the part (at least 200 mm across, whatever your printer). It now covers exactly the bed set in *Settings → Printer & bed*, centred on the origin, with the bed's edge drawn whole, and changes the moment you pick another printer or type a custom size. The squares still follow the part's size (1, 5, 10 or 50 mm); a part bigger than the bed simply runs off its edge.
+
 ## v0.22.0 — 2026-11-13
 
 Imported parts come back with sketches you can actually drive — fully defined, in round numbers — and holes that know what they're for. A part saved tilted can be stood square in one tap, and a round or hole the import left in the solid can be made a step later, just by tapping it.

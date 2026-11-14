@@ -144,8 +144,9 @@ export class Viewport {
     this.persp.add(key); this.ortho.add(key.clone());
     this.scene.add(this.persp, this.ortho);
     this.scene.add(this.helpers, this.bodiesGroup, this.sketchGroup, this.constructGroup, this.overlayGroup);
-    this.helpers.add(this.grid, this.planesGroup);
-    this.buildGrid(10, 400);
+    this.helpers.add(this.grid, this.buildVol, this.planesGroup);
+    this.buildGrid(10);
+    this.buildVolume();
     this.buildPlanes();
     this.planesGroup.visible = false;
 
@@ -181,30 +182,45 @@ export class Viewport {
       (b.edges.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
       if (b.cosmetic) (b.cosmetic.material as THREE.LineBasicMaterial).color.copy(dark ? C.edgeDark : C.edge);
     }
-    this.buildGrid(this.gridStep, this.gridSize);
+    this.buildGrid(this.gridStep);
+    this.buildVolume();
     this.requestRender();
   }
 
-  private gridStep = 10; private gridSize = 400;
-  buildGrid(step: number, size: number) {
-    this.gridStep = step; this.gridSize = size;
-    this.grid.clear();
-    // whole 5×5 blocks either side of the origin, plus one more column of blocks along the far (+Y) edge —
-    // the edge that runs across the top right of the screen in the Home view — so the floor sits balanced there
-    const block = step * 5;
-    const half = Math.max(block, Math.ceil(size / 2 / block) * block);
-    const x0 = -half, x1 = half, y0 = -half, y1 = half + block;
-    const mk = (s: number, col: string, op: number) => {
+  private gridStep = 10;
+  /** the printer's build volume (mm, X × Y × Z): the floor grid covers its bed, centred on the origin */
+  private bed: [number, number, number] = [256, 256, 256];
+  private volumeOn = false;
+  private buildVol = new THREE.Group();
+  /** the printer's bed changed (Settings → Printer & bed): the floor grid and the build volume follow it */
+  setBed(bed: [number, number, number]) {
+    if (bed.every((v, i) => v === this.bed[i])) return;
+    this.bed = [...bed] as [number, number, number];
+    this.buildGrid(this.gridStep);
+    this.buildVolume();
+  }
+  buildGrid(step: number) {
+    this.gridStep = step;
+    for (const o of [...this.grid.children]) { this.grid.remove(o); disposeObj(o); }
+    // the bed, centred on the origin: lines every `step` out from the origin, a heavier one every five, and the
+    // bed's edge drawn whole wherever it falls between them
+    const [w, d] = this.bed;
+    const x0 = -w / 2, x1 = w / 2, y0 = -d / 2, y1 = d / 2;
+    const ticks = (lo: number, hi: number, s: number) => { const out: number[] = []; for (let k = Math.ceil(lo / s - 1e-9); k * s <= hi + 1e-9; k++) out.push(k * s); return out; };
+    const mk = (s: number, col: string, op: number, skip = 0) => {
       const pts: number[] = [];
-      const n = (a: number, b: number) => Math.round((b - a) / s);
-      for (let i = 0; i <= n(x0, x1); i++) { const x = x0 + i * s; pts.push(x, y0, 0, x, y1, 0); }
-      for (let i = 0; i <= n(y0, y1); i++) { const y = y0 + i * s; pts.push(x0, y, 0, x1, y, 0); }
+      for (const x of ticks(x0, x1, s)) if (!skip || Math.abs(x / skip - Math.round(x / skip)) > 1e-9) pts.push(x, y0, 0, x, y1, 0);
+      for (const y of ticks(y0, y1, s)) if (!skip || Math.abs(y / skip - Math.round(y / skip)) > 1e-9) pts.push(x0, y, 0, x1, y, 0);
       const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
       return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: op, depthWrite: false }));
     };
     const minor = this.dark ? "#3b4650" : "#9fb0bb";
     const major = this.dark ? "#56636e" : "#7f939f";
-    this.grid.add(mk(step, minor, 0.22), mk(step * 5, major, 0.45));
+    this.grid.add(mk(step, minor, 0.22, step * 5), mk(step * 5, major, 0.45));
+    {
+      const g = new THREE.BufferGeometry().setFromPoints([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+      this.grid.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color: major, transparent: true, opacity: 0.75, depthWrite: false })));
+    }
     const axis = (a: Vec3, col: string) => {
       const [lo, hi] = a[0] ? [x0, x1] : [y0, y1];
       const g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(...a).multiplyScalar(lo), new THREE.Vector3(...a).multiplyScalar(hi)]);
@@ -215,7 +231,29 @@ export class Viewport {
     this.grid.renderOrder = -2;
     this.requestRender();
   }
-  setGridVisible(v: boolean) { this.grid.visible = v; this.requestRender(); }
+  /**
+   * The build volume: the printer's whole printable space as a lightly shaded box standing on the bed. Only its far
+   * walls are tinted (the side away from the eye), so it never veils the part in front; its edges are drawn faintly.
+   * Never picked, never framed, left out of product shots (it lives with the grid in `helpers`).
+   */
+  private buildVolume() {
+    for (const o of [...this.buildVol.children]) { this.buildVol.remove(o); disposeObj(o); }
+    const [w, d, hgt] = this.bed;
+    const box = new THREE.BoxGeometry(w, d, hgt);
+    box.translate(0, 0, hgt / 2);
+    const tint = this.dark ? "#9fb6c8" : "#3f6e8c";
+    const walls = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: this.dark ? 0.07 : 0.08, side: THREE.BackSide, depthWrite: false }));
+    walls.renderOrder = -3;
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(box), new THREE.LineBasicMaterial({ color: tint, transparent: true, opacity: this.dark ? 0.45 : 0.35, depthWrite: false }));
+    edges.renderOrder = -1;
+    this.buildVol.add(walls, edges);
+    this.buildVol.visible = this.volumeOn && this.grid.visible;
+    this.requestRender();
+  }
+  /** show or hide the build volume (it stays hidden while the grid is, e.g. in a sketch) */
+  setBuildVolumeVisible(on: boolean) { this.volumeOn = on; this.buildVol.visible = on && this.grid.visible; this.requestRender(); }
+  get buildVolumeVisible() { return this.volumeOn; }
+  setGridVisible(v: boolean) { this.grid.visible = v; this.buildVol.visible = v && this.volumeOn; this.requestRender(); }
 
   /**
    * Origin planes as three equal quarter planes in the positive octant, meeting at the origin (fixed — they never
@@ -565,9 +603,9 @@ export class Viewport {
   }
   private updateGridForScene() {
     const r = this.sceneRadius();
+    // the squares follow the size of the part; the grid itself is always the bed
     const step = r > 400 ? 50 : r > 120 ? 10 : r > 30 ? 5 : 1;
-    const size = Math.max(200, Math.ceil((r * 4) / (step * 5)) * step * 5);
-    if (step !== this.gridStep || size !== this.gridSize) this.buildGrid(step, size);
+    if (step !== this.gridStep) this.buildGrid(step);
   }
 
   // ------------------------------------------------------------------ print check

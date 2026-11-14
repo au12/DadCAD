@@ -190,6 +190,19 @@ I.home = () => {
   shape(b, rr(8, 12, 12, 18.4, 0.8), "p");
   return b;
 };
+I.buildVolume = () => {
+  // the printer's build volume: a see-through box standing on its bed (the floor tinted, the hidden edges thin)
+  const b = ic();
+  const F: V2 = [10, 19], L: V2 = [1.8, 14.6], B: V2 = [10, 10.2], R: V2 = [18.2, 14.6], up = 9.2;
+  const top = (p: V2): V2 => [p[0], p[1] - up];
+  b.path("l", [F, L, B, R]);
+  const dash = ' stroke-dasharray="1.5 1.3" opacity=".7"';
+  thin(b, [L, B, R], dash); thin(b, [B, top(B)], dash);
+  line(b, [L, F, R]);
+  for (const p of [L, F, R]) line(b, [p, top(p)]);
+  shape(b, [top(F), top(L), top(B), top(R)]);
+  return b;
+};
 I.folder = () => {
   const b = ic();
   shape(b, round([[1.5, 3.5], [7.5, 3.5], [9.5, 5.8], [18.5, 5.8], [18.5, 16.5], [1.5, 16.5]], 1.2, 3), "");
