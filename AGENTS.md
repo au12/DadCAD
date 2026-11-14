@@ -383,6 +383,9 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
 - New engine or logic code gets a `tests/<area>.test.ts`. Bugs get a regression test.
+- **Quote a CI step name that has `: ` in it.** Unquoted, the YAML is invalid and GitHub silently skips the whole Tests
+  workflow (a 0 s "failure" with the file path as its name) — v0.21.0 to v0.22.1 ran no tests on CI this way. Check
+  with `python3 -c "import yaml;yaml.safe_load(open('.github/workflows/tests.yml'))"` after editing it.
 - Check both a phone viewport (upright *and* on its side) and a desktop for anything visible.
 - **Tutorials are paused** (greyed out, "Coming soon"): don't write tutorial tests, don't build tutorial
   screenshots, don't update tutorial steps — until Adam un-pauses them.

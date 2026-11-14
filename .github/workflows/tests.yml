@@ -52,7 +52,7 @@ jobs:
       - name: Sketch double-click to size test (desktop + phone)
         run: npm run test:sketchdbl
 
-      - name: Files in without a menu: drop, paste, import in the view (desktop + phone)
+      - name: "Files in without a menu: drop, paste, import in the view (desktop + phone)"
         run: npm run test:import
 
       - name: Bed grid and build volume test (desktop + phone)

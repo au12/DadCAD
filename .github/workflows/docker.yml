@@ -69,7 +69,8 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # pull requests get a read-only token: read the cache, don't try to write it
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
   release:
     # Releases are cut from main: when package.json has a version with no matching v-tag yet,
