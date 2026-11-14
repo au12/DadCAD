@@ -1,6 +1,6 @@
 // The phone's Back gesture (the browser's Back) steps back through what's open instead of leaving DadCAD: the keypad,
-// then the tool in hand, then the selection, then the sketch — asking first when the sketch has changes. Desktop and
-// phone.
+// the command search, a menu or a tool's Parameters, then the tool in hand, then the selection, then the sketch —
+// asking first when the sketch has changes. Desktop and phone.
 // Usage: node tests/back.mjs [url]   (DadCAD served at the url, default http://localhost:3000/)
 import { chromium } from "playwright";
 const url = process.argv[2] || "http://localhost:3000/";
@@ -45,6 +45,32 @@ for (const phone of [false, true]) {
   s = await state();
   check(s.mode === "sketch" && !s.modal, "Back again closes the question, still in the sketch");
   check(s.href.startsWith(url), `and DadCAD is still the page (${s.href})`);
+  // the command search open: Back closes it (it left DadCAD before — v0.23.1), still in the sketch
+  await page.evaluate(() => window.dadcad.openSearch());
+  await page.waitForTimeout(200);
+  await back();
+  s = await state();
+  const pal = await page.evaluate(() => !!document.querySelector(".pal"));
+  check(!pal && s.mode === "sketch" && s.href.startsWith(url), `Back closes the command search (${pal ? "still open" : "closed"}, ${s.mode}, ${s.href})`);
+  // a phone's Draw menu open: Back puts the menu away, the tool in hand stays
+  if (phone) {
+    await page.evaluate(() => window.dadcad.sketcher.setTool("circle"));
+    await page.locator(".sk-dock .dock-btn").nth(2).tap(); await page.waitForTimeout(250);
+    await back();
+    const t = await page.evaluate(() => ({ tray: !!document.querySelector(".sk-tray"), tool: window.dadcad.sketcher.tool }));
+    check(!t.tray && t.tool === "circle", `Back puts the Draw menu away, the circle tool still in hand (${JSON.stringify(t)})`);
+  }
+  // a tool's Parameters open: Back puts Parameters away and keeps the tool (its picks with it); Back again puts it down
+  await page.evaluate(() => window.dadcad.cancelSketch(true)); await page.waitForTimeout(400);
+  await page.evaluate(() => { const a = window.dadcad; a.startFeature("primitive", "box"); a.toggleParams(true); });
+  await page.waitForTimeout(800);
+  await back();
+  let f = await page.evaluate(() => ({ mode: window.dadcad.mode, params: !!document.querySelector(".params-panel.open") }));
+  check(f.mode === "feature" && !f.params, `Back puts a tool's Parameters away, the tool still open (${JSON.stringify(f)})`);
+  await back();
+  f = await page.evaluate(() => ({ mode: window.dadcad.mode, params: !!document.querySelector(".params-panel.open") }));
+  check(f.mode === "model", `Back again puts the tool down (${f.mode})`);
+  check((await state()).href.startsWith(url), "and DadCAD is still the page");
   check(!errors.length, `no page errors${errors.length ? ": " + errors.join("; ") : ""}`);
   await ctx.close();
 }

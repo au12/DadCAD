@@ -155,6 +155,11 @@ export class Viewport {
     new ResizeObserver(() => this.resize()).observe(el);
     this.bindInput();
     this.viewCube = new ViewCube(this);
+    // a phone can take the view's drawing surface away while DadCAD is in the background (or short of memory) and give
+    // it back later: three.js rebuilds what it needs, but nothing drew again until the view was touched — the screen
+    // stayed blank. Draw as soon as it's back, and whenever the page is shown again.
+    for (const c of [this.canvas, this.viewCube.canvas]) c.addEventListener("webglcontextrestored", () => this.requestRender());
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") this.requestRender(); });
     this.wake();
   }
 

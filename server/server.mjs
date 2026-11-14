@@ -34,18 +34,49 @@ const TOKEN = /^[\w-]{16,64}$/;
 async function readShares() { try { return JSON.parse(await fs.readFile(SHARES, "utf8")); } catch { return {}; } }
 async function writeShares(all) { const tmp = `${SHARES}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; await fs.writeFile(tmp, JSON.stringify(all, null, 1)); await fs.rename(tmp, SHARES); }
 
+// What the parts list needs from a project file (id, name, version, thumbnail), kept while the file is unchanged: a part
+// with printed versions and imported files can be megabytes, and the list (and every save's version check) read them all.
+const SUMMARY = new Map();
+function remember(file, doc, st) {
+  const s = { id: doc.id, name: doc.name, modified: doc.modified, thumbnail: doc.thumbnail };
+  SUMMARY.set(file, { mtimeMs: st.mtimeMs, size: st.size, s });
+  return s;
+}
+async function summary(file) {
+  const st = await fs.stat(file);
+  const hit = SUMMARY.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.s;
+  return remember(file, JSON.parse(await fs.readFile(file, "utf8")), st);
+}
+
 function send(res, code, body, headers = {}) {
   const data = typeof body === "string" || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(code, { "Content-Type": typeof body === "object" && !Buffer.isBuffer(body) ? "application/json" : "text/plain; charset=utf-8", ...headers });
   res.end(data);
 }
 
+/** run `fn` after whatever's already running for `key` (one save of a part at a time) */
+const QUEUES = new Map();
+function serial(key, fn) {
+  const run = (QUEUES.get(key) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => {});
+  QUEUES.set(key, tail);
+  tail.then(() => { if (QUEUES.get(key) === tail) QUEUES.delete(key); });
+  return run;
+}
+
+/** same text, compared in constant time */
+function same(a, b) {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
 function authorized(req) {
   if (!USER) return true;
   const h = req.headers.authorization || "";
   if (!h.startsWith("Basic ")) return false;
-  const [u, p] = Buffer.from(h.slice(6), "base64").toString().split(":");
-  return u === USER && p === PASS;
+  // user:password — only the first colon splits them (a password may have colons of its own)
+  const s = Buffer.from(h.slice(6), "base64").toString(), i = s.indexOf(":");
+  return i >= 0 && same(s.slice(0, i), USER) && same(s.slice(i + 1), PASS);
 }
 
 async function readBody(req) {
@@ -80,10 +111,7 @@ async function api(req, res, url) {
     const out = [];
     for (const f of await fs.readdir(PROJECTS)) {
       if (!f.endsWith(".dadcad")) continue;
-      try {
-        const doc = JSON.parse(await fs.readFile(path.join(PROJECTS, f), "utf8"));
-        out.push({ id: doc.id, name: doc.name, modified: doc.modified, thumbnail: doc.thumbnail });
-      } catch { /* skip unreadable */ }
+      try { out.push(await summary(path.join(PROJECTS, f))); } catch { /* skip unreadable */ }
     }
     out.sort((a, b) => b.modified - a.modified);
     return send(res, 200, out);
@@ -110,6 +138,11 @@ async function api(req, res, url) {
     return send(res, 405, { error: "Method not allowed" });
   }
   if (req.method === "GET") {
+    // ?meta=1: just which version the server has (a device back from the background asks before it carries on)
+    if (url.searchParams.has("meta")) {
+      try { const s = await summary(file); return send(res, 200, { id: s.id, name: s.name, modified: s.modified }, { "Cache-Control": "no-store" }); }
+      catch { return send(res, 404, { error: "Not found" }); }
+    }
     try { return send(res, 200, await fs.readFile(file), { "Content-Type": "application/json", "Cache-Control": "no-store" }); }
     catch { return send(res, 404, { error: "Not found" }); }
   }
@@ -119,18 +152,29 @@ async function api(req, res, url) {
     let doc;
     try { doc = JSON.parse(body.toString("utf8")); } catch { return send(res, 400, { error: "Invalid JSON" }); }
     if (doc?.format !== "dadcad" || doc.id !== id) return send(res, 400, { error: "Not a DadCAD project" });
-    // last write wins, but never let an older copy overwrite a newer one
-    try {
-      const cur = JSON.parse(await fs.readFile(file, "utf8"));
-      if (cur.modified > doc.modified) return send(res, 409, { error: "Server copy is newer", modified: cur.modified });
-    } catch { /* new project */ }
-    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; // unique: two saves can race
-    await fs.writeFile(tmp, body);
-    await fs.rename(tmp, file);
-    return send(res, 200, { ok: true });
+    // X-DadCAD-Base: the version this copy was made from. Another device saved since then (and this isn't the same save
+    // again): both changed it — say so rather than throw the other device's work away. Without it (an older app), last
+    // write wins, but an older copy never overwrites a newer one. X-DadCAD-Force: the person chose to keep this copy.
+    const baseH = req.headers["x-dadcad-base"], base = baseH === undefined ? NaN : Number(baseH), force = req.headers["x-dadcad-force"] === "1";
+    // (one save of a part at a time: two devices saving at once both checked against the version from before either)
+    return serial(id, async () => {
+      if (!force) {
+        let cur = null;
+        try { cur = await summary(file); } catch { /* new project */ }
+        if (cur && Number.isFinite(base)) {
+          if (cur.modified !== base && cur.modified !== doc.modified) return send(res, 409, { error: "Changed on another device", conflict: true, modified: cur.modified });
+        } else if (cur && cur.modified > doc.modified) return send(res, 409, { error: "Server copy is newer", modified: cur.modified });
+      }
+      const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; // unique: two saves can race
+      await fs.writeFile(tmp, body);
+      await fs.rename(tmp, file);
+      remember(file, doc, await fs.stat(file));
+      return send(res, 200, { ok: true, modified: doc.modified });
+    });
   }
   if (req.method === "DELETE") {
     try { await fs.rename(file, path.join(TRASH, `${id}-${Date.now()}.dadcad`)); } catch { /* already gone */ }
+    SUMMARY.delete(file);
     // a deleted part can't stay shared
     const all = await readShares(); let changed = false;
     for (const [k, v] of Object.entries(all)) if (v.project === id) { delete all[k]; changed = true; }
@@ -141,7 +185,8 @@ async function api(req, res, url) {
 }
 
 async function serveStatic(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
+  let rel;
+  try { rel = decodeURIComponent(url.pathname); } catch { return send(res, 400, "Bad request"); }
   if (rel.endsWith("/")) rel += "index.html";
   let file = path.join(DIST, path.normalize(rel).replace(/^(\.\.[/\\])+/, ""));
   if (!file.startsWith(DIST)) return send(res, 403, "Forbidden");

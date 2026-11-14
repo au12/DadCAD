@@ -11,7 +11,7 @@ Self-hosted · Caches for full offline use · Phone, tablet and desktop · So ea
   <img src="docs/screenshots/hero-desktop.png" width="100%" alt="DadCAD on desktop: a Raspberry Pi case with screw posts, USB-C, HDMI and LED openings, and a vented lid with countersunk screw holes and an engraved label, with its 18-step timeline along the bottom">
 </p>
 <p align="center">
-  <img src="docs/screenshots/phone-model.png" width="24%" alt="On a phone: tap an edge of the Pi case and the action bar offers Fillet and Chamfer">
+  <img src="docs/screenshots/phone-model.png" width="24%" alt="On a phone: tap the Pi case's front wall and the action bar offers Sketch, Push/Pull and More, with the case's width, depth and height to change underneath">
   <img src="docs/screenshots/phone-sketch.png" width="24%" alt="On a phone: sketching an Ethernet port on the case's front wall, its width and height ready to type at the top">
   <img src="docs/screenshots/phone-extrude.png" width="24%" alt="On a phone: the port extruded as a cut through the wall, with its depth on a tag by the drag arrow">
   <img src="docs/screenshots/phone-dark.png" width="24%" alt="On a phone in dark mode: the Pi case and its lid">
@@ -58,7 +58,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Dragging keeps up, even on big parts.** While you drag a size, cuts, joins, holes, patterns, Combine and text follow your finger using the part as it's already drawn — 17 ms a step for a hole in a knob with a real diamond knurl, which takes 1.4 s to build exactly — and the exact part is built the moment you let go.
 - **Controls that never sit on each other.** Every arrow, tag and move dot has a finger-sized target, and in every tool they're laid out together: when one would land on another — two arrows on a small hole, an arrow under the move dot, a tag over an arrow, anything under the view cube, undo or Parameters — it slides out along its own line (or steps aside), with a dashed line back to where it acts. Dragging still follows your finger exactly. Tools with many sizes keep the main one or two on the model and draw the rest as a picture in Parameters.
 - **Pictures of the sizes nobody drags.** Hole, Knurl, Thread, Gear, Hinge and Snap-fit draw what they make in Parameters — a hole in section, the knurl's pattern with a close-up of its teeth, a few turns of the thread with its nut or screw, gear teeth meshing with a rack, a cut through a hinge's knuckle, a snap hook side-on — each size in a box by its dimension line. Tap the box or the line to type it.
-- **Back does what you'd expect.** On a phone, the Back gesture (or the browser's Back button) closes the keypad, then a menu or panel, then puts the tool down, and asks before leaving a sketch with changes — it only leaves DadCAD when there's nothing left to close.
+- **Back does what you'd expect.** On a phone, the Back gesture (or the browser's Back button) closes the keypad, the command search, a menu, a dialog or a tool's Parameters (the tool and its picks stay), then puts the tool down, and asks before leaving a sketch with changes — it only leaves DadCAD when there's nothing left to close.
 - **The screen stays on while you work:** while the keypad is open (you're likely measuring the real thing), during an import, and while a long build runs.
 - **DadCAD's own keypad** for every number: units (`3/8in`), sums (`40/2`), brackets and your variables are keys, instead of hunting through the phone's keyboard. *Next* (above ✓) steps to the next size, and the view keeps what you're sizing in sight above the keypad. With a real keyboard, just type.
 - **Command search:** press `S` (or Ctrl/⌘+K, or `/`), or tap the magnifier, and type what you want — "fillet", "round", "bevel", "stl", "x-ray". Every tool, view and setting, with its menu path and shortcut.
@@ -295,8 +295,9 @@ Import a `.scad` file and DadCAD **runs it itself** — variables, modules, func
 
 ### Files, saving and sharing
 
-- **Autosaves** to the device and syncs to your server in the background; the cloud icon shows the status (tap it to save now), and says *on this device only* whenever the server hasn't got the latest. DadCAD asks the browser to keep its storage, so a phone short of space doesn't clear your parts.
-- **Import** STEP (exact, assemblies too), STL / 3MF / OBJ (rebuilt, above), OpenSCAD `.scad` (run and built, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part.
+- **Autosaves** to the device and syncs to your server in the background; the cloud icon shows the status (tap it to save now), and says *on this device only* whenever the server hasn't got the latest. Put DadCAD away on a phone (another app, the lock button) and what you just did is saved on the spot. DadCAD asks the browser to keep its storage, so a phone short of space doesn't clear your parts.
+- **Phone, tablet and desktop on the same part.** Pick up the phone after working on the desktop and it's brought up to date where you left it. If both changed the part before either saved, the second is asked which to keep — **Keep both** keeps the other device's version beside yours as "… (other device)" — so nobody's work is quietly overwritten.
+- **Import** STEP (exact, assemblies too), STL / 3MF / OBJ (rebuilt, above), OpenSCAD `.scad` (run and built, above) and `.dadcad` projects — into the part you're in, or from *Your parts* as a new part. (On an iPhone or iPad the picker shows every file, since iOS won't let a web app list these types — pick the one you want and DadCAD reads it.)
 - **Drop a file on the window** — any of those, or a picture or a drawing: a picture opens the photo tool to trace and an SVG or DXF becomes sketch lines, in the sketch you're in or a new one on the plane you picked (else the top plane).
 - **Paste a picture or an SVG** (Ctrl / ⌘ + V): a screenshot or a product photo goes straight to the photo tool; an SVG copied from a drawing program becomes sketch lines.
 - **Thumbnails:** every part gets a clean ¾-view picture in the parts grid, and exported 3MF files carry it, so slicers and file browsers show what's inside.
@@ -444,8 +445,8 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 |---|---|---|
 | `GET` | `/api/health` | `{ ok, version }` |
 | `GET` | `/api/projects` | list: id, name, modified, thumbnail |
-| `GET` | `/api/projects/:id` | the project JSON |
-| `PUT` | `/api/projects/:id` | save (rejects older copies with `409`) |
+| `GET` | `/api/projects/:id` | the project JSON (`?meta=1`: just `{ id, name, modified }`) |
+| `PUT` | `/api/projects/:id` | save. With `X-DadCAD-Base: <modified>` (the version it was made from), a save made from an older version than the server's is refused with `409` and `conflict: true`; without it, an older copy is refused with `409`. `X-DadCAD-Force: 1` saves regardless |
 | `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` (and turns off its share links) |
 | `GET` / `POST` / `DELETE` | `/api/projects/:id/share` | the part's share token / make one / turn sharing off |
 | `GET` | `/api/shared/:token` | the shared part, read-only — **no auth** |
@@ -511,7 +512,7 @@ unraid/         Unraid container template
 - **OpenSCAD files:** `include` / `use` libraries aren't supported yet, nor `minkowski()` of shapes that are neither round (a sphere, an upright cylinder) nor convex; `text()` always uses DadCAD's font; a 3D `hull()` of round things that aren't upright prisms is faceted (finely); `$fa` / `$fs` are ignored (circles are made truly round), and a shape skewed by its transforms (a non-uniform scale after a rotation) is refused.
 - **Lens correction needs the paper.** The photo underlay measures the lens's bulge from the sheet's straight edges, so a photo with only a ruler in it is straightened for scale but not for lens bulge. Big meshes take a while (tens of seconds for ~100k triangles on a laptop, a couple of minutes for a very finely cut 150k-triangle CAD export, more on a phone); on such very fine meshes fillets stay part of the solid rather than coming back as steps, so for a part from another CAD program a STEP file is always the better import.
 - **The sketch solver finds the nearest answer, not every answer.** When the only way a constraint can hold is the mirror image of part of the sketch (circles touching inside instead of outside, an angle that needs a line flipped over), it stays on the side the sketch is on and says it can't; drag the part over first. Whether circles touch inside or outside is picked from how they sit when you add Tangent. And now and then (about 1 refusal in 30 in testing) it can't tell which constraints are to blame and only says it couldn't solve it.
-- **Sync is last-write-wins per part.** Editing the same part on two devices while both are offline keeps whichever saved last.
+- **Two devices' changes aren't merged.** When the same part was changed on two devices before either reached the server, DadCAD asks which to keep, or keeps both side by side — it doesn't combine their steps. Copies saved by a version before v0.23.1 don't say which version they came from, so the first sync of one goes by its date.
 
 ## Roadmap
 

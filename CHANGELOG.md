@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.23.1 — 2026-11-14
+
+A going-over for phones and for using DadCAD on more than one device. Two devices can no longer quietly overwrite each other's work, a phone saves the moment it puts DadCAD away, an iPhone can pick STL, 3MF and STEP files at last, Share sends STEP and DadCAD files as it does STL, and a dozen things that got in the way on a small screen are fixed.
+
+### Fixed
+- **Two devices could overwrite each other's work.** Leave DadCAD open on the phone, change the part on the desktop, pick the phone up again and carry on — and the phone's next save replaced the desktop's changes on the server without a word. Now each save says which version it was made from, and the server won't take one made from an older version than it has:
+  - *Back in front with nothing new of its own*, a device checks the server and is brought up to date where you are ("Brought up to date with the changes made on another device"); mid-tool or mid-sketch it says so, with *Load it*, rather than swapping the part from under you.
+  - *Both changed it:* the second device to save is asked — **Keep both** (yours stays the part, the other device's is kept beside it as "… (other device)"), *Use the other one* or *Keep this one*. Nothing goes until you choose.
+  - *Opening a part* whose copy on this device has changes the server never got, while another device saved meanwhile: this device's changes are kept as "… (this device)" and you're told, instead of being dropped.
+  - Merely opening a part never sends it back over a newer one: a part's picture for the parts list goes up once per change, not after every rebuild — and isn't taken for a clash.
+- **A phone could lose the last change when it put DadCAD away.** Switching apps or pressing the lock button now saves on the spot and sends it to your server straight away; before, it waited on a timer that a page in the background may never run.
+- **An iPhone or iPad couldn't pick STL, 3MF, STEP, SCAD or DXF files** — iOS greys out every file whose type it doesn't know when a picker lists file types. On an iPhone or iPad the picker now offers every file, and DadCAD says if it can't read the one picked. The picker also stays in the page while it's open, since iOS could drop the file chosen otherwise — the photo tool's picker included.
+- **Share sent nothing for STEP and DadCAD files.** With *Share* chosen in Export, the "Ready to send" dialog closed the moment it opened (v0.23.0); it waits for your tap now, and a file type the share sheet won't take is downloaded instead.
+- **Back left DadCAD from the command search.** Back now closes the search, a phone's sketch menu, a tool's Parameters or Selections (the tool and what it has picked stay — Back again puts the tool down) and a tool's help, before anything else.
+- **Deleting the part that was open brought it straight back** — it was saved again on the way out. It stays deleted now, and a save still waiting to go to the server can't put it back either.
+- **A sketch with only a photo in it was thrown away on Finish**, photo and all ("Nothing was drawn"), losing the scaling and straightening. A photo counts: the sketch stays, to trace later.
+- **Installed on an iPhone, the top bar ran under the clock and battery.** The top bar grows by that much now, and on a phone held sideways nothing sits under the notch.
+- **The start screen covered Fit, Home and the build-volume button on phones** (on a 375-wide phone the build-volume button couldn't be tapped). "What are we making?" moves down into the room below them when they'd clash.
+- **The action bar ran off the edge of a phone**, the last chip half showing and ✕ out of reach (tap a flat face: *1 face · Sketch · Push/Pull · More*, no ✕). On a phone the bar always fits now: a long title takes two lines, a short one steps aside (what's picked is lit on the model), then a chip at a time goes under *More*.
+- **Create's six categories on a phone were five and one**, with "Generators" broken mid-word. They're two rows of three, and Inspect's eight two rows of four.
+- **A new version could only be had by reloading — and an installed app has no reload button.** The toast that says it's ready has a **Reload** button now, and until you use it *File → Update DadCAD* and *Settings → About* offer it too. What's open is saved first.
+- **The 3D view could stay blank after a phone took its drawing surface away** in the background, until you touched it. It draws again as soon as it's back.
+- **Bodies & Sketches stayed over a tool on a phone** when the tool came from a shortcut or a dropped file. It steps aside, as a tap outside it does.
+- **"What units is this file in?" closed with Esc or Back** left the import waiting for an answer forever. It counts as Cancel.
+- **Rename from a timeline step threw the phone's keyboard up** by itself; it waits for your tap, like every other Rename.
+- **A server password with a colon in it never let you in** (only the part before the colon was compared); passwords are compared in constant time too. A malformed address gave a server error instead of *bad request*.
+- **Settings → About said OpenCascade reads STEP files and rebuilds meshes** — DadCAD has done both itself since v0.17.
+- **On a phone, a sketch shape's name ran under Finish** — *Rectangle* with its *2-corner ▾* is wider than a phone has room for beside Finish. When it won't fit, the shape's icon stands in for its name; a long tool name (*Plane Through 3 Points*) is cut short instead of running under Parameters. The shape chip is as easy to hit as the bar is tall.
+
+### Faster
+- **Your parts opens quickly on a phone full of parts.** The grid reads a small card per part (name, date, picture) instead of every whole part — megabytes each with photos, imported files and printed versions — and your server keeps each part's card while its file is unchanged, rather than reading every part on every list.
+- **No upload after every rebuild.** A part went up to the server again each time it was rebuilt (opened, undone, redone), just for its picture; now its picture goes once per change, and the cloud icon no longer flickers *on this device only* in between.
+
 ## v0.23.0 — 2026-11-14
 
 Printed brackets import the way they were made: their rounds come back as fillet steps, their screw holes as one hole repeated in a grid, sideways holes as teardrops — and finding a part's faces takes half the time. Exports of threads are clean and five times quicker, every print is kept as a version you can go back to, and on a phone, Back finally steps back instead of leaving.

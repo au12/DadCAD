@@ -80,9 +80,11 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   picked, framed or in product shots), hidden with the grid in sketches, remembered per device. Adam's call, v0.22.1.
   `tests/buildvolume.mjs` checks it.
 - **Back steps back, it doesn't leave** (`src/ui/back.ts`, `App.backStep`; v0.23): one spare history entry on top; Back
-  closes the keypad, then a menu / modal / tray / browser, then the tool (a sketch's `stepBack`, as Esc), then the
-  sketch (asking first when it has changes), then the model selection; only with nothing open does it leave DadCAD. A
-  new panel or mode that can be open must be closed by `backStep`. `tests/back.mjs` checks it.
+  closes the keypad, the command search, then a menu / modal / tray / browser / a tool's help, a phone's sketch menu, a
+  tool's Parameters or Selections (the tool and its picks stay), then the tool (a sketch's `stepBack`, as Esc), then
+  the sketch (asking first when it has changes), then the model selection; only with nothing open does it leave
+  DadCAD. A new panel or mode that can be open must be closed by `backStep` (the search wasn't, and Back left DadCAD
+  from it until v0.23.1). `tests/back.mjs` checks it.
 - **The screen stays awake** (`src/ui/wakelock.ts`, by reason) while the keypad is open, an import runs, or a build takes
   over 2 s — never otherwise.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
@@ -230,6 +232,23 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   dropped: it never rescued a solve in ~5,000 test solves and doubled the time to report a clash.
 - **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
   on one thread. Deferred, and moot now SMLib is the kernel; see ROADMAP before re-arguing threads for SMLib.
+- **Several devices, one server: never overwrite another device's work** (`src/storage/store.ts`, `server.mjs`; v0.23.1).
+  Each copy keeps the server version it was last in step with (its base, `base:<id>` on the device); a save sends it as
+  `X-DadCAD-Base`, and the server (one save of a part at a time, both on the device and on the server) refuses one made
+  from an older version (`409`, `conflict: true`) — the app then asks
+  (*Keep both* / *Use the other one* / *Keep this one*; a part that isn't open keeps both). Decide what changed by
+  versions, never by whose clock is ahead. Back in front (`visibilitychange`), a device with nothing new of its own is
+  brought up to date (`App.resumed`, `?meta=1`); a page being put away saves at once and flushes its uploads. A save of
+  the version the server already has (every rebuild re-saves for the thumbnail) goes up only when its picture is new,
+  and a `409` for it isn't a clash. Deleting the open part must not save it on the way out (`newProject(false)`).
+  `tests/sync.mjs` and `tests/server.test.ts` check it.
+- **File pickers go through `pickFile`** (`src/ui/dom.ts`): the input sits in the page while the picker is open (iOS
+  can drop a detached one and its file), and an iPhone or iPad gets no extension-only `accept` (iOS greys out every
+  file whose type it doesn't know — .stl, .3mf, .step, .dxf); MIME types like `image/*` are fine. Check the file once
+  it's picked.
+- **Installed on an iPhone, the page runs under the clock and round the notch:** `--safe-t` / `--safe-l` / `--safe-r`
+  (from `env(safe-area-inset-*)`) grow the top bar and pad the app; anything new pinned to the top or the sides allows
+  for them. `tests/mobile.mjs` emulates the inset.
 - **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the
   document model changes, migrate on load rather than breaking older files. Printed versions (`prints`, big strings
   shared once in `printBlobs`, `core/prints.ts`) ride along in the file but are never evaluated, undone or snapshotted
@@ -392,7 +411,7 @@ in the README. Don't remove or let any of them go stale.
 
 | Command | What | When |
 |---|---|---|
-| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app) | Every change; CI runs it |
+| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app), and the server's project store (`server.test.ts` runs the real server) | Every change; CI runs it |
 | `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller | Kernel or engine changes |
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
@@ -401,7 +420,9 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
 | `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; a hole tapped on an imported solid made a step; a tilted file stood square; desktop + phone | CI runs it |
-| `npm run test:back` | Back steps back: puts the tool down, asks before leaving a sketch with changes, never leaves the page; desktop + phone | CI runs it |
+| `npm run test:back` | Back steps back: closes the search, a menu, a tool's Parameters, puts the tool down, asks before leaving a sketch with changes, never leaves the page; desktop + phone | CI runs it |
+| `npm run test:mobile` | Phone polish: start screen clear of the side buttons, menus whose names fit, the action bar within the screen, Share for STEP / DadCAD, file pickers iOS can use, a photo-only sketch kept, saved when put away, a new version a tap away, a deleted part stays deleted, the top bar below an iPhone's clock | CI runs it |
+| `npm run test:sync` | Two devices on one part: brought up to date back in front, asked on a clash, *Keep both* keeps both | CI runs it |
 | `npm run test:buildvolume` | The floor grid covers the bed; the build-volume box follows the printer's size, lights its button, hides in sketches, is remembered; desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
@@ -419,6 +440,8 @@ in the README. Don't remove or let any of them go stale.
 ## 7. Avoid
 
 - Auto-focusing inputs or summoning the system keyboard on touch devices.
+- Writing over another device's newer save without asking; a file input that isn't in the page, or an extension-only
+  `accept` on iOS (use `pickFile`).
 - Jarring camera moves: Fit all where the work would do, a zoom where a slide would do, moving a view you set
   yourself, or rescaling when a panel opens on a part that still fits.
 - Whole-app restyles, new colour schemes or layout overhauls without previews and a yes (see Graphite).

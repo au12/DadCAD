@@ -13,7 +13,7 @@ import { evaluate, fmtBare, trimNum } from "../core/expr";
 import type { SketchFeature, Underlay, V2 } from "../core/types";
 import { d2 } from "../core/vec";
 import type { Viewport } from "../view/viewport";
-import { h, icon, readyInput, touchUI } from "../ui/dom";
+import { h, icon, pickFile, readyInput, touchUI } from "../ui/dom";
 import { closeKeypad, openKeypad } from "../ui/keypad";
 import { cornersFromSides, distort, edgePoints, findPaper, fitLens, toGray, undistort, type Gray, type Lens } from "./paper";
 
@@ -91,10 +91,7 @@ export class UnderlayEditor {
 
   /** choose a photo (phones offer the camera or the gallery) */
   pickFile() {
-    const inp = document.createElement("input");
-    inp.type = "file"; inp.accept = "image/*";
-    inp.onchange = () => { const f = inp.files?.[0]; if (f) void this.addPhoto(f); };
-    inp.click();
+    pickFile("image/*", (f) => void this.addPhoto(f));
   }
 
   private async addPhoto(file: File) {

@@ -18,8 +18,10 @@ const app = new App();
 // (the sketch solver is plain TypeScript, ready at once: it runs on the UI thread so dragging stays instant)
 app.start(document.getElementById("app")!);
 
-registerSW({
+// (installed on a phone there's no reload button to press: the new version is a tap away in the toast, the File menu
+// and Settings → About)
+const updateSW = registerSW({
   immediate: true,
-  onNeedRefresh() { app.toast("A new version of DadCAD is ready — reload to update"); },
+  onNeedRefresh() { app.updateReady(() => updateSW(true)); },
   onOfflineReady() { app.toast("DadCAD is ready to work offline"); },
 });

@@ -49,6 +49,29 @@ export const touchUI = () => {
   if (/Android|iPhone|iPad|iPod|Mobi|Silk|Kindle/i.test(ua)) return true;
   return /Macintosh/.test(ua) && navigator.maxTouchPoints > 1; // an iPad asking for the desktop site
 };
+/** an iPhone or iPad (an iPad asking for the desktop site says it's a Mac, but has a touch screen) */
+export const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+/**
+ * Open the device's file picker; `onPick` gets the file chosen. Two things phones need:
+ *  - the picker's box sits in the page while it's open, and goes when it's done (or cancelled): iOS can let go of a
+ *    box that isn't in the page while the picker is up, and the file chosen never arrives (WebKit bug 201289);
+ *  - no list of extensions on an iPhone or iPad: iOS greys out every file whose type it doesn't know (.stl, .3mf,
+ *    .step, .scad, .dxf…), so nothing could be picked. There any file can be chosen, and the app says if it can't
+ *    read it. Types iOS does know (`image/*`) are still asked for.
+ */
+export function pickFile(accept: string, onPick: (f: File) => void) {
+  document.querySelectorAll("input.file-pick").forEach((x) => x.remove()); // (one left from a pick that was cancelled)
+  const inp = document.createElement("input");
+  inp.type = "file"; inp.className = "file-pick";
+  if (!(isIOS() && /(^|,)\s*\./.test(accept))) inp.accept = accept;
+  inp.setAttribute("aria-hidden", "true"); inp.tabIndex = -1;
+  // (out of sight, but not display:none — some browsers won't open the picker for a box that isn't rendered)
+  Object.assign(inp.style, { position: "fixed", left: "-1000px", top: "0", width: "1px", height: "1px", opacity: "0" });
+  inp.addEventListener("change", () => { const f = inp.files?.[0]; inp.remove(); if (f) onPick(f); });
+  inp.addEventListener("cancel", () => inp.remove());
+  document.body.append(inp);
+  inp.click();
+}
 /**
  * Get a box ready for typing. The only way the app puts the cursor in a text box by itself: never on a phone or
  * tablet (focusing a text box there always brings the on-screen keyboard up) — there the box is just highlighted,

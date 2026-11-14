@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.23.0 (14 November 2026).
+Last updated: after v0.23.1 (14 November 2026).
 
 ---
 
@@ -171,7 +171,7 @@ What's open today, and where in the plan it goes.
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| **Open with DadCAD** | Double-click a download, or share it from the phone's Files app, and it opens | The installed app registers for `.dadcad` only today: add STL, 3MF, STEP, OBJ and SCAD, and become a share target on Android |
+| **Open with DadCAD** | Double-click a download, or share it from the phone's Files app, and it opens | The installed app registers for `.dadcad` only today: add STL, 3MF, STEP, OBJ and SCAD, and become a share target on Android. (An iPhone can't hand files to an installed web app; there, the picker offers every file since v0.23.1) |
 | **Export again** | Print, tweak, print again is the daily loop | One tap (and a shortcut) repeats the last export: same bodies, format and printer adjustment. Printed versions (v0.23) already keep what each export was |
 | **A note on a printed version from the printer** | The note ("too tight") is typed when you're back at the part | From the share sheet's file name or a link in the 3MF, open DadCAD straight on that version's note |
 
@@ -181,7 +181,8 @@ What's open today, and where in the plan it goes.
 |---|---|---|
 | **Pick what's under your finger** | A small edge next to a face is hard to hit | Tap again, or hold still, to step through face → edge → body under the finger, as overlapping snaps already do in a sketch; the magnifier for small edges |
 | **Pen draws, fingers move the view** | Apple Pencil and S Pen users expect it | A pen picks and draws precisely (no magnifier needed, a preview while it hovers); fingers always orbit, pan and zoom |
-| **Sync keeps both** | Editing a part on two devices offline keeps whichever saved last, and the other edit is gone | Keep the other one as a copy ("Bracket — from phone") and say so |
+| **Two devices' changes merged** | When both changed a part, v0.23.1 asks which to keep (or keeps both side by side) — the work isn't lost, but it isn't combined either | Show the two timelines side by side and take steps from either; steps that only one side added go in without asking |
+| **A history of each part on the server** | A version kept by mistake (*Keep this one*) or a part deleted can't be got back except from the trash folder | The server keeps the last few versions of each part (and deleted ones for 30 days); *Your parts → Versions* lists them by device and time. Pairs with the bin idea under [Everyday speed](#everyday-speed) |
 
 ### Everyday speed
 
@@ -346,7 +347,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
-| v0.23 | Printed brackets import properly: rounds the face finder split up put back together, rounds that ease into their faces as fillets, finding faces twice as fast, the plain solid beside the steps; holes in rows, grids and rings as a count (the Hole tool's *Repeat*), teardrop holes as steps. Watertight thread exports, 5× quicker. Printed versions, Share an export, Back that steps back, the screen kept awake, storage kept, Trace a photo and Import on the start screen, Trace edges in the photo tool |
+| v0.23 | Printed brackets import properly: rounds the face finder split up put back together, rounds that ease into their faces as fillets, finding faces twice as fast, the plain solid beside the steps; holes in rows, grids and rings as a count (the Hole tool's *Repeat*), teardrop holes as steps. Watertight thread exports, 5× quicker. Printed versions, Share an export, Back that steps back, the screen kept awake, storage kept, Trace a photo and Import on the start screen, Trace edges in the photo tool. Phones and several devices (.1): two devices never overwrite each other (brought up to date, asked on a clash, *Keep both*), saved the moment the app is put away, iPhone file picking, Share for STEP / DadCAD, Back closes the search and a tool's sheets, a deleted part stays deleted, a photo-only sketch kept, the top bar below an iPhone's clock, a start screen and action bar that fit a phone, Reload for a new version, a quick parts list |
 | v0.22 | Imported sketches worth having: every recovered sketch fully defined in round numbers; holes named and matched to the Hole tool's presets (clearance, insert, cap-screw counterbore, nut trap, magnet, bearing, pilot); Stand it square; a piece that isn't a sketch comes in as a solid beside the sketches; *Make this a step* on a round or hole left in an imported solid. The floor grid is the printer's bed, and a button under Home shows its build volume (.1) |
 | v0.21 | Mesh import in the main view: on screen at once, faces filling in, Confirm whenever you like with the rest offered as a swap, a review you can question, results remembered by file, the same part on every device; volumes from triangles and corner rings fixed together (storage unit 68 → 39 s); fine SMLib exports read right; huge meshes thinned. Drop files on the window, paste pictures and SVGs |
 | v0.20 | The sketch tools overhauled: every shape variant, Extend, Break and sketch Chamfer, constraints as tools; a desktop row of family buttons and a five-button phone dock. Double-click a line, circle or arc to type its size (.1) |

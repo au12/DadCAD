@@ -26,6 +26,11 @@
   --dock: 64px;
   --tl: 44px;
   --safe-b: env(safe-area-inset-bottom, 0px);
+  /* installed on an iPhone the page runs up under the clock and battery (and, on its side, round the notch): the top bar
+     grows by that much, and nothing goes under the notch */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
   --font: "Geist Sans", "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
@@ -52,7 +57,7 @@ body {
   font-family: var(--font); font-size: 15px; line-height: 1.4; color: var(--fg); background: var(--bg);
   -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
 }
-#app { height: var(--app-h, 100%); display: grid; grid-template-rows: var(--top) 1fr auto; grid-template-columns: minmax(0, 1fr); }
+#app { height: var(--app-h, 100%); display: grid; grid-template-rows: calc(var(--top) + var(--safe-t)) 1fr auto; grid-template-columns: minmax(0, 1fr); padding: 0 var(--safe-r) 0 var(--safe-l); }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: 0.35; cursor: default; }
 :focus-visible { outline: 2px solid var(--marigold); outline-offset: 2px; }
@@ -63,7 +68,7 @@ svg { flex: none; }
 
 /* ---------------------------------------------------------------- top bar */
 .topbar {
-  display: flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; padding-top: env(safe-area-inset-top, 0px);
+  display: flex; align-items: center; gap: 4px; padding: 0 8px 0 6px; padding-top: calc(var(--safe-t) / var(--ui, 1));
   background: var(--bg); border-bottom: 1px solid var(--line); z-index: 30; min-width: 0;
 }
 .brand { padding: 4px; }
@@ -246,6 +251,8 @@ body[data-mode="sketch"] .view-btns .home-btn, body[data-mode="sketch"] .view-bt
   .ctx-acts::-webkit-scrollbar, .context-bar .ctx-sizes::-webkit-scrollbar { display: none; }
   .context-bar .ctx-sizes { display: flex; padding: 4px 2px 0; border-top: 1px solid var(--line); }
   .context-bar .ctx-title { padding: 0 4px 0 8px; }
+  /* (too long for the row: two short lines) */
+  .context-bar .ctx-title.wrap { white-space: normal; max-width: 7.5em; font-size: 12px; line-height: 1.2; }
 }
 
 /* ---------------------------------------------------------------- empty state */
@@ -322,6 +329,9 @@ body[data-mode="sketch"] .view-btns .home-btn, body[data-mode="sketch"] .view-bt
 /* the shape in use, beside its family's name in the top bar: tap to change it */
 .tt-var { display: inline-flex; align-items: center; gap: 2px; padding: 3px 6px 3px 9px; border-radius: 999px; background: var(--chip); font-size: 13px; font-weight: 700; white-space: nowrap; flex: none; }
 .tt-var:hover { filter: brightness(.96); }
+/* (as easy to hit as the bar is tall, though it looks small) */
+.tt-var { position: relative; }
+.tt-var::before { content: ""; position: absolute; inset: -11px -3px; }
 /* ✕ with a sketch tool on (phone): put the tool down — grey, not the red that leaves the sketch */
 .tool-cancel.tool-only { color: var(--fg); background: var(--chip); }
 .tool-cancel.tool-only:hover { background: color-mix(in srgb, var(--fg) 12%, var(--chip)); }
@@ -826,7 +836,7 @@ button.imp-chip-step:hover { filter: brightness(0.97); }
 .param-row .eq { color: var(--muted); font-weight: 700; }
 .param-val { font-size: 13px; color: var(--muted); white-space: nowrap; min-width: 64px; text-align: right; }
 
-.toasts { position: fixed; left: 50%; top: calc(var(--top) + 10px + var(--banner-h, 0px)); transform: translateX(-50%); z-index: 120; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; width: min(560px, calc(94vw / var(--ui, 1))); }
+.toasts { position: fixed; left: 50%; top: calc(var(--top) + 10px + var(--banner-h, 0px) + var(--safe-t) / var(--ui, 1)); transform: translateX(-50%); z-index: 120; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; width: min(560px, calc(94vw / var(--ui, 1))); }
 .toast { display: flex; gap: 8px; align-items: center; background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 14px; box-shadow: var(--shadow); font-weight: 700; font-size: 14px; animation: rise 0.2s; transition: opacity 0.4s, transform 0.4s; }
 :root[data-theme="dark"] .toast { background: #eef1ee; color: var(--ink); }
 .toast.warn svg { color: var(--marigold); }
@@ -854,7 +864,7 @@ body[data-mode="feature"] .context-bar { display: none; }
 
 /* ---------------------------------------------------------------- desktop */
 @media (min-width: 820px) {
-  #app { grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: var(--top) 1fr auto; }
+  #app { grid-template-columns: 96px minmax(0, 1fr); grid-template-rows: calc(var(--top) + var(--safe-t)) 1fr auto; }
   .topbar { grid-column: 1 / -1; }
   .stage { grid-column: 2; grid-row: 2; }
   .bottom { display: contents; }
@@ -903,10 +913,10 @@ body[data-mode="feature"] .context-bar { display: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
-body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px + var(--banner-h, 0px)); }
+body[data-mode="sketch"] .toasts { top: calc(var(--top) + 68px + var(--banner-h, 0px) + var(--safe-t) / var(--ui, 1)); }
 
 /* sketch mode: the same bar as a tool — [red ✕][the sketch tool's name] … [Finish] [undo][redo] */
-body[data-mode="sketch"] .topbar { gap: 6px; padding: 0 10px 0 6px; padding-top: env(safe-area-inset-top, 0px); position: relative; }
+body[data-mode="sketch"] .topbar { gap: 6px; padding: 0 10px 0 6px; padding-top: calc(var(--safe-t) / var(--ui, 1)); position: relative; }
 body[data-mode="sketch"] .topbar .brand, body[data-mode="sketch"] .topbar .doc-name { display: none; }
 body[data-mode="sketch"] .topbar .tool-cancel { display: inline-grid; }
 body[data-mode="sketch"] .topbar .tool-title { display: inline-flex; flex: 0 1 auto; }
@@ -1163,6 +1173,13 @@ body[data-mode="feature"] .topbar .busy, body[data-mode="sketch"] .topbar .busy 
   .tool-title { padding: 0 6px 0 4px; }
 }
 @media (max-width: 560px) { .tt-icon { display: none; } .tt-name { font-size: 17px; } }
+/* too narrow for the name beside Finish / Confirm: with a variant chip, the icon stands in for the name; else the name
+   is cut short */
+.tool-title.tight { overflow: hidden; gap: 5px; }
+.tool-title.tight:has(.tt-var) .tt-name { display: none; }
+.tool-title.tight:has(.tt-var) .tt-icon { display: grid; width: 30px; height: 30px; }
+.tool-title.tight:not(:has(.tt-var)) .tt-name { flex: 0 1 auto; min-width: 0; }
+.tool-title.tight .tt-var { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 370px) { .confirm > span { display: none; } .confirm > svg { display: block; } .confirm { padding: 0 13px; } }
 
 /* the banner just under the top bar: what to do next, warnings, errors */
@@ -1363,13 +1380,13 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* --ui scales the app's own buttons, menus and panels (not the 3D view or what's drawn on it). Viewport units inside
    these are divided back by it above, since zoom scales them too; JS placing them from screen positions uses zpx(). */
 :root { --ui: 1; }
-#app { grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
+#app { grid-template-rows: calc(var(--top) * var(--ui) + var(--safe-t)) 1fr auto; }
 .topbar, .tl-section, .dock, .tray, .stage > .layers-btn, .stage > .sel-btn, .view-btns, .hist-btns, .hint, .context-bar,
 .empty-state, .sketchbar, .sheet, .panel, .browser, .params-panel, .sel-pop, .dim-pill.docked, .modal, .pal, .pop-menu,
 .keypad, .tool-help, .toasts, .tut-card { zoom: var(--ui); }
 .viewcube { top: calc(8px + var(--banner-h) * var(--ui)); }
 @media (min-width: 820px) {
-  #app { grid-template-columns: calc(96px * var(--ui)) minmax(0, 1fr); grid-template-rows: calc(var(--top) * var(--ui)) 1fr auto; }
+  #app { grid-template-columns: calc(96px * var(--ui)) minmax(0, 1fr); grid-template-rows: calc(var(--top) * var(--ui) + var(--safe-t)) 1fr auto; }
 }
 /* bigger sizes on a phone: the category tiles go three to a row so their names still fit */
 @media (max-width: 819px) {

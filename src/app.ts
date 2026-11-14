@@ -28,13 +28,13 @@ import { alignMove, bodyKeyPoints, type KeyPt } from "./view/movesnap";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
+import { $, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
-import { openPalette, type Command } from "./ui/palette";
+import { closePalette, openPalette, paletteOpen, type Command } from "./ui/palette";
 import { importMeshes, stepsOnto, type ImportView, type MeshPart, type UnitsQuestion } from "./ui/meshimport";
 import { runScad, scadParams } from "./core/scad";
 import { ScadUnsupported } from "./core/scadcsg";
@@ -165,6 +165,8 @@ export class App {
       if (!b) { if (longBuild) clearTimeout(longBuild); longBuild = null; wake.release("build"); }
     };
     this.store.onStatus = (s) => this.renderSyncStatus(s);
+    this.store.onConflict = (id) => void this.syncConflict(id);
+    this.store.onNewer = (id) => { if (id === this.doc.id) void this.resumed(); };
     this.settings = { ...this.settings, ...(await this.store.getSetting("settings", this.settings)) };
     this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
     this.applyTheme();
@@ -184,6 +186,12 @@ export class App {
     window.addEventListener("keypad", () => requestAnimationFrame(() => this.updateInsets()));
     window.addEventListener("online", () => this.store.syncAll());
     window.addEventListener("beforeunload", () => { if (this.saveTimer) this.saveNow(); });
+    // A phone can put DadCAD away at any moment (another app, the lock button) and may never bring it back: a change
+    // waiting on the save timer is saved now (a page in the background may never run that timer), and sent to the
+    // server straight away. Back in front, it checks whether another device changed the part meanwhile.
+    const putAway = async () => { if (this.saveTimer) await this.saveNow(); this.store.flush(); };
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void putAway(); else void this.resumed(); });
+    window.addEventListener("pagehide", () => void putAway());
 
     await this.store.probe();
     const shareToken = new URL(location.href).searchParams.get("share");
@@ -202,6 +210,7 @@ export class App {
       const last = await this.store.lastOpen();
       const doc = last ? await this.store.load(last) : null;
       if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
+      this.noteKeptCopy();
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
     this.el.splash?.classList.add("gone");
@@ -216,7 +225,8 @@ export class App {
   }
 
   // ================================================================ document & history
-  loadDoc(doc: CadDoc) {
+  /** open a part (`fit`: frame it once it's built — no when it's the same part brought up to date, the view stays) */
+  loadDoc(doc: CadDoc, fit = true) {
     if (this.mode !== "model") this.exitMode(false);
     this.failing = null; // (what fails in a part as it's opened isn't news)
     // bodies rebuilt from meshes before v0.17 were saved in OpenCascade's own format: kept as STEP from now on
@@ -227,7 +237,7 @@ export class App {
     this.undoStack = []; this.redoStack = [];
     this.selection = [];
     this.renderTop();
-    this.rebuild(true);
+    this.rebuild(fit);
     if (converted) this.scheduleSave();
   }
   activeFeatures() { return activeFeatures(this.doc); }
@@ -1624,6 +1634,9 @@ export class App {
     this.placeEndBtn();
     this.el.empty.classList.remove("on");
     this.closeTray();
+    // (on a phone, Bodies & Sketches covers most of the view: a tool or mode starting — from a shortcut, a dropped file —
+    // puts it away, as a tap outside it would)
+    if (!window.matchMedia("(min-width: 820px)").matches) this.closeBrowser();
     this.renderDock();
     this.renderTop();
   }
@@ -1747,7 +1760,8 @@ export class App {
   }
   /** a brand-new sketch left with nothing drawn in it is removed again rather than cluttering the timeline */
   private dropIfEmpty(sk: SketchFeature) {
-    const empty = !sk.entities.some((e) => !["axX", "axY"].includes(e.id));
+    // (a photo put in to trace, scaled and straightened, isn't nothing: Finish kept the sketch and threw the photo away)
+    const empty = !sk.entities.some((e) => !["axX", "axY"].includes(e.id)) && !sk.underlay;
     const fresh = this.sketchBefore && !(JSON.parse(this.sketchBefore) as SketchFeature).entities.some((e) => !["axX", "axY"].includes(e.id));
     if (!empty || !fresh) return false;
     const i = this.doc.features.indexOf(sk);
@@ -1889,6 +1903,18 @@ export class App {
     bar.append(...(tray ? [tray] : [ctx]), toolsRow);
     if (fly) { bar.append(fly); requestAnimationFrame(() => this.placeSkFly(fly)); }
     this.renderTop();
+    this.fitToolTitle();
+  }
+  /**
+   * The tool's name in the top bar, when it doesn't fit beside Finish / Confirm (a phone: "Rectangle" and its
+   * "2-corner ▾" ran under Finish): with a shape's variant chip, the family's icon stands in for its name; without
+   * one, the name is cut short with an ellipsis.
+   */
+  private fitToolTitle() {
+    const tt = this.el.toolTitle;
+    tt.classList.remove("tight");
+    if (!tt.offsetParent) return;
+    if (tt.scrollWidth > tt.clientWidth + 1) tt.classList.add("tight");
   }
   // ---------------------------------------------------------------- the sketch's tools: desktop bar, phone dock
   /** the phone layout (the five-button dock and its menus) */
@@ -2450,6 +2476,7 @@ export class App {
     this.renderSelections();
     this.renderBanner();
     this.shownShape = this.sheetShape();
+    requestAnimationFrame(() => this.fitToolTitle());
   }
   private closeToolUI() {
     this.paramsOpen = false; this.selOpen = false;
@@ -3669,10 +3696,10 @@ export class App {
   /** in a sketch: bring a DXF or SVG in at true size, as ordinary lines, arcs and splines */
   importDrawing() {
     if (this.mode !== "sketch" || this.readOnly) return;
-    const inp = h("input", { type: "file", accept: ".dxf,.svg,image/svg+xml", style: "display:none" }) as HTMLInputElement;
-    inp.onchange = () => { const file = inp.files?.[0]; inp.remove(); if (file) void this.bringInDrawing(file); };
-    document.body.append(inp);
-    inp.click();
+    pickFile(".dxf,.svg,image/svg+xml", (file) => {
+      if (!/\.(dxf|svg)$/i.test(file.name) && file.type !== "image/svg+xml") { this.toast("Pick a DXF or SVG drawing", "warn"); return; }
+      void this.bringInDrawing(file);
+    });
   }
   /** a DXF or SVG (picked, dropped or pasted) into the open sketch, at true size */
   private async bringInDrawing(file: File) {
@@ -3842,10 +3869,12 @@ export class App {
             this.toast(`${names} didn't work with full-detail threads (${prep.problems[0].error}) — check the exported file`, "warn");
           }
         }
-        if (fmtName === "dadcad") { await this.deliver(JSON.stringify(this.doc), `${base}.dadcad`, "application/json", via); }
+        // (true once the file waits on the "Ready to send" dialog: that dialog has taken the Export dialog's place)
+        let sending = false;
+        if (fmtName === "dadcad") { sending = await this.deliver(JSON.stringify(this.doc), `${base}.dadcad`, "application/json", via); }
         else if (fmtName === "step") {
           const buf = await this.kernel.exportSTEP(list.map((id) => ({ id, name: this.bodyName(id), color: this.bodyColor(id) })));
-          await this.deliver(buf, `${base}.step`, "model/step", via);
+          sending = await this.deliver(buf, `${base}.step`, "model/step", via);
         } else {
           this.toast("Meshing for export…");
           const fit = this.settings.fit;
@@ -3861,12 +3890,12 @@ export class App {
           }
           let thumbUrl: string | undefined;
           try { thumbUrl = this.vp.renderThumbnail(160, 160, "image/webp") ?? undefined; } catch { /* optional */ }
-          if (fmtName === "stl") await this.deliver(toSTL(meshes), `${base}.stl`, "model/stl", via);
+          if (fmtName === "stl") sending = await this.deliver(toSTL(meshes), `${base}.stl`, "model/stl", via);
           else {
             let thumb: Uint8Array | undefined;
             try { const t = this.vp.renderThumbnail(256, 256, "image/png"); if (t) thumb = dataUrlBytes(t); } catch { /* optional */ }
             const pauses = this.pausePlan().map((p) => ({ z: p.printZ, note: `Insert: ${p.names.join(", ")}` }));
-            await this.deliver(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf", via);
+            sending = await this.deliver(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf", via);
             if (pauses.length) this.toast(`${pauses.length} pause${pauses.length === 1 ? "" : "s"} written for PrusaSlicer — open the 3MF as a project`);
             const pal = printColors(meshes, meshes.map((m) => this.bodyColor(m.id)));
             if (pal.length > 1 && !pauses.length) this.toast(`${pal.length} colours, painted onto filaments 1–${pal.length} in the order shown`);
@@ -3877,7 +3906,9 @@ export class App {
             this.scheduleSave();
           }
         }
-        if (via !== "share" || fmtName === "dadcad" || fmtName === "step") this.closeModal();
+        // a download is done; a share waits on its own dialog's Share button (closing here closed that dialog the moment
+        // it opened, so a STEP or .dadcad sent with Share never went anywhere — v0.23.0)
+        if (!sending) this.closeModal();
       } catch (e: any) { this.toast("Export failed: " + e.message, "error"); }
     };
     const render = () => {
@@ -3906,23 +3937,25 @@ export class App {
   /**
    * Hand a finished file over: downloaded, or offered to the share sheet. Sharing needs a fresh tap (a browser only lets
    * a tap open the share sheet, and building the file can take longer than that tap lasts), so the file comes back as a
-   * Share button to press — with Download beside it if the share sheet won't take it.
+   * Share button to press — with Download beside it if the share sheet won't take it. True when the file is waiting on
+   * that dialog (it has taken the place of whatever dialog was open); false when it was downloaded straight away.
    */
-  async deliver(data: BlobPart, name: string, type: string, via: "download" | "share") {
-    if (via !== "share" || !canShareFiles()) { downloadBlob(data, name, type); return; }
+  async deliver(data: BlobPart, name: string, type: string, via: "download" | "share"): Promise<boolean> {
     const file = new File([data instanceof Blob ? data : new Blob([data], { type })], name, { type });
-    await new Promise<void>((done) => {
-      const share = async () => {
-        try { await navigator.share({ files: [file], title: name }); this.closeModal(); done(); }
-        catch (e: any) { if (e?.name !== "AbortError") { this.toast("Couldn't share that here — downloading it instead", "warn"); downloadBlob(file, name, type); this.closeModal(); done(); } }
-      };
-      this.modal("Ready to send", h("div", null,
-        h("p", { class: "muted" }, `${name} is ready. Tap Share to send it to your slicer app, AirDrop or Files.`),
-        h("div", { class: "row-actions end" },
-          h("button", { class: "btn", onclick: () => { downloadBlob(file, name, type); this.closeModal(); done(); } }, icon("download", 18), "Download"),
-          h("button", { class: "btn primary", onclick: () => void share() }, icon("share", 18), "Share…"))));
-      setTimeout(done, 0);
-    });
+    // (some types the share sheet won't take — asked about this very file, not just any 3MF)
+    let shareable = false;
+    try { shareable = via === "share" && canShareFiles() && navigator.canShare({ files: [file] }); } catch { shareable = false; }
+    if (!shareable) { downloadBlob(file, name, type); return false; }
+    const share = async () => {
+      try { await navigator.share({ files: [file], title: name }); this.closeModal(); }
+      catch (e: any) { if (e?.name !== "AbortError") { this.toast("Couldn't share that here — downloading it instead", "warn"); downloadBlob(file, name, type); this.closeModal(); } }
+    };
+    this.modal("Ready to send", h("div", null,
+      h("p", { class: "muted" }, `${name} is ready. Tap Share to send it to your slicer app, AirDrop or Files.`),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn", onclick: () => { downloadBlob(file, name, type); this.closeModal(); } }, icon("download", 18), "Download"),
+        h("button", { class: "btn primary", onclick: () => void share() }, icon("share", 18), "Share…"))));
+    return true;
   }
   /** Printed versions: each STL / 3MF export, newest first — a note, open a copy, or go back to it */
   printsDialog() {
@@ -4174,11 +4207,9 @@ export class App {
   }
   /** bring in a file: into this part, or (from the parts grid) as a brand-new part named after the file */
   importFile(asNewPart = false) {
-    const inp = h("input", { type: "file", accept: IMPORT_ACCEPT }) as HTMLInputElement;
-    inp.onchange = () => { const file = inp.files?.[0]; if (file) void this.openFile(file, { asNewPart }); };
     // a mesh is rebuilt in a worker with its own kernel: start loading it while the file is picked
     warmMeshImport();
-    inp.click();
+    pickFile(IMPORT_ACCEPT, (file) => void this.openFile(file, { asNewPart }));
   }
   /** any file DadCAD reads, however it came (picked, dropped on the window, pasted): a part opens, a model file comes
    *  into this part (or a new one), a picture goes to the photo tool, a drawing into the sketch */
@@ -4383,11 +4414,86 @@ export class App {
   private async openProject(id: string) {
     await this.saveNow();
     const d = await this.store.load(id);
-    if (d) { this.loadDoc(d); this.closeModal(); }
+    if (d) { this.loadDoc(d); this.closeModal(); this.noteKeptCopy(); }
     else this.toast("Couldn't load that part", "error");
   }
-  async newProject() {
-    await this.saveNow();
+  /** a new version of DadCAD is downloaded and waiting (Reload: the toast, the File menu, Settings → About) */
+  updateWaiting: (() => Promise<void>) | null = null;
+  updateReady(apply: () => Promise<void> | void) {
+    this.updateWaiting = async () => {
+      // (what's open is saved first; the reload brings it back)
+      try { if (!this.readOnly) { await this.saveNow(); this.store.flush(); } } catch { /* reload anyway */ }
+      await apply();
+    };
+    this.toast("A new version of DadCAD is ready", "info", [{ label: "Reload", run: () => void this.updateWaiting?.() }]);
+  }
+  // ---------------------------------------------------------------- several devices, one server
+  /** opening a part found it changed here and on another device: this device's changes were kept as a part of their own */
+  private noteKeptCopy() {
+    const k = this.store.kept; if (!k) return;
+    this.store.kept = null;
+    this.toast(`This part was changed on another device too — your changes here are kept as “${k.name}”`, "info", [{ label: "Open it", run: () => void this.openProject(k.id) }]);
+  }
+  /**
+   * Back in front after being put away: if another device saved this part meanwhile, this copy is out of date. With no
+   * changes of its own it's brought up to date where you are (the view stays put); with changes of its own too, you're
+   * asked which to keep. Mid-tool or mid-sketch it only says so — the part isn't swapped from under what you're doing.
+   */
+  private resumeCheck = 0;
+  private async resumed() {
+    if (this.readOnly) return;
+    const id = this.doc.id, seq = ++this.resumeCheck;
+    const [remote, base] = await Promise.all([this.store.remoteVersion(id), this.store.baseOf(id)]);
+    if (seq !== this.resumeCheck || id !== this.doc.id || remote == null || base == null || remote === base || remote === this.doc.modified) return;
+    if (this.saveTimer || this.store.hasUnsynced(id)) { void this.syncConflict(id); return; }
+    if (this.mode !== "model" || document.querySelector(".modal") || keypadOpen()) {
+      this.toast("This part was changed on another device", "info", [{ label: "Load it", run: () => void this.takeRemote(id) }]);
+      return;
+    }
+    await this.takeRemote(id, true);
+  }
+  /** the server's version of the open part in place of this one (`quiet`: just a short note) */
+  private async takeRemote(id: string, quiet = false) {
+    const d = await this.store.fetchRemote(id);
+    if (!d || id !== this.doc.id) return;
+    if (this.mode !== "model") this.exitMode(false);
+    this.loadDoc(d, false); // (the same part: the view stays where it is)
+    this.toast(quiet ? "Brought up to date with the changes made on another device" : `Loaded the version saved on another device`);
+  }
+  /**
+   * Another device saved this part since this copy was made, and this copy has changes of its own: ask which to keep —
+   * both (yours becomes a part of its own, the other stays as it is), the other device's, or this one. A part that isn't
+   * open just keeps both.
+   */
+  private async syncConflict(id: string) {
+    if (id !== this.doc.id) {
+      const copy = await this.store.keepBoth(id);
+      if (copy) this.toast(`A part was changed here and on another device — the other device's version is kept as “${copy.name}”`);
+      return;
+    }
+    if (document.querySelector(".modal.sync-conflict")) return;
+    const name = this.doc.name;
+    const choose = async (how: "both" | "theirs" | "mine") => {
+      this.closeModal();
+      if (how === "mine") { if (this.saveTimer) await this.saveNow(); await this.store.keepMine(id); this.toast("Kept this version — it's the one on the server now"); return; }
+      if (how === "theirs") { await this.takeRemote(id); return; }
+      // (you go on with what you were doing; the other device's version is set aside as a part of its own)
+      if (this.saveTimer) await this.saveNow();
+      const copy = await this.store.keepBoth(id);
+      if (!copy) { this.toast("Couldn't reach your DadCAD server — it'll ask again when it can", "warn"); return; }
+      this.toast(`Kept both — the other device's version is “${copy.name}” in Your parts`);
+    };
+    this.modal("Changed on another device", h("div", null,
+      h("p", { class: "muted" }, `“${name}” was saved on another device since this one last saved it, and it has changes here too. Which do you want to keep?`),
+      h("div", { class: "row-actions end" },
+        h("button", { class: "btn", onclick: () => void choose("theirs") }, "Use the other one"),
+        h("button", { class: "btn", onclick: () => void choose("mine") }, "Keep this one"),
+        h("button", { class: "btn primary", onclick: () => void choose("both") }, icon("copy", 18), "Keep both"))));
+    document.querySelector(".modal")?.classList.add("sync-conflict");
+  }
+  /** `keep`: save the part that's open first (not when it's the one being deleted — that brought it straight back) */
+  async newProject(keep = true) {
+    if (keep) await this.saveNow(); else { clearTimeout(this.saveTimer); this.saveTimer = 0; }
     const d = newDoc("Untitled part", this.settings.units);
     this.loadDoc(d);
     await this.store.save(d);
@@ -4400,7 +4506,12 @@ export class App {
       h("p", null, `“${p.name}” will be removed from this device${this.store.serverOk ? " and your server" : ""}. This can't be undone.`),
       h("div", { class: "row-actions end" },
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, "Keep it"),
-        h("button", { class: "btn danger", onclick: async () => { await this.store.remove(p.id); if (p.id === this.doc.id) await this.newProject(); this.projectsDialog(); } }, "Delete"))));
+        h("button", { class: "btn danger", onclick: async () => {
+          // (the part open now: off the screen first, without saving it on the way out — saving it brought it back)
+          if (p.id === this.doc.id) await this.newProject(false);
+          await this.store.remove(p.id);
+          this.projectsDialog();
+        } }, "Delete"))));
   }
   // ---------------------------------------------------------------- Templates (starter parts)
   makeDialog() {
@@ -4626,7 +4737,8 @@ export class App {
         case "about":
           page.append(
             card(null, h("div", { class: "set-about" }, logo(56), h("div", null, h("strong", null, "DadCAD"), h("span", null, "v" + __APP_VERSION__))),
-              note("Parametric CAD for 3D printing, on any screen — SMLib geometry kernel (WASMLib), DadCAD's own sketch solver. OpenCascade reads STEP files and rebuilds meshes.")),
+              note("Parametric CAD for 3D printing, on any screen — SMLib geometry kernel (WASMLib), DadCAD's own sketch solver, STEP reader and mesh-to-solid rebuilder."),
+              this.updateWaiting ? h("button", { class: "chip primary", onclick: () => void this.updateWaiting?.() }, icon("download", 18), "A new version is ready — reload") : null),
             card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
               note("Settings are remembered on this device.")));
           break;
@@ -4909,7 +5021,33 @@ export class App {
       tb.style.setProperty("--tl-b", zpx(Math.round(off ? 0 : tLift)));
       tb.style.setProperty("--tl-r", zpx(Math.round(off ? 0 : shift)));
     };
-    go(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(go, 260);
+    const both = () => { go(); this.placeEmpty(); };
+    both(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(both, 260);
+  }
+  /**
+   * The start screen's "What are we making?" sits a little above the middle of the view — unless that puts it over the
+   * buttons down the side (Fit, Home, the build volume: a phone held upright has no room beside them). Then it moves
+   * down into the room below them, clear of undo / redo along the bottom where it can be.
+   */
+  private placeEmpty() {
+    const el = this.el.empty; if (!el?.classList.contains("on")) return;
+    el.style.top = "";
+    const parts = [...el.querySelectorAll<HTMLElement>(".empty-title, .empty-actions > *")].map((x) => x.getBoundingClientRect()).filter((r) => r.width > 1);
+    if (!parts.length) return;
+    const box = { left: Math.min(...parts.map((r) => r.left)), right: Math.max(...parts.map((r) => r.right)), top: Math.min(...parts.map((r) => r.top)), bottom: Math.max(...parts.map((r) => r.bottom)) };
+    const pad = 12;
+    const across = (r: DOMRect) => r.width > 1 && r.height > 1 && r.left < box.right + 4 && r.right > box.left - 4;
+    const tops = [this.el.viewBtns, this.el.layersBtn].map((x) => x.getBoundingClientRect()).filter(across);
+    const lows = [this.el.histBtns, this.el.tlBtn].map((x) => x.getBoundingClientRect()).filter(across);
+    if (![...tops, ...lows].some((r) => r.top < box.bottom + pad && r.bottom > box.top - pad)) return;
+    const sr = this.el.stage.getBoundingClientRect(), hgt = el.getBoundingClientRect().height;
+    const ceil = Math.max(sr.top + 8, ...tops.map((r) => r.bottom + pad)), floor = Math.min(sr.bottom - 8, ...lows.map((r) => r.top - pad));
+    // (no room below them at all — a phone on its side: it stays where it was)
+    if (ceil + hgt > sr.bottom - 8) return;
+    // centred in the room between them; where there isn't room, kept clear of the side buttons (undo / redo can't do
+    // anything on an empty part yet)
+    const top = floor - ceil >= hgt ? ceil + (floor - ceil - hgt) / 2 : ceil;
+    el.style.top = zpx(top - sr.top + hgt / 2);
   }
   private histTimer = 0;
   private histRO: ResizeObserver | null = null;
@@ -4946,6 +5084,7 @@ export class App {
   }
   updateInsets(fit = false) {
     this.placeHist();
+    if (this.mode === "sketch" || this.mode === "feature") this.fitToolTitle();
     const desktop = window.matchMedia("(min-width: 820px)").matches;
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
     const z = uiZoom();
@@ -5127,10 +5266,17 @@ export class App {
    */
   backStep(): boolean {
     if (keypadOpen()) { closeKeypad(false); return true; }
+    // (command search: Back used to leave DadCAD with it open)
+    if (paletteOpen()) { closePalette(); return true; }
     if (this.pop) { this.closePopMenu(true); return true; }
     if (document.querySelector(".modal")) { this.closeModal(); return true; }
     if (this.openTray) { this.closeTray(); return true; }
     if (this.el.browser.classList.contains("open")) { this.toggleBrowser(); return true; }
+    if (this.el.toolHelp.classList.contains("on")) { this.el.toolHelp.classList.remove("on"); return true; }
+    // a phone's sketch menu (Draw, Constrain, Modify, More), or the desktop's list of shapes: put away before the tool
+    if (this.mode === "sketch" && (this.skTray || this.skFly)) { this.closeSkMenus(); this.renderSketchUI(); return true; }
+    // a tool's Parameters or Selections sheet (half a phone's screen): put away, the tool and its picks kept
+    if (this.mode === "feature" && (this.selOpen || this.paramsOpen)) { if (this.selOpen) this.toggleSelections(false); else this.toggleParams(false); return true; }
     switch (this.mode) {
       case "feature": this.cancelFeature(); return true;
       case "import": this.importView?.cancel(); return true;
@@ -5222,6 +5368,7 @@ export class App {
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
         { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser(), soon: TUTORIALS_PAUSED },
+        ...(this.updateWaiting ? [{ label: "Update DadCAD", icon: "download", run: () => void this.updateWaiting?.() }] : []),
       ] },
       { id: "sketch", label: "Sketch", icon: "sketch", tools: [] },
       // five big categories, each opening its own short list — easy to hit with a thumb
@@ -5431,7 +5578,10 @@ export class App {
     const cats = !cat && (!!g.big || tools.some((t) => t.sub));
     tray.classList.toggle("two", desktop && tools.length > 9);
     tray.classList.toggle("cats", cats);
-    tray.style.setProperty("--cols", String(Math.min(5, tools.length)));
+    // (as even as rows of up to five go: six categories are two rows of three, not five and one left over — a name
+    // squeezed into a fifth of a phone broke mid-word, "Generator-s")
+    const rows = Math.ceil(tools.length / 5);
+    tray.style.setProperty("--cols", String(Math.max(1, Math.ceil(tools.length / Math.max(1, rows)))));
     tray.classList.toggle("sub", !!cat);
     if (cat) {
       // a category's list: a back button to the categories, and where you are
@@ -5617,6 +5767,7 @@ export class App {
     const el = this.el.context; clear(el);
     if (this.mode !== "model") { el.classList.remove("on"); return; }
     let acts = actions;
+    const explicit = !!actions;
     if (!acts) {
       const sel = this.selection;
       acts = [];
@@ -5673,20 +5824,34 @@ export class App {
     // the actions first (what you'd do next), then the sizes — on a phone each is its own row, so neither pushes the
     // other off the screen
     const row = h("div", { class: "ctx-acts" });
-    if (title) row.append(h("span", { class: "ctx-title" }, title));
     // the first few as chips; the rest under More (a row of a dozen chips runs off the screen, and finding one there
     // is slower than one tap more); Clear last, as a small ✕
     const clearAct = acts.find((a) => a.label === "Clear"), main = acts.filter((a) => a !== clearAct);
-    const room = window.matchMedia("(min-width: 820px)").matches ? 6 : 3;
-    const shown = main.length > room ? main.slice(0, room - 1) : main, rest = main.length > room ? main.slice(room - 1) : [];
-    row.append(...shown.map((a) => h("button", { class: "chip" + (a.primary ? " primary" : ""), onclick: () => a.run() }, icon(a.icon, 18), a.label)));
-    if (rest.length) {
-      const more: HTMLButtonElement = h("button", { class: "chip", "aria-haspopup": "menu", onclick: () => this.popMenu(title ?? "More", more.getBoundingClientRect(), rest.map((a) => menuItem(a.icon, a.label, () => { this.closePopMenu(false); a.run(); }))) }, icon("more", 18), "More") as HTMLButtonElement;
-      row.append(more);
-    }
-    if (clearAct) row.append(h("button", { class: "chip ctx-clear", "aria-label": "Clear selection", title: "Clear selection", onclick: () => clearAct.run() }, icon("close", 18)));
+    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const fill = (room: number, how: "title" | "wrap" | "none") => {
+      clear(row);
+      if (title && how !== "none") row.append(h("span", { class: "ctx-title" + (how === "wrap" ? " wrap" : "") }, title));
+      const shown = main.length > room ? main.slice(0, Math.max(1, room - 1)) : main, rest = main.length > room ? main.slice(Math.max(1, room - 1)) : [];
+      row.append(...shown.map((a) => h("button", { class: "chip" + (a.primary ? " primary" : ""), onclick: () => a.run() }, icon(a.icon, 18), a.label)));
+      if (rest.length) {
+        const more: HTMLButtonElement = h("button", { class: "chip", "aria-haspopup": "menu", onclick: () => this.popMenu(title ?? "More", more.getBoundingClientRect(), rest.map((a) => menuItem(a.icon, a.label, () => { this.closePopMenu(false); a.run(); }))) }, icon("more", 18), "More") as HTMLButtonElement;
+        row.append(more);
+      }
+      if (clearAct) row.append(h("button", { class: "chip ctx-clear", "aria-label": "Clear selection", title: "Clear selection", onclick: () => clearAct.run() }, icon("close", 18)));
+    };
+    fill(desktop ? 6 : 3, "title");
     el.append(row);
     if (sizes.length) el.append(h("div", { class: "ctx-sizes" }, ...sizes));
+    // a phone too narrow for them all: the title takes two lines; then it goes (what's picked is lit up on the model);
+    // then a chip at a time goes under More — rather than the last ones running off the edge, half a word showing
+    if (!desktop) {
+      const over = () => row.scrollWidth > row.clientWidth + 1;
+      let how: "title" | "wrap" | "none" = "title";
+      if (over() && title) fill(3, how = "wrap");
+      if (over() && title && !explicit) fill(3, how = "none");
+      // (two: one chip and More; one: the same, for a pair that still won't fit)
+      for (let room = 2; room >= 1 && over(); room--) fill(room, how);
+    }
     el.scrollLeft = 0; // (a new selection starts at the start, not wherever the last one was swiped to)
   }
   /**
@@ -5825,6 +5990,7 @@ export class App {
     const tl = this.el.timeline; clear(tl);
     const fs = this.doc.features;
     this.el.empty.classList.toggle("on", !fs.length && this.mode === "model");
+    if (this.el.empty.classList.contains("on")) requestAnimationFrame(() => this.placeEmpty());
     const rb = this.doc.rollback ?? fs.length;
     if (!fs.length) { tl.append(h("span", { class: "tl-empty" }, "Empty for now — start with a sketch, or drop in a shape from Create.")); return; }
     const canRoll = this.mode === "model" && !this.readOnly;
@@ -5892,7 +6058,8 @@ export class App {
         this.commit(`Restore ${f.name}`, false); this.renderConstructs(); this.renderSketchDisplays(); this.renderBrowser(); this.toast(`Restored ${f.name}`);
       }) : null,
       menuItem("edit", "Edit", () => { close(); this.editFeature(f); }),
-      menuItem("edit", "Rename", () => { close(); const inp = h("input", { class: "input", value: f.name }) as HTMLInputElement; this.modal("Rename", h("div", null, inp, h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => { f.name = inp.value.trim() || f.name; this.commit("Rename"); this.closeModal(); } }, "Rename")))); requestAnimationFrame(() => { inp.focus(); inp.select(); }); }),
+      // (the same Rename as everywhere: on a phone the box waits for your tap — it never throws the keyboard up by itself)
+      menuItem("edit", "Rename", () => { close(); this.renameFeature(f); }),
       f.type === "sketch" ? menuItem((f as SketchFeature).visible === false ? "eye" : "eyeOff", (f as SketchFeature).visible === false ? "Show sketch" : "Hide sketch", () => { (f as SketchFeature).visible = (f as SketchFeature).visible === false; if ((f as SketchFeature).visible) delete (f as SketchFeature).removed; this.commit("Sketch visibility", false); this.renderSketchDisplays(); close(); }) : null,
       menuItem("rollback", "Roll back to here", () => { close(); this.rollbackTo(i + 1 >= this.doc.features.length ? null : i + 1); }),
       menuItem("suppress", f.suppressed ? "Unsuppress" : "Suppress", () => { close(); this.toggleSuppress(f); }),
@@ -6006,7 +6173,8 @@ export class App {
     m.addEventListener("click", (e) => { if (!armed && e.detail !== 0) { e.stopPropagation(); e.preventDefault(); } }, true);
     document.body.append(m);
   }
-  closeModal() { document.querySelectorAll(".modal").forEach((m) => m.remove()); }
+  /** (a dialog waiting on an answer — "What units is this file in?" — hears that it was closed, by Esc, Back or another dialog) */
+  closeModal() { document.querySelectorAll<HTMLElement & { onDismiss?: () => void }>(".modal").forEach((m) => { m.remove(); m.onDismiss?.(); }); }
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
   toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[]): HTMLElement {
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),

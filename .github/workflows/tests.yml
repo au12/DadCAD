@@ -61,6 +61,12 @@ jobs:
       - name: "Back steps back through what's open (desktop + phone)"
         run: npm run test:back
 
+      - name: "Phone polish: start screen, menus, action bar, sharing, pickers, saving when put away"
+        run: npm run test:mobile
+
+      - name: "Several devices, one part: brought up to date, asked on a clash, nothing lost"
+        run: npm run test:sync
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

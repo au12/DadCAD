@@ -19,7 +19,7 @@ export function askUnits(title: string, what: string, dims: number[], choices: U
         h("span", { class: "uc-dot" }), h("span", { class: "uc-text" }, h("strong", null, c.label), h("small", null, (c.note ? c.note + " · " : "") + size(c.scale))))));
     };
     render();
-    const done = (v: number | null) => { modal.remove(); resolve(v); };
+    const done = (v: number | null) => { modal.onDismiss = undefined; modal.remove(); resolve(v); };
     const card = h("div", { class: "modal-card" },
       h("header", { class: "panel-head" }, h("h2", null, title)),
       h("p", { class: "note" }, what),
@@ -27,7 +27,9 @@ export function askUnits(title: string, what: string, dims: number[], choices: U
       h("div", { class: "row-actions end" },
         h("button", { class: "btn ghost", onclick: () => done(null) }, "Cancel"),
         h("button", { class: "btn primary", onclick: () => done(choices[cur].scale) }, "Import")));
-    const modal = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title }, card);
+    const modal: HTMLElement & { onDismiss?: () => void } = h("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-label": title }, card);
+    // closed some other way (Esc, the phone's Back, another dialog): as Cancel — the import waiting on it doesn't hang
+    modal.onDismiss = () => resolve(null);
     document.body.append(modal);
   });
 }
