@@ -191,16 +191,17 @@ I.home = () => {
   return b;
 };
 I.buildVolume = () => {
-  // the printer's build volume: a see-through box standing on its bed (the floor tinted, the hidden edges thin)
+  // the printer's build volume: a printer's frame (an arch, its knob top right) with a box standing in it, clear of
+  // the legs, its top tinted
   const b = ic();
-  const F: V2 = [10, 19], L: V2 = [1.8, 14.6], B: V2 = [10, 10.2], R: V2 = [18.2, 14.6], up = 9.2;
+  shape(b, round([[1.4, 10.6], [1.4, 1], [18.6, 1], [18.6, 10.6], [15.4, 10.6], [15.4, 5.2], [4.6, 5.2], [4.6, 10.6]], 1.4, 3), "l");
+  b.dot("kf", [15.9, 3.1], 0.95);
+  const F: V2 = [10, 19.2], L: V2 = [5.8, 17.1], B: V2 = [10, 15], R: V2 = [14.2, 17.1], up = 6.4;
   const top = (p: V2): V2 => [p[0], p[1] - up];
-  b.path("l", [F, L, B, R]);
-  const dash = ' stroke-dasharray="1.5 1.3" opacity=".7"';
-  thin(b, [L, B, R], dash); thin(b, [B, top(B)], dash);
-  line(b, [L, F, R]);
-  for (const p of [L, F, R]) line(b, [p, top(p)]);
-  shape(b, [top(F), top(L), top(B), top(R)]);
+  b.path("p", [top(L), top(B), top(R), R, F, L]);
+  b.path("l", [top(F), top(L), top(B), top(R)]);
+  shape(b, [top(L), top(B), top(R), R, F, L]);
+  line(b, [top(L), top(F), top(R)]); line(b, [top(F), F]);
   return b;
 };
 I.folder = () => {
