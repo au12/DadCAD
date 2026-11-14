@@ -902,9 +902,14 @@ export class Viewport {
     const to = { right: Math.max(0, Math.round(right)), bottom: Math.max(0, Math.round(bottom)), top: Math.max(0, Math.round(top)) };
     if (to.right === this.insetsTo.right && to.bottom === this.insetsTo.bottom && to.top === this.insetsTo.top) return;
     this.insetsTo = to;
-    this.insetAnim = { t0: performance.now(), from: { ...this.insets } }; this.wake();
+    // just after a tap on the view the glide waits until a second tap can't come (`tapHold`): a panel that changes with
+    // what the first tap picked mustn't slide the model from under the second — a double tap on a line, with something
+    // else already picked, landed beside it
+    this.insetAnim = { t0: Math.max(performance.now(), this.tapHold), from: { ...this.insets } }; this.wake();
     this.requestRender();
   }
+  /** until when (performance.now()) a second tap of a double tap may still come: the view holds still till then */
+  private tapHold = 0;
   private updateProjection() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
     const { right, bottom, top } = this.insets;
@@ -1675,6 +1680,8 @@ export class Viewport {
   private onUp(e: PointerEvent) {
     const p = this.pointers.get(e.pointerId);
     this.pointers.delete(e.pointerId);
+    // a tap, not a drag: hold the view still while a second tap may come (as the double-tap checks time it)
+    if (p && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 10) this.tapHold = performance.now() + (e.pointerType === "mouse" ? 400 : 450);
     this.clearLong();
     if (this.gesture === "handler") { this.handler?.up?.(e); this.gesture = "none"; return; }
     if (this.gesture === "pinch") {
@@ -1764,8 +1771,9 @@ export class Viewport {
     this.requestRender();
   }
   private frame() {
-    if (this.insetAnim) {
-      const t = Math.min(1, (performance.now() - this.insetAnim.t0) / 240);
+    const now = performance.now();
+    if (this.insetAnim && now >= this.insetAnim.t0) { // (before t0 it's holding still for a double tap: see setInsets)
+      const t = Math.min(1, (now - this.insetAnim.t0) / 240);
       const k = 1 - Math.pow(1 - t, 3);
       const a = this.insetAnim.from, b = this.insetsTo;
       this.insets = { right: a.right + (b.right - a.right) * k, bottom: a.bottom + (b.bottom - a.bottom) * k, top: a.top + (b.top - a.top) * k };

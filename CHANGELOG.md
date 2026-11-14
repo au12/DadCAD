@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.23.2 — 2026-11-14
+
+Double tap works every time now: with something already picked, and on a slow phone. And the automatic tests that failed for v0.23.0 and v0.23.1 pass again — every one of them reporting.
+
+### Fixed
+- **Double-tapping a line to size it missed when something else was already picked** — which is most of the time, since the last thing you sized stays picked. The first tap picks a second thing, the bar showing what's picked grows, and the view glided ~20 px aside to make room before the second tap landed: on the desktop the double-click did nothing, on a phone it picked the sketch's origin instead. After a tap the view now holds still while a second tap may come (0.45 s), then makes room as before. The same goes for double-tapping a face to look at it square-on.
+- **A quick double tap could come in as two single taps on a slow phone.** DadCAD timed the gap between the taps by when it got round to each one, so when the first tap kept it busy (redrawing the view, saving) a double tap on a sketch line or circle to type its size, or on a face to look at it square-on, could miss the 0.45 s window — and only select and unselect. It's timed by the taps themselves now: two taps 0.12 s apart count even with DadCAD busy for 0.6 s after the first.
+- **The double-tap test failed on the test machine for v0.23.0 and v0.23.1** (on its phone screen): the same flaw, made worse by a test that tapped only once DadCAD had finished with the tap before, and put the keypad away by deleting it — so it was still open underneath, and the next tap closed it and slid the view between the two taps. The test now taps at set times, puts the keypad away as Back does, and checks that each spot it taps finds the line or circle alone (not its dimension's label, which opens on one tap), so a pass means a double tap worked. Slowed down six and ten times, it passes; the old one failed at six.
+
+### Changed
+- **Every browser test runs on each push, even after one fails.** v0.23.0's failure skipped the three test suites after it, and v0.23.1's the five after it.
+
 ## v0.23.1 — 2026-11-14
 
 A going-over for phones and for using DadCAD on more than one device. Two devices can no longer quietly overwrite each other's work, a phone saves the moment it puts DadCAD away, an iPhone can pick STL, 3MF and STEP files at last, Share sends STEP and DadCAD files as it does STL, and a dozen things that got in the way on a small screen are fixed.

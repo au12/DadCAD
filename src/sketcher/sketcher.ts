@@ -891,8 +891,10 @@ export class Sketcher {
         this.render(); this.host.changed(); return;
       }
       if (d.moved && (d as any).still) { this.render(); this.host.changed(); return; }
-      // a double click / double tap on the same thing: open its dimension to change it
-      const now = performance.now(), last = this.lastTap;
+      // a double click / double tap on the same thing: open its dimension to change it — timed by the taps themselves
+      // (the events' own times), not by when they're handled, so a busy moment after the first tap (a slow phone
+      // redrawing, a save) can't turn a quick double tap into two single ones
+      const now = e.timeStamp || performance.now(), last = this.lastTap;
       const dbl = !!hit && last.id === hit && now - last.t < (touch ? 450 : 400) && Math.hypot(e.clientX - last.x, e.clientY - last.y) < (touch ? 30 : 20);
       // (a third tap starts over rather than counting as another double)
       this.lastTap = dbl ? { t: 0, x: 0, y: 0, id: null } : { t: now, x: e.clientX, y: e.clientY, id: hit };

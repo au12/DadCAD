@@ -120,7 +120,12 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   the size box stays focused (desktop only), and the shape finishes on **Enter / ✓**.
 - **Double-click / double-tap in Select opens a size** (`openDimensionOf`): a line, circle or arc opens its dimension on
   the keypad (a line also by one between its two ends — a rectangle side), else its size as drawn, which becomes a
-  dimension. Same thing twice, inside 400 ms (mouse) / 450 ms (touch); `tests/sketchdbl.mjs` checks it.
+  dimension. Same thing twice, inside 400 ms (mouse) / 450 ms (touch); `tests/sketchdbl.mjs` checks it. **Time a
+  gesture by its events' own `timeStamp`, never by when it's handled** (`performance.now()` in the handler): a busy
+  moment after the first tap turned quick double taps into two single ones on slow phones until v0.23.2. And **the view
+  holds still while a second tap may come** (`tapHold` in the viewport: a panel's make-room glide waits 400 / 450 ms
+  after a tap on the view): the bar showing what's picked grows with the first tap, and its glide moved the line from
+  under the second until v0.23.2.
 - **Snapping** is on globally with a switch per target (Settings → Snapping). What's snapped is kept as
   constraints; a suggested constraint that would clash is dropped, not forced.
 - **Momentary snap override:** Alt / Ctrl / ⌘ on desktop; on touch, the **hold-to-disable Snap button** (small
@@ -418,7 +423,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
 | `npm run test:timeline` | Timeline tap-away (at the end vs rolled back), desktop + phone | CI runs it |
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
-| `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
+| `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, also with the page busy between the taps, desktop + phone | CI runs it |
 | `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; a hole tapped on an imported solid made a step; a tilted file stood square; desktop + phone | CI runs it |
 | `npm run test:back` | Back steps back: closes the search, a menu, a tool's Parameters, puts the tool down, asks before leaving a sketch with changes, never leaves the page; desktop + phone | CI runs it |
 | `npm run test:mobile` | Phone polish: start screen clear of the side buttons, menus whose names fit, the action bar within the screen, Share for STEP / DadCAD, file pickers iOS can use, a photo-only sketch kept, saved when put away, a new version a tap away, a deleted part stays deleted, the top bar below an iPhone's clock | CI runs it |
@@ -431,6 +436,14 @@ in the README. Don't remove or let any of them go stale.
 - **Quote a CI step name that has `: ` in it.** Unquoted, the YAML is invalid and GitHub silently skips the whole Tests
   workflow (a 0 s "failure" with the file path as its name) — v0.21.0 to v0.22.1 ran no tests on CI this way. Check
   with `python3 -c "import yaml;yaml.safe_load(open('.github/workflows/tests.yml'))"` after editing it.
+- **Every browser suite runs even when one before it failed** (`if: ${{ !cancelled() && steps.build.outcome ==
+  'success' }}` on each): give a new browser step the same `if:`, or one failure hides how the rest went (v0.23.0's
+  `sketchdbl` failure skipped three suites, v0.23.1's five).
+- **A browser test that depends on timing stamps its input** (CDP `Input.dispatchTouchEvent` / `dispatchMouseEvent`
+  with `timestamp`, as `sketchdbl` does), never relying on waits: a loaded CI runner stretches them, and that test
+  failed on CI for v0.23.0 and v0.23.1 while passing locally. Aim taps at spots checked to hit what's meant alone (the
+  canvas on top, the hit test answering it), so a pass can't come from a tap landing on a label, and put panels away as
+  the app does (`backStep`, the keypad's keys), never by removing their elements: the app still thinks they're open.
 - Check both a phone viewport (upright *and* on its side) and a desktop for anything visible.
 - **Tutorials are paused** (greyed out, "Coming soon"): don't write tutorial tests, don't build tutorial
   screenshots, don't update tutorial steps — until Adam un-pauses them.

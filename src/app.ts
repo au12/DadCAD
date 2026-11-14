@@ -1345,7 +1345,8 @@ export class App {
   private lastTap: { t: number; x: number; y: number; key: string } | null = null;
   private isDoubleTap(p: Pick | null, e: PointerEvent): boolean {
     const key = !p ? "" : p.kind === "face" ? `f:${p.body}:${p.index}` : p.kind === "construct" ? `c:${p.id}` : p.kind === "stdPlane" ? `s:${p.name}` : "";
-    const now = performance.now(), touch = e?.pointerType !== "mouse";
+    // (timed by the taps themselves, not by when they're handled: a busy moment after the first can't split a double)
+    const now = e?.timeStamp || performance.now(), touch = e?.pointerType !== "mouse";
     const last = this.lastTap;
     const hit = !!key && !!last && last.key === key && now - last.t < (touch ? 450 : 400) && Math.hypot(e.clientX - last.x, e.clientY - last.y) < (touch ? 30 : 12);
     // (a third tap starts over rather than counting as another double)

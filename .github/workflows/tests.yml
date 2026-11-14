@@ -1,7 +1,8 @@
 name: Tests
 
 # every push and pull request: the engine tests, then a real-browser smoke test (sketch → extrude → fillet →
-# export) on a desktop and a phone screen
+# export) on a desktop and a phone screen, then the other browser suites. Each suite runs even when one before it
+# failed (as long as the app built), so one failure can't hide how the rest went.
 on:
   push:
   pull_request:
@@ -31,9 +32,12 @@ jobs:
         run: npm test
 
       - name: Build
+        id: build
+        if: ${{ !cancelled() }}
         run: npm run build
 
       - name: Smoke test (desktop + phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           PORT=3000 node server/server.mjs > server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf -o /dev/null http://localhost:3000/ && break; sleep 1; done
@@ -41,30 +45,39 @@ jobs:
           SMOKE_SHOTS=smoke-shots npm run test:smoke
 
       - name: Snap button test (phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:snaphold
 
       - name: Timeline tap-away test (desktop + phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:timeline
 
       - name: Automatic framing test (desktop + phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:viewfit
 
       - name: Sketch double-click to size test (desktop + phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sketchdbl
 
       - name: "Files in without a menu: drop, paste, import in the view (desktop + phone)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:import
 
       - name: Bed grid and build volume test (desktop + phone)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:buildvolume
 
       - name: "Back steps back through what's open (desktop + phone)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:back
 
       - name: "Phone polish: start screen, menus, action bar, sharing, pickers, saving when put away"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:mobile
 
       - name: "Several devices, one part: brought up to date, asked on a clash, nothing lost"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sync
 
       - name: Keep the smoke test's pictures
