@@ -9,6 +9,7 @@ import { K, type Edge, type Face, type Shape, type Surface, type Wire } from "..
 import { stepBytes } from "../kernel/geom/wasmlib";
 import { type V3, add, cross, dot, len, scale, sub, unit } from "./la";
 import { lenExpr } from "./timeline";
+import { measure } from "./measure";
 import { defineSketch, originFor } from "../core/define";
 import { isSystem } from "../core/solver";
 
@@ -523,6 +524,49 @@ interface PieceOpts {
   avoid?: [number, number][];
 }
 
+/**
+ * A layer whose outline every other layer's outline contains (checked on the solid: that outline pushed the whole
+ * height lies inside the part), and what each other layer adds to it — the sections of the part with that prism taken
+ * away, a run of layers adding the same thing as one. Null when no layer's outline is in all the others, or nothing's
+ * gained (every layer the same).
+ */
+function coreLayers(shape: Shape, layers: { lo: number; hi: number; mid: number; S: Face[] }[], outline: Region[][], fr0: Frame, d: V3, h0: number, aeps: number, tol: number):
+  { base: number; extras: { lo: number; hi: number; R: Region[] }[] } | null {
+  const areaOf = (rs: Region[]) => rs.reduce((a, r) => a + r.area, 0);
+  const order = layers.map((_, i) => i).sort((a, b) => areaOf(outline[a]) - areaOf(outline[b]));
+  const base = order[0];
+  if (layers.every((_, i) => sameRegion(outline[i], outline[base], fr0, aeps, tol))) return null;
+  const lo0 = layers[0].lo, hi0 = layers[layers.length - 1].hi;
+  let prism: Shape | null = null, piece: Shape | null = null;
+  try {
+    for (const f of layers[base].S) {
+      const filledFace = K.planarFace(outerOf(f.wires, fr0));
+      const pf = filledFace.translate(scale(d, lo0 - layers[base].mid)).extrude(scale(d, hi0 - lo0));
+      prism = prism ? prism.fuse(pf) : pf;
+    }
+    if (!prism) return null;
+    // (inside the part: taking it away leaves exactly the part less the prism)
+    piece = shape.cut(prism);
+    // (volumes from triangles: the kernel's integral is slow on a big imported solid)
+    const mt = Math.max(1e-3, 1e-4 * Math.max(...[0, 1, 2].map((k) => { const b = shape.bbox(); return b[1][k] - b[0][k]; })));
+    const ms = measure(shape, mt), vs = ms.volume, vp = measure(prism, mt).volume, vr = measure(piece, mt).volume;
+    if (!(Math.abs(vs - vp - vr) <= Math.max(2e-4 * vs, 2 * mt * ms.area, 1e-3))) return null;
+    const extras: { lo: number; hi: number; R: Region[] }[] = [];
+    const size = Math.max(...[0, 1, 2].map((k) => { const b = shape.bbox(); return b[1][k] - b[0][k]; })) * 2;
+    for (const l of layers) {
+      const S = section(piece, scale(d, l.mid), d, fr0.x, size).filter((f) => f.area() > aeps);
+      if (!S.length) continue;
+      const R = filled(S, fr0);
+      const prev = extras[extras.length - 1];
+      if (prev && Math.abs(prev.hi - l.lo) < 1e-9 && sameRegion(prev.R, R, fr0, aeps, tol)) { prev.hi = l.hi; continue; }
+      extras.push({ lo: l.lo, hi: l.hi, R });
+    }
+    void h0;
+    return extras.length ? { base, extras } : null;
+  } catch { return null; }
+  finally { prism?.delete(); piece?.delete(); }
+}
+
 function extrudeTree(shape: Shape, d: V3, levels: number[], size: number, units: Units, body: string, cones: Face[], eps: number, po: PieceOpts = { op: "new" }): (Tree & { prism?: Shape }) | null {
   // chamfers round the caps: the layers are cut where the walls run straight, below or above them
   const chamfers: ConeChamfer[] = [];
@@ -564,9 +608,35 @@ function extrudeTree(shape: Shape, d: V3, levels: number[], size: number, units:
   const feats: Feature[] = [];
   let sketches = 0;
   const frameAt = (h: number): Frame => ({ ...fr0, o: add(fr0.o, scale(d, h - levels[0])) });
-  // 1. the outline, layer on layer: one extrusion for each run of the same outline
+  // 1. the outline, layer on layer: one extrusion for each run of the same outline — or, when one layer's outline lies
+  // inside every other's (a plate with a rib across its middle, a block with a boss on one end), that outline pushed the
+  // whole way and only what the others add to it as bosses: how it was drawn, in fewer, simpler sketches
   let first = true;
-  for (let i = 0; i < layers.length;) {
+  // (only when it's fewer sketches than layer on layer: a boss beside the core on the same level is a join SMLib can
+  // fail once the core's outline is changed to overlap it, where layers stacked only touch)
+  let runs = 0;
+  for (let i = 0; i < layers.length; i++) if (i === 0 || !sameRegion(outline[i], outline[i - 1], fr0, aeps, tol)) runs++;
+  const core0 = po.op === "new" && layers.length >= 2 ? coreLayers(shape, layers, outline, fr0, d, levels[0], aeps, tol) : null;
+  const core = core0 && 1 + core0.extras.length < runs ? core0 : null;
+  if (core) {
+    const lo0 = layers[0].lo, hi0 = layers[layers.length - 1].hi;
+    const s0 = sketchOf(outline[core.base], frameAt(lo0), "Base sketch");
+    if (s0) {
+      feats.push(s0.sk);
+      feats.push({ id: body, name: `Extrude ${fmt(hi0 - lo0, units)}`, type: "extrude", profile: { sketch: s0.sk.id, seeds: s0.seeds }, mode: "one", distance: lenExpr(hi0 - lo0, units), distance2: "0", taper: "0", op: "new", targets: [] } as Feature);
+      sketches++;
+      let okAll = true;
+      for (const x of core.extras) {
+        const s1 = sketchOf(x.R, frameAt(x.lo), "Boss sketch");
+        if (!s1) { okAll = false; break; }
+        feats.push(s1.sk);
+        feats.push({ id: fid("x"), name: `Boss ${fmt(x.hi - x.lo, units)}`, type: "extrude", profile: { sketch: s1.sk.id, seeds: s1.seeds }, mode: "one", distance: lenExpr(x.hi - x.lo, units), distance2: "0", taper: "0", op: "join", targets: [body] } as Feature);
+        sketches++;
+      }
+      if (okAll) first = false; else { feats.length = 0; sketches = 0; }
+    }
+  }
+  for (let i = 0, layered = !core || first; layered && i < layers.length;) {
     let j = i;
     while (j + 1 < layers.length && sameRegion(outline[j + 1], outline[i], fr0, aeps, tol)) j++;
     const lo = layers[i].lo, hi = layers[j].hi;

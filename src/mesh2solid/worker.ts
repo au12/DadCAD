@@ -38,9 +38,9 @@ function copyOut(r: ConvertResult): { r: ConvertResult; transfer: Transferable[]
 }
 
 self.onmessage = async (ev: MessageEvent) => {
-  const msg = ev.data as { type?: "warm" | "at"; id?: number; key: string; bytes?: Uint8Array; name: string; units: "mm" | "in"; features?: boolean; tolerance?: number; exclude?: StepKey; square?: number[]; at?: [number, number, number] };
+  const msg = ev.data as { type?: "warm" | "at"; id?: number; key: string; bytes?: Uint8Array; name: string; units: "mm" | "in"; features?: boolean; tolerance?: number; exclude?: StepKey; square?: number[]; at?: [number, number, number]; plainElsewhere?: boolean };
   if (msg.type === "warm") return;
-  const { id, key, bytes, name, units, features, tolerance, exclude, square } = msg;
+  const { id, key, bytes, name, units, features, tolerance, exclude, square, plainElsewhere } = msg;
   const post = (m: any, transfer: Transferable[] = []) => (self as any).postMessage({ ...m, id }, transfer);
   // Make this a step: an imported solid (a STEP file) and the point tapped on it
   if (msg.type === "at") {
@@ -59,7 +59,7 @@ self.onmessage = async (ev: MessageEvent) => {
     loadKernel().then(() => { kernelDone = true; });
     // (only says so when it actually has to wait)
     const ready = async () => { if (!kernelDone) post({ type: "progress", stage: "Getting ready", f: 0.7 }); await loadKernel(); };
-    const res = await s.run({ units, features, tolerance, exclude, square }, ready, (stage, f) => post({ type: "progress", stage, f }), {
+    const res = await s.run({ units, features, tolerance, exclude, square, plainElsewhere }, ready, (stage, f) => post({ type: "progress", stage, f }), {
       onMesh: (V, F) => { const v = Float32Array.from(V), f = Uint32Array.from(F); post({ type: "mesh", V: v, F: f }, [v.buffer, f.buffer]); },
       onRoles: (role, final) => post({ type: "roles", role, final }, [role.buffer]),
       onSolid: (r) => { const c = copyOut(r); post({ type: "solid", result: c.r }, c.transfer); },

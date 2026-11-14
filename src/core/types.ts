@@ -251,6 +251,13 @@ export interface HoleFeature extends FeatureBase {
   tapped: boolean;
   thread: ThreadSpec;
   targets: string[];
+  /**
+   * Repeat each placed hole: in a row (count, step x/y), a grid (counts across and up, steps x/y) or a ring (count
+   * round a centre, over an angle — 360 for all the way round). The counts and steps are ordinary values you can
+   * change or link to a variable. Positions in the hole plane's coordinates, like `points`.
+   */
+  pattern?: "" | "row" | "grid" | "ring";
+  patCount?: Expr; patCount2?: Expr; patDx?: Expr; patDy?: Expr; patCx?: Expr; patCy?: Expr; patAngle?: Expr;
 }
 
 export interface ThreadFeature extends FeatureBase {
@@ -585,6 +592,10 @@ export interface CadDoc {
   loads?: PrintLoad[];
   /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
   focus?: string;
+  /** printed versions: a snapshot of the part at each STL / 3MF export, newest first (see core/prints.ts) */
+  prints?: import("./prints").PrintVersion[];
+  /** big strings the printed versions share, by hash */
+  printBlobs?: Record<string, string>;
 }
 
 export const MATERIALS = [

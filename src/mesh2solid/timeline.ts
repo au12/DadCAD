@@ -5,6 +5,7 @@ import { matchThread } from "../core/threads";
 import { type V3, cross, dot, sub, unit } from "./la";
 import { type PocketRec, type Recognised, blendLevels, niceSize } from "./features";
 import { holeIntent } from "./intent";
+import { type FoundPattern, findPattern } from "../core/holepattern";
 
 let seq = 0;
 const fid = () => `m2s${Date.now().toString(36)}${(++seq).toString(36)}`;
@@ -27,7 +28,9 @@ function flatTurn(n: V3, f: V3): number {
 }
 
 /** `solo`: blends (region ids) that get a step each — one of their group's step failed, and this finds which */
-export function toSteps(body: string, rec: Recognised, units: Units, tol: number, solo?: Set<number>): StepInfo[] {
+/** `early`: blends (region ids) whose steps go first among their level — a round that failed where it came in the
+ *  order goes on before the others it meets */
+export function toSteps(body: string, rec: Recognised, units: Units, tol: number, solo?: Set<number>, early?: Set<number>): StepInfo[] {
   const out: StepInfo[] = [];
   // ---- chamfers and fillets, one step per size. A blend that leans on another (a round along a wall's top running
   // on round the fillet down its corner) goes on after it: the steps go by how deep their blends sit, then chamfers
@@ -46,7 +49,11 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
       g.idx.push(i); g.level = Math.max(g.level, level.get(b.rid) ?? 0);
     });
   }
-  groups.sort((a, b) => a.level - b.level || (a.kind === b.kind ? 0 : a.kind === "chamfer" ? -1 : 1) || b.size - a.size);
+  // (rounds of one size split up edge by edge go on longest first: a long edge rounded first leaves the short ones
+  // at its ends to meet it, which the kernel copes with far more often than the other way round)
+  const extent = (g: (typeof groups)[number]) => Math.max(...g.idx.map((i) => rec.blends[i].length ?? 0));
+  const first = (g: (typeof groups)[number]) => (early && g.idx.some((i) => early.has(rec.blends[i].rid)) ? 0 : 1);
+  groups.sort((a, b) => a.level - b.level || first(a) - first(b) || (a.kind === b.kind ? 0 : a.kind === "chamfer" ? -1 : 1) || b.size - a.size || extent(b) - extent(a));
   for (const { kind, size, size2, idx } of groups) {
     const edges = idx.map((i) => ({ body, p: rec.blends[i].edgePoint as Vec3 }));
     const b0 = rec.blends[idx[0]];
@@ -69,7 +76,7 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
   const key = (h: Recognised["holes"][number]) => [JSON.stringify(tapSpec(h)), h.kind, h.through, h.blocked, h.flat, niceSize(h.diameter, tol), h.through && !h.blocked ? 0 : niceSize(h.depth, tol),
     h.cbDiameter && niceSize(h.cbDiameter, tol), h.cbDepth && niceSize(h.cbDepth, tol), h.csDiameter && niceSize(h.csDiameter, tol), h.csAngle && Math.round(h.csAngle),
     h.nutAF && niceSize(h.nutAF, tol), h.nutDepth && niceSize(h.nutDepth, tol), h.flatDir && flatTurn(h.normal, h.flatDir).toFixed(1),
-    h.normal.map((x) => x.toFixed(4)).join(","), dot(h.origin, h.normal).toFixed(3)].join("|");
+    h.normal.map((x) => x.toFixed(4)).join(","), dot(h.origin, h.normal).toFixed(3), h.teardrop ? "td" : ""].join("|");
   const hg = new Map<string, number[]>();
   rec.holes.forEach((h, i) => { const k = key(h); (hg.get(k) ?? hg.set(k, []).get(k)!).push(i); });
   for (const idx of hg.values()) {
@@ -80,9 +87,19 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     if (Math.abs(n[2]) > 0.9) xDir = unit([1 - n[0] * n[0], -n[0] * n[1], -n[0] * n[2]]);
     // (a nut trap's flats face along the plane's x, as the Hole tool draws them)
     if (h0.flatDir) xDir = unit(sub(h0.flatDir, [n[0] * dot(h0.flatDir, n), n[1] * dot(h0.flatDir, n), n[2] * dot(h0.flatDir, n)]));
+    // (several the same: a row, a grid or a ring is one hole repeated — the plane's x turned along the holes' own
+    // spacing when that's what makes them square to it, unless a nut trap's flats fix it)
+    const loc = (xd: V3) => { const yd = cross(n, xd); return idx.map((i) => { const d = sub(rec.holes[i].origin, h0.origin); return [dot(d, xd), dot(d, yd)] as [number, number]; }); };
+    let pat: FoundPattern | null = null;
+    if (idx.length > 1) {
+      const tries: V3[] = [xDir];
+      if (!h0.flatDir) for (const i of idx.slice(1)) { const d = sub(rec.holes[i].origin, h0.origin), dn = sub(d, [n[0] * dot(d, n), n[1] * dot(d, n), n[2] * dot(d, n)]); if (Math.hypot(...dn) > 1e-6) tries.push(unit(dn)); }
+      for (const xd of tries) if ((pat = findPattern(loc(xd), Math.max(tol, 0.02)))) { xDir = xd; break; }
+    }
     const yDir = cross(n, xDir);
     const plane: PlaneDef = { origin: h0.origin as Vec3, xDir: xDir as Vec3, normal: n as Vec3 };
-    const points = idx.map((i) => { const d = sub(rec.holes[i].origin, h0.origin); return [lenExpr(dot(d, xDir), units), lenExpr(dot(d, yDir), units)] as [string, string]; });
+    const points = pat ? [[lenExpr(pat.first[0], units), lenExpr(pat.first[1], units)] as [string, string]]
+      : idx.map((i) => { const d = sub(rec.holes[i].origin, h0.origin); return [lenExpr(dot(d, xDir), units), lenExpr(dot(d, yDir), units)] as [string, string]; });
     const d = niceSize(h0.diameter, tol);
     const tap = tapSpec(h0);
     // what it's for (an M3 clearance hole, a heat-set insert…), matched to the Hole tool's presets
@@ -101,6 +118,12 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
     if (it?.cbDepth != null) f.cbDepth = lenExpr(it.cbDepth, units);
     if (h0.kind === "nutTrap") { f.nutAF = lenExpr(it?.nutAF ?? niceSize(h0.nutAF!, tol), units); f.nutDepth = lenExpr(it?.nutDepth ?? niceSize(h0.nutDepth!, tol), units); }
     for (const k of ["insertSize", "nutSize", "magnetSize", "bearingSize", "screwSize"] as const) if (it?.[k]) f[k] = it[k];
+    if (pat) {
+      f.pattern = pat.pattern; f.patCount = `${pat.count}`;
+      if (pat.count2 != null) f.patCount2 = `${pat.count2}`;
+      if (pat.dx != null) { f.patDx = lenExpr(pat.dx, units); f.patDy = lenExpr(pat.dy ?? 0, units); }
+      if (pat.cx != null) { f.patCx = lenExpr(pat.cx, units); f.patCy = lenExpr(pat.cy ?? 0, units); f.patAngle = `${pat.angle ?? 360}`; }
+    }
     out.push({ feature: f, blends: [], holes: idx, threads: [] });
   }
   // ---- chamfered far rims of through holes: a chamfer on the hole's edge, after the hole, one step per size
@@ -117,6 +140,22 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
       id: fid(), name: `Chamfer ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`, type: "chamfer", faces: [], bodies: [], pickMode: "edges",
       edges: idx.map((i) => ({ body, p: rec.holes[i].rimChamfer!.edgePoint as Vec3 })), distance: lenExpr(size, units),
       ...(size2 != null ? { unequal: true, distance2: lenExpr(size2, units), face: { body, p: c0.along.p as Vec3, n: c0.along.n as Vec3 } } : {}),
+    };
+    out.push({ feature: f as Feature, blends: [], holes: idx, threads: [] });
+  }
+  // ---- teardrop roofs over holes on their side: a Teardrop step after the holes, one per way up and slope
+  const drops = new Map<string, number[]>();
+  const slope = (deg: number) => (Math.abs(deg - Math.round(deg / 5) * 5) < 1 ? Math.round(deg / 5) * 5 : +deg.toFixed(1));
+  rec.holes.forEach((h, i) => {
+    if (!h.teardrop) return;
+    const k = `${h.teardrop.up.map((x) => (Math.round(x * 500) / 500 || 0).toFixed(3)).join(",")}|${slope(h.teardrop.angle)}|${h.teardrop.flat}`;
+    (drops.get(k) ?? drops.set(k, []).get(k)!).push(i);
+  });
+  for (const idx of drops.values()) {
+    const t0 = rec.holes[idx[0]].teardrop!;
+    const f = {
+      id: fid(), name: `Teardrop${idx.length > 1 ? `s ×${idx.length}` : ""}`, type: "teardrop",
+      faces: idx.map((i) => ({ body, p: rec.holes[i].teardrop!.point as Vec3 })), up: t0.up.map((x) => +x.toFixed(6)) as Vec3, angle: `${slope(t0.angle)}`, flat: t0.flat,
     };
     out.push({ feature: f as Feature, blends: [], holes: idx, threads: [] });
   }

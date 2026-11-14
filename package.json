@@ -1,6 +1,6 @@
 {
   "name": "dadcad",
-  "version": "0.22.1",
+  "version": "0.23.0",
   "description": "Quick, touch-first parametric CAD for busy tinkerers",
   "scripts": {
     "dev": "vite",
@@ -16,7 +16,8 @@
     "test:viewfit": "node tests/viewfit.mjs",
     "test:sketchdbl": "node tests/sketchdbl.mjs",
     "test:import": "node tests/import.mjs",
-    "test:buildvolume": "node tests/buildvolume.mjs"
+    "test:buildvolume": "node tests/buildvolume.mjs",
+    "test:back": "node tests/back.mjs"
   },
   "keywords": [],
   "author": "",
@@ -30,7 +31,7 @@
     "manifold-3d": "3.5.4",
     "opentype.js": "^2.0.0",
     "three": "^0.187.0",
-    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/42dede8de1b8f7d3b80e77c4a4a5ebbf4484c81a"
+    "wasmlib": "https://codeload.github.com/au12/WASMLib/tar.gz/a997d438ad564ff510c85fe882386485c0efb2de"
   },
   "devDependencies": {
     "@classcad/smlibwasm": "^0.6.2",

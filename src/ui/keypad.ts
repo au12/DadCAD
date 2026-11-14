@@ -3,6 +3,7 @@
 // phone), never the phone's own keyboard. It takes sums, units and variables ("40/2", "3/8in", "wall*2"), shows
 // right away whether it can read what you typed, and the ⌨ key swaps to the device keyboard for anything else.
 // With a real keyboard you can just type while it's open.
+import { hold, release } from "./wakelock";
 import { h, icon, touchUI, uiZoom, zpx } from "./dom";
 
 export interface KeypadField { label?: string; value: string; /** this one's units, if not the keypad's */ kind?: "len" | "angle" | "count" }
@@ -49,6 +50,7 @@ export function closeKeypad(apply = true) {
   const k = cur; if (!k) return;
   cur = null;
   k.el.remove();
+  release("keypad");
   window.dispatchEvent(new Event("keypad"));
   document.removeEventListener("pointerdown", outside, true);
   document.removeEventListener("keydown", keys, true);
@@ -170,6 +172,8 @@ function render(k: Open) {
 /** open the keypad (closing, and keeping, any other one first) */
 export function openKeypad(o: KeypadOpts) {
   closeKeypad(true);
+  // (you're likely measuring the real thing: the screen stays on while the keypad's open)
+  hold("keypad");
   const touch = touchUI();
   const fields = o.fields.length ? o.fields : [{ value: "" }];
   const input = h("input", {

@@ -29,6 +29,9 @@ if (process.env.SAVEMESH) {
 }
 if (process.env.TREEDBG) g.TREEDBG = +process.env.TREEDBG;
 if (process.env.PIPEDBG) g.PIPEDBG = 1;
+if (process.env.DBG) g.DBG = 1;
+if (process.env.NOGOAL) g.NOGOAL = 1;
+for (const k of ["WELD0", "NOEASE", "NOFOLD", "NOREZIP"]) if (process.env[k]) g[k] = 1;
 if (process.env.TURNDBG) g.TURNDBG = 1;
 if (process.env.TURNOUT) g.TURNOUT = (sk: any) => writeFileSync(process.env.TURNOUT!, JSON.stringify(sk));
 if (process.env.NOTURN) g.M2S_NOTURN = 1;

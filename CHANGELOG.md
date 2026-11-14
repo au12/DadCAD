@@ -1,5 +1,49 @@
 # Changelog
 
+## v0.23.0 — 2026-11-14
+
+Printed brackets import the way they were made: their rounds come back as fillet steps, their screw holes as one hole repeated in a grid, sideways holes as teardrops — and finding a part's faces takes half the time. Exports of threads are clean and five times quicker, every print is kept as a version you can go back to, and on a phone, Back finally steps back instead of leaving.
+
+### Added
+- **Hole repeats.** The Hole tool's new *Repeat* lays every hole you place out in a **row**, a **grid** or a **ring** — how many, and the spacing (or the ring's centre and how far round), each a value you can type or drive from a variable. Four corner holes are one hole and *Grid 2 × 2* now, not four positions to move one by one. The panel says how many holes it makes in all.
+- **Printed versions.** Every STL or 3MF export keeps a snapshot of the part as it was printed, with a small picture. *File → Printed versions* lists them, newest first, each with a note you can add later ("too tight", "perfect"); open one as a copy to compare, or put the part back to it — one undo. The same part exported twice is one version; an imported file's data is kept once however many versions share it; the last 30 are kept. They travel in the project file.
+- **Share an export.** On a phone or tablet the Export dialog's *Send it* offers **Share**: the file goes to the system's share sheet — straight into Bambu Handy, PrusaSlicer, AirDrop or Files — instead of a download you then have to go and find. *Download* is still there, and the choice is remembered.
+- **Back does what you'd expect.** Android's Back gesture (and the browser's Back button) used to leave DadCAD in the middle of a sketch. Now it closes the keypad, then a menu, dialog or panel, then puts the tool down, then asks before leaving a sketch with changes (*Keep sketching / Discard / Finish sketch*). Only with nothing left to close does it leave.
+- **Trace edges.** In the photo tool, once the photo is straight and to scale, *Trace edges* draws the part's outline for you: a dark part on light paper (or a light one on dark) comes back as sketch lines along its straight sides — corners where they cross — and smooth curves round its holes and rounds, ready to tidy, dimension and extrude.
+- **Trace a photo and Import a file on the start screen,** where the paused Tutorial button was: one tap from an empty part to the photo tool, or to bringing in an STL, 3MF, STEP or SCAD.
+- **The screen stays awake** while the keypad is open (you're probably measuring the real thing), while an import works, and while a build takes more than a couple of seconds — and only then.
+- **Your parts are kept.** DadCAD asks the browser to keep its storage on the first save, so a phone short of space (or Safari after a week unused) doesn't clear your parts, and the cloud icon says *on this device only* whenever the server hasn't got the latest.
+- **Mesh import: holes in rows, grids and rings come back as a count.** Matching holes that are a row, a grid or a ring come back as one Hole step with a Repeat. Adam's L-bracket's eight counterbored holes are two *Counterbores for M4 cap screws* steps, each a 2 × 2 grid; the storage unit's four countersunk holes one step and a grid.
+- **Mesh import: teardrop holes.** A hole printed on its side with a pointed roof (or a flat-topped one) comes back as a round Hole step and a *Teardrop* step — which way is up, the roof's slope, pointed or flat — instead of keeping the part a solid.
+
+### Faster
+- **Finding a mesh's faces takes half the time.** A fit stops as soon as it can't reach the tolerance, the sums it solves are built without a function call per point, and a doughnut-shaped round's centre line is searched on a few dozen points before all of them. Finding faces on the 21k-triangle bracket: 12 s → 6 s.
+- **The plain solid doesn't wait for the steps.** On a device with cores to spare it's built in a worker of its own, so *Use it as it is* has the solid as soon as it's ready, while the steps are still being worked out.
+- **Thread exports 5× quicker, and clean.** STL and 3MF exports of a threaded body now use the same even grid the view draws threads with, stitched watertight to the faces beside it: an M8 × 30 bolt exports in 0.44 s instead of 2.2 s, with under 2% of its thread's triangles folded (the kernel's mesher folded 6–32%, by up to 0.03 mm). If a grid can't be sealed, it falls back to the old way.
+
+### Changed
+- **Mesh import reads the rounds of printed parts.** Tested on six of Adam's brackets:
+  - *Rounds the face finder split up* — a round between two flat faces seen as a few narrow strips — are put back together as one rounded edge and come back as a fillet step.
+  - *Rounds that ease into their faces* (not quite a circle across) come back as the fillet that fits them best, the corners where they meet allowed that much more room in the surface check.
+  - *A round that runs along another* (a top-edge round carried along a side round) is told apart from a chain of rounds across, so the one isn't mistaken for the other.
+  - A round that failed where it came in the order is tried first; rounds tried one at a time to find the one that wouldn't go on are put back together after, if they still go on together.
+  - Where a looser check of the rounds leaves gaps in the rebuilt solid, it's run again strictly instead of giving up on the steps.
+  - The base of a part that's a plate with bosses on it is drawn as the plate's outline pushed through the whole height, the bosses as sketches on it.
+
+  Before → after on one laptop core (`node bench/meshimport.mjs`):
+
+  | Bracket | Triangles | Time | Comes back as |
+  |---|---|---|---|
+  | `bracket3` | 6.8k | **8.8 → 2.1 s** | Two sketches pushed out, 44 rounded edges as fillet steps, eight counterbored holes as two Hole steps each a 2 × 2 grid (before: a solid, one fillet step, eight loose holes) |
+  | `bracket1.5` | 8.3k | **10.8 → 6.0 s** | Sketches, 44 rounded and 8 bevelled edges as steps, the holes as two grids |
+  | `Bracket2` | 7.1k | 12.6 → 9.6 s | A solid that opens, its holes as steps (before: "1 of 103 faces couldn't be made") |
+  | `Bracket8` | 17k | 28.1 → 20.9 s | A solid with 34 rounded and 3 bevelled edges and four hole steps |
+  | `bracket-med` | 21k | 37.3 → 30.4 s | A solid with its holes and a few rounds as steps |
+  | `bracket4` | 19k | 52.0 → 49.2 s | A solid with 5 rounded and 8 bevelled edges and six hole steps |
+
+  The last four still don't come back as sketches — see Honest limitations. The storage unit (28.7 → 26.9 s), desk clamp (3.8 → 3.3 s) and USB-C insert come back as before.
+- **Hole steps from older parts** open unchanged; *Repeat* starts at *Once*.
+
 ## v0.22.1 — 2026-11-13
 
 The floor grid is your printer's bed now, and one tap under Home shows the whole space it can print in.

@@ -65,7 +65,7 @@ export interface EdgeMesh { lines: ArrayLike<number>; edgeGroups: { start: numbe
  * `grid` (the view only): the tolerance and turn for faces a backend samples on a grid instead of meshing (a thread's
  * flank) — cheap, so it can be finer than `tolerance`, which a threaded body raises to keep the general mesher quick
  */
-export interface MeshOptions { tolerance: number; angularTolerance: number; grid?: { tolerance: number; angularTolerance: number } }
+export interface MeshOptions { tolerance: number; angularTolerance: number; grid?: { tolerance: number; angularTolerance: number }; /** displayMesh for export: the grid-sampled faces meet their neighbours point for point (watertight) */ sealed?: boolean }
 
 /** what every handle can do */
 export interface Topo {

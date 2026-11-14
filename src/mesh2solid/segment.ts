@@ -1,7 +1,7 @@
 // Mesh segmentation into analytic regions by model-driven region growing (ported from Unfacet's segment.py).
 import * as fit from "./fit";
 import type { Model, ThreadModel } from "./fit";
-import { Heap, type V3, UF, addScaled, dot, eigh3, fitCircle2d, percentile, perpBasis, scatter, sub, unit, hyp } from "./la";
+import { Heap, type V3, UF, add, addScaled, cross, dot, eigh3, fitCircle2d, percentile, perpBasis, scale, scatter, sub, unit, hyp } from "./la";
 import type { Topo } from "./mesh";
 
 const COPLANAR = (0.5 * Math.PI) / 180;
@@ -74,6 +74,13 @@ class Ctx {
     }
     return v;
   }
+  private shareOrder = new Map<number, [number, number][]>();
+  /** a group's neighbours, the one sharing the longest boundary first (then the gentlest bend) */
+  byShare(g: number): [number, number][] {
+    let l = this.shareOrder.get(g);
+    if (!l) { const sh = this.gshare[g]; l = [...this.gadj[g]].sort((x, y) => (sh.get(y[0]) ?? 0) - (sh.get(x[0]) ?? 0) || x[1] - y[1]); this.shareOrder.set(g, l); }
+    return l;
+  }
   trisOf(gs: number[]): number[] { const out: number[] = []; for (const g of gs) for (const t of this.groups[g]) out.push(t); return out; }
   /** how much fitting growth has done (triangles fitted, summed over every fit): how hard it's tried */
   work = 0;
@@ -116,8 +123,7 @@ function seedRegion(ctx: Ctx, seed: number, allowed: Set<number>, taken: Map<num
     // the neighbour sharing the longest boundary first: a cylinder strip's next strip (a long shared side) before the
     // end of a fillet that merely touches its short end, however gently that one bends
     const g0 = order[i];
-    const nb = [...ctx.gadj[g0]].sort((x, y) => (ctx.gshare[g0].get(y[0]) ?? 0) - (ctx.gshare[g0].get(x[0]) ?? 0) || x[1] - y[1]);
-    for (const [n, a] of nb) if (allowed.has(n) && !seen.has(n) && !taken.has(n) && a < ctx.smooth) { seen.add(n); order.push(n); }
+    for (const [n, a] of ctx.byShare(g0)) if (allowed.has(n) && !seen.has(n) && !taken.has(n) && a < ctx.smooth) { seen.add(n); order.push(n); }
   }
   let best: [number[], Model] = [order.slice(0, 1), fit.clean(fit.fitPlane(ctx.topo.pts(ctx.topo.verts(ctx.groups[seed]))))];
   if (!ctx.stripLike(seed)) return best;
@@ -322,6 +328,10 @@ export function estimateSag(topo: Topo, smoothDeg = 40, skip?: Uint8Array): numb
 }
 
 export function segment(topo: Topo, o: SegmentOptions): Region[] {
+  // (fits that can't come within the tolerance give up early: see fit.withGoal)
+  return fit.withGoal(o.tol, () => segmentIn(topo, o));
+}
+function segmentIn(topo: Topo, o: SegmentOptions): Region[] {
   const fixedTris = new Uint8Array(topo.nf);
   for (const r of o.fixed ?? []) for (const t of r.tris) fixedTris[t] = 1;
   // curved models may only bend through flat facets as far as this mesh's own facets bend (already-found threads
@@ -380,6 +390,7 @@ export function segment(topo: Topo, o: SegmentOptions): Region[] {
   if (o.threads !== false) regions = detectThreads(topo, regions, o.tol);
   regions = absorbIntoThreads(topo, regions);
   regions = absorbSlivers(topo, regions, o.tol);
+  regions = stripFillets(topo, regions, o.tol, ctx.maxAngle);
   T("threads");
   return renumber(regions);
 }
@@ -970,7 +981,8 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
     }
     return false;
   };
-  const slivers = regions.filter((r) => r.tris.length >= 2 && (thin(r) || speck(r)));
+  // (a lone facet counts when it's thin: a needle the mesher left where two faces meet has no surface of its own)
+  const slivers = regions.filter((r) => (r.tris.length >= 2 && (thin(r) || speck(r))) || (r.tris.length === 1 && r.kind !== "thread" && thin(r)));
   if (!slivers.length) return regions;
   const L = triLabels(topo, regions);
   const byId = new Map(regions.map((r) => [r.id, r]));
@@ -989,4 +1001,145 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
     gone.add(r.id);
   }
   return gone.size ? regions.filter((r) => !gone.has(r.id)) : regions;
+}
+
+/**
+ * Rounds cut so coarsely they're a facet or two across (a small round on a gentle edge — the top of a rib meeting a
+ * wall) grow as strips no surface pins down: a "cylinder" of radius 150, a plane, freeform scraps. Between two flat
+ * faces meeting at an edge the round is known from the faces themselves: the cylinder tangent to both through the
+ * strip's edges. A strip of narrow regions lying between two big flat faces, every corner of it on that cylinder,
+ * becomes one region on it — however few facets it has.
+ */
+export function stripFillets(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  const L = triLabels(topo, regions);
+  const byId = new Map(regions.map((r) => [r.id, r]));
+  const area = new Map(regions.map((r) => [r.id, topo.area(r.tris)]));
+  let total = 0; for (const a of area.values()) total += a;
+  const extOf = (r: Region) => {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of topo.verts(r.tris)) { const p = topo.vertex(v); for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); } }
+    return hyp(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  };
+  const ext = new Map(regions.map((r) => [r.id, extOf(r)]));
+  // (a narrow region: much longer than wide, and small beside the part)
+  const narrow = (r: Region) => r.kind !== "thread" && area.get(r.id)! < 0.02 * total && area.get(r.id)! / Math.max(ext.get(r.id)!, 1e-9) < 0.15 * ext.get(r.id)!;
+  const bigPlane = (r: Region) => r.model?.type === "plane" && !narrow(r) && area.get(r.id)! > 0.002 * total;
+  // the boundary between each region pair: its corner points
+  const rail = new Map<string, Set<number>>();
+  const nb = new Map<number, Map<number, number>>();
+  for (let i = 0; i < topo.adjA.length; i++) {
+    const a = L[topo.adjA[i]], b = L[topo.adjB[i]];
+    if (a === b) continue;
+    for (const [x, y] of [[a, b], [b, a]]) {
+      const k = `${x},${y}`; let s = rail.get(k); if (!s) rail.set(k, (s = new Set())); s.add(topo.adjE0[i]); s.add(topo.adjE1[i]);
+      let m = nb.get(x); if (!m) nb.set(x, (m = new Map())); m.set(y, (m.get(y) ?? 0) + 1);
+    }
+  }
+  const cand = new Set(regions.filter(narrow).map((r) => r.id));
+  const merged: Region[] = [], gone = new Set<number>();
+  const outwardOf = (r: Region): V3 => { let n: V3 = [0, 0, 0]; for (const t of r.tris) n = addScaled(n, [topo.TN[3 * t], topo.TN[3 * t + 1], topo.TN[3 * t + 2]], topo.TA[t]); return unit(n); };
+  const attempt = (comp: number[], A: Region, B: Region): { tris: number[]; model: Model } | { drop: number[] } | null => {
+      const nA = outwardOf(A), nB = outwardOf(B);
+      const pA = (A.model as any), pB = (B.model as any);
+      const cosT = dot(nA, nB);
+      // a real edge between them, not two faces facing the same or opposite ways
+      if (!(cosT < Math.cos(4 * Math.PI / 180) && cosT > -Math.cos(4 * Math.PI / 180))) return null;
+      const e = unit(cross(nA, nB));
+      // a point on both planes (nearest the strip)
+      const vs = new Set<number>(); for (const k of comp) for (const v of topo.verts(byId.get(k)!.tris)) vs.add(v);
+      const cen = [...vs].reduce<V3>((acc, v) => add(acc, scale(topo.vertex(v), 1 / vs.size)), [0, 0, 0]);
+      const dA = dot(sub(cen, pA.origin), pA.normal), dB = dot(sub(cen, pB.origin), pB.normal);
+      // q = cen − α·nA' − β·nB' with nA' / nB' the planes' own normals: solve the 2×2 for α, β
+      const nAp = pA.normal as V3, nBp = pB.normal as V3, c = dot(nAp, nBp), det = 1 - c * c;
+      if (det < 1e-6) return null;
+      const al = (dA - c * dB) / det, be = (dB - c * dA) / det;
+      const q = sub(sub(cen, scale(nAp, al)), scale(nBp, be));
+      // the strip's edges on each face: which way from the edge, and how far
+      const railOf = (F: Region) => { const out: V3[] = []; for (const k of comp) for (const v of rail.get(`${k},${F.id}`) ?? []) { const d = sub(topo.vertex(v), q); out.push(sub(d, scale(e, dot(d, e)))); } return out; };
+      const ra = railOf(A), rb = railOf(B);
+      if (ra.length < 2 || rb.length < 2) return null;
+      const uA = unit(ra.reduce<V3>((a, x) => add(a, x), [0, 0, 0])), uB = unit(rb.reduce<V3>((a, x) => add(a, x), [0, 0, 0]));
+      const med = (x: number[]) => [...x].sort((a, b) => a - b)[x.length >> 1];
+      const da = med(ra.map((x) => Math.hypot(...x))), db = med(rb.map((x) => Math.hypot(...x)));
+      if (!(Math.abs(da - db) <= Math.max(4 * tol, 0.05 * Math.max(da, db)))) return null;
+      // the faces' angle, and the round's centre on its bisector: r / sin(half the angle) out from the edge
+      const ca = dot(uA, uB);
+      if (!(ca > -0.999 && ca < 0.999)) return null;
+      const half = Math.acos(ca) / 2, w = unit(add(uA, uB));
+      const P = [...vs].map((v) => sub(topo.vertex(v), q));
+      const err = (r: number) => {
+        const o = scale(w, r / Math.sin(half));
+        let worst = 0;
+        for (const p of P) { const d = sub(p, o), perp = sub(d, scale(e, dot(d, e))); worst = Math.max(worst, Math.abs(Math.hypot(...perp) - r)); }
+        return worst;
+      };
+      // its size: the radius the strip's corners agree on best (from where it starts back from the edge, to begin with)
+      const r0 = ((da + db) / 2) * Math.tan(half);
+      if (!(r0 > 2 * tol) || !Number.isFinite(r0)) return null;
+      let lo = 0.5 * r0, hi = 2 * r0;
+      const gr = (Math.sqrt(5) - 1) / 2;
+      let x1 = hi - gr * (hi - lo), x2 = lo + gr * (hi - lo), f1 = err(x1), f2 = err(x2);
+      for (let it = 0; it < 60 && hi - lo > 1e-6 * r0; it++) {
+        if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - gr * (hi - lo); f1 = err(x1); }
+        else { lo = x1; x1 = x2; f1 = f2; x2 = lo + gr * (hi - lo); f2 = err(x2); }
+      }
+      const r = (lo + hi) / 2;
+      const axisPt = add(q, scale(w, r / Math.sin(half)));
+      const m: Model = { type: "cylinder", origin: axisPt, axis: e, radius: r };
+      // every corner of the strip on it, and its facets facing its way
+      // (pieces that aren't on it — the end of a round where it meets a corner — are left out, and it's worked out again
+      // without them)
+      const off = comp.filter((k) => topo.verts(byId.get(k)!.tris).some((v) => { const p = topo.vertex(v); return Math.abs(fit.distance1(m, p[0], p[1], p[2])) > 2 * tol; }));
+      if (off.length) return { drop: off };
+      const tris = comp.flatMap((k) => byId.get(k)!.tris);
+      const dd = topo.regionData(tris);
+      // (facets facing its way; their middles may sag off it as far as the mesher let them — the round is known from the
+      // faces either side, not fitted to these few facets, so a long flat facet can't pass for it)
+      // (needles — facets far thinner than the tolerance across — face anywhere and don't count)
+      { const cm = Math.cos(maxAngle); let bad = false;
+        for (let i = 0; i < tris.length; i++) {
+          const t = tris[i];
+          const a = topo.vertex(topo.F[3 * t]), b = topo.vertex(topo.F[3 * t + 1]), cc = topo.vertex(topo.F[3 * t + 2]);
+          const longest = Math.max(Math.hypot(...sub(a, b)), Math.hypot(...sub(b, cc)), Math.hypot(...sub(cc, a)));
+          if (topo.TA[t] < 2 * tol * longest) continue;
+          const nm = fit.normalAt(m, [dd.C[3 * i], dd.C[3 * i + 1], dd.C[3 * i + 2]]);
+          if (Math.abs(nm[0] * dd.N[3 * i] + nm[1] * dd.N[3 * i + 1] + nm[2] * dd.N[3 * i + 2]) < cm) { bad = true; break; }
+        }
+        if (bad) return null; }
+      return { tris, model: fit.clean(m) };
+    };
+  // each pair of big flat faces meeting at a real edge, and the narrow regions lying close to both: the pieces of the
+  // round between them, if there's one
+  const planes = regions.filter(bigPlane);
+  let size = 0; for (const e of ext.values()) size = Math.max(size, e);
+  const W = Math.max(0.5, 0.05 * size);
+  const vertsOf = new Map<number, number[]>(regions.map((r) => [r.id, topo.verts(r.tris)]));
+  const within = (k: number, P: Region) => { const m = P.model as any; return vertsOf.get(k)!.every((v) => Math.abs(dot(sub(topo.vertex(v), m.origin), m.normal)) <= W); };
+  for (let i = 0; i < planes.length; i++) for (let j = i + 1; j < planes.length; j++) {
+    const A = planes[i], B = planes[j];
+    const cosT = Math.abs(dot((A.model as any).normal, (B.model as any).normal));
+    if (cosT > Math.cos(4 * Math.PI / 180)) continue;
+    const near = [...cand].filter((k) => !gone.has(k) && within(k, A) && within(k, B));
+    if (!near.length) continue;
+    const inNear = new Set(near), done = new Set<number>();
+    for (const s0 of near) {
+      if (done.has(s0)) continue;
+      let comp = [s0]; done.add(s0);
+      for (let q = 0; q < comp.length; q++) for (const n of nb.get(comp[q])?.keys() ?? []) if (inNear.has(n) && !done.has(n)) { done.add(n); comp.push(n); }
+      // (it has to reach both faces)
+      const touches = (F: Region) => comp.some((k) => nb.get(k)?.has(F.id));
+      if (!touches(A) || !touches(B)) continue;
+      for (let tries = 0; tries < 3 && comp.length; tries++) {
+        const r = attempt(comp, A, B);
+        if ((globalThis as any).STRIPDBG) console.log("strip", A.id, B.id, comp.join(","), r ? ("drop" in r ? "drop " + r.drop.join(",") : "OK r=" + (r.model as any).radius) : "null");
+        if (!r) break;
+        if ("drop" in r) { const d = new Set(r.drop); comp = comp.filter((k) => !d.has(k)); if (!touches(A) || !touches(B)) break; continue; }
+        comp.forEach((k) => gone.add(k));
+        merged.push({ id: comp[0], tris: r.tris, model: r.model, kind: "cylinder", groups: comp.reduce((a, k) => a + byId.get(k)!.groups, 0) });
+        break;
+      }
+    }
+  }
+  if (!merged.length) return regions;
+  return [...regions.filter((r) => !gone.has(r.id)), ...merged];
 }

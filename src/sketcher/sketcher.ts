@@ -180,6 +180,7 @@ export class Sketcher {
       vp: host.vp, sk: () => this.sk, local: (e) => this.local(e), units: host.units, ctx: host.ctx,
       asset: host.asset, addAsset: host.addAsset, toast: host.toast,
       commit: (l) => this.host.commit(l), changed: () => this.host.changed(),
+      addDrawing: (prims, label) => this.addDrawing(prims, label),
     });
     this.group.add(this.photo.group, this.gridGroup, this.drawGroup, this.previewGroup);
     this.gridGroup.userData.noFit = true; this.previewGroup.userData.noFit = true;
@@ -704,6 +705,22 @@ export class Sketcher {
     return data;
   }
 
+  /**
+   * One step back (Esc, or the phone's Back): pending shape → shape in progress → selection → tool. False when there's
+   * nothing left to step back from but the sketch itself.
+   */
+  stepBack(): boolean {
+    if (this.tool === "photo" && this.photo.escape()) return true;
+    if (this.opBusy) this.opBack();
+    else if (this.pending) this.cancelPending();
+    else if (this.dimPending) { this.dimPending = null; this.closePill(); this.render(); }
+    else if (this.pts.length || this.chainStart || this.firstDrag) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); this.host.changed(); }
+    else if (this.selection.size) { this.selection.clear(); this.render(); this.host.changed(); }
+    else if (this.tool !== "select") this.setTool("select");
+    else return false;
+    return true;
+  }
+
   // -------------------------------------------------------------- input
   private onKey = (e: KeyboardEvent) => {
     if (!this.active) return;
@@ -713,14 +730,7 @@ export class Sketcher {
     if (e.key === "Escape") {
       e.preventDefault();
       (document.activeElement as HTMLElement)?.blur?.();
-      if (this.tool === "photo" && this.photo.escape()) return;
-      if (this.opBusy) this.opBack();
-      else if (this.pending) this.cancelPending();
-      else if (this.dimPending) { this.dimPending = null; this.closePill(); this.render(); }
-      else if (this.pts.length || this.chainStart || this.firstDrag) { this.chainStart = null; this.lastPointId = null; this.resetTool(); this.render(); this.host.changed(); }
-      else if (this.selection.size) { this.selection.clear(); this.render(); this.host.changed(); }
-      else if (this.tool !== "select") this.setTool("select");
-      else this.host.exit();
+      if (!this.stepBack()) this.host.exit();
       return;
     }
     // Tab: the next of the snaps that overlap here

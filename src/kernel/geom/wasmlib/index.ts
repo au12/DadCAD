@@ -383,7 +383,7 @@ class Body extends Base implements Shape {
     if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
     const g = o.grid ?? o;
     const m = W.displayMesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: this.curveDeg(o), surfaceAngleTolDeg: o.angularTolerance * DEG },
-      { tol: g.tolerance, angleDeg: Math.max(1, g.angularTolerance * DEG), maxPoints: 250_000 });
+      { tol: g.tolerance, angleDeg: Math.max(1, g.angularTolerance * DEG), maxPoints: 250_000, ...(o.sealed ? { sealed: true } : {}) });
     const faceGroups: { start: number; count: number }[] = [];
     for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };

@@ -5,6 +5,7 @@
 //
 // The review is something to question, not just read: tap a step and its faces light up; leave it in the solid if it
 // isn't wanted as a step; flip between the mesh and the part it became; tap a spot that's off the mesh to fly to it.
+import { hold, release } from "./wakelock";
 import * as THREE from "three";
 import type { Feature, ImportFeature } from "../core/types";
 import { uid } from "../core/types";
@@ -189,6 +190,8 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
       onSteps: (s) => { st.steps = s; if (i === cur && !st.placed) render(); },
     });
     st.job = job;
+    hold(`import${i}`);
+    void job.promise.catch(() => {}).finally(() => { if (st.job === job || st.job === null) release(`import${i}`); });
     try {
       const r = await job.promise;
       if (st.job !== job) return;

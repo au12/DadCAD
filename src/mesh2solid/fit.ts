@@ -118,21 +118,24 @@ export function residuals(code: number, x: number[], P: Pts, out: Float64Array) 
 export function normalEquations(code: number, x: number[], P: Pts, A: Float64Array, g: Float64Array) {
   const n = P.length / 3, m = x.length;
   A.fill(0); g.fill(0);
-  const j = new Float64Array(m);
-  const acc = (r: number) => {
-    for (let p = 0; p < m; p++) { const jp = j[p]; if (jp === 0) continue; g[p] += jp * r; for (let q = p; q < m; q++) A[p * m + q] += jp * j[q]; }
-  };
   if (code === SPHERE) {
-    j[3] = -1;
+    // (∂r/∂c = −(p−c)/|p−c|, ∂r/∂R = −1: the 4×4 sums written out)
+    let a00 = 0, a01 = 0, a02 = 0, a11 = 0, a12 = 0, a22 = 0, s0 = 0, s1 = 0, s2 = 0, g0 = 0, g1 = 0, g2 = 0, g3 = 0;
     for (let i = 0; i < n; i++) {
       const dx = P[3 * i] - x[0], dy = P[3 * i + 1] - x[1], dz = P[3 * i + 2] - x[2];
-      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-300;
-      j[0] = -dx / d; j[1] = -dy / d; j[2] = -dz / d;
-      acc(d - x[3]);
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-300, id = 1 / d;
+      const j0 = -dx * id, j1 = -dy * id, j2 = -dz * id, r = d - x[3];
+      a00 += j0 * j0; a01 += j0 * j1; a02 += j0 * j2; a11 += j1 * j1; a12 += j1 * j2; a22 += j2 * j2;
+      s0 -= j0; s1 -= j1; s2 -= j2;
+      g0 += j0 * r; g1 += j1 * r; g2 += j2 * r; g3 -= r;
     }
+    A[0] = a00; A[1] = a01; A[2] = a02; A[3] = s0; A[5] = a11; A[6] = a12; A[7] = s1; A[10] = a22; A[11] = s2; A[15] = n;
+    g[0] = g0; g[1] = g1; g[2] = g2; g[3] = g3;
   } else {
+    const j = new Float64Array(m);
     let ax = x[3], ay = x[4], az = x[5];
     const l = hyp(ax, ay, az) || 1; ax /= l; ay /= l; az /= l;
+    const il = 1 / l;
     const c6 = Math.cos(x[6]), s6 = Math.sin(x[6]);
     for (let i = 0; i < n; i++) {
       const vx = P[3 * i] - x[0], vy = P[3 * i + 1] - x[1], vz = P[3 * i + 2] - x[2];
@@ -150,12 +153,26 @@ export function normalEquations(code: number, x: number[], P: Pts, A: Float64Arr
       }
       // (w/ρ is the unit radial direction; kw already carries the 1/ρ it needs)
       j[0] = ko * wx * ir + ka * ax; j[1] = ko * wy * ir + ka * ay; j[2] = ko * wz * ir + ka * az;
-      j[3] = (kw * wx) / l; j[4] = (kw * wy) / l; j[5] = (kw * wz) / l;
-      acc(r);
+      j[3] = kw * wx * il; j[4] = kw * wy * il; j[5] = kw * wz * il;
+      for (let p = 0; p < m; p++) {
+        const jp = j[p];
+        g[p] += jp * r;
+        const row = p * m;
+        for (let q = p; q < m; q++) A[row + q] += jp * j[q];
+      }
     }
   }
   for (let p = 0; p < m; p++) for (let q = 0; q < p; q++) A[p * m + q] = A[q * m + p];
 }
+
+/**
+ * The distance a fit has to come within to be any use (set by `bestFit` and `withGoal` around their fits): once the
+ * root-mean-square distance is several times that and barely falling, the fit can't pass its check — the largest
+ * distance is never below the mean — so it stops there instead of iterating on (most fits tried in segmenting are of
+ * the wrong kind of surface, and those were most of its time).
+ */
+let goal = 0;
+export function withGoal<T>(tol: number, f: () => T): T { const was = goal; goal = tol; try { return f(); } finally { goal = was; } }
 
 function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
   const m = x0.length, n = P.length / 3;
@@ -165,27 +182,32 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
   let cost = 0; for (let i = 0; i < n; i++) cost += r[i] * r[i];
   let rn = new Float64Array(n);
   let lam = 1e-3;
-  const A = new Float64Array(m * m), g = new Float64Array(m);
+  const A = new Float64Array(m * m), g = new Float64Array(m), M = new Array<number>(m * m), b = new Array<number>(m);
+  const xn = new Array<number>(m);
+  const g2 = goal * goal * n;
   for (let it = 0; it < iters; it++) {
     normalEquations(code, x, P, A, g);
     let improved = false, done = false;
+    const before = cost;
     for (let inner = 0; inner < 10; inner++) {
-      const M = Array.from(A);
-      for (let k = 0; k < m; k++) M[k * m + k] += lam * (A[k * m + k] + 1e-12);
-      const dx = solve(M, Array.from(g, (v) => -v), m);
+      for (let k = 0; k < m * m; k++) M[k] = A[k];
+      for (let k = 0; k < m; k++) { M[k * m + k] += lam * (A[k * m + k] + 1e-12); b[k] = -g[k]; }
+      const dx = solve(M, b, m);
       if (!dx) { lam *= 10; continue; }
-      const xn = x.map((v, k) => v + dx[k]);
+      for (let k = 0; k < m; k++) xn[k] = x[k] + dx[k];
       residuals(code, xn, P, rn);
       let cn = 0; for (let i = 0; i < n; i++) cn += rn[i] * rn[i];
       if (Number.isFinite(cn) && cn < cost) {
         // (settled: the step bought next to nothing — a fit that won't pass stops here too, instead of creeping on)
         done = cost - cn < 1e-8 * cost + 1e-16;
-        x = xn; const t = r; r = rn; rn = t; cost = cn;
+        x = xn.slice(); const t = r; r = rn; rn = t; cost = cn;
         lam = Math.max(lam / 5, 1e-12); improved = true; break;
       }
       lam *= 10;
     }
     if (!improved || done) break;
+    // (hopeless: still far off on average after a few steps, and hardly moving)
+    if ((globalThis as any).NOGOAL !== 1 && g2 > 0 && it >= 4 && ((cost > 25 * g2 && before - cost < 0.1 * before) || (it >= 8 && cost > 4 * g2 && before - cost < 0.02 * before))) break;
   }
   return x;
 }
@@ -335,14 +357,18 @@ export function allowSpindle<T>(f: () => T): T { const was = spindle; spindle = 
 
 export function fitTorus(P0: Pts, N0: Pts, ext: number): Model | null {
   const n = P0.length / 3; if (n < 4) return null;
-  // the tube's radius is searched for on a spread of the points (each try fits a circle through all it's given); the
-  // fit that follows uses them all
-  let P = P0, N = N0;
-  if (n > 160) { const k = n, idx = new Int32Array(160); for (let i = 0; i < 160; i++) idx[i] = Math.floor((i * (k - 1)) / 159); P = gather(P0, idx); N = gather(N0, idx); }
+  // the tube's radius is searched for on a spread of the points (each try fits a circle through all it's given): the
+  // rough search on a few dozen, the close one on up to 160; the fit that follows uses them all
+  const spread = (k: number): [Pts, Pts] => {
+    if (n <= k) return [P0, N0];
+    const idx = new Int32Array(k); for (let i = 0; i < k; i++) idx[i] = Math.floor((i * (n - 1)) / (k - 1));
+    return [gather(P0, idx), gather(N0, idx)];
+  };
+  const [Pc, Nc] = spread(48), [P, N] = spread(160);
   let best: [number, number] | null = null;
   for (const sgn of [1, -1]) for (let i = 0; i < 14; i++) {
     const r = sgn * ext * 1e-3 * Math.pow(2000, i / 13);
-    const s = torusSpine(P, N, r).score;
+    const s = torusSpine(Pc, Nc, r).score;
     if (!best || s < best[0]) best = [s, r];
   }
   const r0 = best![1];
@@ -396,7 +422,7 @@ export const centroidCap = (tol: number) => Math.max(2 * tol, sagCap);
 /** does `m` explain a region's vertices V and triangle centroids / normals C, N? */
 export function check(m: Model | null, V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number): boolean {
   if (!m) return false;
-  if (maxDist(m, V) > tol) return false;
+  for (let i = 0; i < V.length; i += 3) if (Math.abs(distance1(m, V[i], V[i + 1], V[i + 2])) > tol) return false;
   if (m.type === "plane" && C.length) {
     // a flat face's facets all face exactly its way; a gently bending strip next to it (the start of a fillet, say)
     // can stay within the distance tolerance, but never within this
@@ -411,7 +437,7 @@ export function check(m: Model | null, V: Pts, C: Pts, N: Pts, tol: number, maxA
     }
     // triangle interiors must stay near the surface too: a curved model can pass through every vertex of a few long
     // flat facets, while real CAD tessellations keep their chord sag far below this
-    if (m.type !== "plane" && maxDist(m, C) > centroidCap(tol)) return false;
+    if (m.type !== "plane") { const cap = centroidCap(tol); for (let i = 0; i < C.length; i += 3) if (Math.abs(distance1(m, C[i], C[i + 1], C[i + 2])) > cap) return false; }
   }
   return true;
 }
@@ -429,6 +455,9 @@ export function sanity(m: Model | null, ext: number, centre?: V3): boolean {
 /** fit the simplest primitive (in `types` order) that explains the data */
 export function bestFit(V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number, types: readonly Analytic[] = ORDER, sample = 800): Model | null {
   if (V.length / 3 < 3) return null;
+  return withGoal(tol, () => bestFitIn(V, C, N, tol, maxAngle, types, sample));
+}
+function bestFitIn(V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number, types: readonly Analytic[], sample: number): Model | null {
   const ext = ptpMax(V);
   const centre = mean(V);
   const nv = V.length / 3, nc = C.length / 3;

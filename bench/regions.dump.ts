@@ -9,6 +9,7 @@ import { read3MF } from "../src/io/export";
 const f = process.env.M2S_FILE!;
 if (process.env.DBGALL) (globalThis as any).DBG = 1;
 if (process.env.SEGT) (globalThis as any).SEGT = 1;
+if (process.env.STRIPDBG) (globalThis as any).STRIPDBG = 1;
 (globalThis as any).M2S_PROF = {};
 let bytes = new Uint8Array(readFileSync(f));
 if (/\.3mf$/i.test(f)) bytes = read3MF(bytes)[0].stl;

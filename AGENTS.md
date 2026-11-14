@@ -79,6 +79,12 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   printer's whole space, only its far walls tinted (`side: BackSide`) so it never veils the part, in `helpers` (never
   picked, framed or in product shots), hidden with the grid in sketches, remembered per device. Adam's call, v0.22.1.
   `tests/buildvolume.mjs` checks it.
+- **Back steps back, it doesn't leave** (`src/ui/back.ts`, `App.backStep`; v0.23): one spare history entry on top; Back
+  closes the keypad, then a menu / modal / tray / browser, then the tool (a sketch's `stepBack`, as Esc), then the
+  sketch (asking first when it has changes), then the model selection; only with nothing open does it leave DadCAD. A
+  new panel or mode that can be open must be closed by `backStep`. `tests/back.mjs` checks it.
+- **The screen stays awake** (`src/ui/wakelock.ts`, by reason) while the keypad is open, an import runs, or a build takes
+  over 2 s — never otherwise.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
 - **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
@@ -206,8 +212,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **The view's mesh isn't the export's** (`Shape.displayMesh` vs `mesh`): on WASMLib, big twisted B-spline faces (a
   thread's flank, long twisted extrusions, lofts) are sampled on a grid by WASMLib's `displayMesh`, because SMLib's
   tessellator folds up to a third of a thread's triangles (dark stripes along every thread, v0.16–v0.17.0). Don't send
-  them back through the tessellator for the view; exports keep `mesh` (watertight). Seams aren't drawn as edges
-  (`displayEdges` says which they are). `tests/threadview.test.ts` checks threads draw unfolded and on their surface.
+  them back through the tessellator for the view. Exports of threaded bodies use the grid too, **sealed**
+  (`grid.sealed`: each grid's rim stitched to its neighbours' tessellation points, v0.23), and fall back to `mesh` if the
+  result isn't watertight (`watertight` in `engine.ts`); everything else exports `mesh`. Seams aren't drawn as edges
+  (`displayEdges` says which they are). `tests/threadview.test.ts` checks threads draw unfolded and on their surface,
+  `tests/threadexport.test.ts` that exports are watertight with under 2% folded.
 - **Revolve across the axis** (`revolveRegions` in `engine.ts`): kernels only sweep what lies on one side of the axis
   (SMLib quietly makes a broken one-face part otherwise), so the engine cuts the profile at the axis — folded and swept
   once all the way round (or from half a turn for a shape the same on both sides), each side swept and joined part of
@@ -222,7 +231,9 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
   on one thread. Deferred, and moot now SMLib is the kernel; see ROADMAP before re-arguing threads for SMLib.
 - **Project files (`.dadcad`) are plain, human-readable JSON.** Old projects must keep opening — when the
-  document model changes, migrate on load rather than breaking older files.
+  document model changes, migrate on load rather than breaking older files. Printed versions (`prints`, big strings
+  shared once in `printBlobs`, `core/prints.ts`) ride along in the file but are never evaluated, undone or snapshotted
+  into each other.
 - Feature references are geometric (points on geometry, re-matched after edits). When a match is lost, **warn
   and ask the user to re-pick — never silently guess.**
 - Big files to know: `src/app.ts` (app shell, ~5.5k lines), `src/kernel/engine.ts` (feature evaluation),
@@ -284,6 +295,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   slack; the sketches of one frame share one origin shift and one snap, or a union of rounded layers stops lining up.
   The solver confirms dof 0 and that nothing moved more than the slack, and the tree is built and checked again
   defined; if it doesn't hold, the sketch comes in as drawn. `core/define.ts` is the workings *Finish defining* will use.
+- **Repeats are counts** (`core/holepattern.ts`, v0.23): a hole group that's a row, a grid square to its plane or a ring
+  (`findPattern`, within the slack) is one placed hole and a Repeat; the plane's x is turned along the holes' spacing to
+  make a grid square to it. A hole on its side with a pointed or flat-topped roof (`teardropRoof` in `features.ts`) is a
+  round hole and a Teardrop step after it.
 - **Holes are read for what they're for** (`intent.ts`): matched to the Hole tool's presets (`core/fasteners`, ISO 273
   clearances, `ISO` heads in `core/library`) only when the measurement is within a few hundredths of the preset and its
   fit, and a depth that suits it; sizes chosen so the engine makes exactly what was measured (a preset plus a fit, or
@@ -293,6 +308,14 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Stand it square** (`square.ts`): offered from the flat faces found (the biggest direction to its nearest axis,
   up when it's a near thing; the biggest square to it to the next). The turn is an option (`square`, part of
   `optionsKey` and the session's faces key), applied to the read mesh — never to the file's bytes.
+- **Rounds the fitter missed** (`segment.ts`, `features.ts`, v0.23): narrow strips between two big planes that fit a
+  cylinder tangent to both are one strip fillet (`stripFillets`, up to `STRIP_FACES` faces); a round that eases into its
+  faces is the best circular fillet within a slack (`easingRounds`; the slack widens its corners' allowance). A round
+  runs *along* its supports or *round* them (`runsAlong`) — chains are only rounds that don't run along. The fold check
+  lets a round's points move onto planes through the target unless a base build left gaps: then it's run again strict
+  (`strictFolds`). Rounds tried one by one are put back together after they pass, if they still pass (one more check).
+- **The plain solid is built beside the steps** (`client.ts`, v0.23): with two or more workers it's its own job
+  (`plainElsewhere`), so it's offered as soon as it's ready, not after the first round of steps.
 - **Make this a step** (`makestep.ts`, `only` in `pipeline.ts`): the solid's own mesh with its faces as the kernel has them
   (`KnownFaces` in `convert.ts`: exact surfaces when the triangles lie on them, else fitted by kind), the feature under
   the tap (a round with the same-size rounds it runs into) and nothing else, at most two build-and-checks, no tree.
@@ -378,6 +401,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:viewfit` | Automatic framing: follows a shrinking preview, Confirm keeps new work in view, panels make room, desktop + phone | CI runs it |
 | `npm run test:sketchdbl` | Sketch Select: double-click / double-tap opens a line's or circle's size on the keypad, desktop + phone | CI runs it |
 | `npm run test:import` | Files in without a menu: an STL dropped opens the import in the view, steps lit and confirmed, the same file remembered; a picture dropped / pasted goes to the photo tool, an SVG pasted becomes sketch lines; a hole tapped on an imported solid made a step; a tilted file stood square; desktop + phone | CI runs it |
+| `npm run test:back` | Back steps back: puts the tool down, asks before leaving a sketch with changes, never leaves the page; desktop + phone | CI runs it |
 | `npm run test:buildvolume` | The floor grid covers the bed; the build-volume box follows the printer's size, lights its button, hides in sketches, is remembered; desktop + phone | CI runs it |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |

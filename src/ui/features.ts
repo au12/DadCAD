@@ -4,6 +4,7 @@ import { BOARDS, LIBRARY_KINDS, SCREW_LENGTHS, defaultSize, sizeLabel, type Libr
 import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
+import { holePositions } from "../core/holepattern";
 import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "../core/threads";
 import type {
   BoolOp, ConstructFeature, ConstructKind, Feature, FeatureType, GeoRef, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
@@ -449,6 +450,16 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "expr", diagram: "headDepth", key: "cbDepth", label: "Counterbore depth", unit: "len", show: (f) => f.kind === "counterbore" },
       { kind: "expr", diagram: "headD", key: "csDiameter", label: "Countersink Ø", unit: "len", show: (f) => f.kind === "countersink" },
       { kind: "expr", diagram: "headAngle", key: "csAngle", label: "Countersink angle", unit: "angle", show: (f) => f.kind === "countersink" },
+      // (repeats: every placed hole copied in a row, a grid or a ring — roadmap B9)
+      { kind: "segment", key: "pattern", label: "Repeat", options: [{ value: "", label: "Once" }, { value: "row", label: "Row" }, { value: "grid", label: "Grid" }, { value: "ring", label: "Ring" }], onChange: (f, app) => setHolePattern(f, app.doc.units) },
+      { kind: "expr", key: "patCount", label: "How many", unit: "count", show: (f) => !!f.pattern && f.pattern !== "grid" },
+      { kind: "expr", key: "patCount", label: "Across (x)", unit: "count", show: (f) => f.pattern === "grid" },
+      { kind: "expr", key: "patCount2", label: "Up (y)", unit: "count", show: (f) => f.pattern === "grid" },
+      { kind: "expr", key: "patDx", label: "Step x", unit: "len", signed: true, show: (f) => f.pattern === "row" || f.pattern === "grid" },
+      { kind: "expr", key: "patDy", label: "Step y", unit: "len", signed: true, show: (f) => f.pattern === "row" || f.pattern === "grid" },
+      { kind: "expr", key: "patCx", label: "Ring centre x", unit: "len", signed: true, show: (f) => f.pattern === "ring" },
+      { kind: "expr", key: "patCy", label: "Ring centre y", unit: "len", signed: true, show: (f) => f.pattern === "ring" },
+      { kind: "expr", key: "patAngle", label: "Round by", unit: "angle", show: (f) => f.pattern === "ring" },
       { kind: "note", text: (f, app) => holeNote(f, app) },
     ],
   },
@@ -1008,8 +1019,22 @@ function setNut(f: any, label: string) {
   const n = NUTS.find((x) => x.label === label) ?? NUTS[2];
   f.nutSize = n.label; f.diameter = `${n.clearance}mm`; f.nutAF = `${n.af}mm`; f.nutDepth = `${+(n.height + 0.2).toFixed(1)}mm`; if (!f.fit || f.fit === "exact") f.fit = "snug";
 }
+/** a Repeat chosen: sensible first values (the steps 10 mm, a ring of 6 round the face's origin) */
+function setHolePattern(f: any, u: Units) {
+  const L = (mm: number) => LEN(u, mm);
+  if (!f.pattern) return;
+  f.patCount ??= f.pattern === "ring" ? "6" : "3";
+  f.patCount2 ??= "2";
+  f.patDx ??= L(10); f.patDy ??= f.pattern === "grid" ? L(10) : L(0);
+  f.patCx ??= L(0); f.patCy ??= L(0); f.patAngle ??= "360";
+}
+/** how many holes the step makes: the placed ones and their repeats */
+function holeCount(f: any, app: App): number {
+  try { const ctx = { ...app.evalCtx(), units: app.doc.units }; return holePositions(f, (x) => evaluate(x, ctx), (x) => evaluate(x, { ...ctx, angle: true })).length; } catch { return f.points.length; }
+}
 function holeNote(f: any, app: App): string {
   if (!f.plane) return "Tap a flat face to place the first hole.";
+  if (f.pattern) f = { ...f, points: { length: holeCount(f, app) } };
   if (f.embed) return `${f.points.length} pocket${f.points.length === 1 ? "" : "s"} for something sealed inside: the print pauses when it reaches the top of the pocket so you can drop it in, then prints over it. The pause goes into the 3MF for PrusaSlicer; Export lists the height for other slicers. Something has to print over it (a later step), or there's nothing to seal it in.`;
   const fit = FITS.find((x) => x.value === f.fit);
   const fitTxt = fit && fit.add ? ` Fit ${fit.label.toLowerCase()} adds ${fit.add} mm to the size — ${fit.about}.` : "";
@@ -1297,7 +1322,7 @@ function holePointsField(app: App, f: any) {
   });
   return h("div", { class: "field pick" + (app.activePick === "points" ? " active" : "") },
     h("button", { class: "pick-head", onclick: () => app.setActivePick("points") },
-      h("span", { class: "field-label" }, "Positions"), h("span", { class: "pick-val" + (f.points.length ? "" : " empty") }, f.plane ? `${f.points.length} on face` : "Tap a flat face"), h("span", { class: "unit" }, u)),
+      h("span", { class: "field-label" }, "Positions"), h("span", { class: "pick-val" + (f.points.length ? "" : " empty") }, f.plane ? `${f.points.length} on face${f.pattern ? `, ${holeCount(f, app)} in all` : ""}` : "Tap a flat face"), h("span", { class: "unit" }, u)),
     list);
 }
 

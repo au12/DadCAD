@@ -58,6 +58,9 @@ jobs:
       - name: Bed grid and build volume test (desktop + phone)
         run: npm run test:buildvolume
 
+      - name: "Back steps back through what's open (desktop + phone)"
+        run: npm run test:back
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

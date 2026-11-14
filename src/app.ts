@@ -1,4 +1,7 @@
 // DadCAD application controller: document, history, modes, selection and all chrome.
+import { type PrintVersion, recordPrint, unpackSnapshot } from "./core/prints";
+import { installBack } from "./ui/back";
+import * as wake from "./ui/wakelock";
 import * as THREE from "three";
 import { parseDXF, parseSVG, primsBox, scalePrim, sketchToPrims, toDXF, toSVG, type VPrim } from "./io/vector";
 import { askUnits, meshUnitChoices } from "./ui/units";
@@ -17,7 +20,7 @@ import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo,
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { byKey, CONSTRAIN, DESK_CONSTRAIN, DESK_MODIFY, DIMENSION, DRAW, familyOf, lastOf, MODIFY, PHOTO, remember, SELECT_HINT, toolInfo, toolName, type SkFamily, type SkTool } from "./ui/sketchtools";
 import { isSystem } from "./core/solver";
-import { Store, type ProjectInfo } from "./storage/store";
+import { type SyncStatus, Store, type ProjectInfo } from "./storage/store";
 import { dataUrlBytes, downloadBlob, printColors, read3MF, safeName, to3MF, toSTL } from "./io/export";
 import { projectConstruct } from "./sketcher/ops";
 import { modelSnapData, type ModelSnaps } from "./sketcher/snapping";
@@ -97,7 +100,9 @@ export class App {
     /** the last colour painted with */
     paint: "",
     /** how a drag turns the view: round what you grab, or round the middle of the view (the classic turntable) */
-    orbit: "object" as "object" | "classic" };
+    orbit: "object" as "object" | "classic",
+    /** exports go to a download or the share sheet */
+    exportVia: "download" as "download" | "share" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   private el: Record<string, HTMLElement> = {};
@@ -152,7 +157,13 @@ export class App {
       asset: (id) => this.doc.assets?.[id],
       addAsset: (url) => { const id = uid("img"); (this.doc.assets ??= {})[id] = url; return id; },
     });
-    this.kernel.onBusy = (b) => this.el.busy.classList.toggle("on", b);
+    // (a build that runs on past a couple of seconds keeps the screen on until it's done)
+    let longBuild: ReturnType<typeof setTimeout> | null = null;
+    this.kernel.onBusy = (b) => {
+      this.el.busy.classList.toggle("on", b);
+      if (b && !longBuild) longBuild = setTimeout(() => wake.hold("build"), 2000);
+      if (!b) { if (longBuild) clearTimeout(longBuild); longBuild = null; wake.release("build"); }
+    };
     this.store.onStatus = (s) => this.renderSyncStatus(s);
     this.settings = { ...this.settings, ...(await this.store.getSetting("settings", this.settings)) };
     this.settings.snap = { ...DEFAULT_SNAP, ...(this.settings.snap ?? {}) };
@@ -254,7 +265,7 @@ export class App {
   }
   private lastSnapshot: string | null = null;
   /** undo snapshots leave out the photo data: pictures never change once added, so they stay in doc.assets */
-  private snap(d: CadDoc = this.doc) { return JSON.stringify(d, (k, v) => (k === "assets" ? undefined : v)); }
+  private snap(d: CadDoc = this.doc) { return JSON.stringify(d, (k, v) => (k === "assets" || k === "prints" || k === "printBlobs" ? undefined : v)); }
   /** rolled back: the undo / redo buttons (and keys) step the timeline's slider one place left or right instead */
   private stepping() { return this.mode === "model" && !this.readOnly && this.doc.rollback != null; }
   private step(d: -1 | 1) {
@@ -307,6 +318,8 @@ export class App {
   private restore(json: string) {
     const doc = JSON.parse(json) as CadDoc;
     if (this.doc.assets) doc.assets = this.doc.assets;
+    // (printed versions are a record of exports: undo doesn't take them back)
+    if (this.doc.prints) { doc.prints = this.doc.prints; doc.printBlobs = this.doc.printBlobs; }
     // (the version stamp's revision counts exports: undo doesn't take it back)
     doc.revision = this.doc.revision; doc.stampDate = this.doc.stampDate; doc.stampKey = this.doc.stampKey;
     // a change like any other: newer than what was saved (or the server would keep the copy from before the undo)
@@ -382,8 +395,8 @@ export class App {
   }
   private docForEval(): CadDoc {
     // the kernel never needs the photos
-    if (!this.draft) return { ...this.doc, assets: undefined };
-    const d: CadDoc = { ...this.doc, assets: undefined, features: [...this.doc.features], focus: this.draft.id };
+    if (!this.draft) return { ...this.doc, assets: undefined, prints: undefined, printBlobs: undefined };
+    const d: CadDoc = { ...this.doc, assets: undefined, prints: undefined, printBlobs: undefined, features: [...this.doc.features], focus: this.draft.id };
     // Delete bodies: while picking, the bodies stay in sight (lit up as picked) so you can see and change what goes
     const draft = this.draft.type === "delete" ? { ...this.draft, suppressed: true } : this.draft;
     if (this.draftIsNew) {
@@ -1650,7 +1663,7 @@ export class App {
     this.sketchEntry = this.entryPoint();
     // show the model as it was before this sketch
     const idx = this.doc.features.indexOf(sk);
-    this.kernel.evaluate({ ...this.doc, rollback: idx }, this.detail).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
+    this.kernel.evaluate({ ...this.doc, assets: undefined, prints: undefined, printBlobs: undefined, rollback: idx }, this.detail).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
     this.renderSketchDisplays();
     this.sketcher.snapCfg = this.settings.snap;
     this.sketcher.begin(sk);
@@ -1719,6 +1732,7 @@ export class App {
     this.redoStack = [];
     const doc = JSON.parse(entry.doc) as CadDoc;
     if (this.doc.assets) doc.assets = this.doc.assets; // photos added here are tidied away on the next save
+    if (this.doc.prints) { doc.prints = this.doc.prints; doc.printBlobs = this.doc.printBlobs; }
     doc.modified = Date.now(); // newer than the sketch's own saves, so they don't win over it
     this.doc = doc; this.lastSnapshot = this.snap();
     this.selection = [];
@@ -3744,6 +3758,12 @@ export class App {
       if (/<svg[\s>]/i.test(text)) { e.preventDefault(); void this.takeFiles([new File([text], "Pasted drawing.svg", { type: "image/svg+xml" })]); }
     });
   }
+  /** the start screen's Trace a photo: a sketch on the top plane with the photo tool open, asking for the picture */
+  tracePhoto() {
+    if (this.readOnly || this.mode !== "model") return;
+    this.createSketch(this.selectedPlane() ?? { ...STD_PLANES.XY });
+    this.pickSkTool("photo");
+  }
   /** files dropped or pasted, each to where it belongs */
   async takeFiles(files: File[]) {
     const f = files[0];
@@ -3797,6 +3817,10 @@ export class App {
     const picked = this.selectedBodies().filter((id) => ids.includes(id));
     let chosen = new Set(picked.length ? picked : ids);
     let quality: "draft" | "normal" | "fine" = "normal";
+    // (where it goes: a download, or — where the device can hand files to other apps — the share sheet: the slicer
+    // app, AirDrop, Files)
+    const canShare = canShareFiles();
+    let via: "download" | "share" = canShare && this.settings.exportVia === "share" ? "share" : "download";
     const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad", checked = false) => {
       const list = [...chosen];
       this.lastExportIds = list;
@@ -3818,10 +3842,10 @@ export class App {
             this.toast(`${names} didn't work with full-detail threads (${prep.problems[0].error}) — check the exported file`, "warn");
           }
         }
-        if (fmtName === "dadcad") { downloadBlob(JSON.stringify(this.doc), `${base}.dadcad`, "application/json"); }
+        if (fmtName === "dadcad") { await this.deliver(JSON.stringify(this.doc), `${base}.dadcad`, "application/json", via); }
         else if (fmtName === "step") {
           const buf = await this.kernel.exportSTEP(list.map((id) => ({ id, name: this.bodyName(id), color: this.bodyColor(id) })));
-          downloadBlob(buf, `${base}.step`, "model/step");
+          await this.deliver(buf, `${base}.step`, "model/step", via);
         } else {
           this.toast("Meshing for export…");
           const fit = this.settings.fit;
@@ -3835,18 +3859,25 @@ export class App {
             const parts = [n ? `${n} round hole${n === 1 ? "" : "s"} by ${trimNum(comp, 3)} mm` : "", tn ? `${tn} thread${tn === 1 ? "" : "s"} by ${trimNum(tc, 3)} mm a side` : ""].filter(Boolean);
             this.toast(parts.length ? `Adjusted for your printer: ${parts.join(", ")} (the design keeps its true sizes)` : "Nothing to adjust for your printer — no round holes or threads");
           }
-          if (fmtName === "stl") downloadBlob(toSTL(meshes), `${base}.stl`, "model/stl");
+          let thumbUrl: string | undefined;
+          try { thumbUrl = this.vp.renderThumbnail(160, 160, "image/webp") ?? undefined; } catch { /* optional */ }
+          if (fmtName === "stl") await this.deliver(toSTL(meshes), `${base}.stl`, "model/stl", via);
           else {
             let thumb: Uint8Array | undefined;
             try { const t = this.vp.renderThumbnail(256, 256, "image/png"); if (t) thumb = dataUrlBytes(t); } catch { /* optional */ }
             const pauses = this.pausePlan().map((p) => ({ z: p.printZ, note: `Insert: ${p.names.join(", ")}` }));
-            downloadBlob(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf");
+            await this.deliver(to3MF(meshes, meshes.map((m) => this.bodyName(m.id)), meshes.map((m) => this.bodyColor(m.id)), thumb, pauses) as Uint8Array<ArrayBuffer>, `${base}.3mf`, "model/3mf", via);
             if (pauses.length) this.toast(`${pauses.length} pause${pauses.length === 1 ? "" : "s"} written for PrusaSlicer — open the 3MF as a project`);
             const pal = printColors(meshes, meshes.map((m) => this.bodyColor(m.id)));
             if (pal.length > 1 && !pauses.length) this.toast(`${pal.length} colours, painted onto filaments 1–${pal.length} in the order shown`);
           }
+          // (a printed version: the part as it went to the printer, to come back to — "which one did I print on Tuesday?")
+          if (!this.readOnly) {
+            recordPrint(this.doc, { at: Date.now(), format: fmtName, note: "", thumbnail: thumbUrl, bodies: list.map((id) => this.bodyName(id)), revision: this.doc.revision });
+            this.scheduleSave();
+          }
         }
-        this.closeModal();
+        if (via !== "share" || fmtName === "dadcad" || fmtName === "step") this.closeModal();
       } catch (e: any) { this.toast("Export failed: " + e.message, "error"); }
     };
     const render = () => {
@@ -3860,6 +3891,9 @@ export class App {
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Bodies"),
           h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))),
           refs.length ? h("p", { class: "note" }, `Reference bodies aren't exported: ${refs.map((id) => this.bodyName(id)).join(", ")}.`) : null),
+        canShare ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Send it"),
+          h("div", { class: "segmented" }, ...([["download", "Download"], ["share", "Share…"]] as const).map(([k, label]) => h("button", { class: "seg" + (via === k ? " on" : ""), onclick: () => { via = k; this.settings.exportVia = k; this.saveSettings(); render(); } }, label))),
+          h("p", { class: "note" }, via === "share" ? "Opens your device's share sheet: send it straight to your slicer app, AirDrop it, or save it to Files." : "Saved to your downloads.")) : null,
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
         this.fitField(render),
@@ -3868,6 +3902,65 @@ export class App {
       this.modal("Export", body, true);
     };
     render();
+  }
+  /**
+   * Hand a finished file over: downloaded, or offered to the share sheet. Sharing needs a fresh tap (a browser only lets
+   * a tap open the share sheet, and building the file can take longer than that tap lasts), so the file comes back as a
+   * Share button to press — with Download beside it if the share sheet won't take it.
+   */
+  async deliver(data: BlobPart, name: string, type: string, via: "download" | "share") {
+    if (via !== "share" || !canShareFiles()) { downloadBlob(data, name, type); return; }
+    const file = new File([data instanceof Blob ? data : new Blob([data], { type })], name, { type });
+    await new Promise<void>((done) => {
+      const share = async () => {
+        try { await navigator.share({ files: [file], title: name }); this.closeModal(); done(); }
+        catch (e: any) { if (e?.name !== "AbortError") { this.toast("Couldn't share that here — downloading it instead", "warn"); downloadBlob(file, name, type); this.closeModal(); done(); } }
+      };
+      this.modal("Ready to send", h("div", null,
+        h("p", { class: "muted" }, `${name} is ready. Tap Share to send it to your slicer app, AirDrop or Files.`),
+        h("div", { class: "row-actions end" },
+          h("button", { class: "btn", onclick: () => { downloadBlob(file, name, type); this.closeModal(); done(); } }, icon("download", 18), "Download"),
+          h("button", { class: "btn primary", onclick: () => void share() }, icon("share", 18), "Share…"))));
+      setTimeout(done, 0);
+    });
+  }
+  /** Printed versions: each STL / 3MF export, newest first — a note, open a copy, or go back to it */
+  printsDialog() {
+    const list = this.doc.prints ?? [];
+    const when = (t: number) => new Date(t).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+    const body = h("div", { class: "prints" },
+      list.length ? null : h("p", { class: "muted" }, "Nothing printed yet. Each time you export an STL or 3MF, the part as it was is kept here, with a note you can add (\"too tight\", \"perfect\")."),
+      ...list.map((p, i) => {
+        const note = h("input", { class: "input print-note", value: p.note, placeholder: "Add a note — how did it print?", "aria-label": "Note",
+          onchange: (e: Event) => { p.note = (e.target as HTMLInputElement).value.trim(); this.scheduleSave(); } }) as HTMLInputElement;
+        return h("div", { class: "print-row" },
+          p.thumbnail ? h("img", { class: "print-thumb", src: p.thumbnail, alt: "" }) : h("div", { class: "print-thumb" }),
+          h("div", { class: "print-info" },
+            h("strong", null, `${when(p.at)} · ${p.format.toUpperCase()}${p.revision ? ` · rev ${p.revision}` : ""}${i === 0 ? " · latest" : ""}`),
+            h("span", { class: "muted" }, p.bodies.join(", ")),
+            note),
+          h("div", { class: "print-actions" },
+            h("button", { class: "btn small", title: "Open this version as a new part, leaving this one as it is", onclick: () => void this.openPrintCopy(p) }, "Open a copy"),
+            h("button", { class: "btn small", disabled: this.readOnly, title: "Put the part back as it was then (one undo brings it back)", onclick: () => this.restorePrint(p) }, "Go back to this")));
+      }));
+    this.modal("Printed versions", body, true);
+  }
+  private restorePrint(p: PrintVersion) {
+    const s = unpackSnapshot(p.snap, this.doc.printBlobs ?? {});
+    Object.assign(this.doc, s);
+    this.closeModal();
+    this.commit("Go back to a printed version");
+    this.toast(`Back to the version printed ${new Date(p.at).toLocaleDateString()} — Undo puts it back`);
+  }
+  private async openPrintCopy(p: PrintVersion) {
+    const s = unpackSnapshot(p.snap, this.doc.printBlobs ?? {});
+    const d = newDoc(`${this.doc.name} (printed ${new Date(p.at).toLocaleDateString()})`, s.units);
+    Object.assign(d, s);
+    if (this.doc.assets) d.assets = { ...this.doc.assets };
+    await this.store.save(d);
+    this.closeModal();
+    this.loadDoc(d);
+    this.toast(`Opened a copy: ${d.name}`);
   }
   /** the printer's build volume (mm), from Settings */
   bedSize(): [number, number, number] {
@@ -5012,7 +5105,10 @@ export class App {
         h("button", { class: "btn primary", onclick: () => this.startSketch() }, icon("sketch", 18), "Make Sketch"),
         h("button", { class: "btn ghost", onclick: () => this.projectsDialog() }, icon("folder", 18), "Open File"),
         h("button", { class: "btn ghost", onclick: () => this.makeDialog() }, icon("create", 18), "Templates"),
-        TUTORIALS_PAUSED ? comingSoon(h("button", { class: "btn ghost" }, icon("learn", 18), "Tutorial")) : h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")));
+        // (where the paused Tutorial button was: the photo tool and a file to bring in, two of the quickest ways in)
+        h("button", { class: "btn ghost", onclick: () => this.tracePhoto() }, icon("photo", 18), "Trace a photo"),
+        h("button", { class: "btn ghost", onclick: () => this.importFile() }, icon("import", 18), "Import a file"),
+        ...(TUTORIALS_PAUSED ? [] : [h("button", { class: "btn ghost", onclick: () => this.tutorial.chooser() }, icon("learn", 18), "Tutorial")])));
     E.stage = h("main", { class: "stage" }, E.viewport, E.empty, E.hint, E.layersBtn, E.selBtn, E.selPop, E.viewBtns, E.context, E.histBtns, E.tlBtn, E.sketchbar, E.sheet, E.panel, E.params, E.browser, E.toolHelp);
     // the timeline's section: its name (and where the slider is) above, the steps, and jump-to-end at the right
     E.tlStatus = h("span", { class: "tl-status" });
@@ -5022,6 +5118,40 @@ export class App {
     root.append(E.top, E.stage, h("footer", { class: "bottom" }, E.tlSection, E.tray, E.flyout, E.dock), E.toasts, E.splash);
     this.renderDock();
     this.wireDropAndPaste();
+    installBack(() => this.backStep());
+  }
+  /**
+   * The phone's Back: closes the topmost thing open — the keypad, a menu, a dialog, a tray or panel, the tool in hand
+   * (a step back inside a sketch, as Esc), the sketch itself (asking first if it has changes). False with nothing open:
+   * then Back leaves DadCAD as usual.
+   */
+  backStep(): boolean {
+    if (keypadOpen()) { closeKeypad(false); return true; }
+    if (this.pop) { this.closePopMenu(true); return true; }
+    if (document.querySelector(".modal")) { this.closeModal(); return true; }
+    if (this.openTray) { this.closeTray(); return true; }
+    if (this.el.browser.classList.contains("open")) { this.toggleBrowser(); return true; }
+    switch (this.mode) {
+      case "feature": this.cancelFeature(); return true;
+      case "import": this.importView?.cancel(); return true;
+      case "sketch": {
+        if (this.sketcher.stepBack()) return true;
+        const sk = this.editingSketch;
+        const changed = !!sk && (JSON.stringify(sk) !== this.sketchBefore || this.sketcher.busy);
+        if (!changed) { this.finishSketch(true); return true; }
+        this.modal("Leave the sketch?", h("div", null,
+          h("p", { class: "muted" }, "Finish keeps what you've drawn; Discard puts the sketch back as it was."),
+          h("div", { class: "row-actions end" },
+            h("button", { class: "btn", onclick: () => this.closeModal() }, "Keep sketching"),
+            h("button", { class: "btn danger", onclick: () => { this.closeModal(); this.cancelSketch(true); } }, "Discard"),
+            h("button", { class: "btn primary", onclick: () => { this.closeModal(); this.finishSketch(true); } }, "Finish sketch"))));
+        return true;
+      }
+      case "model":
+        if (this.selection.length) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return true; }
+        return false;
+      default: this.exitMode(); return true;
+    }
   }
   private renderTop() {
     const E = this.el;
@@ -5042,11 +5172,15 @@ export class App {
     E.finish.style.display = this.mode === "sketch" ? "" : "none";
     document.title = `${this.doc.name} · DadCAD`;
   }
-  private renderSyncStatus(s: { online: boolean; syncing: boolean; error?: string }) {
+  private renderSyncStatus(s: SyncStatus) {
     const el = this.el.sync; clear(el);
+    // "on this device only" whenever the server hasn't the latest of this part: offline, or not pushed yet
+    const local = !s.syncing && (!s.online || !this.store.onServer(this.doc.id)) && !!s.localOnly;
     el.append(icon(s.online ? "cloud" : "cloudOff", 22));
-    el.className = "icon-btn sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off");
-    el.title = s.online ? (s.syncing ? "Syncing to server…" : "Saved to server") : "Offline — saved on this device";
+    if (local) el.append(h("span", { class: "sync-local" }, "on this device only"));
+    el.className = "icon-btn sync" + (s.syncing ? " syncing" : "") + (s.online ? "" : " off") + (local ? " local" : "");
+    el.title = s.syncing ? "Syncing to server…" : local ? (s.online ? "Saved on this device — sending it to the server" : "Saved on this device only — the server isn't reachable") : s.online ? "Saved to server" : "Offline — saved on this device";
+    if (s.persisted === false && local) el.title += ". The browser may clear it if the device runs short of space — install DadCAD, or keep the server running";
     el.setAttribute("aria-label", el.title);
   }
   /** tapping the storage badge saves right away and says where the part lives */
@@ -5084,6 +5218,7 @@ export class App {
         { label: "Your parts", icon: "folder", run: () => this.projectsDialog() },
         { label: "New part", icon: "plus", run: () => this.newProject() },
         { label: "Export", icon: "export", run: () => this.exportDialog() },
+        { label: "Printed versions", icon: "printer", run: () => this.printsDialog() },
         { label: "Share link", icon: "share", run: () => this.shareDialog() },
         { label: "Import", icon: "import", run: () => this.importFile() },
         { label: "Tutorials", icon: "learn", run: () => this.tutorial.chooser(), soon: TUTORIALS_PAUSED },
@@ -5988,6 +6123,10 @@ function segDist(p: Vec3, a: Vec3, b: Vec3) {
 }
 function menuItem(ic: string, label: string, run: () => void, danger = false) {
   return h("button", { class: "menu-item" + (danger ? " danger" : ""), onclick: run }, icon(ic, 20), h("span", null, titleCase(label)));
+}
+/** can this browser hand a file to the system's share sheet? (phones and tablets, mostly) */
+function canShareFiles(): boolean {
+  try { return typeof navigator !== "undefined" && !!navigator.canShare && navigator.canShare({ files: [new File(["x"], "x.3mf", { type: "model/3mf" })] }); } catch { return false; }
 }
 function exportCard(title: string, desc: string, run: () => void) {
   return h("button", { class: "export-card", onclick: run }, h("strong", null, title), h("span", null, desc));

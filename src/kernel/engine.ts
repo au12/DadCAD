@@ -1,6 +1,7 @@
 // The DadCAD modeling engine: evaluates a CadDoc feature timeline with the geometry kernel (./geom — SMLib through
 // WASMLib in the app; OpenCascade for imports and comparisons) and produces meshes + metadata. Pure module – runs in
 // a Web Worker in the app and in Node for tests.
+import { holePositions } from "../core/holepattern";
 import { K, XY, XZ, type Edge, type Face, type Frame, type OffsetMode, type Profile, type Shape, type Surface, type Topo, type Vertex, type Wire } from "./geom";
 import { arcThrough, type VPrim } from "../io/vector";
 import { evaluate, evaluateRaw, paramCtx, type EvalCtx } from "../core/expr";
@@ -1221,10 +1222,10 @@ export class Engine {
           }
         }
         const tools: Shape[] = [];
-        for (const [xs, ys] of f.points) {
-          const x = E(xs), y = E(ys);
+        const where = holePositions(f, E, N);
+        for (const [x, y] of where) {
           if (tDims && quick) helices.push(placeOnPlane(threadHelix(tDims.pitch, tl, helixR, true, !!f.thread.leftHand).translate([x, y, -tl]) as Shape, f.plane));
-          tools.push(placeOnPlane((f.points.length > 1 ? proto.clone() : proto).translate([x, y, 0]) as Shape, f.plane));
+          tools.push(placeOnPlane((where.length > 1 ? proto.clone() : proto).translate([x, y, 0]) as Shape, f.plane));
         }
         if (!tools.length) throw new Error("Place at least one hole");
         if (f.embed) {
@@ -3147,6 +3148,20 @@ function drawnAs(shape: Shape, groups: Int32Array, size: number): Int32Array | n
   return up;
 }
 
+/** every edge of the triangles (corners welded where they're the same point) used once each way */
+export function watertight(V: ArrayLike<number>, T: ArrayLike<number>): boolean {
+  const id = new Map<string, number>(), w = new Int32Array(V.length / 3);
+  for (let i = 0; i < w.length; i++) { const k = `${V[3 * i]},${V[3 * i + 1]},${V[3 * i + 2]}`; let x = id.get(k); if (x === undefined) id.set(k, (x = id.size)); w[i] = x; }
+  const he = new Map<number, number>(), N = id.size + 1;
+  for (let t = 0; t < T.length; t += 3) {
+    const a = w[T[t]], b = w[T[t + 1]], c = w[T[t + 2]];
+    if (a === b || b === c || a === c) return false;
+    for (const [x, y] of [[a, b], [b, c], [c, a]]) { const k = x * N + y; if (he.has(k)) return false; he.set(k, 1); }
+  }
+  for (const k of he.keys()) { const x = Math.floor(k / N), y = k % N; if (!he.has(y * N + x)) return false; }
+  return true;
+}
+
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
   const bb = bboxOf(b.shape);
   const { tol, ang } = meshTol(bb, quality, !!b.threaded);
@@ -3154,7 +3169,13 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
   // takes seconds on them, and on SMLib folds them; exports keep the mesher's watertight result. The grid is cheap, so
   // it keeps to the tolerance an unthreaded body gets (a threaded body's coarser one is for the mesher)
   const fine = meshTol(bb, quality, false);
-  const m = withEdges ? b.shape.displayMesh({ tolerance: tol, angularTolerance: ang, grid: { tolerance: fine.tol, angularTolerance: fine.ang } }) : b.shape.mesh({ tolerance: tol, angularTolerance: ang });
+  // (for export too, the grid — sealed to the faces beside it point for point, so the file stays watertight — where the
+  // mesher would fold a few percent of a thread's triangles back on themselves)
+  const grid = { tolerance: fine.tol, angularTolerance: fine.ang };
+  let m = withEdges ? b.shape.displayMesh({ tolerance: tol, angularTolerance: ang, grid }) : b.threaded ? b.shape.displayMesh({ tolerance: tol, angularTolerance: ang, grid, sealed: true }) : b.shape.mesh({ tolerance: tol, angularTolerance: ang });
+  // (a sealed mesh that doesn't close up after all — a corner the stitch didn't get right — isn't sent: the mesher's,
+  // folds and all, is watertight)
+  if (!withEdges && b.threaded && !watertight(m.vertices, m.triangles)) m = b.shape.mesh({ tolerance: tol, angularTolerance: ang });
   const faceGroups = new Int32Array(m.faceGroups.length * 2);
   m.faceGroups.forEach((g, i) => { faceGroups[i * 2] = g.start / 3; faceGroups[i * 2 + 1] = g.count / 3; });
   let edges = new Float32Array(0), edgeGroups = new Int32Array(0);

@@ -76,6 +76,18 @@ export { fingerprint };
  * by default); `opts.features: false`: a plain solid, no steps; `opts.exclude`: steps to leave in the solid.
  */
 export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in", onProgress: (stage: string, f: number) => void, opts: MeshJobOptions = {}, events: MeshJobEvents = {}, key = fingerprint(bytes)): MeshJob {
+  // the plain solid side by side with the steps, in a worker of its own, on a device with cores to spare: the steps'
+  // worker then doesn't build and check it first (a whole build and check off the steps' time — 1 s on a bracket, 27 s
+  // on the storage unit), and the solid to bring in now arrives as soon as it would have anyway
+  if (opts.features !== false && !(opts as any).type && events.onSolid && poolSize() >= 2 && !(opts as any).plainElsewhere) {
+    let solidSeen = false;
+    const plain = convertMesh(bytes, name, units, () => {}, { tolerance: opts.tolerance, square: opts.square, features: false }, {}, `${key}|plain`);
+    plain.promise.then((r) => { if (!solidSeen && r.kind === "solid") { solidSeen = true; events.onSolid?.(r); } }, () => {});
+    const steps = convertMesh(bytes, name, units, onProgress, { ...opts, plainElsewhere: true } as MeshJobOptions, { ...events, onSolid: (r) => { if (!solidSeen) { solidSeen = true; events.onSolid?.(r); } } }, key);
+    // (once the steps are done the plain solid isn't wanted: its worker goes back to the pool, or is ended)
+    steps.promise.finally(() => { if (!solidSeen) plain.cancel(); }).catch(() => {});
+    return { promise: steps.promise, cancel: () => { plain.cancel(); steps.cancel(); } };
+  }
   const id = ++seq;
   let settle: { resolve: (r: ConvertResult) => void; reject: (e: Error) => void };
   const promise = new Promise<ConvertResult>((resolve, reject) => { settle = { resolve, reject }; });

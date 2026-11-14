@@ -9,10 +9,27 @@ export interface ProjectInfo { id: string; name: string; modified: number; thumb
 
 const API = (p: string) => new URL(`api/${p}`, document.baseURI).toString();
 
+export interface SyncStatus { online: boolean; syncing: boolean; error?: string; /** parts on this device only (the server hasn't the latest) */ localOnly?: number; persisted?: boolean | null }
+
 export class Store {
   serverOk = false;
-  onStatus: (s: { online: boolean; syncing: boolean; error?: string }) => void = () => {};
+  onStatus: (s: SyncStatus) => void = () => {};
   private syncing = 0;
+  /** parts saved here the server hasn't got the latest of yet */
+  private unsynced = new Set<string>();
+  /** asked the browser to keep this site's storage (once): it may clear it when the device runs low, and Safari can
+   *  after a week unused when the app isn't installed */
+  persisted: boolean | null = null;
+  private async keepStorage() {
+    if (this.persisted !== null) return;
+    this.persisted = false;
+    try {
+      const st = (navigator as any).storage;
+      if (!st?.persist) return;
+      this.persisted = (await st.persisted?.()) || (await st.persist());
+    } catch { this.persisted = false; }
+    this.emit();
+  }
 
   async probe(): Promise<boolean> {
     try {
@@ -22,7 +39,9 @@ export class Store {
     this.emit();
     return this.serverOk;
   }
-  private emit(error?: string) { this.onStatus({ online: this.serverOk, syncing: this.syncing > 0, error }); }
+  private emit(error?: string) { this.onStatus({ online: this.serverOk, syncing: this.syncing > 0, error, localOnly: this.unsynced.size, persisted: this.persisted }); }
+  /** is this part's latest on the server? */
+  onServer(id: string) { return this.serverOk && !this.unsynced.has(id); }
 
   async list(): Promise<ProjectInfo[]> {
     const out = new Map<string, ProjectInfo>();
@@ -66,6 +85,9 @@ export class Store {
   async save(doc: CadDoc): Promise<void> {
     await set(doc.id, doc, db);
     await set("lastOpen", doc.id, meta);
+    this.unsynced.add(doc.id);
+    void this.keepStorage();
+    this.emit();
     this.push(doc);
   }
   private pushTimers = new Map<string, number>();
@@ -79,6 +101,9 @@ export class Store {
         const latest = ((await get(doc.id, db)) as CadDoc) ?? doc;
         const r = await fetch(API(`projects/${encodeURIComponent(doc.id)}`), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(latest) });
         if (!r.ok) throw new Error(`Server said ${r.status}`);
+        // (unless it was saved again meanwhile: that save pushes in its turn)
+        const now = (await get(doc.id, db)) as CadDoc | undefined;
+        if (!now || now.modified === latest.modified) this.unsynced.delete(doc.id);
         this.syncing--; this.emit();
       } catch (e: any) { this.syncing--; this.serverOk = false; this.emit(String(e?.message ?? e)); }
     }, 1200));
@@ -90,6 +115,7 @@ export class Store {
     if (!this.serverOk && !(await this.probe())) return false;
     try {
       const r = await fetch(API(`projects/${encodeURIComponent(doc.id)}`), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) });
+      if (r.ok) { this.unsynced.delete(doc.id); this.emit(); }
       return r.ok || r.status === 409;
     } catch { return false; }
   }

@@ -120,6 +120,10 @@ body[data-readonly] .tl-toggle, body.kb .tl-toggle { display: none !important; }
 .sync { color: var(--teal); }
 .sync.off { color: var(--muted); }
 .sync.syncing svg { animation: pulse 1s ease-in-out infinite; }
+/* the part's latest isn't on the server yet: said beside the cloud, small */
+.doc-name .sync.local { width: auto; padding: 0 8px 0 6px; gap: 4px; color: var(--muted); }
+.sync-local { font-size: 11px; white-space: nowrap; font-weight: 500; }
+@media (max-width: 600px) { .sync-local { display: none; } .sync.local svg { color: var(--marigold); } }
 .busy { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--marigold); border-right-color: transparent; opacity: 0; transition: opacity 0.2s; }
 .busy.on { opacity: 1; animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
@@ -1520,3 +1524,12 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .scad-missing { margin: 4px 0 12px; padding-left: 20px; display: grid; gap: 4px; }
 .scad-missing code { font-family: var(--mono); font-weight: 600; }
 .m2s .btn.small { min-height: 34px; padding: 0 12px; font-size: 14px; }
+/* Printed versions */
+.prints { display: flex; flex-direction: column; gap: 10px; }
+.print-row { display: grid; grid-template-columns: 64px 1fr auto; gap: 12px; align-items: center; padding: 10px; border-radius: var(--r-md); background: var(--paper-2); }
+.print-thumb { width: 64px; height: 64px; border-radius: 8px; object-fit: cover; background: color-mix(in srgb, var(--fg) 6%, transparent); }
+.print-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.print-info .muted { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.print-note { font-size: 13px; padding: 6px 8px; }
+.print-actions { display: flex; flex-direction: column; gap: 6px; }
+@media (max-width: 600px) { .print-row { grid-template-columns: 48px 1fr; } .print-thumb { width: 48px; height: 48px; } .print-actions { grid-column: 1 / -1; flex-direction: row; } }

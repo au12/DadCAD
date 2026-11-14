@@ -2,6 +2,8 @@
 // Bring in a photo of a part (next to a ruler, or sitting on a sheet of paper), set its real size with two
 // points — or straighten it with the paper it's lying on: the sheet is found by itself (corners to fine-tune with the
 // magnifier), and its edges also give the lens's bulge, which is taken out along with the camera's angle.
+import { toGray as grayOf, traceEdges } from "./trace";
+import type { VPrim } from "../io/vector";
 import * as THREE from "three";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
@@ -26,6 +28,8 @@ export interface UnderlayHost {
   commit: (label: string) => void;
   changed: () => void;
   toast: (msg: string, kind?: "info" | "warn" | "error") => void;
+  /** shapes (sketch coordinates) put in the sketch as ordinary geometry: how many went in */
+  addDrawing?: (prims: VPrim[], label: string) => number;
 }
 export interface UnderlayAction { label: string; icon: string; run: () => void; primary?: boolean; on?: boolean; disabled?: boolean; range?: { value: number; min: number; max: number; step: number; label: string; on: (v: number) => void } }
 
@@ -529,6 +533,31 @@ export class UnderlayEditor {
   remove() { const sk = this.host.sk(); if (!sk?.underlay) return; delete sk.underlay; this.host.commit("Remove photo"); this.startMode("adjust"); this.sync(true); }
 
   /** the hint and buttons shown in the sketch's context row while the Photo tool is open */
+  /**
+   * Trace the photo's high-contrast outlines into the sketch (see trace.ts): lines and curves, every point a sketch
+   * point — set the photo's size first and they come in at true size.
+   */
+  traceOutline() {
+    const u = this.u; if (!u) return;
+    const e = this.imgs.get(u.asset);
+    if (!e || typeof e !== "object") { this.host.toast("The photo is still loading — try again in a moment", "info"); return; }
+    const img = e.img, iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    const k = Math.min(1, 900 / Math.max(iw, ih)), w = Math.max(2, Math.round(iw * k)), hgt = Math.max(2, Math.round(ih * k));
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = hgt;
+    const cx = cv.getContext("2d", { willReadFrequently: true }); if (!cx) return;
+    cx.drawImage(img, 0, 0, w, hgt);
+    const { prims, loops } = traceEdges(grayOf(cx.getImageData(0, 0, w, hgt).data, w, hgt), w, hgt);
+    if (!prims.length) { this.host.toast("No clear outline found — a dark part on light paper (or the other way round) traces best", "warn"); return; }
+    // pixels → the photo's place on the sketch plane
+    const c = Math.cos((u.rot * Math.PI) / 180), sn = Math.sin((u.rot * Math.PI) / 180);
+    const map = (q: V2): V2 => {
+      const lx = (q[0] / w - 0.5) * u.w * (u.flip ? -1 : 1), ly = (0.5 - q[1] / hgt) * u.w * u.aspect;
+      return [u.cx + lx * c - ly * sn, u.cy + lx * sn + ly * c];
+    };
+    const placed: VPrim[] = prims.map((p) => p.k === "line" ? { k: "line", a: map(p.a), b: map(p.b) } : p.k === "bez" ? { ...p, b: p.b.map((b) => b.map(map) as typeof b) } : p);
+    const n = this.host.addDrawing?.(placed, "Trace edges") ?? 0;
+    this.host.toast(`Traced ${loops} outline${loops === 1 ? "" : "s"} into ${n} lines and curves${u.calibrated ? "" : " — set the photo's size to make them true size"}`);
+  }
   context(): { hint: string; actions: UnderlayAction[] } {
     const u = this.u;
     const cancel: UnderlayAction = { label: "Cancel", icon: "close", run: () => this.startMode("adjust") };
@@ -550,6 +579,7 @@ export class UnderlayEditor {
         { label: "Scale with 2 points", icon: "dimension", primary: !u.calibrated, run: () => this.startMode("scale") },
         { label: "Straighten (paper)", icon: "rect", run: () => this.startMode("corners") },
         { label: "Opacity", icon: "eye", run: () => {}, range: { value: u.opacity, min: 0.1, max: 1, step: 0.05, label: "Photo opacity", on: (v) => this.setOpacity(v) } },
+        { label: "Trace edges", icon: "magic", run: () => this.traceOutline() },
         { label: "Turn 90°", icon: "rollback", run: () => this.rotate90() },
         { label: "Flip", icon: "flip", on: !!u.flip, run: () => this.flip() },
         { label: u.hidden ? "Show" : "Hide", icon: u.hidden ? "eye" : "eyeOff", on: !!u.hidden, run: () => this.toggleHidden() },

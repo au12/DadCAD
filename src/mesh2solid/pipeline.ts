@@ -2,6 +2,7 @@
 //   recognise faces → find fillets, chamfers, holes, threads → take them out of the mesh → rebuild the solid →
 //   put them back as DadCAD steps and check, with DadCAD's own engine, that the result matches the mesh.
 // Anything that doesn't go back on cleanly stays part of the solid, so the result always matches.
+import { holePositions } from "../core/holepattern";
 import { Engine } from "../kernel/engine";
 import { newDoc, type Feature, type ImportFeature } from "../core/types";
 import type { Units } from "../core/expr";
@@ -71,6 +72,8 @@ export interface ConvertOptions {
   /** Make this a step: just the round, hole or pocket at this point (on the mesh) — everything else stays part of the
    *  solid, which stays a solid (no sketches) */
   only?: [number, number, number];
+  /** the plain solid is being worked out elsewhere (another worker, side by side): don't build and check it first here */
+  plainElsewhere?: boolean;
 }
 /** what the conversion tells as it goes, besides its progress */
 export interface ConvertEvents {
@@ -104,7 +107,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     steps: {
       fillets: steps.filter((s) => s.type === "fillet").reduce((n, s: any) => n + s.edges.length, 0),
       chamfers: steps.filter((s) => s.type === "chamfer").reduce((n, s: any) => n + s.edges.length, 0),
-      holes: steps.filter((s) => s.type === "hole").reduce((n, s: any) => n + s.points.length, 0),
+      holes: steps.filter((s) => s.type === "hole").reduce((n, s: any) => n + holePositions(s, Number).length, 0),
       threads: steps.filter((s) => s.type === "thread").length,
       pockets: steps.filter((s) => s.type === "extrude").length,
     },
@@ -171,7 +174,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
   // (steps the review asked to leave in the solid start out excluded)
   const asked = opts.exclude ?? {};
-  const exclude = { blends: new Set<number>(asked.blends), holes: new Set<number>(asked.holes), threads: new Set<number>(asked.threads), pockets: new Set<number>(asked.pockets) };
+  const exclude: Excluded & { pockets: Set<number> } = { blends: new Set<number>(asked.blends), holes: new Set<number>(asked.holes), threads: new Set<number>(asked.threads), pockets: new Set<number>(asked.pockets) };
   // (for tests: blends to leave in the solid the first time round, as if they wouldn't go back on with the rest there)
   const keepFirst = (globalThis as any).M2S_KEEP_FIRST as ((b: { kind: string; size: number }) => boolean) | undefined;
   const find = (): Recognised => {
@@ -213,7 +216,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   // counted in checks, not seconds, so a phone gets the same part as a desktop, only later)
   const mt = meshTolFor(p.tol);
   let checks = 0;
-  const solo = new Set<number>();
+  const solo = new Set<number>(), early = new Set<number>();
   const knownBad = new Set<number>();
   const hasThreads = p.regions.some((r) => r.model?.type === "thread");
   let lastSig = "", lastBase: Base | null = null;
@@ -252,7 +255,9 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       // sketches it was drawn from: take them off the rebuilt solid itself and put them back as steps of their own,
       // before the others — a fillet that rounds off another fillet's edge went on first when the part was drawn
       let cur = base, curP = p, curVolume = check.volume;
-      for (let level = 0; !tree && opts.features !== false && !opts.only && level < 3 && checks < STRIP_CHECKS; level++) {
+      // (not on a big solid: each level is a whole build and two checks, tens of seconds on a few hundred faces, and on
+      // one that big what's left in it is rarely all that keeps the sketches out)
+      for (let level = 0; !tree && opts.features !== false && !opts.only && level < 3 && checks < STRIP_CHECKS && cur.faces <= STRIP_FACES; level++) {
         const s = await stripLeftovers(curP, cur, feats, curVolume, exclude, opts.units, name, L, knownBad, surface(), mt, asked.blends);
         checks += 2;
         mark("strip");
@@ -282,7 +287,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   // are worked out. What's off on it is off on the steps' solid too — a kept face that has to be rebuilt from its
   // facets here, with nothing taken out beside it, would have to be there as well — so that carries over, and the
   // steps' first round doesn't find it out again: the plain solid costs about what it saves
-  if (opts.features !== false && ev.onSolid && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+  if (opts.features !== false && ev.onSolid && !opts.plainElsewhere && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
     progress?.("Building the solid", 0.72);
     const removed = new Set<number>([...rec.blends.map((b) => b.rid), ...rec.corners, ...rec.holes.flatMap((h) => h.remove), ...rec.pockets.flatMap((k) => k.remove)]);
     const besideRemoved = (r: number) => removed.has(r) || [...(adj().get(r)?.keys() ?? [])].some((n) => removed.has(n));
@@ -326,6 +331,8 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     if (!base && good) { L("that didn't build: keeping the last round"); return finish(good.base, good.steps, good.check, good.rec); }
     if (!base) {
       if (!rec.blends.length && !rec.holes.length && !rec.pockets.length) break;
+      // a point let into a corner past a folded facet may have gone to the wrong corner: every fold counts, once
+      if (culprits.size && !exclude.strictFolds) { L("gaps: every fold counts"); exclude.strictFolds = true; rec = find(); continue; }
       // blends that left gaps when taken out: try again without them
       if (culprits.size && culprits.size < rec.blends.length) { L(`blends ${[...culprits].join(",")} left gaps: leaving them in`); culprits.forEach((b) => exclude.blends.add(b)); rec = find(); continue; }
       rec = { ...none, threads: rec.threads };
@@ -350,7 +357,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       rec = { ...none, threads: [] };
       continue;
     }
-    const steps = toSteps(BODY, rec, opts.units, p.tol, solo);
+    const steps = toSteps(BODY, rec, opts.units, p.tol, solo, early);
     progress?.("Checking the steps", Math.min(0.97, 0.85 + round * 0.03));
     // threads come back as their crest cylinder in the quick check: the solid then holds that much more
     let expected = p.meshVolume;
@@ -409,6 +416,11 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       }
       // (not on a part that's taken long already: there, the whole step stays in the solid)
       if (split && checks < SPLIT_CHECKS) { L(`${split} steps failed: trying their edges one by one`); continue; }
+      // a round that fails where it comes in the order often goes on before the rounds it meets (the kernel's fillets
+      // depend on what's been rounded already): one more check, the same solid, with those first
+      let moved = 0;
+      for (const s of steps) if (check.failed.has(s.feature.id) && s.blends.length && !s.holes.length && s.blends.some((b) => !early.has(b))) { s.blends.forEach((b) => early.add(b)); moved++; }
+      if (moved && checks < SPLIT_CHECKS + 1) { L(`${moved} rounds failed: trying them first`); continue; }
       for (const s of steps) if (check.failed.has(s.feature.id)) {
         s.blends.forEach((b) => exclude.blends.add(b));
         s.holes.forEach((i) => exclude.holes.add(rec.holes[i].remove[0]));
@@ -443,6 +455,17 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       warnings.push("Couldn't make the fillets, chamfers and holes editable without changing the shape, so they're part of the solid");
       rec = { ...none, threads: rec.threads };
       continue;
+    }
+    // edges tried one by one to find the one that wouldn't go: the rest go back together, a step per size as they'd
+    // have been (one more check; kept only if it holds as well)
+    if (solo.size && checks < SURFACE_CHECKS) {
+      const merged = toSteps(BODY, rec, opts.units, p.tol, undefined, early);
+      if (merged.length < steps.length) {
+        const c2 = await validate(base, merged.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
+        checks++;
+        L(`edges one by one put back together: ${c2.failed.size} failed, volume ${c2.volumeOk ? "ok" : "off"}, ${offCount(c2)} off (was ${offCount(check)})`);
+        if (!c2.failed.size && c2.volumeOk && offCount(c2) <= offCount(check)) return finish(base, merged, c2, rec);
+      }
     }
     return finish(base, steps, check, rec);
   }
@@ -558,6 +581,9 @@ interface Base { shape: Shape; step?: Uint8Array; faces: number; discarded: numb
  */
 function cornerSlack(p: Prepared, rec: Recognised): Map<number, number> {
   const out = new Map<number, number>();
+  // (a round that eases into its faces, taken as the circle that fits it best: its points may be off by as much as that
+  // circle is — see features.ts easingRounds)
+  for (const b of rec.blends) if (b.slack) { const r = p.regions.find((x) => x.id === b.rid); if (r) for (const v of p.topo.verts(r.tris)) out.set(v, Math.max(out.get(v) ?? 0, b.slack)); }
   if (!rec.corners.length) return out;
   const L = triLabels(p.topo, p.regions);
   const size = new Map<number, number>();
@@ -698,7 +724,7 @@ function profileFaces(sk: { points: { id: string; x: number; y: number }[]; enti
  * part): another round to bring a part that's off the mesh's surface back onto it; trying failed steps' edges one by
  * one; leaving small failed rounds sharp without trying them one by one; stripping leftover fillets off the solid.
  */
-const SURFACE_CHECKS = 6, SPLIT_CHECKS = 4, SOLO_CHECKS = 2, STRIP_CHECKS = 5;
+const SURFACE_CHECKS = 6, SPLIT_CHECKS = 4, SOLO_CHECKS = 2, STRIP_CHECKS = 5, STRIP_FACES = 150;
 /** how far off a check found the part: corners off the mesh, and the built part's triangles astray */
 const offCount = (c: CheckResult) => c.off.length + [...c.offRegions.values()].reduce((a, b) => a + b, 0);
 
