@@ -5,15 +5,19 @@
 // its faces per tolerance, its results) is kept for whatever's asked next. The app ends the worker when it's been idle
 // a while, or to cancel a conversion.
 import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
+import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { useKernel } from "../kernel/geom";
 import { loadWasmlib } from "../kernel/geom/wasmlib";
 import { ImportSession } from "./session";
+import { setJoinWasm } from "./join";
 import { stepAt } from "./makestep";
 import type { ConvertResult, StepKey } from "./pipeline";
 
 let kernelReady: Promise<void> | null = null;
 const loadKernel = () => (kernelReady ??= loadWasmlib(wasmlibWasm).then((k) => { useKernel(k); }));
 loadKernel(); // start straight away
+// (Manifold, to join a file's overlapping pieces, is loaded only when a file has some: see join.ts)
+setJoinWasm(manifoldWasm);
 
 /** the files worked on lately (two: the one in hand and the one before) */
 const sessions = new Map<string, ImportSession>();

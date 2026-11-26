@@ -4265,7 +4265,10 @@ export class App {
       const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < soup.length; i++) { const a = i % 3; if (soup[i] < lo[a]) lo[a] = soup[i]; if (soup[i] > hi[a]) hi[a] = soup[i]; }
       const dims = [0, 1, 2].map((a) => hi[a] - lo[a]);
-      const { choices, pick } = meshUnitChoices(Math.max(...dims));
+      // (what it holds, as read: the sum of each triangle's cone to the origin)
+      let vol = 0;
+      for (let i = 0; i + 8 < soup.length; i += 9) vol += soup[i] * (soup[i + 4] * soup[i + 8] - soup[i + 5] * soup[i + 7]) - soup[i + 1] * (soup[i + 3] * soup[i + 8] - soup[i + 5] * soup[i + 6]) + soup[i + 2] * (soup[i + 3] * soup[i + 7] - soup[i + 4] * soup[i + 6]);
+      const { choices, pick } = meshUnitChoices(Math.max(...dims), Math.abs(vol) / 6);
       const name = ext === "obj" ? file.name.replace(/\.obj$/i, ".stl") : file.name;
       const reread = (k: number): MeshPart => ({ name, bytes: k === 1 && ext !== "obj" ? buf : soupToSTL(soup, k) });
       units = { dims, choices, pick, reread };

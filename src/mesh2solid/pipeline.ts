@@ -7,7 +7,7 @@ import { Engine } from "../kernel/engine";
 import { newDoc, type Feature, type ImportFeature } from "../core/types";
 import type { Units } from "../core/expr";
 import { build, forgetPatches } from "./brep";
-import { type Prepared, describeRegions, prepare } from "./convert";
+import { type Prepared, describeRegions, prepareJoined } from "./convert";
 import { defeature, recognise, type Excluded, type Recognised } from "./features";
 import { Topo, volume as meshVolumeOf } from "./mesh";
 import { regionAdjacency, triLabels } from "./segment";
@@ -89,7 +89,7 @@ export type Progress = (stage: string, f: number) => void;
 
 export async function meshToSolid(bytes: Uint8Array, name: string, opts: ConvertOptions, progress?: Progress, ev: ConvertEvents = {}): Promise<ConvertResult> {
   forgetPatches();
-  return convertPrepared(prepare(bytes, name, progress, opts.tolerance, opts.square), name, opts, progress, ev);
+  return convertPrepared(await prepareJoined(bytes, name, progress, opts.tolerance, opts.square), name, opts, progress, ev);
 }
 
 /** a mesh already read and taken apart into faces (see convert.ts: a session keeps it for the next choice) as a part */
@@ -98,6 +98,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const L = (globalThis as any).DBG || (globalThis as any).PIPEDBG ? (m: string) => console.log(`[m2s] ${m} at ${Date.now() - T0}ms`) : () => {};
   L(`prepared: ${p.topo.nf} tris, ${p.regions.length} regions`);
   const warnings: string[] = [];
+  if (p.joined) warnings.push(`The file had ${p.joined} shapes stacked together but never joined: they were joined into one first`);
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
   if (p.thinnedFrom) warnings.push(`It was thinned from ${p.thinnedFrom.toLocaleString("en")} triangles to ${p.topo.nf.toLocaleString("en")} first, to be rebuilt; as a mesh it comes in whole`);
   // (tilted? the turn that stands it square, offered in the review)
@@ -471,12 +472,17 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   }
   if (good) return finish(good.base, good.steps, good.check, good.rec);
   if (opts.only) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
-  // last resort: the plain rebuilt solid
+  // last resort: the plain rebuilt solid — checked like any other: a solid that isn't this part (nothing in it, or a
+  // couple of percent off the mesh's volume) is no answer, and the mesh comes in instead
   const plain = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
-  if (!plain) return { kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), null) } };
+  const failedMesh = (): ConvertResult => ({ kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), null) } });
+  if (!plain) return failedMesh();
+  const last = await validate(plain, [], opts.units, name, p.meshVolume, mt, surface());
+  checks++;
+  if (!(last.volume > 0) || (!hasThreads && Math.abs(last.volume - p.meshVolume) > 0.02 * p.meshVolume)) { L(`last resort: volume ${last.volume} vs ${p.meshVolume}: it stays a mesh`); plain.shape.delete(); return failedMesh(); }
   const tree = opts.only ? null : await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
-  rep.view = view(null, plain.discarded, null);
+  rep.view = view(null, plain.discarded, last);
   if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0, ...(tree.pieces ? { pieces: tree.pieces } : {}) }; rep.steps.chamfers += tree.chamfers ?? 0; }
   return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
@@ -899,7 +905,8 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?:
   mark("base-prep");
   const res = build({ V, F, L, models, shellOf, solidOf, tol: p.tol, scale: p.topo.scale, patchWork, discarded: knownBad, maxFacets: maxFacets ?? Math.max(20000, looseTris, Math.round(0.2 * F.length / 3)) }, onProgress);
   mark("brep");
-  if (!res.shape || !res.solids) { res.shape?.delete(); return null; }
+  // (a solid with no faces is no solid: never pass one on)
+  if (!res.shape || !res.solids || !res.shape.faces.length) { res.shape?.delete(); return null; }
   return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
 }
 /** the rebuilt solid as a STEP file (written once) */
@@ -1074,12 +1081,19 @@ function offMesh(shape: Shape, s: SurfaceCheck, mt: number, other = true): OffRe
   const t1 = Date.now();
   const near = new Nearest({ V: ms.V, F: ms.F });
   const t2 = Date.now();
-  const off: number[] = [], dist = new Map<number, number>();
+  let off: number[] = [];
+  const dist = new Map<number, number>();
   const T = s.topo;
   for (let v = 0; v < T.V.length / 3; v++) {
     if (s.skip.has(v)) continue;
     const p = T.vertex(v);
     if (!near.within(p, Math.max(s.limit, s.loose?.get(v) ?? 0) + mt)) { off.push(v); dist.set(v, near.distance(p, 20 * s.limit)); }
+  }
+  // (corners where the mesh's surface doubles back on itself are no surface of the part's: see doubledBack)
+  if (off.length) {
+    const mesh = s.near?.() ?? new Nearest({ V: T.V, F: T.F });
+    const fold = new Set(off.filter((v) => doubledBack(T, mesh, v, Math.max(2 * s.tol, 1e-4))));
+    if (fold.size) { for (const v of fold) dist.delete(v); off = off.filter((v) => !fold.has(v)); }
   }
   const t3 = Date.now();
   const regions = new Map<number, number>(), strays: [number, number][] = [];
@@ -1118,6 +1132,22 @@ function offMesh(shape: Shape, s: SurfaceCheck, mt: number, other = true): OffRe
   }
   if ((globalThis as any).PIPEDBG) console.log(`   surface check: mesh ${t1 - t0} ms (${ms.F.length / 3} triangles), grid ${t2 - t1} ms, ${T.V.length / 3} corners ${t3 - t2} ms, the other way ${Date.now() - t3} ms: ${off.length} corners off, ${regions.size} faces astray (${[...regions].map(([r, n]) => `${r}:${n}`).join(" ")})`);
   return { off, dist, regions, strays };
+}
+
+/**
+ * A corner where the mesh's surface doubles back on itself: two of its sheets lie on each other, facing apart — a crack
+ * of no width left inside the part (a pocket's wall run on below its floor and back up, where a quick modeller filled
+ * the bottom of a cut with a disc and never merged the two), or a flap of no thickness left outside it. A solid has no
+ * surface there, rightly, so the part isn't held to those corners. (A real edge never folds this far: faces meeting at
+ * under 2° make no edge a printer could make.)
+ */
+function doubledBack(T: Topo, near: Nearest, v: number, eps: number): boolean {
+  const ts = near.around(T.vertex(v), eps), N = T.TN;
+  for (let i = 0; i < ts.length; i++) for (let j = i + 1; j < ts.length; j++) {
+    const a = 3 * ts[i], b = 3 * ts[j];
+    if (N[a] * N[b] + N[a + 1] * N[b + 1] + N[a + 2] * N[b + 2] < -0.9995) return true;
+  }
+  return false;
 }
 
 /** the rebuilt body as the engine left it */

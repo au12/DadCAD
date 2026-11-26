@@ -151,7 +151,32 @@ export function turnedProfile(topo: Topo, regions: Region[], ax: TurnedAxis, tol
       DBG("thread in profile", th.h0.toFixed(2), th.h1.toFixed(2), "pitch", th.pitch.toFixed(3), "Ø", (2 * th.rmin).toFixed(2), (2 * th.rmax).toFixed(2), th.internal ? "internal" : "external", th.leftHand ? "LH" : "RH");
     }
   }
-  return { o, a, y, loops: half.map((l) => dedupe(l, tol / 4)), threads };
+  return { o, a, y, loops: half.map((l) => despike(dedupe(l, tol / 4), Math.max(tol / 2, 1e-5))).filter((l) => l.length >= 3), threads };
+}
+
+/**
+ * A loop without its spikes: where the outline runs out and straight back the way it came, with no width between — a
+ * crack the mesh's surface folds into (a pocket's wall that runs on below its floor and back up, never merged), not
+ * the part's. The tip goes, and the two sides become one.
+ */
+export function despike(l: V2[], eps: number): V2[] {
+  let pts = l;
+  for (let again = true; again && pts.length > 3;) {
+    again = false;
+    const n = pts.length, keep: V2[] = [];
+    for (let i = 0; i < n; i++) {
+      const p = keep.length ? keep[keep.length - 1] : pts[(i - 1 + n) % n], q = pts[i], r = pts[(i + 1) % n];
+      const u = [q[0] - p[0], q[1] - p[1]], w = [r[0] - q[0], r[1] - q[1]];
+      const lu = Math.hypot(u[0], u[1]), lw = Math.hypot(w[0], w[1]);
+      // (where it was a moment ago: once is enough)
+      if (lu <= eps && keep.length) { again = true; continue; }
+      // (turning right back, and the far end of the shorter side on the longer one's line)
+      if (lu > 0 && lw > 0 && u[0] * w[0] + u[1] * w[1] < 0 && Math.abs(u[0] * w[1] - u[1] * w[0]) / Math.max(lu, lw) <= eps) { again = true; continue; }
+      keep.push(q);
+    }
+    pts = keep;
+  }
+  return pts;
 }
 
 /** the mesh cut by the half plane through the axis that points along y: closed loops (along, out) */
@@ -159,13 +184,24 @@ function cut(topo: Topo, o: V3, a: V3, y: V3): V2[][] {
   const n = cross(a, y);
   const V = topo.V, F = topo.F;
   const s = new Float64Array(V.length / 3);
-  for (let v = 0; v < s.length; v++) { const d = sub(topo.vertex(v) as V3, o); s[v] = dot(d, n); if (Math.abs(s[v]) < 1e-12) s[v] = 1e-12; }
-  // each triangle the plane crosses: a piece from one edge to another, the edges named by their corners
+  // (each corner along the axis, out from it, and round it)
+  const H = new Float64Array(s.length), R = new Float64Array(s.length), A = new Float64Array(s.length);
+  for (let v = 0; v < s.length; v++) {
+    const d = sub(topo.vertex(v) as V3, o); s[v] = dot(d, n); if (Math.abs(s[v]) < 1e-12) s[v] = 1e-12;
+    H[v] = dot(d, a); const u = dot(d, y); R[v] = Math.hypot(u, s[v]); A[v] = Math.atan2(s[v], u);
+  }
+  // each triangle the plane crosses: a piece from one edge to another, the edges named by their corners. Where an edge
+  // runs round the axis (its ends a little way apart round it, both off the axis) the point is taken between its ends'
+  // distances from the axis, not on the straight edge: a coarse mesh's corners lie on its round faces, its edges cut
+  // inside them (by a twentieth of a millimetre on a 32-sided 5 mm boss), and the profile is the round face's
   const cross2 = (i: number, j: number): V2 => {
     const f = s[i] / (s[i] - s[j]);
     const p = add(topo.vertex(i) as V3, scale(sub(topo.vertex(j) as V3, topo.vertex(i) as V3), f));
     const d = sub(p, o);
-    return [dot(d, a), dot(d, y)];
+    let turn = Math.abs(A[j] - A[i]); if (turn > Math.PI) turn = 2 * Math.PI - turn;
+    const off = Math.min(R[i], R[j]), side = dot(d, y);
+    if (turn < 0.5 && off > 1e-6 && off > 0.05 * Math.max(R[i], R[j])) return [H[i] + f * (H[j] - H[i]), Math.sign(side || 1) * (R[i] + f * (R[j] - R[i]))];
+    return [dot(d, a), side];
   };
   const key = (i: number, j: number) => (i < j ? `${i},${j}` : `${j},${i}`);
   const at = new Map<string, V2>(), link = new Map<string, string[]>();

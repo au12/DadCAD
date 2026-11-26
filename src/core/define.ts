@@ -177,14 +177,23 @@ export function defineSketch(sk0: SketchFeature, o: DefineOptions): DefineResult
   const slack = 2 * tol;
   const cands: (() => SkConstraint | null)[] = [];
   const dist = (a: SkPoint, b: SkPoint) => Math.hypot(a.x - b.x, a.y - b.y);
-  // sizes: each size of round once, then the straight edges, longest first
+  // sizes: each size of round once, then the straight edges, longest first — all but a taper drawn by its ends (see
+  // the end)
   for (const r of rounds) if (!sizeLead.has(r.id)) cands.push(() => { const v = roundLen(r.kind === "circle" ? 2 * r.r : r.r, slack, o.units); return add(r.kind === "circle" ? "diameter" : "radius", [r.id], { expr: lenExpr(v, o.units), value: v }); });
-  for (const l of [...lines].sort((a, b) => dir(b)[2] - dir(a)[2])) cands.push(() => { const v = roundLen(dir(l)[2], slack, o.units); return add("distance", [l.id], { expr: lenExpr(v, o.units), value: v }); });
+  const lengthOf = (l: Extract<SkEntity, { kind: "line" }>) => () => { const v = roundLen(dir(l)[2], slack, o.units); return add("distance", [l.id], { expr: lenExpr(v, o.units), value: v }); };
+  // (roundAngle snaps to a multiple of half a degree when it's that close, else keeps three decimals)
+  const roundAng = (l: Extract<SkEntity, { kind: "line" }>) => { const [dx, dy] = dir(l), r = roundAngle(deg(Math.atan2(dy, dx))); return Math.abs(2 * r - Math.round(2 * r)) < 1e-9; };
+  // (a taper: a slanted line at an odd angle. One whose length as drawn — before anything was rounded — isn't nearly
+  // round already is drawn by its ends)
+  const drawnLen = (l: Extract<SkEntity, { kind: "line" }>) => { const a = before.get(l.p1)!, b = before.get(l.p2)!; return Math.hypot(b[0] - a[0], b[1] - a[1]); };
+  const taper = new Set(slanted.filter((l) => !roundAng(l) && Math.abs(roundLen(drawnLen(l), slack, o.units) - drawnLen(l)) > slack / 4).map((l) => l.id));
+  for (const l of [...lines].sort((a, b) => dir(b)[2] - dir(a)[2])) if (!taper.has(l.id)) cands.push(lengthOf(l));
   // angles of slanted lines, against the x axis
-  for (const l of slanted) cands.push(() => {
+  const angleOf = (l: Extract<SkEntity, { kind: "line" }>) => () => {
     const [dx, dy] = dir(l), a = roundAngle(deg(Math.atan2(dy, dx)));
     return add("angle", [AX_X, l.id], { expr: `${Math.abs(a)}`, value: Math.abs(a), neg: a < 0 });
-  });
+  };
+  for (const l of slanted) if (!taper.has(l.id)) cands.push(angleOf(l));
   // where things are: centres, then corners, from the origin across and up
   const placed = (id: string) => {
     const p = P(id);
@@ -196,6 +205,10 @@ export function defineSketch(sk0: SketchFeature, o: DefineOptions): DefineResult
   for (const r of rounds) cands.push(...placed(r.c));
   const corners = [...used].filter((id) => !rounds.some((r) => r.c === id)).sort((a, b) => dist(P(a), { id: "", x: 0, y: 0 }) - dist(P(b), { id: "", x: 0, y: 0 }));
   for (const id of corners) cands.push(...placed(id));
+  // last, such a taper's angle and length: it's drawn by where it starts and stops and how big it is there — its
+  // slant's length rounded would move its far end (a 2.9 mm-tall cone came out 2.889 mm tall when its 2.911 mm side
+  // was made 2.9), and its angle is whatever those make it
+  for (const l of slanted) if (taper.has(l.id)) cands.push(angleOf(l), lengthOf(l));
   let dims = 0;
   for (const make of cands) {
     if (f.dof <= 0) break;

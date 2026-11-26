@@ -1991,7 +1991,7 @@ export class Engine {
     if (known && known.kernel === K.name) shape = known.shape.clone();
     else {
       const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-      shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : K.importStl(bin);
+      shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : await stlSolid(bin);
       if (isEmpty(shape)) throw new Error("File contained no solid geometry");
       rememberImport(f.data, shape);
     }
@@ -3160,6 +3160,22 @@ export function watertight(V: ArrayLike<number>, T: ArrayLike<number>): boolean 
   }
   for (const k of he.keys()) { const x = Math.floor(k / N), y = k % N; if (!he.has(y * N + x)) return false; }
   return true;
+}
+
+/**
+ * An STL brought in as it is (a mesh import, its facets as faces). A file of shapes stacked, never merged — a stem
+ * pushed into a cup — isn't one closed solid as it stands: its pieces are joined first, as the mesh import joins them
+ * (mesh2solid/join.ts), and that is.
+ */
+async function stlSolid(bin: Uint8Array): Promise<Shape> {
+  try { return K.importStl(bin); } catch (e) {
+    const { readTriangles, weld } = await import("../mesh2solid/mesh");
+    const { joinPieces } = await import("../mesh2solid/join");
+    const j = await joinPieces(weld(readTriangles(bin, "x.stl"))).catch(() => null);
+    const s = j ? K.meshSolid(j.mesh.V, j.mesh.F) : null;
+    if (!s) throw e;
+    return s;
+  }
 }
 
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {

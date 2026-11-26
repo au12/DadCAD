@@ -555,14 +555,38 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
       solidsOut.push(sol);
     }
   } catch (e) { free(); throw e; }
-  const all = [...solidsOut, ...shellsOut];
-  const keep = (s: Shape) => { for (const x of made) if (x !== s) x.delete(); return s; };
+  // solids that overlap or touch (pieces of a file left stacked, not joined — when they couldn't be joined as meshes)
+  // are one solid: joined here. Apart, they stay side by side
+  const solids = solidsOut.length > 1 ? joinTouching(solidsOut, stitch, made) : solidsOut;
+  const all = [...solids, ...shellsOut];
   if (!all.length) { free(); return { shape: null, failed, solids: 0, open, valid: false, patched, facets, split, curveFailed }; }
-  // (a compound copies what goes in it: everything made on the way goes)
-  const shape = all.length === 1 ? keep(all[0]) : keep(wasmlib.compound(all));
+  // (WASMLib's compound holds its members, it doesn't copy them: everything else made on the way goes)
+  const members = new Set<Shape>(all);
+  for (const x of made) if (!members.has(x)) x.delete();
+  const shape = all.length === 1 ? all[0] : wasmlib.compound(all);
   let valid = false;
   try { valid = shape.isValid(); } catch { /* */ }
-  return { shape, failed, solids: solidsOut.length, open, valid, patched, facets, split, curveFailed };
+  return { shape, failed, solids: solids.length, open, valid, patched, facets, split, curveFailed };
+}
+
+/** solids whose boxes meet, joined (a join that fails leaves them as they were); new shapes go in `made` */
+function joinTouching(ss: Shape[], gap: number, made: Shape[]): Shape[] {
+  const box = ss.map((s) => s.bbox());
+  const up = ss.map((_, i) => i), find = (i: number): number => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
+  for (let i = 0; i < ss.length; i++) for (let j = i + 1; j < ss.length; j++)
+    if ([0, 1, 2].every((k) => box[i][0][k] <= box[j][1][k] + gap && box[j][0][k] <= box[i][1][k] + gap)) up[find(j)] = find(i);
+  const groups = new Map<number, Shape[]>();
+  ss.forEach((s, i) => (groups.get(find(i)) ?? groups.set(find(i), []).get(find(i))!).push(s));
+  const out: Shape[] = [];
+  for (const g of groups.values()) {
+    let acc = g[0];
+    for (const s of g.slice(1)) {
+      try { const u = acc.fuse(s); made.push(u); if (u.faces.length) { acc = u; continue; } } catch { /* */ }
+      out.push(s);
+    }
+    out.push(acc);
+  }
+  return out;
 }
 
 /** how big a body is: the diagonal of its box */

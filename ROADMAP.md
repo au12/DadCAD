@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.23.2 (14 November 2026).
+Last updated: after v0.24.0 (25 November 2026).
 
 ---
 
@@ -43,7 +43,7 @@ to feel instant, right enough to trust. Only general improvements belong here: n
 
 ### Where it stands
 
-The last numbers measured for each part (release notes v0.17.0 – v0.23.0; Node, one laptop core,
+The last numbers measured for each part (release notes v0.17.0 – v0.24.0; Node, one laptop core,
 `node bench/meshimport.mjs`). A phone is slower. Since v0.21 the mesh is on screen at once and can be brought in at any
 moment, so these are the times until the *steps* are ready, not times anyone has to wait.
 
@@ -52,6 +52,7 @@ moment, so these are the times until the *steps* are ready, not times anyone has
 | USB-C insert (812 triangles) | 0.4–0.6 s | 4 sketches pushed out (fully defined since v0.22), 4 fillets, 2 M2.5 clearance holes |
 | Desk clamp (26k) | 6.6–7.7 s | 4 sketches (fully defined since v0.22), 10 fillets, a tapped M22 × 2 hole |
 | Turned inlet / funnel holder, with threads | 4 s / 8 s | One profile sketch spun round its axis, threads as steps |
+| Adam's MoonSwatch pusher (`moonswatch-pusher`, 1k: two shapes stacked, never joined, a crack under its floor, 32-sided rounds on a 5 mm part) | 0.6 s | One profile sketch spun round, fully defined (Ø5 / Ø4.5 × 2.9); *Solid*: nine true faces. An empty solid before v0.24 |
 | Adam's L-bracket with a gusset (`bracket3`, 6.8k) | 2.1 s (8.8 s before v0.23) | Two sketches pushed out, its rounds as fillet steps, eight counterbored holes as two Hole steps each a 2 × 2 grid |
 | The same with chamfered holes (`bracket1.5`, 8.3k) | 6 s (10.8 s) | Sketches with cuts, its rounds and chamfers as steps, its holes as two Hole steps each a 2 × 2 grid |
 | Brackets whose rounds meet at every corner (`Bracket2`, `Bracket8`, `bracket4`, `bracket-med`, 7–21k) | 10–49 s (13–52 s) | A solid with its holes and some rounds as steps; `Bracket2`'s solid wouldn't open before v0.23 |
@@ -105,6 +106,7 @@ Ranked by how much closer each gets to "magic" for the work it takes.
 | 8 | ✅ **Part of a tree beats none** (v0.22: once the part is stitched, up to three pieces come in as solids beside its sketches; before the stitching waits on step 7) | When a part isn't wholly one of the known kinds, still give its biggest pushed-up or turned body as sketches, and join the rest on as rebuilt pieces. Today one piece that doesn't fit sends everything back to an imported solid |
 | 9 | ◐ **Read the intent** (v0.22: holes named and matched to the Hole tool's presets, Stand it square; v0.23: rows, grids and rings of holes as a count; other repeats, and half a sketch and a Mirror, [deferred](#deferred)) | Equal features in a row, grid or ring become one feature and a count; a symmetric part becomes half a sketch and a Mirror when that's shorter; holes are named for what they are and matched to the Hole tool's presets (M3 clearance, heat-set insert, counterbore for an M4 cap screw, a hex pocket as a nut trap). *Stand it square*, offered in the review: a part tilted for printing set flat, main faces on the axes |
 | 10 | ✅ **Make this a step** (v0.22) | Tap a round or a hole still left in an imported solid → DadCAD tries just that one, checks it, and adds the step. Your tap is the hint it lacked; the check is the same as ever. The way out for whatever the import left behind |
+| 10b | **Round numbers by how sure the mesh is** | A size rounded within what the mesh actually knows of it: a flat face's height to the mesh's own precision, a coarse round's size to its facets' sag. Today one slack from the tolerance does for both (see [Known cases](#known-cases)) |
 
 **C. More kinds of step** — the open cases below, as kinds of shape rather than files.
 
@@ -143,6 +145,9 @@ What's open today, and where in the plan it goes.
 | Variable fillets from other CAD | DadCAD's own come back; one made elsewhere is seen as many cylinders and stays in the solid | 13 |
 | Rounds that ease into their faces | Since v0.23 a round found as a circle within a slack comes back as that fillet (the brackets' corners). A blend found as freeform (the pinning tray's pocket rims) still makes the tray a solid of facets with no steps | 13 |
 | Very finely cut CAD meshes | Come back as solids, slowly (about 2 minutes for 150k triangles); fillets stay in the solid; freeform corner blends come in as facets | D, 16 |
+| Stacked pieces the mesh join can't take | Since v0.24 pieces that overlap or touch are joined as meshes first. Where that can't be done (a piece that crosses itself, more than 48 crowded together) they're joined as solids instead, but their faces are found piece by piece: a pocket in one can be taken for a hole that would cut through the other (that step then fails its check and stays in the solid) | — |
+| A shape left wholly inside another | Comes in as a hollow, as before v0.24: a hollow and a shape inside a shape differ only in which way their faces point, and that's the part of a file least to be trusted | — |
+| Round numbers on a coarse mesh | Every size of a sketch is rounded within one slack, from the tolerance. On a coarse mesh (Auto 0.01 mm since v0.24) a flat face's height, which the mesh has exactly, is rounded as freely as a round's size, which it has only to its facets: the pusher's bore floor 0.37 → 0.35 mm | B, idea below |
 | Shapes drawn from two outlines | The boat cleat's arched bar still comes in as a mesh | 11 |
 | A thread a little unlike DadCAD's | The threaded nut's M32.5 × 2 comes back as a tapped hole and a thread step, but the built nut is 7% lighter than the mesh (the file isn't in the test set) | 15 |
 | Gears, knurls and lettering | Stay part of the solid; on a part that's otherwise a sketch pushed up they keep it a solid | 14 |
@@ -300,6 +305,7 @@ OpenCascade left the app in v0.17.0. What it handled that DadCAD still can't:
 | What | Today | Direction |
 |---|---|---|
 | **Old free-form bodies** | A part rebuilt from an organic mesh before v0.17 (smooth fitted patches sewn to flat facets) was held together by OpenCascade with edges up to a tenth of a millimetre apart; SMLib won't close it, so that step says it can't be opened (v0.16 couldn't open it either). Re-importing the mesh rebuilds it. Tried in v0.23: cutting each edge where another's end meets it (8 cuts on the test body) and stitching up to 0.4 mm apart still leaves about 60 open edges — the patches' edges and the facets' don't follow the same path, ends included | Refit each patch to the facet edges round it (not its own trim curves), then stitch; worth it only if someone has such a part |
+| **Big meshes as meshes** | A mesh brought in as it is (the *Mesh* choice, or what goes in when Confirm comes before the solid is ready) becomes a solid of its facets. OpenCascade sewed any number; WASMLib sews one flat face per triangle and gives up past 4,000 ("The STL isn't a closed solid"), so most sculpted and scanned meshes can't come in as meshes (found in v0.24) | A body that's a mesh, not a B-rep — drawn, exported and combined as triangles, Manifold for its booleans — or sewing in WASMLib that scales |
 | **Tori from STEP files** | A torus comes back as the same surface turned about its axis: the same shape, but face info calls it a turned surface, and tools that look for a torus don't see one | Have WASMLib's `withAnalytics` recognise a torus |
 | **STEP files with unusual entities** | A file using a surface or curve type the reader doesn't know is refused, naming it (OpenCascade read a few more) | Add each one when a real file needs it |
 
@@ -347,6 +353,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.24 | Meshes of shapes stacked together import as the one part they make (an empty solid before, for any file of more than one piece), as a mesh too; a small STL read as millimetres, as the slicers read it; Auto keeps a coarse small part's rounds round; coarse turned parts at their true size; a crack inside a mesh ignored; tapers in recovered sketches sized by their ends |
 | v0.23 | Printed brackets import properly: rounds the face finder split up put back together, rounds that ease into their faces as fillets, finding faces twice as fast, the plain solid beside the steps; holes in rows, grids and rings as a count (the Hole tool's *Repeat*), teardrop holes as steps. Watertight thread exports, 5× quicker. Printed versions, Share an export, Back that steps back, the screen kept awake, storage kept, Trace a photo and Import on the start screen, Trace edges in the photo tool. Phones and several devices (.1): two devices never overwrite each other (brought up to date, asked on a clash, *Keep both*), saved the moment the app is put away, iPhone file picking, Share for STEP / DadCAD, Back closes the search and a tool's sheets, a deleted part stays deleted, a photo-only sketch kept, the top bar below an iPhone's clock, a start screen and action bar that fit a phone, Reload for a new version, a quick parts list. Double tap that works with something already picked and on a slow phone (.2) |
 | v0.22 | Imported sketches worth having: every recovered sketch fully defined in round numbers; holes named and matched to the Hole tool's presets (clearance, insert, cap-screw counterbore, nut trap, magnet, bearing, pilot); Stand it square; a piece that isn't a sketch comes in as a solid beside the sketches; *Make this a step* on a round or hole left in an imported solid. The floor grid is the printer's bed, and a button under Home shows its build volume (.1) |
 | v0.21 | Mesh import in the main view: on screen at once, faces filling in, Confirm whenever you like with the rest offered as a swap, a review you can question, results remembered by file, the same part on every device; volumes from triangles and corner rings fixed together (storage unit 68 → 39 s); fine SMLib exports read right; huge meshes thinned. Drop files on the window, paste pictures and SVGs |

@@ -3,8 +3,9 @@
 import * as fit from "./fit";
 import { type RawMesh, Topo, MeshError, compact, fixWinding, readTriangles, volume, weld } from "./mesh";
 import { bodies, closeGaps, orientPieces } from "./repair";
-import { type Region, segment, triLabels } from "./segment";
+import { type Region, estimateSag, regionAdjacency, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
+import { joinPieces } from "./join";
 import { mark } from "./prof";
 import { decimate } from "./thin";
 import { type V3, add, dot, scale, sub } from "./la";
@@ -25,6 +26,8 @@ export interface Prepared {
   recognised: number;
   /** it was thinned from this many triangles first */
   thinnedFrom?: number;
+  /** this many overlapping pieces were joined into one first (see join.ts) */
+  joined?: number;
   meshVolume: number;
 }
 
@@ -33,10 +36,24 @@ export type Progress = (stage: string, f: number) => void;
 /** a tolerance that suits this mesh: tight enough that a fillet's first facet row isn't mistaken for the flat face beside it */
 export function autoTolerance(scale: number) { return Math.min(0.01, Math.max(0.001, scale * 5e-5)); }
 
-/** `tolerance`: how closely faces must follow the mesh (mm); by default, from the part's size */
+/** `tolerance`: how closely faces must follow the mesh (mm); by default, from the part's size. (The file as it is: its
+ *  overlapping pieces aren't joined — `prepareJoined` does that, as the import does) */
 export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number, square?: number[]): Prepared {
   const read = readMesh(bytes, name, progress);
   return prepareMesh(square ? turnMesh(read, square) : read, progress, tolerance);
+}
+/** `prepare`, its overlapping pieces joined into one first, as the import works on it */
+export async function prepareJoined(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number, square?: number[]): Promise<Prepared> {
+  const read = await readJoined(bytes, name, progress);
+  return prepareMesh(square ? turnMesh(read, square) : read, progress, tolerance);
+}
+
+/** the file read and welded (`readMesh`), and its overlapping pieces joined into one (join.ts) */
+export async function readJoined(bytes: Uint8Array, name: string, progress?: Progress): Promise<RawMesh & { thinnedFrom?: number; joined?: number }> {
+  const raw = readMesh(bytes, name, progress);
+  const j = await joinPieces(raw);
+  mark("join");
+  return j ? { ...j.mesh, thinnedFrom: raw.thinnedFrom, joined: j.pieces } : raw;
 }
 
 /** the mesh turned (3×3 row-major: p' = R p) — Stand it square */
@@ -87,14 +104,14 @@ export interface PrepareHooks {
 export interface KnownFaces { face: Int32Array; kinds: (fit.Analytic | null)[]; sag: number; /** the exact surface, when the kernel says what it is */ models?: (fit.Model | null)[] }
 
 /** a read mesh, repaired and taken apart into faces, to `tolerance` (by default, from the part's size) */
-export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}, known?: KnownFaces): Prepared {
+export function prepareMesh(read: RawMesh & { thinnedFrom?: number; joined?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}, known?: KnownFaces): Prepared {
   // (a copy: the read mesh is kept for the next tolerance, and repairs turn its triangles round in place)
   let raw: RawMesh = { V: read.V, F: read.F.slice() };
   fixWinding(raw);
   let topo = new Topo(raw);
   mark("topo");
   const autoTol = autoTolerance(topo.scale);
-  const tol = tolerance && tolerance > 0 ? tolerance : autoTol;
+  let tol = tolerance && tolerance > 0 ? tolerance : autoTol;
   // close small gaps
   let gapsFilled = 0;
   const closed = closeGaps(topo, tol);
@@ -124,15 +141,71 @@ export function prepareMesh(read: RawMesh & { thinnedFrom?: number }, progress?:
   mark("threads");
   for (const th of fixed) hooks.onFace?.(th.tris, true);
   // (a gap closed adds triangles after the mesh's own, which keep their order: those go with the face beside them)
-  const regions = known && !sliversDropped && topo.nf >= known.face.length && topo.nf - known.face.length < 0.02 * topo.nf
-    ? knownRegions(topo, known, tol)
+  const byKnown = !!known && !sliversDropped && topo.nf >= known.face.length && topo.nf - known.face.length < 0.02 * topo.nf;
+  let regions = byKnown
+    ? knownRegions(topo, known!, tol)
     : segment(topo, { tol, fixed, progress: (f) => progress?.("Finding faces", 0.1 + 0.6 * f), onFace: hooks.onFace });
+  // the part's size asks for a tolerance its mesh can't keep (a small part cut coarsely, or drawn a hair off true): its
+  // curves came back as rings of flat facets. Then the tolerance its own facets were cut to is tried, and kept if the
+  // curves come back whole
+  let autoUsed = autoTol;
+  if (!(tolerance && tolerance > 0) && !known) {
+    const loose = looserTolerance(topo, regions, tol, fixed);
+    if (loose) {
+      const again = segment(topo, { tol: loose, fixed, progress: (f) => progress?.("Finding faces", 0.7 + 0.05 * f), onFace: hooks.onFace });
+      const before = facetted(topo, regions), after = facetted(topo, again);
+      if ((globalThis as any).PIPEDBG) console.log(`[m2s] tolerance ${tol} left ${before.count} facets (${(100 * before.share).toFixed(1)}% of it); at ${loose.toFixed(4)}: ${again.length} faces (was ${regions.length}), ${after.count} facets`);
+      if (again.length <= 0.8 * regions.length && after.share <= 0.5 * before.share && recognisedShare(topo, again) >= recognisedShare(topo, regions) - 0.01) {
+        regions = again; tol = loose; autoUsed = loose;
+      }
+    }
+  }
   alignAxes(topo, regions, tol);
   if (!(globalThis as any).SNAPOFF) snapCoaxial(topo, regions, tol);
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
-  return { topo, regions, tol, autoTol, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom };
+  return { topo, regions, tol, autoTol: autoUsed, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom, joined: read.joined };
+}
+
+/**
+ * How much of the surface came back as facets of a curve: flat faces of a few triangles each, meeting others like them
+ * at gentle creases (a degree to 25°) — what a round face the tolerance couldn't follow turns into. (A hexagon's sides
+ * meet at 60°; a polygon whose corners all lie on a circle is a cylinder at any tolerance.)
+ */
+export function facetted(topo: Topo, regions: Region[]): { share: number; count: number } {
+  const small = new Set(regions.filter((r) => r.model?.type === "plane" && r.tris.length <= 4).map((r) => r.id));
+  if (small.size < 2) return { share: 0, count: 0 };
+  const adj = regionAdjacency(topo, triLabels(topo, regions));
+  const lo = Math.PI / 180, hi = (25 * Math.PI) / 180;
+  let area = 0, total = 0, count = 0;
+  for (const r of regions) {
+    const a = topo.area(r.tris);
+    total += a;
+    if (!small.has(r.id)) continue;
+    for (const [n, [ang]] of adj.get(r.id) ?? []) if (small.has(n) && ang >= lo && ang <= hi) { area += a; count++; break; }
+  }
+  return { share: total ? area / total : 0, count };
+}
+const recognisedShare = (topo: Topo, regions: Region[]) => {
+  let rec = 0, tot = 0;
+  for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
+  return tot ? rec / tot : 0;
+};
+/**
+ * A looser tolerance worth trying, or null: when a good part of the surface (six faces or more, and a fiftieth of its
+ * area) came back as facets of curves. The tolerance the mesh's own facets were cut to (their sag), at least twice the
+ * one used — and no looser than the loosest the part's size would ever get (a hundredth of a millimetre, a little more
+ * on a big part).
+ */
+function looserTolerance(topo: Topo, regions: Region[], tol: number, threads: Region[]): number | null {
+  const f = facetted(topo, regions);
+  if (f.count < 6 || f.share < 0.02) return null;
+  const cap = Math.max(0.01, 1e-4 * topo.scale);
+  // (a thread's fine facets say nothing about how finely the rest was cut)
+  const skip = new Uint8Array(topo.nf); for (const th of threads) for (const t of th.tris) skip[t] = 1;
+  const t = Math.min(Math.max(estimateSag(topo, 40, threads.length ? skip : undefined), 2 * tol), cap);
+  return t > 1.5 * tol ? t : null;
 }
 
 /** a solid's own faces as regions: its triangles grouped by face, each fitted as the kind of surface it is */

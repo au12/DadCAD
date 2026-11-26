@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { loadKernel } from "../tests/kernels";
 import { useKernel } from "../src/kernel/geom";
 import { meshToSolid } from "../src/mesh2solid/pipeline";
-import { prepare } from "../src/mesh2solid/convert";
+import { prepareJoined } from "../src/mesh2solid/convert";
 import { Engine } from "../src/kernel/engine";
 import { newDoc } from "../src/core/types";
 import { read3MF } from "../src/io/export";
@@ -59,11 +59,12 @@ async function rebuilt(r: any) {
     const shape = (eng as any).state.get("imp")?.shape ?? (eng as any).state.get([...(eng as any).state.keys()].pop())?.shape;
     const m = shape.mesh({ tolerance: 0.01, angularTolerance: 0.1 });
     const made = { V: m.vertices, F: m.triangles };
-    const src = prepare(bytesNow, "x.stl").topo as any;
+    const srcP = await prepareJoined(bytesNow, "x.stl");
+    const src = srcP.topo as any;
     const orig = { V: src.V, F: src.F };
     // (the mesh's corners lie on the part's true surface; between them its flat triangles cut across rounds, by up to
     // its own tolerance — so the part is measured against it with that allowed)
-    const ptol = prepare(bytesNow, "x.stl").tol;
+    const ptol = srcP.tol;
     const bb = (V: ArrayLike<number>) => { const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = 0; i < V.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], V[i + k]); hi[k] = Math.max(hi[k], V[i + k]); } return [...lo, ...hi].map((x) => +x.toFixed(3)); };
     console.log(`  mesh tolerance ${ptol.toFixed(4)}; box ${bb(made.V)} vs mesh ${bb(orig.V)}`);
     const a = offPoints(made, new Nearest(orig), Math.max(0.05, 3 * ptol)), b = offPoints(orig, new Nearest(made), 0.05, undefined, true);
@@ -109,7 +110,7 @@ for (const { f, bytes } of parts) {
   const t0 = performance.now();
   const r: any = await meshToSolid(bytes, f.replace(/\.3mf.*/i, ".stl"), { units: "mm" });
   const ms = performance.now() - t0;
-  const p = prepare(bytes, "x.stl");
+  const p = await prepareJoined(bytes, "x.stl");
   const steps = r.kind === "solid" ? r.steps.map((s: any) => s.type + (s.edges ? `×${s.edges.length}` : s.points ? `×${s.points.length}` : "")) : [];
   console.log(`\n${f}: ${(ms / 1000).toFixed(1)} s → ${r.kind}${r.kind === "mesh" ? " (" + r.reason + ")" : ""}`);
   console.log(`  ${r.report.triangles} triangles, ${p.regions.length} regions (${p.regions.filter((x) => !x.model).length} unrecognised), recognised ${(100 * r.report.recognised).toFixed(1)}%, ${JSON.stringify(r.report.kinds)}`);

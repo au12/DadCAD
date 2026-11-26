@@ -353,6 +353,31 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   face-by-face rebuild, checked the same way. Threads the finder misses are found as the outline's zigzag; the hand from
   how it moves in a second cut. Don't send turned shapes through patches: a smooth band all the way round is the case
   patches can't close.
+- **Pieces stacked, not joined, are joined first** (`join.ts`, v0.24): closed pieces whose boxes meet are unioned in
+  Manifold on the welded mesh, before anything is repaired or found (`readJoined`: the session's one read, and
+  `meshToSolid`); a piece wholly inside another stays a hollow (depth by Manifold intersection). Manifold is loaded only
+  when a file has such pieces (the import worker sets its .wasm URL). Where the mesh join can't be made, solids from
+  overlapping pieces are fused in the B-rep (`joinTouching`, brep.ts). A test comparing with the mesh's volume uses
+  `prepareJoined`, not `prepare`.
+- **WASMLib's compound holds its members, it doesn't copy them** (OpenCascade's copied): never delete a shape that went
+  into one. brep.ts did, and from v0.17 to v0.23 every file of more than one piece came back as an empty solid. Nothing
+  ships unchecked: `buildBase` refuses a shape with no faces, and the last-resort plain solid is validated.
+- **Auto can loosen to the mesh's own facets** (`looserTolerance` / `facetted`, convert.ts, v0.24): when the size-based
+  tolerance leaves six faces and 2% of the area as facets of curves (flats of ≤ 4 triangles meeting at 1–25°), the
+  mesh's sag is tried (at least twice the tolerance, at most max(0.01, size × 1e-4)) and kept only if clearly better
+  (≤ 80% of the faces, half the facets, no less recognised). The six fixtures must give exactly what they did.
+- **A sheet of no thickness is no surface** (`doubledBack`, pipeline.ts): mesh corners where two sheets lie on each
+  other facing apart (a crack left inside, a flap outside) don't count as the part missing the mesh.
+- **A turned profile follows the corners** (`cut`, turned.ts): where a cut edge runs round the axis (ends < 0.5 rad
+  apart, both off it), its point is taken between its ends' distances from the axis, not on the chord — the corners lie
+  on the round face, the flat sides inside it. Zero-width spikes are dropped (`despike`).
+- **An STL's units, as the slicers guess them** (`meshUnitChoices`, ui/units.ts, v0.24): millimetres unless it would
+  hold less than a 2 mm cube (8 mm³, Bambu Studio's and OrcaSlicer's rule: then inches), metres under 1 unit across.
+  "Under 8 mm across is inches" read a 5 mm watch pusher as a 127 mm part.
+- **A taper is sized by its ends** (define.ts): a slanted line at an odd angle whose length as drawn isn't within a
+  quarter of the slack of round gets its length and angle last, after the corners' places. Anything else is sized as
+  before — steps after a sketch find their edges to about 0.001 mm, so a define change that moves an edge 0.002 mm
+  broke bracket1.5's tree while every check of the sketch itself passed. Run the fixtures after touching define.ts.
 - **A face is what it is, whoever made it.** SMLib calls every face a revolve sweeps a surface of revolution; the
   backend reports the cylinders, cones and balls among them as such (`BFace.turned`, from their edges: SMLib won't
   evaluate points on them). Tools that need a round face must work after a revolve.

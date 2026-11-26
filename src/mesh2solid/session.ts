@@ -1,7 +1,7 @@
 // One file's import, kept in the worker for whatever's asked of it next. The file is read and welded once; its faces
 // are found once per tolerance; each finished result is remembered. So switching Steps ↔ Solid, leaving a step in the
 // solid or trying another tolerance starts from what's already known, never from reading the file again.
-import { type Prepared, type PrepareHooks, prepareMesh, readMesh, turnMesh } from "./convert";
+import { type Prepared, type PrepareHooks, prepareMesh, readJoined, turnMesh } from "./convert";
 import type { RawMesh } from "./mesh";
 import { type ConvertEvents, type ConvertOptions, type ConvertResult, convertPrepared } from "./pipeline";
 import { triLabels } from "./segment";
@@ -22,7 +22,7 @@ export interface SessionEvents extends ConvertEvents {
 let lastSession: ImportSession | null = null;
 
 export class ImportSession {
-  private raw: RawMesh | null = null;
+  private raw: (RawMesh & { thinnedFrom?: number; joined?: number }) | null = null;
   private prepared = new Map<string, Prepared>();
   private results = new Map<string, ConvertResult>();
   /** how often it's read the file and found faces (each should happen once per file, and once per tolerance) */
@@ -39,6 +39,8 @@ export class ImportSession {
     const key = optionsKey(o);
     const hit = this.results.get(key);
     if (hit) return hit;
+    // (read once: welded, and its overlapping pieces joined into one — the same whatever's asked next)
+    if (!this.raw) { this.raw = await readJoined(this.bytes, this.name, progress); this.stats.reads++; }
     const p = this.prepare(o.tolerance, o.square, progress, ev);
     const L = triLabels(p.topo, p.regions);
     const roles = (stepRegions: Set<number>): Uint8Array => {
@@ -67,7 +69,7 @@ export class ImportSession {
     const tk = `${tolerance ? tolerance.toPrecision(4) : "auto"}|${squareKey(square)}`;
     const got = this.prepared.get(tk);
     if (got) { ev.onMesh?.(got.topo.V, got.topo.F); progress?.("Finding faces", 0.7); return got; }
-    if (!this.raw) { this.raw = readMesh(this.bytes, this.name, progress); this.stats.reads++; }
+    if (!this.raw) throw new Error("the mesh isn't read yet");
     // faces as they're found, for a picture that fills in (sent a few times a second, not for every face)
     let role: Uint8Array | null = null, last = 0;
     const hooks: PrepareHooks = {

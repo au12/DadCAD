@@ -64,6 +64,16 @@ export class Nearest {
     }
     return false;
   }
+  /** every triangle within `limit` of p, each once */
+  around(p: number[], limit: number): number[] {
+    const i0 = p.map((x, k) => this.idx(x - limit, k)), i1 = p.map((x, k) => this.idx(x + limit, k));
+    const V = this.m.V, F = this.m.F, out: number[] = [], seen = new Set<number>();
+    for (let x = i0[0]; x <= i1[0]; x++) for (let y = i0[1]; y <= i1[1]; y++) for (let z = i0[2]; z <= i1[2]; z++) {
+      const l = this.grid.get((x * this.n[1] + y) * this.n[2] + z);
+      if (l) for (const t of l) if (!seen.has(t)) { seen.add(t); if (pointTri(p, V, F[3 * t], F[3 * t + 1], F[3 * t + 2]) <= limit) out.push(t); }
+    }
+    return out;
+  }
   /** distance from p to the mesh, exact up to `limit` (beyond it, just "more than limit") */
   distance(p: number[], limit = Infinity): number { return this.nearest(p, limit).d; }
   /** the nearest triangle to p and how far it is, exact up to `limit` (beyond it, t is -1 or the nearest seen) */

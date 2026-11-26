@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { check, near, withWasmlib } from "./lib";
 import { read3MF } from "../src/io/export";
 import { meshToSolid as convert } from "../src/mesh2solid/pipeline";
-import { prepare } from "../src/mesh2solid/convert";
+import { prepare, prepareJoined } from "../src/mesh2solid/convert";
 import { holePositions } from "../src/core/holepattern";
 
 const meshToSolid = (...a: Parameters<typeof convert>) => withWasmlib(() => convert(...a));
@@ -93,4 +93,30 @@ for (const name of ["bracket1.5.stl", "bracket2.stl"]) {
   check("real file: …the rounds along the top after the corner fillets they run round", order.indexOf(0.75) > order.indexOf(2), JSON.stringify(order));
   const t = await rebuilt(r);
   check("real file: …and built from those steps it's the same part", !t.problems.length && near(t.volume("imp"), vol, 2e-3), `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);
+}
+
+// a MoonSwatch pusher cap (Adam's, v0.24): a 5 mm part written as two shapes stacked, never joined — a tapered cup and
+// the hollow stem standing in it — with a crack of no width left under the cup's floor (its pocket's wall runs on below
+// the floor and back up), every round cut into 32 sides and the cup's foot a hair out of round. Joined into one, it
+// comes back as one profile sketch spun round, its faces a true cone, cylinders and flats; the plain solid nine faces.
+// (v0.23.2: an empty solid of no faces, its import unreadable)
+{
+  const bytes = file("moonswatch-pusher.stl"), vol = (await prepareJoined(bytes, "x.stl")).meshVolume;
+  const r: any = await meshToSolid(bytes, "moonswatch-pusher.stl", { units: "mm" });
+  check("real file: pusher's two stacked shapes are joined into one first", r.report.warnings.some((w: string) => /joined into one/.test(w)) && near(vol, 26.314, 1e-3), `${r.report.warnings.join(" | ")} ${vol}`);
+  check("real file: …Auto keeps to the tolerance its 32-sided rounds were cut to, not the 0.001 mm its size would ask", near(r.report.autoTol, 0.01, 1e-6) && r.report.tol === r.report.autoTol, `${r.report.tol} / ${r.report.autoTol}`);
+  check("real file: …and it comes back as one profile sketch spun round, fully defined", r.kind === "solid" && r.report.tree?.kind === "revolve" && r.report.tree?.defined === 1, `${r.kind} ${JSON.stringify(r.report?.tree)}`);
+  const sk = (r.tree ?? []).find((s: any) => s.type === "sketch");
+  const at = (x: number, y: number) => !!sk?.points.some((p: any) => Math.abs(p.x - x) < 1e-6 && Math.abs(p.y - y) < 1e-6);
+  check("real file: …Ø5 at the top, Ø4.5 at the foot, 2.9 tall — the taper drawn by its ends (not its slant rounded: 2.889 tall)", at(0, 2.25) && at(2.9, 2.5), JSON.stringify(sk?.points.map((p: any) => [+p.x.toFixed(4), +p.y.toFixed(4)])));
+  check("real file: …nowhere off the mesh (the crack's corners aren't the part's surface)", r.report.view && r.report.view.off.length === 0, `${r.report.view?.off.length} spots off`);
+  const t = await rebuilt(r);
+  // (its rounds are true circles: a little more than the mesh's 32 flat sides hold, and its sizes round numbers)
+  check("real file: …and built from those steps it's the part, within the couple of percent its true rounds add", !t.problems.length && near(t.volume("imp"), vol, 0.03) && t.volume("imp") > vol, `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);
+  const plain: any = await meshToSolid(bytes, "moonswatch-pusher.stl", { units: "mm", features: false });
+  const k = plain.report?.kinds ?? {};
+  check("real file: pusher's plain solid is nine true faces — a cone, three cylinders, five flats — no facets", plain.kind === "solid" && plain.report.faces === 9 && k.cone === 1 && k.cylinder === 3 && k.plane === 5 && !plain.report.view?.off.length,
+    `${plain.kind} ${plain.report?.faces} faces ${JSON.stringify(k)} ${plain.report?.view?.off.length} off`);
+  const tp = await rebuilt({ ...plain, tree: undefined });
+  check("real file: …and it reads back as the same part", !tp.problems.length && near(tp.volume("imp"), vol, 0.03), `${tp.problems.join("; ")} ${tp.volume("imp")} vs ${vol}`);
 }

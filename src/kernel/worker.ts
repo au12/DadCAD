@@ -6,6 +6,7 @@ import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
 import fontUrl from "../assets/fonts/Roboto-Bold.ttf?url";
 import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { initFast } from "./fastbool";
+import { setJoinWasm } from "../mesh2solid/join";
 import { useKernel } from "./geom";
 import { loadWasmlib } from "./geom/wasmlib";
 import { loadFont } from "./font";
@@ -53,6 +54,8 @@ function init() {
     ready = (async () => {
       // (Manifold, for quick previews while dragging, loads alongside; if it can't, drags just build exactly)
       const fast = initFast(manifoldWasm).catch((e) => console.warn("quick previews unavailable", e));
+      // (and to join an STL's stacked pieces when one is brought in as a mesh)
+      setJoinWasm(manifoldWasm);
       useKernel(await loadWasmlib(wasmlibWasm));
       try { setTextFont(await loadFont(fontUrl)); } catch (e) { console.warn("font load failed", e); }
       await fast;
