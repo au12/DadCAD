@@ -4,6 +4,74 @@ import { type RawMesh, Topo, boundaryLoops, volume } from "./mesh";
 import { addScaled, sub, type V3, hyp } from "./la";
 
 /**
+ * Close the cracks that are T-junctions: an open edge with open-edge corners of the other side lying along it (one
+ * long edge against several short ones — CAD exporters that mesh each face on its own write these, and a 3MF in
+ * rounded numbers leaves its seams so). Each such edge's triangle is split at those corners, so the two sides share
+ * edges and the crack is gone, with no triangle added over it. Filled as a gap instead, the crack round a whole face
+ * got a second copy of the face laid over it (the feature block's top, v0.25: twice its area, and no face made).
+ * Returns the mesh with the edges split, or null when nothing was split.
+ */
+export function fixTJunctions(m: RawMesh, scale: number): { mesh: RawMesh; splits: number } | null {
+  let F = Array.from(m.F);
+  const V = m.V;
+  // (a corner on an edge is on it to rounding: a few millionths of the part, and never more than a ten-thousandth of
+  // the edge — so a file of garbled numbers can't have every corner "on" every edge)
+  const epsOf = (L: number) => Math.max(1e-9, Math.min(scale * 2e-6, 1e-4 * L));
+  let splits = 0, budget = -1;
+  for (let pass = 0; pass < 6; pass++) {
+    const nt = F.length / 3;
+    const uses = new Map<number, number>();
+    const K = 0x200000;
+    const ukey = (a: number, b: number) => (a < b ? a * K + b : b * K + a);
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const e = ukey(F[3 * t + k], F[3 * t + (k + 1) % 3]); uses.set(e, (uses.get(e) ?? 0) + 1); }
+    const open: [number, number][] = [];   // (triangle, which edge)
+    const bv = new Set<number>();
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) {
+      const a = F[3 * t + k], b = F[3 * t + (k + 1) % 3];
+      if (uses.get(ukey(a, b)) === 1) { open.push([t, k]); bv.add(a); bv.add(b); }
+    }
+    if (!open.length || open.length * bv.size > 4e7) break;
+    // (each corner of the crack goes into an edge once: more splits than that is no T-junction — leave it to the gaps)
+    if (budget < 0) budget = 2 * bv.size;
+    const cand = [...bv];
+    // (each triangle split along one of its edges a pass: the pieces are looked at again next pass)
+    const done = new Set<number>();
+    const add: number[] = [], drop = new Set<number>();
+    for (const [t, k] of open) {
+      if (done.has(t)) continue;
+      const a = F[3 * t + k], b = F[3 * t + (k + 1) % 3], c = F[3 * t + (k + 2) % 3];
+      const ax = V[3 * a], ay = V[3 * a + 1], az = V[3 * a + 2];
+      const dx = V[3 * b] - ax, dy = V[3 * b + 1] - ay, dz = V[3 * b + 2] - az, L2 = dx * dx + dy * dy + dz * dz;
+      if (!(L2 > 0)) continue;
+      const eps = epsOf(Math.sqrt(L2));
+      const on: [number, number][] = [];
+      for (const v of cand) {
+        if (v === a || v === b || v === c) continue;
+        const px = V[3 * v] - ax, py = V[3 * v + 1] - ay, pz = V[3 * v + 2] - az;
+        const s = (px * dx + py * dy + pz * dz) / L2;
+        if (!(s > 1e-6 && s < 1 - 1e-6)) continue;
+        const ex = px - s * dx, ey = py - s * dy, ez = pz - s * dz;
+        if (ex * ex + ey * ey + ez * ez <= eps * eps) on.push([s, v]);
+      }
+      if (!on.length) continue;
+      on.sort((x, y) => x[0] - y[0]);
+      const chain = [a, ...on.map((x) => x[1]), b];
+      for (let i = 0; i + 1 < chain.length; i++) add.push(chain[i], chain[i + 1], c);
+      drop.add(t); done.add(t);
+      splits += on.length;
+      if (splits > budget) return null;
+    }
+    if (!drop.size) break;
+    // (not pushed in one spread: a big mesh's triangles are more arguments than a call can take — found by fuzzing)
+    const keep: number[] = [];
+    for (let t = 0; t < nt; t++) if (!drop.has(t)) keep.push(F[3 * t], F[3 * t + 1], F[3 * t + 2]);
+    for (const x of add) keep.push(x);
+    F = keep;
+  }
+  return splits ? { mesh: { V, F: Int32Array.from(F) }, splits } : null;
+}
+
+/**
  * Fill every boundary loop with a patch that follows the surrounding surface (a few rings shrinking to a centre,
  * projected onto the primitive that fits the faces around the gap). Returns the closed mesh, or null if it had no gaps.
  */
@@ -19,6 +87,13 @@ export function closeGaps(topo: Topo, tol: number): { mesh: RawMesh; filled: num
   for (const loop of loops) {
     const n = loop.length;
     if (n > 2000) continue; // a whole missing side: not a gap we can guess
+    // a missing triangle or two is put back as just that: rings round a three-corner hole made nine triangles of one,
+    // and a file missing a few thousand came out five times its size (found by fuzzing)
+    if (n <= 5) {
+      for (let k = 1; k + 1 < n; k++) outF.push(loop[0], loop[k + 1], loop[k]);
+      filled++;
+      continue;
+    }
     const ring = new Set<number>();
     for (const v of loop) for (const t of vf.get(v) ?? []) ring.add(t);
     const ring2 = new Set(ring);
@@ -31,7 +106,8 @@ export function closeGaps(topo: Topo, tol: number): { mesh: RawMesh; filled: num
     const P = loop.map((v) => topo.vertex(v));
     const c: V3 = [0, 0, 0];
     for (const p of P) { c[0] += p[0] / n; c[1] += p[1] / n; c[2] += p[2] / n; }
-    const K = Math.max(1, Math.min(8, Math.floor(n / 6)));
+    // (rings to follow the surface round a big gap; a small one is a fan round its middle)
+    const K = n < 12 ? 0 : Math.max(1, Math.min(8, Math.floor(n / 6)));
     const rings: number[][] = [loop];
     for (let k = 1; k <= K; k++) {
       const s = 1 - k / (K + 1);

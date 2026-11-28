@@ -1991,7 +1991,7 @@ export class Engine {
     if (known && known.kernel === K.name) shape = known.shape.clone();
     else {
       const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-      shape = f.format === "step" ? await K.importStep(bin) : f.format === "brep" ? await K.readBrep(bin) : await stlSolid(bin);
+      shape = f.format === "step" ? await K.importStep(bin, f.tol ? { tol: f.tol } : undefined) : f.format === "brep" ? await K.readBrep(bin) : await stlSolid(bin);
       if (isEmpty(shape)) throw new Error("File contained no solid geometry");
       rememberImport(f.data, shape);
     }

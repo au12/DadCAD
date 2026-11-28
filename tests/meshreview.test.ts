@@ -28,7 +28,7 @@ check("mesh import: …its chamfered far edge a chamfer after it, not a chamfer 
 if (r.kind === "solid") {
   const ids = new Map(r.steps.map((s: any, i: number) => [s.id, "x" + i]));
   const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
-  const t2 = await build([{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64") }, ...r.steps.map((s: any) => ({ ...fix(s), id: ids.get(s.id) }))]);
+  const t2 = await build([{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64"), ...(r.stepTol ? { tol: r.stepTol } : {}) }, ...r.steps.map((s: any) => ({ ...fix(s), id: ids.get(s.id) }))]);
   check("mesh import: …and built from those steps it's the same plate", !t2.problems.length && near(t2.volume("imp"), t.volume("b"), 2e-3), `${t2.problems.join("; ")} ${t2.volume("imp")} vs ${t.volume("b")}`);
 }
 // the review's picture

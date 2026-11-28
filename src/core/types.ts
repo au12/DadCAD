@@ -366,6 +366,8 @@ export interface ImportFeature extends FeatureBase {
   /** step: a STEP file (or, since v0.17, a solid DadCAD rebuilt from a mesh); brep: a rebuilt solid saved by an older
    *  version in OpenCascade's binary format (turned into STEP as the project opens) */
   format: "step" | "stl" | "brep";
+  /** a solid DadCAD rebuilt from a mesh: the tolerance its faces were stitched to (mm), which it's read back at */
+  tol?: number;
   fileName: string;
   data: string; // base64
   component?: string;

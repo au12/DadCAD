@@ -86,7 +86,7 @@ export function featuresFor(p: MeshPart, r: ConvertResult, plain = false): Featu
   if (r.kind === "mesh") return [meshImport(p)];
   const id = uid("f");
   const imp: ImportFeature = {
-    id, name: `${stem(p.name)}`, type: "import", format: "step", fileName: p.name, data: b64(r.step),
+    id, name: `${stem(p.name)}`, type: "import", format: "step", fileName: p.name, data: b64(r.step), ...(r.stepTol ? { tol: r.stepTol } : {}),
     rebuilt: { triangles: r.report.triangles, faces: r.report.faces, recognised: r.report.recognised, steps: plain ? 0 : r.steps.length, kept: r.report.kept },
   };
   if (plain) return [imp];

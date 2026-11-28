@@ -53,7 +53,7 @@ self.onmessage = async (ev: MessageEvent) => {
       const res = await stepAt(bytes!, name, units, msg.at!, (stage, f) => post({ type: "progress", stage, f }));
       const c = copyOut(res);
       post({ type: "done", result: c.r }, c.transfer);
-    } catch (e: any) { post({ type: "error", error: String(e?.message ?? e) }); }
+    } catch (e: any) { post({ type: "error", error: String(e?.message ?? e), fatal: isTrap(e) }); }
     return;
   }
   try {
@@ -72,6 +72,13 @@ self.onmessage = async (ev: MessageEvent) => {
     const c = copyOut(res);
     post({ type: "done", result: c.r }, c.transfer);
   } catch (e: any) {
-    post({ type: "error", error: String(e?.message ?? e) });
+    // (the kernel itself fell over — a WebAssembly trap: what's in its memory can't be trusted after it, so this worker
+    // isn't used again)
+    post({ type: "error", error: String(e?.message ?? e), fatal: isTrap(e) });
   }
 };
+
+/** a WebAssembly trap (memory out of bounds, unreachable…): the module's memory may be left inconsistent */
+function isTrap(e: unknown): boolean {
+  return (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || /memory access out of bounds|unreachable|RuntimeError/.test(String((e as any)?.message ?? e));
+}

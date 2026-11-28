@@ -339,7 +339,9 @@ export interface GeomKernel {
   segmentHits(shape: Shape, a: V3, b: V3): V3[];
 
   // ------------------------------------------------------------ files
-  importStep(bytes: Uint8Array): Promise<Shape>;
+  /** `tol`: a solid DadCAD rebuilt from a mesh is read at the tolerance its faces were stitched to (and ten times it),
+   *  not from a millionth of a millimetre up — once, where that took up to four tries (backends may ignore it) */
+  importStep(bytes: Uint8Array, opts?: { tol?: number }): Promise<Shape>;
   exportStep(items: StepItem[]): Blob;
   /** OpenCascade's binary BRep (how versions before v0.17 saved a mesh rebuilt as a solid; projects convert them to
    *  STEP as they open) */

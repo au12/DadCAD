@@ -6,7 +6,7 @@ import { holePositions } from "../core/holepattern";
 import { Engine } from "../kernel/engine";
 import { newDoc, type Feature, type ImportFeature } from "../core/types";
 import type { Units } from "../core/expr";
-import { build, forgetPatches } from "./brep";
+import { build, forgetPatches, stitchTol } from "./brep";
 import { type Prepared, describeRegions, prepareJoined } from "./convert";
 import { defeature, recognise, type Excluded, type Recognised } from "./features";
 import { Topo, volume as meshVolumeOf } from "./mesh";
@@ -54,7 +54,8 @@ export type ConvertResult =
    *  of importing it when given */
   /** `stepKeys[i]`: what leaves `steps[i]` in the solid when passed back in `exclude` (null: it can't be left in) */
   /** `stepLight[i]`: the step whose faces light up for step i (itself, or the step it goes with: a hole's chamfer) */
-  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport; stepKeys?: (StepKey | null)[]; stepLight?: number[] }
+  | { kind: "solid"; step: Uint8Array; steps: Feature[]; tree?: Feature[]; report: ConvertReport; stepKeys?: (StepKey | null)[]; stepLight?: number[];
+      /** the tolerance the solid's faces were stitched to: the import step reads its STEP back at it */ stepTol?: number }
   | { kind: "mesh"; reason: string; report: ConvertReport };
 
 /** the features (by their regions) a step was made from: passed back in `exclude`, they stay part of the solid */
@@ -100,6 +101,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   const warnings: string[] = [];
   if (p.joined) warnings.push(`The file had ${p.joined} shapes stacked together but never joined: they were joined into one first`);
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
+  if (p.skipped) warnings.push(`${p.skipped === 1 ? "One triangle" : `${p.skipped.toLocaleString("en")} triangles`} in the file had a corner that isn't a number, and ${p.skipped === 1 ? "was" : "were"} left out`);
   if (p.thinnedFrom) warnings.push(`It was thinned from ${p.thinnedFrom.toLocaleString("en")} triangles to ${p.topo.nf.toLocaleString("en")} first, to be rebuilt; as a mesh it comes in whole`);
   // (tilted? the turn that stands it square, offered in the review)
   const square = squareUp(p);
@@ -169,7 +171,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     const b = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] }, 4000, ev.onSolid ? 240_000 : 120_000, undefined, undefined, (f) => progress?.("Fitting smooth surfaces, region by region", 0.6 + 0.35 * f));
     if (!b || b.faces > 800) return { kind: "mesh", reason, report: { ...report(0, [], 0), view: view(null, p.regions.map((r) => r.id), null) } };
     warnings.push("The freeform areas came back as smooth surfaces, close to the mesh but not exact");
-    return { kind: "solid", step: stepOf(b), steps: [], report: { ...report(b.faces, [], 0), view: view(null, b.discarded, null) } };
+    return { kind: "solid", step: stepOf(b), stepTol: b.stitch, steps: [], report: { ...report(b.faces, [], 0), view: view(null, b.discarded, null) } };
   }
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
@@ -282,7 +284,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       const json = keys.map((k) => JSON.stringify(k));
       const light = keys.map((_, i) => json.indexOf(json[i]));
       light.forEach((j, i) => { if (j !== i) keys[i] = null; });
-      return { kind: "solid", step: stepOf(cur), steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep, stepKeys: keys, stepLight: light };
+      return { kind: "solid", step: stepOf(cur), stepTol: cur.stitch, steps: feats, ...(tree ? { tree: tree.features } : {}), report: rep, stepKeys: keys, stepLight: light };
     }
   // the plain solid first, checked against the mesh (one build and check): something to bring in now while the steps
   // are worked out. What's off on it is off on the steps' solid too — a kept face that has to be rebuilt from its
@@ -303,7 +305,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
         const rep = report(b.faces, [], found);
         rep.view = view(null, b.discarded, c);
         if (c.off.length) rep.warnings = [...rep.warnings, "The rounds and holes are worked out next: this is the plain solid meanwhile"];
-        ev.onSolid({ kind: "solid", step: stepOf(b), steps: [], report: rep });
+        ev.onSolid({ kind: "solid", step: stepOf(b), stepTol: b.stitch, steps: [], report: rep });
         L(`plain solid: ${b.faces} faces, ${c.off.length} corners off`);
         const fix = c.off.length >= 2 || c.offRegions.size ? offCauses(p, none, c.off, adj(), c.offRegions) : null;
         for (const r of [...b.discarded, ...(fix?.regions ?? [])]) if (!besideRemoved(r)) knownBad.add(r);
@@ -313,6 +315,11 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   // (the last round that checked out, before a face was made facets to bring the part onto the mesh: if that
   // doesn't build, this is the result — a fix to the surface never makes it worse)
   let good: { base: Base; steps: StepInfo[]; check: CheckResult; rec: Recognised } | null = null;
+  // (a solid that won't read back from its STEP; the plain solid already built and checked when the rounds ran out)
+  let unreadable: string | undefined;
+  let plainTried: { base: Base; check: CheckResult } | null = null;
+  // (how far off the last round that had faces put right was: see "stuck" below)
+  let fixedOff: number | null = null;
   for (let round = 0; round < 8; round++) {
     // (Make this a step tries the one feature, and gives up rather than going round again on a big part)
     if (opts.only && (checks >= 2 || !(rec.blends.length || rec.holes.length || rec.pockets.length || rec.threads.length))) break;
@@ -373,6 +380,15 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
     checks++;
     mark("validate");
+    // the solid itself doesn't read back from its STEP: no step is to blame. The last round that checked out, else the
+    // plain solid (with nothing taken out, its faces are as found), else — failing that too — the mesh
+    if (check.unreadable) {
+      L(`the solid didn't read back (${check.unreadable})`);
+      if (good) return finish(good.base, good.steps, good.check, good.rec);
+      if (!rec.blends.length && !rec.holes.length && !rec.pockets.length && !rec.threads.length) { unreadable = check.unreadable; break; }
+      rec = none; lastSig = "";
+      continue;
+    }
     ev.onSteps?.(steps.filter((s) => !check.failed.has(s.feature.id)).map((s) => ({ type: s.feature.type, name: s.feature.name })));
     if (good && (check.failed.size || !check.volumeOk)) { L("steps failed after making faces facets: keeping the last round"); return finish(good.base, good.steps, good.check, good.rec); }
     L(`validated: ${check.failed.size} failed, volume ${check.volumeOk ? "ok" : "off"}, ${check.off.length} corners off the surface, ${check.offRegions.size} faces astray; steps ${steps.map((s) => s.feature.name).join(", ")}`);
@@ -436,8 +452,13 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     // the surface says where): a feature taken out there, or beside a kept face that's off, stays in the solid; a kept
     // face that's off with nothing taken out beside it is rebuilt from the mesh's own facets, there and nowhere else —
     // the part never comes back worse than the mesh it came from
-    if ((check.off.length >= 2 || check.offRegions.size) && round < 7 && checks < SURFACE_CHECKS) {
+    // (a fix that left it no nearer the mesh than the round before won't get there by going round again: each round is a
+    // whole build and check — 14 s a time on a damaged Tinkercad car the fuzzing made, six times over)
+    const stuck = !check.volumeOk && fixedOff !== null && offCount(check) >= fixedOff;
+    if (stuck) L(`the surface fixes aren't getting nearer (${offCount(check)} off, ${fixedOff} before)`);
+    if ((check.off.length >= 2 || check.offRegions.size) && round < 7 && checks < SURFACE_CHECKS && !stuck) {
       const fix = offCauses(p, rec, check.off, adj(), check.offRegions);
+      fixedOff = offCount(check);
       if (fix.blends.size || fix.holes.size || fix.pockets.size || fix.regions.size) {
         L(`${check.off.length} points off the mesh, ${check.offRegions.size} faces astray: leaving ${fix.blends.size + fix.holes.size + fix.pockets.size} features in, ${fix.regions.size} faces as facets`);
         fix.blends.forEach((b) => exclude.blends.add(b));
@@ -468,23 +489,29 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
         if (!c2.failed.size && c2.volumeOk && offCount(c2) <= offCount(check)) return finish(base, merged, c2, rec);
       }
     }
+    // (nothing left to take out and the volume still off: no answer here — the last resort checks it on its own terms)
+    // (pieces that overlapped, fused in the B-rep, have no volume of the mesh's to match: their surface was checked)
+    if (!check.volumeOk && !base.fused) { L(`volume ${check.volume} vs ${expected} with nothing left to take out`); if (!steps.length) plainTried = { base, check }; break; }
     return finish(base, steps, check, rec);
   }
   if (good) return finish(good.base, good.steps, good.check, good.rec);
   if (opts.only) return { kind: "mesh", reason: "failed", report: report(0, [], found) };
-  // last resort: the plain rebuilt solid — checked like any other: a solid that isn't this part (nothing in it, or a
-  // couple of percent off the mesh's volume) is no answer, and the mesh comes in instead
-  const plain = buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
+  // last resort: the plain rebuilt solid — checked like any other: a solid that isn't this part (nothing in it, it won't
+  // read back from its STEP, or a couple of percent off the mesh's volume) is no answer, and the mesh comes in instead
   const failedMesh = (): ConvertResult => ({ kind: "mesh", reason: "failed", report: { ...report(0, [], found), view: view(null, p.regions.map((r) => r.id), null) } });
+  if (unreadable) { L(`last resort: it won't read back (${unreadable}): it stays a mesh`); return failedMesh(); }
+  // (the plain solid just built and checked, when that's what the last round was)
+  const plain = plainTried?.base ?? buildBase(p, { blends: [], corners: [], holes: [], threads: [], pockets: [] });
   if (!plain) return failedMesh();
-  const last = await validate(plain, [], opts.units, name, p.meshVolume, mt, surface());
-  checks++;
+  const last = plainTried?.check ?? await validate(plain, [], opts.units, name, p.meshVolume, mt, surface());
+  if (!plainTried) checks++;
+  if (last.unreadable) { L(`last resort: it won't read back (${last.unreadable}): it stays a mesh`); plain.shape.delete(); return failedMesh(); }
   if (!(last.volume > 0) || (!hasThreads && Math.abs(last.volume - p.meshVolume) > 0.02 * p.meshVolume)) { L(`last resort: volume ${last.volume} vs ${p.meshVolume}: it stays a mesh`); plain.shape.delete(); return failedMesh(); }
   const tree = opts.only ? null : await treeFor(plain.shape, [], opts.units, NaN, p.tol, mt);
   const rep = report(plain.faces, [], found);
   rep.view = view(null, plain.discarded, last);
   if (tree) { rep.tree = { kind: tree.kind, sketches: tree.sketches, cuts: tree.cuts, chamfers: tree.chamfers, defined: (tree as any).defined ?? 0, ...(tree.pieces ? { pieces: tree.pieces } : {}) }; rep.steps.chamfers += tree.chamfers ?? 0; }
-  return { kind: "solid", step: stepOf(plain), steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
+  return { kind: "solid", step: stepOf(plain), stepTol: plain.stitch, steps: [], ...(tree ? { tree: tree.features } : {}), report: rep };
 }
 
 /**
@@ -530,7 +557,7 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
   try {
     const one = rebuildTree(shape, units, BODY);
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
-    const candidates = one ? [one] : mixedTrees(shape, units, BODY);
+    const candidates = one ? [one] : mixedTrees(shape, units, BODY, 3, stitchTol(tol));
     if (!candidates.length) { D("no decomposition"); return null; }
     // each with its sketches fully defined (constraints, round-number dimensions) when that still makes the same part;
     // else as drawn
@@ -579,7 +606,8 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
   } catch (e: any) { D("threw", e?.message ?? e); return null; }
 }
 
-interface Base { shape: Shape; step?: Uint8Array; faces: number; discarded: number[]; mesh: { V: Float64Array; F: Int32Array; L: Int32Array; solidOf: Int32Array } }
+interface Base { shape: Shape; step?: Uint8Array; faces: number; discarded: number[]; mesh: { V: Float64Array; F: Int32Array; L: Int32Array; solidOf: Int32Array }; /** overlapping pieces fused in the B-rep: the mesh's volume isn't this solid's */ fused?: boolean;
+  /** the tolerance its faces were stitched to: its STEP is read back at it */ stitch: number }
 /**
  * Where fillets meet, the corner is the modeller's own: DadCAD's fillets round it their way, the file's CAD program its
  * way (SolidWorks' setback corners, say), and both are the same part. The mesh's corners on a corner taken out, and on
@@ -907,7 +935,7 @@ function buildBase(p: Prepared, rec: Recognised, maxFacets?: number, patchWork?:
   mark("brep");
   // (a solid with no faces is no solid: never pass one on)
   if (!res.shape || !res.solids || !res.shape.faces.length) { res.shape?.delete(); return null; }
-  return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf } };
+  return { shape: res.shape, faces: res.shape.faces.length, discarded: [...res.discarded], mesh: { V: V as Float64Array, F: F as Int32Array, L: L as Int32Array, solidOf }, ...(res.fused ? { fused: true } : {}), stitch: res.stitch ?? stitchTol(p.tol) };
 }
 /** the rebuilt solid as a STEP file (written once) */
 function stepOf(b: Base): Uint8Array {
@@ -944,7 +972,10 @@ async function extendFailedBlends(eng: Engine, doc: ReturnType<typeof newDoc>, i
     for (const e of st.edges as { p: [number, number, number] }[]) {
       const v = K.vertex(e.p);
       let best: Edge | null = null, bd = Infinity;
-      for (const ed of edges) { const d = K.distance(v, ed); if (d < bd) { bd = d; best = ed; } }
+      // (SMLib can fail to find the nearest point on an odd edge: that edge just isn't the one — until v0.26 the whole
+      // import fell over, "SmApiEdgeClosestPoint failed", on a clip from Thingiverse)
+      for (const ed of edges) { let d = Infinity; try { d = K.distance(v, ed); } catch { continue; } if (d < bd) { bd = d; best = ed; } }
+      v.delete();
       if (!best || bd > 1e-3) { chain.length = 0; break; }
       if (!chain.some((c) => c.isSame(best!))) chain.push(best);
     }
@@ -983,6 +1014,8 @@ export function b64(u8: Uint8Array): string {
 /** what a check found: steps that failed, whether the volume held, and where the part is off the mesh's surface */
 export interface CheckResult {
   failed: Set<string>; volumeOk: boolean; volume: number;
+  /** the solid didn't read back from its STEP (as the import step keeps it): nothing on it can be checked */
+  unreadable?: string;
   /** the mesh's corners the part misses (by more than the limit), and how far each is off */
   off: number[]; offDist: Map<number, number>;
   /** regions the built part strays from, found the other way round (its own surface against the mesh), and how many
@@ -994,11 +1027,22 @@ export interface CheckResult {
   part?: { V: Float32Array; F: Uint32Array };
 }
 
-/** put the steps on the rebuilt solid with DadCAD's own engine: which fail, does the result match the mesh, and where not? */
+/** put the steps on the rebuilt solid with DadCAD's own engine: which fail, does the result match the mesh, and where not?
+ *  (a kernel error on the way — not a step failing, the check itself — fails every step, as a check that can't be
+ *  made: the rounds go on without them, rather than the whole import falling over. A WebAssembly trap isn't caught:
+ *  the kernel can't be trusted after one, and the worker it ran in is ended) */
 async function validate(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number, mt: number, surface?: SurfaceCheck): Promise<CheckResult> {
+  try { return await validateOnce(base, steps, units, name, meshVolume, mt, surface); }
+  catch (e: any) {
+    if ((typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || /memory access out of bounds|unreachable/.test(String(e?.message))) throw e;
+    if ((globalThis as any).PIPEDBG) console.log("   the check itself failed:", e?.message ?? e);
+    return { failed: new Set(steps.map((s) => s.id)), volumeOk: false, volume: NaN, off: [], offDist: new Map(), offRegions: new Map(), strays: [] };
+  }
+}
+async function validateOnce(base: Base, steps: Feature[], units: Units, name: string, meshVolume: number, mt: number, surface?: SurfaceCheck): Promise<CheckResult> {
   const eng = new Engine("preview"); eng.meshes = false;
   const doc = newDoc("check", units);
-  const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)) };
+  const imp: ImportFeature = { id: BODY, name: "Import", type: "import", format: "step", fileName: name, data: b64(stepOf(base)), tol: base.stitch };
   // (the engine reads the solid back from the file the import step keeps, as the app does — a ball's seam can come
   // back elsewhere, and a fillet that goes on in memory can fail on the part you get; it keeps what it read for the
   // next check of the same solid)
@@ -1013,7 +1057,9 @@ async function validate(base: Base, steps: Feature[], units: Units, name: string
     if ((globalThis as any).PIPEDBG) console.log("   step failed:", steps.find((x) => x.id === s.id)?.name, s.error ?? s.warning, JSON.stringify((steps.find((x) => x.id === s.id) as any)?.edges ?? "").slice(0, 200));
   }
   const none: CheckResult = { failed: new Set(steps.map((s) => s.id)), volumeOk: false, volume: NaN, off: [], offDist: new Map(), offRegions: new Map(), strays: [] };
-  if (r.status.find((s) => s.id === BODY)?.error) return none;
+  // (a solid that won't read back from its STEP fails whatever's put on it: that's the solid's doing, not the steps')
+  const unread = r.status.find((s) => s.id === BODY)?.error;
+  if (unread) return { ...none, unreadable: unread };
   // a fillet that won't go on where its round runs on past the edges found for it (round a clip, on down its neck):
   // tried again with the edges it runs into at its ends, along the same face
   if (await extendFailedBlends(eng, doc, imp, solidSteps, failed)) {

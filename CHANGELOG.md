@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.26.0 — 2026-11-28
+
+Mesh import tested on twelve real downloads — Voron, Prusa, Framework, Thor, Moveo and Gridfinity parts, from SolidWorks, Onshape, Fusion, FreeCAD, OpenSCAD and Tinkercad — and fixed where they showed it fell short: two of them came in as solids that wouldn't open, two came back as hundreds of facets with no sketches, one of them after 11 s. Then the importers were fuzzed with 32,000 broken files; everything they found is fixed, and a damaged file now gets a plain refusal instead of a hang, a crash or a wrong part.
+
+### Fixed
+- **An import that wouldn't open.** The solid an import makes is kept as STEP and read back by the timeline; on two of the twelve (a Voron Tap solder jig and a Gridfinity cup) reading it back lost faces — "1 of 185 faces couldn't be made", "22 of 255" — and the part came in broken. The STEP reader now puts a curve's ends exactly on its corners when the file has them a hair apart, and reads the solid back at the tolerance it was stitched at. Both open now: the jig with 48 faces and three chamfer steps and two fillets, the cup whole. And the import never hands over a solid it couldn't read back: it tries the plain solid, and failing that brings in the mesh and says why.
+- **STEP files in inches came in 39 times too big.** A file whose lengths are in inches (a CONVERSION_BASED_UNIT) was read as if the unit it's converted *from* were the file's unit. Units are now taken from the file's own unit context: the trimesh feature-type test part 1.16e10 mm³ → 190,445 mm³.
+- **Cracks where a triangle's corner sits on another's edge** (a T-junction — common in OpenSCAD and Tinkercad exports) were filled as gaps, which put a second skin over the crack and stopped faces lining up. They're split now, so the triangles meet edge to edge, before any gap is closed. Small gaps (five corners or fewer) are filled flat.
+- **A round face cut across by a step in its rim** (a boss whose top edge isn't level, a slot's end) couldn't be built, and the whole part fell back to facets. It's built now with a seam placed where it's clear of the rim's corners.
+- **Sketches for parts drawn away from the origin.** The outline of a pushed-up part was taken from a box round the origin, so a part modelled off to one side (the Thor arm's stopper) was missed by it and came back as 472 facets. The box is round the part now: 7 faces and a two-sketch tree.
+- **Crashes and hangs on broken files** (found by the fuzzing, below): an STL corner that isn't a number got through as NaN and broke everything after it (now that triangle is left out, and the review says how many were); a text STL with one bad line was refused whole (now only that facet goes); a binary STL whose size is off by a byte was read as text; OBJ files with old Mac line endings, or faces pointing at corners that don't exist; a damaged 3MF took 85 s to say so (18 ms now); a mesh with thousands of open edges overflowed the stack in the crack repair; a STEP file whose entities don't fit together threw a JavaScript error (now "the file is damaged — its entities don't fit together"); a file whose corners are absurdly far apart is refused before it's welded; a 3MF that isn't a zip says so. A kernel crash in the import's worker now ends that worker and starts a fresh one, rather than leaving it broken for the next file.
+- **One more download, kept back from the tuning, crashed the import outright** (a SMLib error measuring a failed fillet); it now comes back as a 28-face solid with its hole as a step. Another came back unreadable and now has 222 faces and its ten chamfered edges as a step.
+
+### Faster
+- **A 3MF test part (trimesh's feature-type sample): 11.5 s → 2.1 s,** 386 faces → 86, now seven sketches and ten steps instead of a solid. The Thor stopper 0.7 s → 0.3 s. The twelve together: 33.8 s → 25.0 s.
+- **Rounds of surface fixes that don't converge stop.** When a round of fixes leaves as many spots off the mesh as the one before, the import stops there and keeps the best checked result, instead of rebuilding again. The slowest fuzzed import went from 80 s to 39 s.
+
+### Checked
+- **Twelve real downloads, held to what they give** (`tests/corpus.test.ts`): each brought in as the app does, built again from its steps as the timeline reads them, with its STEP twin where the project ships one and nine parser cases (3MF Consortium samples, slicer test files, broken headers). The files aren't in the repo — their licences (GPL, CC BY-SA, AGPL) don't allow it — so `node scripts/corpus.mjs` fetches them, each pinned to a commit and checked by its SHA-256; CI fetches them before the tests.
+- **One round of fuzzing** (`node bench/importfuzz.mjs`): files from the corpus and the fixtures, broken a byte, a number or a tag at a time — 22,000 through the STL / OBJ / 3MF readers, 1,500 through mesh repair, 8,000 through the STEP reader, 300 through the whole import. After the fixes: no crashes, no hangs, no NaN; of the 300 full imports 252 came back as checked parts and 48 were refused with a reason, none as a solid that doesn't open.
+
+### Under the hood
+- An import step can carry the tolerance its solid was stitched at (`tol`), and the timeline reads it back at that tolerance; older projects without it read as before.
+- The 3MF reader's XML scan is linear (it was quadratic on a long unclosed tag).
+
 ## v0.25.1 — 2026-11-27
 
 A trackpad switch, a Collinear constraint, a fillet's handles kept clear of the phone's view buttons — and the import test that failed on CI for v0.25.0 passes, because the review no longer says a solid is ready before it is.

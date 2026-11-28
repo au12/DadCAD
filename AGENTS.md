@@ -432,6 +432,25 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
   only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines
   set `meshes = false` (nothing to draw).
+- **The import never finishes on a result it hasn't read back** (`pipeline.ts`, v0.26): a solid whose STEP the timeline
+  can't read (`unreadable`) falls back to the last good round, then the plain solid, then the mesh with the reason. The
+  import step carries the tolerance its solid was stitched at (`ImportFeature.tol`, `stitchTol`), and the STEP reader
+  reads it back at that; a B-spline edge whose ends sit a hair off its corners has its end control points put on them
+  (`snapped` in `step.ts`). STEP lengths come from the file's unit context (`lengthScale`: inches are a
+  CONVERSION_BASED_UNIT, 25.4 × its base).
+- **T-junctions are split before gaps are closed** (`fixTJunctions`, repair.ts): filling them skins the crack twice. Its
+  tolerance is bounded by the edge length and its splits by the open corners, so a garbled file can't blow it up. Never
+  spread a big array into `push` (`F.push(...a)`): it overflowed the stack on a fuzzed file.
+- **A round face whose rims aren't level is built with a seam** (`seamCorners`, brep.ts) placed clear of the rims'
+  corners, as one loop; a section for a pushed-up part is centred on the part, not the origin (`section` in rebuild.ts).
+- **Readers drop what's broken and keep the rest; parsers are linear.** A non-finite corner loses its triangle (counted
+  in `skipped`, said in the review); a damaged file is refused with a reason (`StepUnsupported` for STEP, never a
+  TypeError); the 3MF XML scan is one pass (`parseXml`: it was quadratic, 85 s on a damaged 2 MB model).
+- **The import test corpus stays out of the repo** (`tests/corpus/manifest.json` lists the twelve, pinned to a commit and
+  a SHA-256; `node scripts/corpus.mjs` fetches them into the gitignored `tests/corpus/files`): their licences are GPL,
+  CC BY-SA and AGPL. `tests/corpus.test.ts` skips a file that isn't there. A change to the importers runs
+  `npm test corpus` with the files fetched; a change to a reader or the repairs runs a round of
+  `node bench/importfuzz.mjs` (one child process per batch, so a hang or a kernel crash is pinned on its case).
 - Test against **real downloads** (FreeCAD, Fusion, SolidWorks exports in `tests/fixtures`) and report
   before → after numbers (seconds, faces, steps recovered) in the CHANGELOG. Adam's own test files live in
   `tests/fixtures/mesh` (`tests/meshfixtures.test.ts` checks them); `node bench/meshimport.mjs [name]` times them and
@@ -505,6 +524,8 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:sketchsnap` | A sketch snaps to the part behind it: as it was at that step, a hole's rim as a true circle, edges below a plane, a boss's centre line and sides from the front, a hidden body left out; desktop + phone | CI runs it |
 | `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
 | `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
+| `node scripts/corpus.mjs && npm test corpus` | The import test corpus: twelve real downloads, their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
+| `node bench/importfuzz.mjs [target] [cases]` | Fuzzing the importers with broken files (parse / prepare / convert / step); anything but a clean answer or a refusal with a reason is written to `/tmp/importfuzz` | A change to a reader or the mesh repairs |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 

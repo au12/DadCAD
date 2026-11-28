@@ -186,7 +186,10 @@ class Reader {
       }
       case "B_SPLINE_CURVE_WITH_KNOTS": default: {
         if (e.type !== "B_SPLINE_CURVE_WITH_KNOTS" && !e.parts?.some((x) => x.type === "B_SPLINE_CURVE")) return refuse(`the curve ${e.type}`);
-        return { ...this.bsplineCurve(e), from: a, to: b, along };
+        const c = this.bsplineCurve(e);
+        // (a straight B-spline is a line, from vertex to vertex, as a LINE is: WASMLib writes every line this way)
+        if (c.p === 1 && c.P.length === 6 && !closed) return { p: 1, U: [0, 0, 1, 1], P: [...a, ...b], W: null };
+        return snapped(c, a, b, along, closed) ?? { ...c, from: a, to: b, along };
       }
     }
   }
@@ -331,25 +334,73 @@ class Reader {
   }
 }
 
+/**
+ * An edge that is all of its B-spline, with the curve's ends moved onto the edge's vertices (running from `a` to `b`).
+ * A modeller that stitches to a tolerance (SMLib, so DadCAD's own STEP; SolidWorks) leaves its vertices up to that far
+ * off the curves: trimmed to the points nearest the vertices, the curves of a loop stop short of one another, and the
+ * face won't make (a mesh import's solid read back as "1 of 185 faces couldn't be made" until v0.26). Null when the
+ * edge is only part of its curve, or its vertices are farther off than a twentieth of a millimetre.
+ */
+function snapped(c: Curve, a: V3, b: V3, along: boolean, closed: boolean): Curve | null {
+  const n = c.P.length / 3;
+  const at = (i: number): V3 => [c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]];
+  const [va, vb] = along ? [a, b] : [b, a];
+  let span = 0;
+  for (let i = 1; i < n; i++) span += len(sub(at(i), at(i - 1)));
+  const gap = Math.max(len(sub(at(0), va)), len(sub(at(n - 1), closed ? va : vb)));
+  if (!(gap <= Math.min(0.05, 0.2 * span))) return null;
+  const P = c.P.slice();
+  P.splice(0, 3, ...va);
+  P.splice(3 * (n - 1), 3, ...(closed ? va : vb));
+  const out: Curve = { p: c.p, U: c.U, P, W: c.W };
+  return along ? out : reverse(out);
+}
+
 // ---------------------------------------------------------------- units
+/** the length unit's size in millimetres: SI (with its prefix), or a converted one (an inch: 0.0254 of a metre) */
+function unitScale(ents: Map<number, Ent>, e: Ent, depth = 0): number | null {
+  const parts = e.parts ?? [{ type: e.type, args: e.args }];
+  const si = parts.find((p) => p.type === "SI_UNIT");
+  if (si) {
+    const pre = si.args[0] as string | null;
+    const k: Record<string, number> = { MILLI: 1, CENTI: 10, DECI: 100, KILO: 1e6, MICRO: 1e-3, NANO: 1e-6 };
+    return pre ? k[pre] ?? null : 1000;
+  }
+  const conv = parts.find((p) => p.type === "CONVERSION_BASED_UNIT");
+  if (!conv) return null;
+  // (the conversion's own measure: how many of a base unit it is)
+  const m = conv.args[1] instanceof Ref ? ents.get(conv.args[1].id) : undefined;
+  const v = m?.args?.[0];
+  const value = v instanceof Typed ? Number(v.args[0]) : typeof v === "number" ? v : NaN;
+  const base = m?.args?.[1] instanceof Ref ? ents.get((m.args[1] as Ref).id) : undefined;
+  const bs = base && depth < 4 ? unitScale(ents, base, depth + 1) : null;
+  if (Number.isFinite(value) && value > 0 && bs) return value * bs;
+  const name = String(conv.args[0]).toUpperCase();
+  if (name.startsWith("INCH")) return 25.4;
+  if (name.startsWith("FOOT")) return 304.8;
+  return null;
+}
 function lengthScale(ents: Map<number, Ent>): number {
-  // the B-rep's context names its length unit: SI (with a prefix) or a converted one (inches)
+  // the unit the geometry's context names (GLOBAL_UNIT_ASSIGNED_CONTEXT): a file in inches also lists the metre its
+  // inch is converted from, and taking the first length unit in the file read it 39 times too big until v0.26
   for (const e of ents.values()) {
-    if (!e.parts) continue;
-    const lu = e.parts.find((p) => p.type === "LENGTH_UNIT");
-    if (!lu) continue;
-    const si = e.parts.find((p) => p.type === "SI_UNIT");
-    if (si) {
-      const pre = si.args[0] as string | null;
-      const k: Record<string, number> = { MILLI: 1, CENTI: 10, DECI: 100, KILO: 1e6, MICRO: 1e-3 };
-      return pre ? k[pre] ?? 1 : 1000;
+    const g = e.parts?.find((p) => p.type === "GLOBAL_UNIT_ASSIGNED_CONTEXT");
+    if (!g) continue;
+    for (const u of (g.args[0] as Arg[]) ?? []) {
+      const ue = u instanceof Ref ? ents.get(u.id) : undefined;
+      if (!ue || !(ue.parts ?? []).some((p) => p.type === "LENGTH_UNIT")) continue;
+      const s = unitScale(ents, ue);
+      if (s) return s;
     }
-    const conv = e.parts.find((p) => p.type === "CONVERSION_BASED_UNIT");
-    if (conv) {
-      const name = String(conv.args[0]).toUpperCase();
-      if (name.startsWith("INCH")) return 25.4;
-      if (name.startsWith("FOOT")) return 304.8;
-    }
+  }
+  return firstLengthUnit(ents);
+}
+/** (a file without a unit context: the first length unit in it) */
+function firstLengthUnit(ents: Map<number, Ent>): number {
+  for (const e of ents.values()) {
+    if (!e.parts?.some((p) => p.type === "LENGTH_UNIT")) continue;
+    const s = unitScale(ents, e);
+    if (s) return s;
   }
   return 1;
 }
@@ -472,6 +523,15 @@ function placedItems(ents: Map<number, Ent>, R: Reader): { item: Ent; xf: Xf }[]
 /** each solid (and closed or open shell) in the file as faces for brepFromFaces — `solid`: they must close round it;
  *  `voids`: hollows inside it, each the faces of a solid to take away from it */
 export function stepSolids(text: string): { faces: FaceSpec[]; solid: boolean; voids: FaceSpec[][] }[] {
+  // (a damaged file — an entity whose arguments aren't what its type has, a reference to the wrong kind of thing — is
+  // refused with what was wrong, not a TypeError from deep inside: found by fuzzing)
+  try { return readSolids(text); }
+  catch (e: any) {
+    if (e instanceof StepUnsupported || !(e instanceof TypeError || e instanceof RangeError)) throw e;
+    throw new StepUnsupported(`STEP: the file is damaged — its entities don't fit together (${e.message})`);
+  }
+}
+function readSolids(text: string): { faces: FaceSpec[]; solid: boolean; voids: FaceSpec[][] }[] {
   const ents = parseStep(text);
   const R = new Reader(ents);
   R.scale = lengthScale(ents);

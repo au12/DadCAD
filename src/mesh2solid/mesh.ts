@@ -3,47 +3,105 @@ import { TripleMap, UF, type V3, hyp } from "./la";
 
 export class MeshError extends Error {}
 
-/** triangle soup (9 floats per triangle) from STL (binary or ASCII) or OBJ */
-export function readTriangles(bytes: Uint8Array, name: string): Float64Array {
+/** triangle soup (9 floats per triangle) from STL (binary or ASCII) or OBJ. `skipped`: triangles left out because a
+ *  corner wasn't a number (NaN, infinite, garbled) or, in an OBJ, named a vertex the file hasn't got */
+export type Soup = Float64Array & { skipped?: number };
+export function readTriangles(bytes: Uint8Array, name: string): Soup {
   const ext = (name.split(".").pop() || "stl").toLowerCase();
   if (ext === "obj") return readOBJ(new TextDecoder().decode(bytes));
   return readSTL(bytes);
 }
 
-export function readSTL(b: Uint8Array): Float64Array {
+/** the soup with its broken triangles left out (each a corner that isn't a finite number), and how many */
+function finiteSoup(nums: ArrayLike<number>, n: number): Soup {
+  const out = new Float64Array(9 * n);
+  let k = 0, skipped = 0;
+  for (let t = 0; t < n; t++) {
+    let ok = true;
+    for (let j = 0; j < 9; j++) if (!Number.isFinite(nums[9 * t + j])) { ok = false; break; }
+    if (!ok) { skipped++; continue; }
+    for (let j = 0; j < 9; j++) out[k++] = nums[9 * t + j];
+  }
+  const soup: Soup = k === out.length ? out : out.slice(0, k);
+  if (skipped) soup.skipped = skipped;
+  return soup;
+}
+
+/**
+ * An STL, binary or text. Binary when its size is what its triangle count says — or when it isn't text at all (a NUL
+ * byte, no "vertex"): a file whose count is wrong or that has bytes after its triangles is read by its size, as
+ * slicers read it, instead of being refused. Text facet by facet: a corner that isn't three numbers drops its own
+ * facet, never shifting the corners after it into the wrong triangles (until v0.26 one bad number did that).
+ */
+export function readSTL(b: Uint8Array): Soup {
   if (b.length >= 84) {
     const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
-    const n = dv.getUint32(80, true);
-    if (84 + n * 50 === b.length) {
-      const out = new Float64Array(n * 9);
-      for (let i = 0; i < n; i++) {
+    const n = dv.getUint32(80, true), fits = Math.floor((b.length - 84) / 50);
+    const exact = 84 + n * 50 === b.length;
+    if (exact || (fits > 0 && !looksLikeText(b))) {
+      const m = exact ? n : n > 0 && n <= fits ? n : fits;
+      const nums = new Float64Array(m * 9);
+      for (let i = 0; i < m; i++) {
         const o = 84 + i * 50 + 12;
-        for (let k = 0; k < 9; k++) out[i * 9 + k] = dv.getFloat32(o + 4 * k, true);
+        for (let k = 0; k < 9; k++) nums[i * 9 + k] = dv.getFloat32(o + 4 * k, true);
       }
-      return out;
+      const soup = finiteSoup(nums, m);
+      if (soup.length) return soup;
+      if (exact) throw new MeshError("That file has no triangles");
     }
   }
   const text = new TextDecoder().decode(b);
   const nums: number[] = [];
-  const re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
+  let skipped = 0, cur: number[] = [], bad = false, vc = 0, facets = false;
+  const flush = () => { if (vc || bad) { if (!bad && vc === 3) nums.push(...cur); else skipped++; } cur = []; bad = false; vc = 0; };
+  // (a vertex's three numbers are the three words after it on its line — a whole file on one line too)
+  const re = /\b(endfacet|facet|vertex)\b((?:[ \t]+[^\s]+){0,3})/gi;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(text))) nums.push(+m[1], +m[2], +m[3]);
+  while ((m = re.exec(text))) {
+    if (m[1].toLowerCase() !== "vertex") { facets = true; flush(); continue; }
+    vc++;
+    const t = m[2].trim().split(/[ \t]+/);
+    const x = t.length === 3 ? t.map(Number) : [];
+    if (x.length !== 3 || !x.every(Number.isFinite)) bad = true; else cur.push(...x);
+    // (a file of bare vertices, no facets: every three corners a triangle)
+    if (!facets && vc === 3) flush();
+  }
+  flush();
   if (!nums.length) throw new MeshError("That file has no triangles");
-  return Float64Array.from(nums.slice(0, nums.length - (nums.length % 9)));
+  const soup: Soup = Float64Array.from(nums);
+  if (skipped) soup.skipped = skipped;
+  return soup;
+}
+/** whether a file starts as text: no NUL byte in its first kilobyte, and the word "vertex" or "facet" in it */
+function looksLikeText(b: Uint8Array): boolean {
+  const head = b.subarray(0, Math.min(b.length, 1024));
+  for (let i = 0; i < head.length; i++) if (head[i] === 0) return false;
+  return /vertex|facet/i.test(new TextDecoder().decode(head));
 }
 
-function readOBJ(text: string): Float64Array {
+function readOBJ(text: string): Soup {
   const v: number[] = [], out: number[] = [];
-  for (const line of text.split(/\r?\n/)) {
+  let skipped = 0;
+  for (const line of text.split(/\r\n|\r|\n/)) {
     const t = line.trim().split(/\s+/);
-    if (t[0] === "v") v.push(+t[1], +t[2], +t[3]);
+    if (t[0] === "v") v.push(Number(t[1]), Number(t[2]), Number(t[3]));
     else if (t[0] === "f") {
-      const idx = t.slice(1).map((s) => { const i = parseInt(s.split("/")[0], 10); return i < 0 ? v.length / 3 + i : i - 1; });
-      for (let k = 1; k + 1 < idx.length; k++) for (const j of [idx[0], idx[k], idx[k + 1]]) out.push(v[3 * j], v[3 * j + 1], v[3 * j + 2]);
+      const n = v.length / 3;
+      const idx = t.slice(1).map((s) => { const i = parseInt(s.split("/")[0], 10); return i < 0 ? n + i : i - 1; });
+      // (a corner that isn't a vertex of the file — 0, past the end, not a number — and a corner that isn't a point
+      // leave out the triangles they're in)
+      const ok = (j: number) => Number.isInteger(j) && j >= 0 && j < n && Number.isFinite(v[3 * j]) && Number.isFinite(v[3 * j + 1]) && Number.isFinite(v[3 * j + 2]);
+      for (let k = 1; k + 1 < idx.length; k++) {
+        const tri = [idx[0], idx[k], idx[k + 1]];
+        if (!tri.every(ok)) { skipped++; continue; }
+        for (const j of tri) out.push(v[3 * j], v[3 * j + 1], v[3 * j + 2]);
+      }
     }
   }
   if (!out.length) throw new MeshError("That file has no triangles");
-  return Float64Array.from(out);
+  const soup: Soup = Float64Array.from(out);
+  if (skipped) soup.skipped = skipped;
+  return soup;
 }
 
 export interface RawMesh { V: Float64Array; F: Int32Array }

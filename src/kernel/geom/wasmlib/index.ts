@@ -17,6 +17,7 @@
 //   ../../../io/brep.ts and read the same way.
 // - No face draft and no two-distance chamfer: built here from what SMLib has, or refused where they can't be.
 // - Its curve sweep takes one curve and moves the profile onto it: sweeps go through WASMLib's sweepPath.
+import { readSTL } from "../../../mesh2solid/mesh";
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
 import { stepSolids, type FaceSpec } from "./step";
 import { matchSections, reversed, sectionCurve, type Seg } from "./loft";
@@ -1397,16 +1398,12 @@ function b64(u8: Uint8Array): string {
 }
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 function readStl(bytes: Uint8Array): { V: number[]; F: number[] } {
+  // (the mesh import's reader: binary by its size or its bytes, text facet by facet, triangles with a corner that isn't
+  // a number left out — a NaN handed to SMLib's mesher is a crash, not an error)
+  const soup = readSTL(bytes);
   const V: number[] = [], F: number[] = [], key = new Map<string, number>();
   const vert = (x: number, y: number, z: number) => { const k = `${x},${y},${z}`; let i = key.get(k); if (i == null) { i = V.length / 3; key.set(k, i); V.push(x, y, z); } return i; };
-  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const n = bytes.length >= 84 ? dv.getUint32(80, true) : 0;
-  if (bytes.length === 84 + n * 50) {
-    for (let t = 0; t < n; t++) { const o = 84 + t * 50 + 12; for (let k = 0; k < 3; k++) F.push(vert(dv.getFloat32(o + k * 12, true), dv.getFloat32(o + k * 12 + 4, true), dv.getFloat32(o + k * 12 + 8, true))); }
-  } else {
-    const nums = new TextDecoder().decode(bytes).match(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g) ?? [];
-    for (const v of nums) { const [, x, y, z] = v.split(/\s+/); F.push(vert(+x, +y, +z)); }
-  }
+  for (let i = 0; i < soup.length; i += 3) F.push(vert(soup[i], soup[i + 1], soup[i + 2]));
   return { V, F };
 }
 
@@ -1627,8 +1624,8 @@ export const wasmlib: GeomKernel = {
   },
 
   // STEP: read here (./step.ts), each solid's faces made and stitched by WASMLib
-  async importStep(bytes) {
-    return fromStep(new TextDecoder().decode(bytes));
+  async importStep(bytes, opts) {
+    return fromStep(new TextDecoder().decode(bytes), opts?.tol);
   },
   // WASMLib's own STEP writer (SMLib has none)
   exportStep: (items: StepItem[]) => new Blob([W.stepWrite(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
@@ -1653,14 +1650,14 @@ export const wasmlib: GeomKernel = {
 // ---------------------------------------------------------------- shapes from elsewhere
 /** each solid in a STEP text, built here: its faces made from their surfaces and edges and stitched together (and
  *  their planes, cylinders, cones, spheres and tori found again) */
-function fromStep(text: string): Shape {
+function fromStep(text: string, tol?: number): Shape {
   const solids = stepSolids(text);
   const bodies: Topo[] = [];
   try {
     for (const { faces, solid, voids } of solids) {
-      let body: Shape = madeFromStep(faces, solid);
+      let body: Shape = madeFromStep(faces, solid, tol);
       // a hollow inside: its shell made a solid of its own and taken away
-      for (const v of voids) body = body.cut(madeFromStep(v, true));
+      for (const v of voids) body = body.cut(madeFromStep(v, true, tol));
       bodies.push(...parts(body));
     }
   } catch (e) { for (const b of bodies) (b as Body).delete?.(); throw e; }
@@ -1672,13 +1669,16 @@ function fromStep(text: string): Shape {
  * program that works to a looser tolerance — are stitched again further apart (up to a hundredth of a millimetre),
  * and a small hole left in the shell where a face is missing is filled with a flat face when its edge is flat.
  */
-function madeFromStep(faces: FaceSpec[], solid: boolean): Body {
+function madeFromStep(faces: FaceSpec[], solid: boolean, hint?: number): Body {
   let last = "";
-  for (const tol of [1e-6, 1e-4, 1e-3, 1e-2]) {
+  // (a solid DadCAD rebuilt from a mesh: at the tolerance it was stitched to, then ten times it — and no patching: its
+  // faces either close round it or it's no solid)
+  const tols = hint && hint > 0 ? [Math.max(hint, 1e-6), 10 * Math.max(hint, 1e-6)] : [1e-6, 1e-4, 1e-3, 1e-2];
+  for (const tol of tols) {
     const r = W.brepFromFaces(faces, tol, null);
     if (r.failed.length) { W.destroy(r.brep); throw new Error(`STEP: ${r.failed.length} of ${faces.length} faces couldn't be made`); }
     if (!solid || r.solid) return analytic(r.brep);
-    if (tol === 1e-2) {
+    if (tol === 1e-2 && !hint) {
       const patches = holePatches(r.brep);
       W.destroy(r.brep);
       if (patches.length) {

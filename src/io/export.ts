@@ -143,20 +143,44 @@ interface XNode { tag: string; attrs: Record<string, string>; kids: XNode[] }
 export function parseXml(text: string): XNode {
   const root: XNode = { tag: "#root", attrs: {}, kids: [] };
   const stack = [root];
-  const tagRe = /<(\/?)([\w:.-]+)([^>]*?)(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<![^>]*>/g;
-  const attrRe = /([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
+  // (a name starts after a space: otherwise a long run of letters and digits — a damaged file's — is tried from every
+  // letter of it)
+  const attrRe = /(?:^|\s)([\w:.-]+)\s*=\s*("([^"]*)"|'([^']*)')/g;
   const ent = (v: string) => (v.includes("&") ? v.replace(/&(lt|gt|amp|quot|apos);/g, (_, e) => ({ lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" })[e as "lt"]) : v);
-  let m: RegExpExecArray | null;
-  while ((m = tagRe.exec(text))) {
-    if (!m[2]) continue; // comment, declaration, CDATA
-    const local = m[2].includes(":") ? m[2].slice(m[2].indexOf(":") + 1) : m[2];
-    if (m[1]) { if (stack.length > 1) stack.pop(); continue; }
+  // tags found by scanning, each stretch of the text looked at once: a regex scanned on to the end of the file for every
+  // "<" a damaged file left unclosed, and a 2 MB model took 85 s to refuse (found by fuzzing)
+  let i = 0, gt = -1;
+  const endOf = (open: string, close: string) => { const e = text.indexOf(close, i + open.length); return e < 0 ? -1 : e + close.length; };
+  while ((i = text.indexOf("<", i)) >= 0) {
+    if (text.startsWith("<!--", i) || text.startsWith("<![CDATA[", i) || text.startsWith("<?", i)) {
+      const e = text.startsWith("<!--", i) ? endOf("<!--", "-->") : text.startsWith("<?", i) ? endOf("<?", "?>") : endOf("<![CDATA[", "]]>");
+      if (e < 0) break;
+      i = e; continue;
+    }
+    if (gt < i) gt = text.indexOf(">", i);
+    if (gt < 0) break;
+    // (a "<" opened again before this one closed: this one was never closed)
+    const lt = text.indexOf("<", i + 1);
+    if (lt >= 0 && lt < gt) { i = lt; continue; }
+    const body = text.slice(i + 1, gt);
+    i = gt + 1;
+    if (body.startsWith("!")) continue;   // a declaration
+    // (its parts by position, not one regex that can try every split of a long tag)
+    let b = body.trimEnd();
+    const closing = b.startsWith("/"), selfClosing = !closing && b.endsWith("/");
+    if (selfClosing) b = b.slice(0, -1);
+    const nm = /^\/?([\w:.-]+)/.exec(b);
+    if (!nm) continue;
+    const local = nm[1].includes(":") ? nm[1].slice(nm[1].indexOf(":") + 1) : nm[1];
+    if (closing) { if (stack.length > 1) stack.pop(); continue; }
+    const rest = b.slice(nm[0].length);
     const attrs: Record<string, string> = {};
-    if (m[3]) { let a: RegExpExecArray | null; attrRe.lastIndex = 0; while ((a = attrRe.exec(m[3]))) attrs[a[1]] = ent(a[3] ?? a[4] ?? ""); }
+    // (and a tag that runs on for pages is a damaged one: its attributes aren't looked for)
+    if (rest && rest.length < 65536) { let a: RegExpExecArray | null; attrRe.lastIndex = 0; while ((a = attrRe.exec(rest))) attrs[a[1]] = ent(a[3] ?? a[4] ?? ""); }
     const node: XNode = { tag: local, attrs, kids: [] };
     stack[stack.length - 1].kids.push(node);
     // (nesting is capped: a file nested thousands deep would overflow whatever walks it)
-    if (!m[4] && stack.length < 200) stack.push(node);
+    if (!selfClosing && stack.length < 200) stack.push(node);
   }
   return root;
 }
@@ -175,7 +199,9 @@ const xAttr = (n: XNode, name: string): string | null => {
  * other; the plate as a whole is moved so it's centred on the origin, resting on the ground.
  */
 export function read3MF(data: Uint8Array): { name: string; stl: Uint8Array }[] {
-  const files = unzipSync(data);
+  let files: Record<string, Uint8Array>;
+  try { files = unzipSync(data); }
+  catch (e: any) { throw new Error(`That 3MF isn't a zip archive it can open (${e?.message ?? e})`); }
   const modelPaths = Object.keys(files).filter((k) => /\.model$/i.test(k));
   const rootPath = modelPaths.find((k) => /^3D\/3dmodel\.model$/i.test(k)) ?? modelPaths.find((k) => /^3D\//i.test(k));
   if (!rootPath) throw new Error("No 3D model inside that 3MF");

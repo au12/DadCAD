@@ -79,6 +79,12 @@ const loc2 = (fr: Frame, p: V3): [number, number] => { const d = sub(p, fr.o); r
  */
 function section(solid: Shape, o: V3, n: V3, x: V3, size: number, half = false): Face[] {
   const y = cross(n, x), s = size * 3 + 1;
+  // (the cut is a box round the part, in the plane: from a point on the plane level with the part's middle — not from
+  // the origin, which a part drawn away from it is nowhere near: no section, so no sketches, for any such part until
+  // v0.26. Halved, the box keeps to its side of the line through o)
+  const b = solid.bbox(), c: V3 = [(b[0][0] + b[1][0]) / 2, (b[0][1] + b[1][1]) / 2, (b[0][2] + b[1][2]) / 2];
+  o = add(o, scale(x, dot(sub(c, o), x)));
+  if (!half) o = add(o, scale(y, dot(sub(c, o), y)));
   const box = K.boxBetween([-s, half ? 0 : -s, -s], [s, s, 0]).transform([[x[0], y[0], n[0]], [x[1], y[1], n[1]], [x[2], y[2], n[2]]], o);
   let part: Shape;
   try { part = solid.intersect(box); } catch (e: any) { D("section failed", e?.message ?? e); return []; }
@@ -368,7 +374,7 @@ export function rebuildTree(shape: Shape, units: Units, body: string): Tree | nu
  * pieces to cut away — each as its own sketch pushed along its own direction (or spun round its own axis). Ranked by
  * how few sketches it takes; each one is checked by building it (pipeline.ts) before it's used.
  */
-export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3): Tree[] {
+export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, stepTol?: number): Tree[] {
   const faces = shape.faces;
   if (!faces.length || faces.length > 200) return [];
   const infos = faces.map((f) => faceInfo(f));
@@ -386,7 +392,7 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3):
   const tryDirs = infos.some((f) => f.type === "other") ? dirs.map((d, k) => ({ d, k, s: share(d) })).sort((a, b) => b.s - a.s || a.k - b.k).slice(0, 2).map((x) => x.d) : dirs;
   for (const d of tryDirs) {
     try {
-      const t = mainAndPieces(shape, faces, infos, areas, total, vol, d, size, eps, units, body);
+      const t = mainAndPieces(shape, faces, infos, areas, total, vol, d, size, eps, units, body, stepTol);
       if (t) { D("mixed along", d.join(","), "→", t.sketches, "sketches"); out.push(t); }
     } catch (e: any) { D("mixed along", d.join(","), "threw", e?.message ?? e); }
   }
@@ -394,7 +400,7 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3):
   return out.sort((a, b) => a.sketches + 3 * (a.pieces ?? 0) - (b.sketches + 3 * (b.pieces ?? 0))).slice(0, limit);
 }
 
-function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: number[], total: number, vol: number, d: V3, size: number, eps: number, units: Units, body: string): Tree | null {
+function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: number[], total: number, vol: number, d: V3, size: number, eps: number, units: Units, body: string, stepTol?: number): Tree | null {
   // the faces that run along d (caps square to it, walls along it), and how far along d the others reach
   const caps: number[] = [], avoid: [number, number][] = [];
   let along = 0;
@@ -430,7 +436,7 @@ function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: nu
     // make most of the part
     pieceVol += p.volume();
     if ((globalThis as any).M2S_NOPIECES || ++pieceCount > MAX_PIECES || pieceVol > 0.5 * vol) return null;
-    feats.push(...solidPiece(p, op, body, pieceCount));
+    feats.push(...solidPiece(p, op, body, pieceCount, stepTol));
   }
   // (no sketch at all for the pieces: not "part of a tree", just the solid in parts)
   if (pieceCount && !main.sketches) return null;
@@ -441,11 +447,12 @@ function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: nu
 const MAX_PIECES = 3;
 
 /** a leftover piece as a rebuilt solid (its own import step, as STEP) and a Combine that joins it on or cuts it away */
-function solidPiece(p: Shape, op: "join" | "cut", body: string, n: number): Feature[] {
+function solidPiece(p: Shape, op: "join" | "cut", body: string, n: number, tol?: number): Feature[] {
   const id = fid("p");
   const data = b64(stepBytes(p, "piece"));
   return [
-    { id, name: `Piece ${n}`, type: "import", format: "step", fileName: `piece-${n}.step`, data } as Feature,
+    // (cut from the rebuilt solid: read back at the tolerance it was stitched to, as the import is)
+    { id, name: `Piece ${n}`, type: "import", format: "step", fileName: `piece-${n}.step`, data, ...(tol ? { tol } : {}) } as Feature,
     { id: fid("j"), name: op === "join" ? `Join piece ${n}` : `Cut piece ${n}`, type: "combine", target: body, tools: [id], op, keepTools: false } as Feature,
   ];
 }

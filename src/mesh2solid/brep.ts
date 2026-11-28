@@ -54,6 +54,10 @@ export interface BuildResult {
   valid: boolean;
   /** freeform regions that came back as one smooth patch each */
   patched: number;
+  /** overlapping pieces were fused into one solid (the mesh's own volume counts their overlap twice) */
+  fused?: boolean;
+  /** how far apart edges were stitched (mm): the solid's STEP is read back at that */
+  stitch?: number;
 }
 
 const ANALYTIC = new Set(["plane", "cylinder", "cone", "sphere", "torus", "thread"]);
@@ -131,8 +135,10 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
   }
   if (((globalThis as any).DBG || (globalThis as any).BREPDBG)) console.log("  brep: done — facets", res!.facets, "max", inp.maxFacets, "patched", res!.patched, "solids", res!.solids, "open", res!.open, "valid", res!.valid, "split left", res!.split.length, "curve left", res!.curveFailed.length, "shape", !!res!.shape);
   if (inp.maxFacets !== undefined && res!.facets > inp.maxFacets) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
-  return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched };
+  return { shape: res!.shape, solids: res!.solids, open: res!.open, discarded, valid: res!.valid, patched: res!.patched, fused: !!(res as any).fused, stitch: stitchTol(inp.tol) };
 }
+/** how far apart two faces' edges may be and be stitched into one, for a build to tolerance `tol` */
+export const stitchTol = (tol: number) => Math.max(tol * 2, 1e-3);
 
 function hashStr(s: string): string {
   let h1 = 0x811c9dc5, h2 = 0x01000193;
@@ -291,6 +297,30 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     if (es.length !== 2 || keys.size > 1 || vlabs.get(v)!.size >= 3) corners.add(v);
   }
 
+  // ---- oriented boundary loops per region
+  const nxt = new Map<number, number[]>();
+  for (let i = 0; i < 3 * nt; i++) if (isB(i)) { const k = heLab[i] * K21 + heA[i]; (nxt.get(k) ?? nxt.set(k, []).get(k)!).push(i); }
+  const used = new Uint8Array(3 * nt);
+  const loops = new Map<number, number[][]>();
+  for (let i = 0; i < 3 * nt; i++) {
+    if (!isB(i) || used[i]) continue;
+    const r = heLab[i];
+    const loop: number[] = [];
+    let j = i;
+    for (let guard = 0; !used[j] && guard < 3 * nt; guard++) {
+      used[j] = 1; loop.push(j);
+      const cand = (nxt.get(r * K21 + heB[j]) ?? []).filter((k) => !used[k]);
+      if (!cand.length) break;
+      j = cand[0];
+    }
+    (loops.get(r) ?? loops.set(r, []).get(r)!).push(loop);
+  }
+  // ---- seams: a cylinder or cone that goes all the way round with a rim that isn't level (a boss with a notch in it,
+  // a disc stepped on top) can't be a band made from its parameters (bandFace): it's made from its edges, with a seam
+  // of its own — a straight line down it from rim to rim, between two mesh corners on one line along it
+  const seams = seamCorners(analytic, loops, heA, corners, vtx, tol);
+  for (const sm of seams.values()) for (const v of [sm.a, sm.b, ...sm.extra]) corners.add(v);
+
   TT("halfedges");
   // ---- chains of boundary edges between two corners, with one region pair
   const chains: Chain[] = [];
@@ -336,11 +366,16 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   for (const [r, m] of inp.models) if (m && m.type === "thread" && analytic.has(r)) extraMove.set(r, 2.5 * (m.major - m.minor) / 2 + baseMove);
   for (const [r, s] of inp.slack ?? []) if (analytic.has(r)) extraMove.set(r, Math.max(extraMove.get(r) ?? 0, baseMove + s));
   const allowed = (labels: Iterable<number>) => { let m = baseMove; for (const r of labels) m = Math.max(m, extraMove.get(r) ?? 0); return m; };
+  // (a seam's corners on the surfaces they're on and on the plane through the axis at the seam's angle: the line between
+  // them runs straight down the surface)
+  const seamPlane = new Map<number, Model>();
+  for (const sm of seams.values()) { seamPlane.set(sm.a, sm.plane); seamPlane.set(sm.b, sm.plane); }
   for (const v of corners) {
     const labs = vlabs.get(v)!;
     const ms = [...labs].filter(isAn).map((r) => analytic.get(r)!);
     const p0 = vtx(v);
-    let q = fit.projectMulti(ms, p0);
+    const sp = seamPlane.get(v);
+    let q = fit.projectMulti(sp ? [...ms, sp] : ms, p0);
     const mm = allowed(labs);
     if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
       q = ms.length ? fit.project(ms[0], p0) : p0;
@@ -420,26 +455,6 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   }
 
   TT("topo-edges");
-  // ---- oriented boundary loops per region
-  const nxt = new Map<number, number[]>();
-  for (let i = 0; i < 3 * nt; i++) if (isB(i)) { const k = heLab[i] * K21 + heA[i]; (nxt.get(k) ?? nxt.set(k, []).get(k)!).push(i); }
-  const used = new Uint8Array(3 * nt);
-  const loops = new Map<number, number[][]>();
-  for (let i = 0; i < 3 * nt; i++) {
-    if (!isB(i) || used[i]) continue;
-    const r = heLab[i];
-    const loop: number[] = [];
-    let j = i;
-    for (let guard = 0; !used[j] && guard < 3 * nt; guard++) {
-      used[j] = 1; loop.push(j);
-      const cand = (nxt.get(r * K21 + heB[j]) ?? []).filter((k) => !used[k]);
-      if (!cand.length) break;
-      j = cand[0];
-    }
-    (loops.get(r) ?? loops.set(r, []).get(r)!).push(loop);
-  }
-
-  TT("loops");
   // ---- faces
   const regionTris = new Map<number, number[]>();
   for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
@@ -447,6 +462,13 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   let patched = 0, facets = 0;
   const split: number[] = [], curveFailed: number[] = [];
   const addFace = (t: number, f: Made) => {
+    // (one or two straight edges enclose nothing — a sliver whose sides came out the same line, there and back: made a
+    // face, it's a shell of its own with an edge left open, and the solid doesn't read back from its STEP — v0.26)
+    if (f.spec.loops.length) {
+      const loops = f.spec.loops.filter((l) => !(l.curves.length <= 2 && l.curves.every((c) => c.p === 1 && c.P.length === 6)));
+      if (!loops.length) return;
+      if (loops.length < f.spec.loops.length) f = { ...f, spec: { ...f.spec, loops } };
+    }
     const s = inp.solidOf[t], c = inp.shellOf[t];
     let m = facesBy.get(s); if (!m) { m = new Map(); facesBy.set(s, m); }
     (m.get(c) ?? m.set(c, []).get(c)!).push(f);
@@ -454,8 +476,10 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   const cv = { chains, edgeChain, corners, edgeForward };
   for (const [r, tris] of regionTris) {
     if (isAn(r)) {
-      const made = analyticFace(analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol, P);
+      const made = analyticFace(analytic.get(r)!, inp.models.get(r)!.type === "thread", besideThread.has(r), loops.get(r) ?? [], heA, heB, chains, edgeChain, segmentEdge, edgeForward, corners, V, F, tris, tol, P, seams.get(r));
       if (!made) { if ((globalThis as any).BREPDBG) console.log("   face", r, inp.models.get(r)!.type, "failed at", lastWhy); failed.add(r); continue; }
+      // (a region whose sides came out one line there and back: no face — its neighbours meet along that line)
+      if (made === "empty") continue;
       addFace(tris[0], { ...made, region: r });
     } else {
       // freeform: one smooth patch through the region's points, bounded by its edges — when it follows the mesh
@@ -500,7 +524,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   // ---- shells and solids: each piece's faces made and stitched by WASMLib (and checked: an analytic face that
   // wouldn't make, or came out the wrong size, fails its region as before); a solid's biggest shell is its outside,
   // the others hollows taken out of it
-  const stitch = Math.max(tol * 2, 1e-3);
+  const stitch = stitchTol(tol);
   const solidsOut: Shape[] = [], shellsOut: Shape[] = [];
   let open = 0;
   const made: Shape[] = [];
@@ -528,7 +552,9 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
             failed.add(f.region);
           }
         }
-        if (r.solid) bodies.push(r.body);
+        // (SMLib calls it a solid with a face left over as a shell of its own — a facet folded flat where its corners
+        // were moved onto the surfaces beside it: its STEP doesn't read back as a solid, so it isn't one)
+        if (r.solid && shellCount(r.body) === 1) bodies.push(r.body);
         else {
           if ((globalThis as any).BREPDBG) {
             // (where it's open: the edges with a face on one side only)
@@ -558,6 +584,8 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   // solids that overlap or touch (pieces of a file left stacked, not joined — when they couldn't be joined as meshes)
   // are one solid: joined here. Apart, they stay side by side
   const solids = solidsOut.length > 1 ? joinTouching(solidsOut, stitch, made) : solidsOut;
+  // (pieces fused here overlapped: the mesh's volume counts their overlap twice, so it isn't the solid's to match)
+  const fused = solids.length < solidsOut.length;
   const all = [...solids, ...shellsOut];
   if (!all.length) { free(); return { shape: null, failed, solids: 0, open, valid: false, patched, facets, split, curveFailed }; }
   // (WASMLib's compound holds its members, it doesn't copy them: everything else made on the way goes)
@@ -566,7 +594,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   const shape = all.length === 1 ? all[0] : wasmlib.compound(all);
   let valid = false;
   try { valid = shape.isValid(); } catch { /* */ }
-  return { shape, failed, solids: solids.length, open, valid, patched, facets, split, curveFailed };
+  return { shape, failed, solids: solids.length, open, valid, patched, facets, split, curveFailed, fused };
 }
 
 /** solids whose boxes meet, joined (a join that fails leaves them as they were); new shapes go in `made` */
@@ -587,6 +615,12 @@ function joinTouching(ss: Shape[], gap: number, made: Shape[]): Shape[] {
     out.push(acc);
   }
   return out;
+}
+
+/** how many shells a body's faces make */
+function shellCount(s: Shape): number {
+  const p = (s as any).p;
+  return p ? (wasmlibModule() as any).brepShellFaces(p).length : 1;
 }
 
 /** how big a body is: the diagonal of its box */
@@ -830,6 +864,74 @@ const crossV = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a
  * axis are left out: a cone's tip, where a face's edges meet on the axis, has no angle round it (and, moved a hair off
  * the axis onto the faces round it, any angle at all).
  */
+/** a face's own seam: its two corners (one on each rim), the plane through the axis they're on, its angle round the axis
+ *  (from frameOf(origin, axis)'s x), and corners added to split a rim that had none */
+interface Seam { a: number; b: number; plane: Model; angle: number; extra: number[] }
+/**
+ * Where each cylinder or cone that goes all the way round its axis, with a rim that isn't level, has its seam: at a mesh
+ * corner on one rim and the corner on the other rim nearest it round the axis (moved onto the first's angle: within a
+ * tolerance's move), as far round as can be from every corner and hole the face has — one line straight down the
+ * surface between them.
+ */
+function seamCorners(analytic: Map<number, Model>, loops: Map<number, number[][]>, heA: Int32Array, corners: Set<number>, vtx: (v: number) => V3, tol: number): Map<number, Seam> {
+  const out = new Map<number, Seam>();
+  const eps = Math.max(tol * 2, 1e-3), move = Math.max(10 * tol, 0.05);
+  const norm = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+  const apart = (a: number, b: number) => { const d = Math.abs(norm(a) - norm(b)); return Math.min(d, 2 * Math.PI - d); };
+  for (const [r, m] of analytic) {
+    if (m.type !== "cylinder" && m.type !== "cone") continue;
+    const lps = loops.get(r) ?? [];
+    const o = m.type === "cone" ? m.apex : m.origin, f = frameOf(o, m.axis);
+    const pts = (lp: number[]) => lp.map((j) => vtx(heA[j]));
+    const rims = lps.filter((lp) => winding(pts(lp), o, m.axis) !== 0);
+    if (rims.length !== 2) continue;
+    const level = (lp: number[]) => { const hs = lp.map((j) => dot(sub(vtx(heA[j]), o), m.axis)); return Math.max(...hs) - Math.min(...hs) <= eps; };
+    if (rims.every(level)) continue;
+    const polar = (v: number) => { const d = sub(vtx(v), o), x = dot(d, f.x), y = dot(d, f.y); return { a: Math.atan2(y, x), rho: Math.hypot(x, y) }; };
+    // (what the seam must keep clear of: every corner of the face, and every point of a hole through its side)
+    const avoid: number[] = [];
+    for (const lp of lps) for (const j of lp) if (corners.has(heA[j]) || !rims.includes(lp)) avoid.push(polar(heA[j]).a);
+    let best: { a: number; b: number; angle: number; clear: number } | null = null;
+    const [A, B] = rims;
+    const onB = B.map((j) => heA[j]).filter((v) => !corners.has(v)).map((v) => ({ v, ...polar(v) }));
+    for (const j of A) {
+      const va = heA[j];
+      if (corners.has(va)) continue;
+      const pa = polar(va);
+      let nb: { v: number; a: number; rho: number } | null = null, nd = Infinity;
+      for (const q of onB) { const d = apart(q.a, pa.a); if (d < nd) { nd = d; nb = q; } }
+      if (!nb || nd * Math.max(nb.rho, 1e-9) > move) continue;
+      const clear = Math.min(Infinity, ...avoid.map((x) => apart(x, pa.a)), ...avoid.map((x) => apart(x, nb!.a)));
+      if (!best || clear > best.clear) best = { a: va, b: nb.v, angle: pa.a, clear };
+    }
+    if (!best || best.clear < 1e-3) continue;
+    // a rim with no corners of its own gets a second one, across from the seam (a chain round a whole rim has no ends)
+    const extra: number[] = [];
+    for (const [lp, v] of [[A, best.a], [B, best.b]] as const) {
+      if (lp.some((j) => corners.has(heA[j]))) continue;
+      let far = -1, fd = -1;
+      for (const j of lp) { const d = apart(polar(heA[j]).a, best.angle); if (d > fd && heA[j] !== v) { fd = d; far = heA[j]; } }
+      if (far >= 0) extra.push(far);
+    }
+    const dir = add(scale(f.x, Math.cos(best.angle)), scale(f.y, Math.sin(best.angle)));
+    const n: V3 = [m.axis[1] * dir[2] - m.axis[2] * dir[1], m.axis[2] * dir[0] - m.axis[0] * dir[2], m.axis[0] * dir[1] - m.axis[1] * dir[0]];
+    out.set(r, { a: best.a, b: best.b, plane: { type: "plane", origin: [o[0], o[1], o[2]], normal: unit(n) } as Model, angle: best.angle, extra });
+  }
+  return out;
+}
+/** the surface of a face with its own seam: its cylinder or cone, its parameters starting at the seam's angle */
+function seamSurface(m: Model, seam: Seam, pts: V3[]) {
+  if (m.type !== "cylinder" && m.type !== "cone") throw new Error("seam surface " + m.type);
+  const o = m.type === "cone" ? m.apex : m.origin;
+  const f = turnFrame(frameOf(o, m.axis), seam.angle);
+  const tan = m.type === "cone" ? Math.tan(m.angle) : 0, r = m.type === "cone" ? 0 : m.radius;
+  let [v0, v1] = [Infinity, -Infinity];
+  for (const q of pts) { const v = dot(sub(q, f.o), f.z); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+  [v0, v1] = room(v0, v1);
+  if (tan) v0 = Math.max(v0, Math.min(1e-6, v1 / 2));
+  return coneSurface(f, r, tan, v0, v1);
+}
+
 function winding(ps: V3[], o: V3, a: V3): number {
   const f = frameOf(o, a);
   const polar = ps.map((p) => { const d = sub(p, o), x = dot(d, f.x), y = dot(d, f.y); return { r: Math.hypot(x, y), ang: Math.atan2(y, x) }; });
@@ -848,7 +950,7 @@ function winding(ps: V3[], o: V3, a: V3): number {
 export let lastWhy = "";
 function analyticFace(m: Model, isThread: boolean, besideThread: boolean, loops: number[][], heA: Int32Array, heB: Int32Array, chains: Chain[], edgeChain: Map<number, [number, number]>,
   segmentEdge: (a: number, b: number) => Edge | null | "SKIP", edgeForward: (a: number, b: number) => boolean, corners: Set<number>, V: Float64Array, F: Int32Array, tris: number[], tol: number,
-  at?: (v: number) => V3): Omit<Made, "region"> | null {
+  at?: (v: number) => V3, seam?: Seam): Omit<Made, "region"> | "empty" | null {
   const vset = new Set<number>(); for (const t of tris) for (let k = 0; k < 3; k++) vset.add(F[3 * t + k]);
   const regionPts: V3[] = [...vset].map((v) => [V[3 * v], V[3 * v + 1], V[3 * v + 2]]);
   // does the surface normal agree with the mesh's outward normal?
@@ -874,15 +976,21 @@ function analyticFace(m: Model, isThread: boolean, besideThread: boolean, loops:
   // its own seam, where its surface meets itself, couldn't be trimmed
   const axisOf = m.type === "cylinder" ? [m.origin, m.axis] : m.type === "cone" ? [m.apex, m.axis] : m.type === "torus" ? [m.center, m.axis] : null;
   const wraps = axisOf ? loops.some((lp) => winding(loopPts(lp), axisOf[0] as V3, axisOf[1] as V3) !== 0) : false;
-  if (wraps || loops.some((lp) => !lp.some((j) => corners.has(heA[j])))) {
+  if (!seam && (wraps || loops.some((lp) => !lp.some((j) => corners.has(heA[j]))))) {
     const f = bandFace(m, loops.map(loopPts), agree, tol, regionPts);
     if (!f) return (lastWhy = "band", null);
     return { ...base, spec: f };
   }
   const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
   const out: { curves: Curve[]; senses: number[]; pts: V3[] }[] = [];
+  let empty = 0;
+  /** for a face with its own seam: which loop starts at which of the seam's corners */
+  const rimAt = new Map<number, number>();
   for (let loop of loops) {
-    const starts = loop.findIndex((j) => corners.has(heA[j]));
+    // (a rim of a face with its own seam starts at the seam's corner on it)
+    const atSeam = seam ? loop.findIndex((j) => heA[j] === seam.a || heA[j] === seam.b) : -1;
+    const starts = atSeam >= 0 ? atSeam : loop.findIndex((j) => corners.has(heA[j]));
+    if (atSeam >= 0) rimAt.set(heA[loop[atSeam]], out.length);
     loop = loop.slice(starts).concat(loop.slice(0, starts));
     const curves: Curve[] = [];
     let k = 0;
@@ -904,11 +1012,30 @@ function analyticFace(m: Model, isThread: boolean, besideThread: boolean, loops:
       } else { curves.push(fwd ? ch.edge : reverse(ch.edge)); k += n; }
     }
     if (!curves.length) continue;
+    // (one or two straight edges enclose nothing: a sliver whose sides came out the same line, there and back. Made a
+    // face, it's a shell of its own with an edge left open, and the solid doesn't read back from its STEP — v0.26)
+    if (curves.length <= 2 && curves.every((c) => c.p === 1 && c.P.length === 6)) { empty++; continue; }
     const pts: V3[] = [];
     for (const c of curves) for (let i = 0; i < c.P.length / 3; i++) pts.push([c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]]);
     out.push({ curves, senses: curves.map(() => 1), pts });
   }
+  if (!out.length && empty) return "empty";
   if (!out.length) return (lastWhy = "no curves", null);
+  if (seam) {
+    // one loop: round one rim from the seam's corner on it, down the seam, round the other rim, back up the seam; the
+    // other loops (holes through the side) as they are. The surface's own seam is the seam's line
+    const ia = rimAt.get(seam.a), ib = rimAt.get(seam.b);
+    if (ia === undefined || ib === undefined || ia === ib) return (lastWhy = "seam rims", null);
+    const pa = at ? at(seam.a) : [V[3 * seam.a], V[3 * seam.a + 1], V[3 * seam.a + 2]] as V3;
+    const pb = at ? at(seam.b) : [V[3 * seam.b], V[3 * seam.b + 1], V[3 * seam.b + 2]] as V3;
+    if (dist(pa, pb) < 1e-6) return (lastWhy = "seam length", null);
+    const down = lineCurve(pa, pb), up = lineCurve(pb, pa);
+    const curves = [...out[ia].curves, down, ...out[ib].curves, up];
+    const holes = out.filter((_, i) => i !== ia && i !== ib);
+    let surface;
+    try { surface = seamSurface(m, seam, [...regionPts, ...out.flatMap((l) => l.pts)]); } catch { return (lastWhy = "seam surface", null); }
+    return { ...base, spec: { surface, reversed: !agree, loops: [{ curves, senses: curves.map(() => 1) }, ...holes.map((l) => ({ curves: l.curves, senses: l.senses }))] } };
+  }
   // the outer loop first: the one reaching furthest
   const reach = (l: { pts: V3[] }) => { const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity]; for (const q of l.pts) for (let i = 0; i < 3; i++) { lo[i] = Math.min(lo[i], q[i]); hi[i] = Math.max(hi[i], q[i]); } return Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]); };
   out.sort((a, b) => reach(b) - reach(a));

@@ -96,6 +96,11 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
   const start = () => {
     queued = null;
     if (finished) return;
+    // (queued on a worker that's been ended since — cancelled, or fallen over: another one, waiting its turn there)
+    if (!slots.includes(slot!)) {
+      slot = slotFor(key);
+      if (slot.busy || slot.queue.length) { queued = start; slot.queue.push(start); return; }
+    }
     const s = slot!;
     s.busy = true; if (s.idle) { clearTimeout(s.idle); s.idle = null; }
     const done = () => {
@@ -116,6 +121,8 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
       else if (m.type === "error") {
         // (its session was dropped: send the file again)
         if (m.error === "lost" && tries++ < 1) { s.w.removeEventListener("message", onMsg); s.w.removeEventListener("error", onErr); s.keys.delete(key); send(s, true); return; }
+        // (the worker's kernel fell over: it isn't used again — the next job gets a fresh one)
+        if (m.fatal) { finished = true; s.w.removeEventListener("message", onMsg); s.w.removeEventListener("error", onErr); endSlot(s); settle.reject(new Error(m.error)); return; }
         done(); settle.reject(new Error(m.error));
       }
     };

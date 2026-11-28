@@ -22,7 +22,7 @@ export interface SessionEvents extends ConvertEvents {
 let lastSession: ImportSession | null = null;
 
 export class ImportSession {
-  private raw: (RawMesh & { thinnedFrom?: number; joined?: number }) | null = null;
+  private raw: (RawMesh & { thinnedFrom?: number; joined?: number; skipped?: number }) | null = null;
   private prepared = new Map<string, Prepared>();
   private results = new Map<string, ConvertResult>();
   /** how often it's read the file and found faces (each should happen once per file, and once per tolerance) */

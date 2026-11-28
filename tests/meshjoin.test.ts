@@ -44,7 +44,7 @@ async function built(r: any): Promise<{ volume: number; problems: string[] }> {
     const eng = new Engine("preview"); eng.meshes = false;
     const doc = newDoc("t");
     const fix = (o: any): any => JSON.parse(JSON.stringify(o).replaceAll("__mesh_import__", "imp"));
-    doc.features = r.tree ? fix([...r.tree, ...r.steps]) : [{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64") }, ...fix(r.steps)];
+    doc.features = r.tree ? fix([...r.tree, ...r.steps]) : [{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64"), ...(r.stepTol ? { tol: r.stepTol } : {}) }, ...fix(r.steps)];
     const res = await eng.evaluate(doc);
     const problems = res.status.filter((s: any) => s.error).map((s: any) => s.error);
     return { volume: problems.length ? NaN : eng.properties(["imp"], 1).volume, problems };

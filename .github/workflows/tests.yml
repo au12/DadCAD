@@ -28,6 +28,10 @@ jobs:
           npm ci --ignore-scripts
           npx playwright install --with-deps chromium
 
+      - name: Import test corpus (pinned downloads)
+        continue-on-error: true
+        run: node scripts/corpus.mjs
+
       - name: Engine tests
         run: npm test
 

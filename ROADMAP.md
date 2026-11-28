@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.25.1 (27 November 2026).
+Last updated: after v0.26.0 (28 November 2026).
 
 ---
 
@@ -68,9 +68,11 @@ Threads come back as real sizes. The review shows what was found before anything
 
 **What holds it back**, biggest first:
 
-1. **It's tested on six files** (three in the repo since v0.23 are Adam's brackets), and the open problems are listed
-   part by part, which invites fixing parts rather than kinds of part. Every idea left in the plan has to win on a wider
-   set, and there isn't one yet.
+1. **The test set is still small.** Since v0.26 it's twelve real downloads (`tests/corpus`, fetched by
+   `node scripts/corpus.mjs`: SolidWorks, Onshape, Fusion, FreeCAD, OpenSCAD and Tinkercad parts) beside the six in
+   the repo, picked from a manifest of 107 split into files to tune on and files kept back. Half of the twelve still
+   come back without sketches (see [Known cases](#known-cases)); the next step is the rest of the manifest, and every
+   idea left in the plan has to win on it.
 2. **Sketches are found last.** The part is stitched together face by face into a solid first, and only then read for
    sketches. One round that won't come off, or one face that won't stitch, and the base stays an imported solid (the
    storage unit). Since v0.22 a piece that isn't a sketch comes in as a solid beside the sketches, but only once the
@@ -136,6 +138,10 @@ What's open today, and where in the plan it goes.
 
 | Case | What goes wrong | Plan |
 |---|---|---|
+| Drafted walls (the Voron umbilical key) | Walls a degree or so off upright are found as planes, but a sketch pushed straight up can't make them, so the part comes back as an 18-face solid with no sketches. A draft taken off before the sketches are looked for, and put back as a Draft step, would do it | 7 |
+| OpenSCAD's coarse rounds as flats (the Gridfinity cup, the Framework expansion card) | OpenSCAD and some exporters cut a round into a few flat facets; when they're coarse enough to fit as planes within the tolerance, they come back as planes, and the part as a solid of 255 or 59 faces rather than sketches and rounds | 10b, 13 |
+| Pieces running several ways (the Prusa Raspberry Pi cover, the Voron Tap jig) | The sketches for the main body are found, but joining the pieces running other ways onto them fails in SMLib's booleans, so the base stays a solid (the jig with its chamfers and fillets as steps) | Kernel |
+| Tinkercad freeform (a Thingiverse figure) | 1,690 small faces that stitch but can't be read back from STEP: it comes in as the mesh, as it should | 16 |
 | Rounds that meet at every corner (v0.23's brackets) | `Bracket2`, `Bracket8`, `bracket4` and `bracket-med` have rounds on every edge, running into one another round easing corners. Most are found, but where a round runs along another one and both meet a third, the cluster at the corner is too big to take off as one, those rounds stay in the solid, and the base stays a solid: `Bracket2` comes back with its holes only (10 s), the others with some rounds as steps (21–49 s) | 13, then 7 |
 | Small rounds that go on one at a time | `bracket3`'s thirteen 1.1 mm rounds fail as one fillet step and go on one by one: thirteen steps instead of one (v0.23 tries them together again after; SMLib still fails it) | Kernel |
 | Rounds left in the base block its sketches | Some rounds still stay and keep the base an imported solid: one that has rounded a face away altogether (the phone holder's lip ends), the hook's curl, and on the storage unit every compartment but the first. On `wip/storage-sketches` all 84 of its rounds are found (28 on main); still open: taking a top round off where it runs round a vertical round that stays opens the wall top. *Make this a step* can't help: what the import can't find, a tap on it doesn't find either | 7, 13 |
@@ -159,6 +165,9 @@ What's open today, and where in the plan it goes.
 - **There and back.** Every template and test part DadCAD can make is exported as an STL at three finenesses and
   imported again; it should come back as the same kinds of steps. The right answer is known, the supply is endless, and
   it runs on every push.
+- **The corpus** (v0.26: twelve of them, `npm test corpus`): real downloads held to what they gave, each built again from
+  its steps as the timeline reads them, with STEP twins and parser cases; and **fuzzing** (`node bench/importfuzz.mjs`),
+  run once for v0.26 with 32,000 broken files, to run again when a reader or the repairs change.
 - **A wider set of real downloads** — thirty or more, spread across where they came from (Fusion, SolidWorks, FreeCAD,
   Onshape, OpenSCAD, Tinkercad — the last two cut rounds into a few dozen flats) and what they are (bracket, enclosure,
   knob, hook, bin, gear, threaded jar, clip), cut coarse and fine. Kept outside the repo where a licence needs it
@@ -355,6 +364,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.26 | Mesh import measured on twelve real downloads and fuzzed with 32,000 broken files: imports that wouldn't open (faces lost reading the solid back) fixed, STEP in inches at its true size, T-junction cracks split instead of skinned over, round faces with a stepped rim built, sketches for parts drawn away from the origin, a 3MF sample 11.5 → 2.1 s; readers that leave out a bad triangle instead of failing, linear 3MF parsing, no crashes or hangs on damaged files |
 | v0.25 | The view as a turntable (level from any view, no flip over the top), slides and pinches that hold what's grabbed, Shift + middle to turn; sketches snap to the part behind them as it was at that step — every edge seen through the plane, true lines and circles, centre lines and outlines of round faces from the side; Trim cuts circles and arcs in pieces and keeps what's left constrained; a constraint brings the second pick to the first, sizes kept; a graphics-memory leak, a half-opened tool and a Measure race fixed; big sketches drag five times as fast; sizes checked against the maths, random sketches and random input; a Trackpad switch, Collinear, a tool's handles clear of the phone's view buttons (.1) |
 | v0.24 | Meshes of shapes stacked together import as the one part they make (an empty solid before, for any file of more than one piece), as a mesh too; a small STL read as millimetres, as the slicers read it; Auto keeps a coarse small part's rounds round; coarse turned parts at their true size; a crack inside a mesh ignored; tapers in recovered sketches sized by their ends |
 | v0.23 | Printed brackets import properly: rounds the face finder split up put back together, rounds that ease into their faces as fillets, finding faces twice as fast, the plain solid beside the steps; holes in rows, grids and rings as a count (the Hole tool's *Repeat*), teardrop holes as steps. Watertight thread exports, 5× quicker. Printed versions, Share an export, Back that steps back, the screen kept awake, storage kept, Trace a photo and Import on the start screen, Trace edges in the photo tool. Phones and several devices (.1): two devices never overwrite each other (brought up to date, asked on a clash, *Keep both*), saved the moment the app is put away, iPhone file picking, Share for STEP / DadCAD, Back closes the search and a tool's sheets, a deleted part stays deleted, a photo-only sketch kept, the top bar below an iPhone's clock, a start screen and action bar that fit a phone, Reload for a new version, a quick parts list. Double tap that works with something already picked and on a slow phone (.2) |

@@ -2,7 +2,7 @@
 //   read & weld → orient → close small gaps → drop paper-thin leftovers → recognise faces → (features) → rebuild B-rep
 import * as fit from "./fit";
 import { type RawMesh, Topo, MeshError, compact, fixWinding, readTriangles, volume, weld } from "./mesh";
-import { bodies, closeGaps, orientPieces } from "./repair";
+import { bodies, closeGaps, fixTJunctions, orientPieces } from "./repair";
 import { type Region, estimateSag, regionAdjacency, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
 import { joinPieces } from "./join";
@@ -26,6 +26,8 @@ export interface Prepared {
   recognised: number;
   /** it was thinned from this many triangles first */
   thinnedFrom?: number;
+  /** triangles the file had that were left out: a corner that isn't a number (see mesh.ts readTriangles) */
+  skipped?: number;
   /** this many overlapping pieces were joined into one first (see join.ts) */
   joined?: number;
   meshVolume: number;
@@ -49,11 +51,11 @@ export async function prepareJoined(bytes: Uint8Array, name: string, progress?: 
 }
 
 /** the file read and welded (`readMesh`), and its overlapping pieces joined into one (join.ts) */
-export async function readJoined(bytes: Uint8Array, name: string, progress?: Progress): Promise<RawMesh & { thinnedFrom?: number; joined?: number }> {
+export async function readJoined(bytes: Uint8Array, name: string, progress?: Progress): Promise<RawMesh & { thinnedFrom?: number; joined?: number; skipped?: number }> {
   const raw = readMesh(bytes, name, progress);
   const j = await joinPieces(raw);
   mark("join");
-  return j ? { ...j.mesh, thinnedFrom: raw.thinnedFrom, joined: j.pieces } : raw;
+  return j ? { ...j.mesh, thinnedFrom: raw.thinnedFrom, joined: j.pieces, skipped: raw.skipped } : raw;
 }
 
 /** the mesh turned (3×3 row-major: p' = R p) — Stand it square */
@@ -67,10 +69,17 @@ export function turnMesh<M extends RawMesh>(m: M, R: number[]): M {
 }
 
 /** the file read and welded: the same whatever tolerance or choice comes later, so a session reads it once */
-export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): RawMesh & { thinnedFrom?: number } {
+export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): RawMesh & { thinnedFrom?: number; skipped?: number } {
   progress?.("Reading the mesh", 0);
   mark("start");
-  let raw: RawMesh & { thinnedFrom?: number } = weld(readTriangles(bytes, name));
+  const soup = readTriangles(bytes, name);
+  // (corners a billion units apart — a garbled file's numbers — are no part: every tolerance, the weld's too, would
+  // follow its size)
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < soup.length; i++) { const x = soup[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
+  if (!(hi - lo < 1e9)) throw new MeshError("Its corners are absurdly far apart: the file looks damaged");
+  let raw: RawMesh & { thinnedFrom?: number; skipped?: number } = weld(soup);
+  if (soup.skipped) raw.skipped = soup.skipped;
   mark("read+weld");
   const n = raw.F.length / 3;
   if (n < 4) throw new MeshError("That file has too few triangles to make a solid");
@@ -78,7 +87,7 @@ export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): 
   // still comes in whole if it stays a mesh
   if (n > MAX_TRIS) {
     progress?.("Thinning the mesh", 0.02);
-    raw = decimate(raw, THIN_TO);
+    raw = { ...decimate(raw, THIN_TO), ...(raw.skipped ? { skipped: raw.skipped } : {}) };
     raw.thinnedFrom = n;
     mark("thin");
   }
@@ -104,7 +113,7 @@ export interface PrepareHooks {
 export interface KnownFaces { face: Int32Array; kinds: (fit.Analytic | null)[]; sag: number; /** the exact surface, when the kernel says what it is */ models?: (fit.Model | null)[] }
 
 /** a read mesh, repaired and taken apart into faces, to `tolerance` (by default, from the part's size) */
-export function prepareMesh(read: RawMesh & { thinnedFrom?: number; joined?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}, known?: KnownFaces): Prepared {
+export function prepareMesh(read: RawMesh & { thinnedFrom?: number; joined?: number; skipped?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}, known?: KnownFaces): Prepared {
   // (a copy: the read mesh is kept for the next tolerance, and repairs turn its triangles round in place)
   let raw: RawMesh = { V: read.V, F: read.F.slice() };
   fixWinding(raw);
@@ -112,7 +121,9 @@ export function prepareMesh(read: RawMesh & { thinnedFrom?: number; joined?: num
   mark("topo");
   const autoTol = autoTolerance(topo.scale);
   let tol = tolerance && tolerance > 0 ? tolerance : autoTol;
-  // close small gaps
+  // close the cracks that are only T-junctions (one side's edge meeting several on the other), then small gaps
+  const tj = fixTJunctions(raw, topo.scale);
+  if (tj) { raw = tj.mesh; fixWinding(raw); topo = new Topo(raw); }
   let gapsFilled = 0;
   const closed = closeGaps(topo, tol);
   if (closed) { raw = closed.mesh; gapsFilled = closed.filled; fixWinding(raw); topo = new Topo(raw); }
@@ -165,7 +176,7 @@ export function prepareMesh(read: RawMesh & { thinnedFrom?: number; joined?: num
   mark("segment");
   let rec = 0, tot = 0;
   for (const r of regions) { const a = topo.area(r.tris); tot += a; if (r.model) rec += a; }
-  return { topo, regions, tol, autoTol: autoUsed, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom, joined: read.joined };
+  return { topo, regions, tol, autoTol: autoUsed, solidOfPiece, gapsFilled, sliversDropped, recognised: tot ? rec / tot : 0, meshVolume: Math.abs(volume(topo.V, topo.F)), thinnedFrom: read.thinnedFrom, joined: read.joined, ...(read.skipped ? { skipped: read.skipped } : {}) };
 }
 
 /**
