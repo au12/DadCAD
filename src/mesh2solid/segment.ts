@@ -989,12 +989,31 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
   const gone = new Set<number>();
   // (smallest first, into neighbours that aren't slivers themselves)
   const sl = new Set(slivers.map((r) => r.id));
+  // (a sliver goes to a neighbour whose surface its corners lie on — within what the solid's builder lets a corner move
+  // to meet its surfaces — and of those the one it lies on best, then the one it shares most with. One that no
+  // neighbour explains is a little face of its own: a strip of floor between a round's end, a wall and a chamfer)
+  const allow = Math.max(10 * tol, 0.05);
   for (const r of slivers.sort((a, b) => topo.area(a.tris) - topo.area(b.tris))) {
     const share = new Map<number, number>();
     for (const t of r.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) { const o = L[topo.nbrList[k]]; if (o !== r.id && !sl.has(o)) share.set(o, (share.get(o) ?? 0) + 1); }
-    let host = -1, best = 0;
-    for (const [o, n] of share) { const h = byId.get(o); if (h?.model && h.kind !== "thread" && n > best) { best = n; host = o; } }
-    if (host < 0) continue;
+    const V = topo.pts(topo.verts(r.tris));
+    let host = -1, best = 0, bd = Infinity;
+    for (const [o, n] of share) {
+      const h = byId.get(o);
+      if (!h?.model || h.kind === "thread") continue;
+      const d = fit.maxDist(h.model, V);
+      if (d > allow) continue;
+      // (lying on it within the tolerance is as good as lying on it exactly: then the most shared)
+      const dq = Math.max(d, tol);
+      if (dq < bd || (dq === bd && n > best)) { bd = dq; best = n; host = o; }
+    }
+    if (host < 0) {
+      if (r.model && fit.maxDist(r.model, V) <= tol) continue;
+      const d = topo.regionData(r.tris);
+      const m = fit.bestFit(d.V, d.C, d.N, tol, Math.PI / 6, ["plane"]);
+      if (m) { r.model = m; r.kind = m.type; }
+      continue;
+    }
     const h = byId.get(host)!;
     h.tris = h.tris.concat(r.tris);
     for (const t of r.tris) L[t] = host;

@@ -2,7 +2,7 @@
 //   read & weld → orient → close small gaps → drop paper-thin leftovers → recognise faces → (features) → rebuild B-rep
 import * as fit from "./fit";
 import { type RawMesh, Topo, MeshError, compact, fixWinding, readTriangles, volume, weld } from "./mesh";
-import { bodies, closeGaps, fixTJunctions, orientPieces } from "./repair";
+import { bodies, closeGaps, dropFlaps, fixTJunctions, orientPieces } from "./repair";
 import { type Region, estimateSag, regionAdjacency, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
 import { joinPieces } from "./join";
@@ -79,6 +79,9 @@ export function readMesh(bytes: Uint8Array, name: string, progress?: Progress): 
   for (let i = 0; i < soup.length; i++) { const x = soup[i]; if (x < lo) lo = x; if (x > hi) hi = x; }
   if (!(hi - lo < 1e9)) throw new MeshError("Its corners are absurdly far apart: the file looks damaged");
   let raw: RawMesh & { thinnedFrom?: number; skipped?: number } = weld(soup);
+  // (stray facets hanging off the surface go before anything reads its pieces: the join, the gaps)
+  const flaps = dropFlaps(raw);
+  if (flaps && flaps.mesh.F.length >= 12) raw = { V: raw.V, F: flaps.mesh.F };
   if (soup.skipped) raw.skipped = soup.skipped;
   mark("read+weld");
   const n = raw.F.length / 3;

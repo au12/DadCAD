@@ -555,9 +555,9 @@ function onlyAt(p: Prepared, rec: Recognised, at: [number, number, number], adj:
 async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: number, tol: number, mt: number) {
   const D = (globalThis as any).DBG || (globalThis as any).TREEDBG ? (...m: any[]) => console.log("  tree:", ...m) : () => {};
   try {
-    const one = rebuildTree(shape, units, BODY);
+    const one = rebuildTree(shape, units, BODY, tol);
     // (when the part doesn't all run one way: a main body and the pieces added to it or cut from it, best first)
-    const candidates = one ? [one] : mixedTrees(shape, units, BODY, 3, stitchTol(tol));
+    const candidates = one ? [one] : mixedTrees(shape, units, BODY, 3, stitchTol(tol), tol);
     if (!candidates.length) { D("no decomposition"); return null; }
     // each with its sketches fully defined (constraints, round-number dimensions) when that still makes the same part;
     // else as drawn
@@ -583,7 +583,7 @@ async function treeFor(shape: Shape, steps: Feature[], units: Units, withSteps: 
       // of them, where the faces were fitted to a coarsely cut mesh — SMLib's own exports — or the section came back
       // as a spline: the surface check below is what says it's the same part)
       const tolV = Math.max(1e-5 * v0, 2 * tol * m0.area, 1e-3) + facetSlack(m0.area, mt);
-      if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); return false; }
+      if (!(Math.abs(v1 - v0) <= tolV)) { D("volume", v1, "vs", v0); if ((globalThis as any).TREEDBG > 2) for (const f of tree.features as any[]) D("   ", f.type, f.name, f.op ?? "", f.type === "sketch" ? JSON.stringify(f.plane).slice(0, 160) : f.type === "extrude" ? `dist ${f.distance} flip ${!!f.flip} targets ${JSON.stringify(f.targets)}` : ""); return false; }
       // the very same solid, not just as much of it (a mirrored sketch would hold as much): every bit of each surface
       // lies on the other. (Not by booleans: on faces that lie on one another they're unreliable.)
       const gap = Math.max(farthest(made, shape), farthest(shape, made));

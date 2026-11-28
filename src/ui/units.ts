@@ -2,7 +2,8 @@
 // with the size each answer would give, and the likeliest one picked already.
 import { h } from "./dom";
 
-export interface UnitChoice { label: string; note?: string; scale: number }
+import type { UnitChoice } from "../io/meshunits";
+export type { UnitChoice };
 
 /**
  * `dims`: the drawing's or model's size as read (file units). Resolves with the scale to millimetres, or null if
@@ -34,21 +35,4 @@ export function askUnits(title: string, what: string, dims: number[], choices: U
   });
 }
 
-/**
- * Mesh files (STL, OBJ) carry no units: the likely ones from the size. Read as millimetres unless that makes it
- * microscopic — the slicers' reading (Bambu Studio, OrcaSlicer): inches only when it holds less than a 2 mm cube
- * (8 mm³), so a 2 × 1 × 0.25 bracket is inches but a 5 mm watch pusher stays 5 mm (anything under 8 mm across was
- * taken for inches before v0.24, and came in 25.4 times too big); metres when it's under a millimetre across.
- * `volume`: what it holds, as read (mm³ if it's millimetres); without it, its box stands in.
- */
-export function meshUnitChoices(maxDim: number, volume?: number): { choices: UnitChoice[]; pick: number } {
-  const choices: UnitChoice[] = [
-    { label: "Millimetres", note: "most 3D-printing files", scale: 1 },
-    { label: "Inches", scale: 25.4 },
-    { label: "Centimetres", scale: 10 },
-    { label: "Metres", note: "some scans and CAD exports", scale: 1000 },
-  ];
-  const v = volume != null && Number.isFinite(volume) && volume > 0 ? volume : maxDim ** 3;
-  const pick = maxDim < 1 ? 3 : v < 8 ? 1 : 0;
-  return { choices, pick };
-}
+export { meshUnitChoices } from "../io/meshunits";

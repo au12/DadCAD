@@ -10,6 +10,7 @@ import { prepareJoined } from "../src/mesh2solid/convert";
 import { Engine } from "../src/kernel/engine";
 import { newDoc } from "../src/core/types";
 import { read3MF } from "../src/io/export";
+import { meshAsRead } from "../src/io/meshunits";
 
 Error.stackTraceLimit = 60;
 const g = globalThis as any;
@@ -28,6 +29,8 @@ if (process.env.SAVEMESH) {
   };
 }
 if (process.env.TREEDBG) g.TREEDBG = +process.env.TREEDBG;
+// (any other …DBG switch, as given)
+for (const [k, v] of Object.entries(process.env)) if (/DBG$/.test(k) && g[k] === undefined) g[k] = +(v ?? 1) || 1;
 if (process.env.PIPEDBG) g.PIPEDBG = 1;
 if (process.env.DBG) g.DBG = 1;
 if (process.env.NOGOAL) g.NOGOAL = 1;
@@ -103,12 +106,15 @@ function describe(s: any): string {
 // (a 3MF is read into its parts first, as the app does)
 const parts = files.flatMap((f) => {
   const bytes = new Uint8Array(readFileSync(new URL(f, dir)));
-  return /\.3mf$/i.test(f) ? read3MF(bytes).map((p, i, all) => ({ f: all.length > 1 ? `${f} [${p.name || i}]` : f, bytes: p.stl })) : [{ f, bytes }];
+  if (/\.3mf$/i.test(f)) return read3MF(bytes).map((p, i, all) => ({ f: all.length > 1 ? `${f} [${p.name || i}]` : f, bytes: p.stl }));
+  // (STL and OBJ in the units the app would pick for them)
+  const a = meshAsRead(bytes, f), k = a.choices[a.pick].scale;
+  return [{ f: k === 1 ? f : `${f} (${a.choices[a.pick].label.toLowerCase()})`, bytes: a.bytes(k) }];
 });
 for (const { f, bytes } of parts) {
   if (process.env.PROF) g.M2S_PROF = {};
   const t0 = performance.now();
-  const r: any = await meshToSolid(bytes, f.replace(/\.3mf.*/i, ".stl"), { units: "mm" });
+  const r: any = await meshToSolid(bytes, "x.stl", { units: "mm" });
   const ms = performance.now() - t0;
   const p = await prepareJoined(bytes, "x.stl");
   const steps = r.kind === "solid" ? r.steps.map((s: any) => s.type + (s.edges ? `×${s.edges.length}` : s.points ? `×${s.points.length}` : "")) : [];

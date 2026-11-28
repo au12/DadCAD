@@ -981,16 +981,17 @@ function findPockets(c: Ctx, taken: Set<number>): PocketRec[] {
     const walls = [...(c.nbrs.get(Fl.id) ?? [])].map((i) => c.byId.get(i)!);
     if (walls.length < 3 || walls.some((w) => taken.has(w.id) || used.has(w.id))) continue;
     const upright = (w: Region) => w.model?.type === "plane" ? Math.abs(dot(w.model.normal, n)) < 0.02 : w.model?.type === "cylinder" ? Math.abs(dot(w.model.axis, n)) > 0.9995 : false;
-    if (!walls.every(upright)) continue;
+    const PD = (globalThis as any).POCKETDBG ? (...m: any[]) => console.log("   pocket?", Fl.id, ...m) : () => {};
+    if (!walls.every(upright)) { PD("walls not upright", walls.filter((w) => !upright(w)).map((w) => `${w.id}:${w.model?.type}`).join(",")); continue; }
     // every wall reaches one and the same face above, facing the same way as the floor
     const wallIds = new Set(walls.map((w) => w.id));
     let top: number | null = null, ok = true;
     for (const w of walls) {
       const others = [...(c.nbrs.get(w.id) ?? [])].filter((i) => i !== Fl.id && !wallIds.has(i));
-      if (others.length !== 1 || (top != null && others[0] !== top)) { ok = false; break; }
+      if (others.length !== 1 || (top != null && others[0] !== top)) { PD("wall", w.id, "meets", others.join(","), "above (top so far", top, ")"); ok = false; break; }
       top = others[0];
       // walls run round in a ring: two wall neighbours each
-      if ([...(c.nbrs.get(w.id) ?? [])].filter((i) => wallIds.has(i)).length !== 2) { ok = false; break; }
+      if ([...(c.nbrs.get(w.id) ?? [])].filter((i) => wallIds.has(i)).length !== 2) { PD("wall", w.id, "has", [...(c.nbrs.get(w.id) ?? [])].filter((i) => wallIds.has(i)).length, "wall neighbours"); ok = false; break; }
     }
     if (!ok || top == null) continue;
     const T = c.byId.get(top)!;

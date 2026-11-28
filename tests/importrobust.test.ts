@@ -132,3 +132,34 @@ await withWasmlib(async () => {
   check("…and the part, drawn far from the origin, comes back as sketches (none before v0.26)", r.kind === "solid" && !!r.report.tree, JSON.stringify(r.report?.tree));
   check("…and its solid reads back as the part", !!back && near(back.volume(), disc.volume(), 2e-3), `${back?.volume()} vs ${disc.volume()}`);
 });
+
+// v0.26.2: stray facets hanging off the surface — a quad written twice with its corners in another order (the OrcaSlicer
+// quad OBJ has 92) — go before the pieces are read: each such triangle has every edge either open or crowded. A
+// triangle with any ordinary edge stays
+{
+  const { dropFlaps } = await import("../src/mesh2solid/repair");
+  const { weld } = await import("../src/mesh2solid/mesh");
+  const soup = (tris: P[][]) => Float64Array.from(tris.flat(2));
+  // a flap on the cube's top front edge, sticking out at an angle
+  const flap: P[] = [[0, 0, 10], [10, 0, 10], [5, -4, 14]];
+  const m = weld(soup([...cubeTris, flap]));
+  const r = dropFlaps(m);
+  check("flaps: a stray triangle hanging off an edge is dropped, the cube kept whole", !!r && r.dropped === 1 && r.mesh.F.length === 36, JSON.stringify(r && { dropped: r.dropped, tris: r.mesh.F.length / 3 }));
+  check("flaps: …a closed cube has none", dropFlaps(weld(soup(cubeTris))) === null);
+  // read as the app reads it, the cube with its flap is a cube
+  const p = await prepare(binary([...cubeTris, flap]), "x.stl");
+  check("flaps: …and imports as the cube (1,000 mm³)", near(p.meshVolume, 1000, 1e-6), `${p.meshVolume}`);
+}
+
+// v0.26.2: an STL or OBJ in the units the app would read it in, shared by the app, the corpus test and the benchmark:
+// inches when it holds less than a 2 mm cube as millimetres, metres when it's under a millimetre across
+{
+  const { meshAsRead } = await import("../src/io/meshunits");
+  const small = binary(cubeTris.map((t) => t.map((p) => p.map((x) => x / 10)) as P[]));   // a 1 mm cube
+  const tiny = binary(cubeTris.map((t) => t.map((p) => p.map((x) => x / 200)) as P[]));   // 0.05 across: metres
+  const a = meshAsRead(small, "a.stl"), b = meshAsRead(tiny, "b.stl"), c = meshAsRead(binary(cubeTris), "c.stl");
+  const span = (bytes: Uint8Array) => { const t = readTriangles(bytes, "x.stl"); let lo = Infinity, hi = -Infinity; for (let i = 0; i < t.length; i += 3) { lo = Math.min(lo, t[i]); hi = Math.max(hi, t[i]); } return hi - lo; };
+  check("units: a 1 mm cube reads as inches (25.4 mm), one 0.05 across as metres (50 mm), a 10 mm cube as it is",
+    a.choices[a.pick].label === "Inches" && near(span(a.bytes(a.choices[a.pick].scale)), 25.4, 1e-6) && b.choices[b.pick].label === "Metres" && near(span(b.bytes(b.choices[b.pick].scale)), 50, 1e-4) && c.choices[c.pick].scale === 1,
+    `${a.choices[a.pick].label} ${b.choices[b.pick].label} ${c.choices[c.pick].label}`);
+}

@@ -381,6 +381,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
       q = ms.length ? fit.project(ms[0], p0) : p0;
       if (dist(q, p0) > mm) q = p0;
       for (const r of labs) if (isAn(r) && Math.abs(fit.distanceP(analytic.get(r)!, q)) > tol * 2) failed.add(r);
+      if ((globalThis as any).BREPDBG) console.log("   corner off its surfaces", v, [...labs].map((r) => `${r}:${inp.models.get(r)?.type ?? "free"}`).join("/"), "at", p0.map((x) => x.toFixed(3)).join(","), "by", dist(fit.projectMulti(sp ? [...ms, sp] : ms, p0), p0), "allowed", mm);
     }
     pos.set(v, q);
   }

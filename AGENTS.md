@@ -454,8 +454,29 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Readers drop what's broken and keep the rest; parsers are linear.** A non-finite corner loses its triangle (counted
   in `skipped`, said in the review); a damaged file is refused with a reason (`StepUnsupported` for STEP, never a
   TypeError); the 3MF XML scan is one pass (`parseXml`: it was quadratic, 85 s on a damaged 2 MB model).
-- **The import test corpus stays out of the repo** (`tests/corpus/manifest.json` lists the twelve, pinned to a commit and
-  a SHA-256; `node scripts/corpus.mjs` fetches them into the gitignored `tests/corpus/files`): their licences are GPL,
+- **Bodies that share a wall are joined** (`pairRound` in join.ts, v0.26.2): CAD exports write each body closed, the wall
+  two share drawn once for each, back to back. Round an edge four (or six…) triangles meet on, each triangle goes with
+  its neighbour on its solid's side (a → b with the one before it by angle; back-to-back faces a → b first). Following
+  only edges two triangles share left scraps, joined nothing, and built the import from the one clean piece.
+- **Stray facets go first** (`dropFlaps` in repair.ts, called in `readMesh`): a triangle is dropped only when every edge of
+  it is open or crowded — never one with an ordinary edge, which is part of a surface.
+- **A sliver goes to a surface it lies on** (`absorbSlivers` in segment.ts): to a neighbour whose surface its corners lie
+  on within what the builder lets a corner move (max(10 × tol, 0.05)), else it stays a face of its own (a plane when
+  flat). Merged by shared edges alone, a strip of floor went into a round 0.2 mm away and no corner there could build.
+- **Caps and walls by their lean, not a fixed angle** (`isCap` / `isWall` / `isAlong` in rebuild.ts, `SLACK` = 2 × tol):
+  a face counts along a direction when its lean moves it less than that across its own size. A single leaning face is
+  always a cap seen from its own normal, so a test of this needs a part that only works one way (a hole through it).
+- **Openings of the same span are one sketch and one cut** (`extrudeTree`): a plate's 48 slots were 48 sketches. And
+  `defineSketch` drops a dimension that moves only pinned points without working it out.
+- **A body the STEP writer would turn to B-splines is turned first** (`stepText` in wasmlib/index.ts): one with a face or edge
+  of a kind the writer can't write as it is (`STEP_FACES` / `STEP_EDGES`: a turned surface, SMLib's torus) is copied and
+  turned before `stepWrite` — what the writer does itself, the same text; left to it, the FDM test part's solid never came
+  back in WebAssembly (natively it did; cause not found, ROADMAP's kernel list). Everything else goes straight to the
+  writer: turning a box would lose its exact planes in an export (`tests/step.test.ts` caught that).
+- **The app, the tests and the benchmark read an STL or OBJ in the same units** (`meshAsRead` in `src/io/meshunits.ts`).
+  `bench/meshimport.mjs` passes any `…DBG` environment switch through to the code (`STAGEDBG=1` and the like).
+- **The import test corpus stays out of the repo** (`tests/corpus/manifest.json` lists 24 meshes, their STEP twins and
+  parser cases, each pinned to a commit and a SHA-256; `node scripts/corpus.mjs` fetches them into the gitignored `tests/corpus/files`): their licences are GPL,
   CC BY-SA and AGPL. `tests/corpus.test.ts` skips a file that isn't there. A change to the importers runs
   `npm test corpus` with the files fetched; a change to a reader or the repairs runs a round of
   `node bench/importfuzz.mjs` (one child process per batch, so a hang or a kernel crash is pinned on its case).
@@ -533,7 +554,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
 | `npm run test:inspect` | The Inspect menu by real taps on a part with known answers: Measure (distance, ΔX / ΔY / ΔZ, the line drawn, inches), Mass & Size, Overlaps, Section's areas, Print-in-place gaps, Thin walls, Print Check, Avoid supports looked at from underneath and fixed; nothing on the console; desktop + phone | CI runs it |
 | `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
-| `node scripts/corpus.mjs && npm test corpus` | The import test corpus: twelve real downloads, their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
+| `node scripts/corpus.mjs && npm test corpus` | The import test corpus: 24 real downloads, their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
 | `node bench/importfuzz.mjs [target] [cases]` | Fuzzing the importers with broken files (parse / prepare / convert / step); anything but a clean answer or a refusal with a reason is written to `/tmp/importfuzz` | A change to a reader or the mesh repairs |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |

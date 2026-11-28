@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.26.2 — 2026-11-28
+
+Twelve more real downloads through mesh import — a Voron camera mount and hotend mount, the Autodesk FDM test part, a Prusa/Orca quad OBJ, a calibration cube, a SolidWorks feature block, a sensor module in metres, Thingiverse parts in inches, a Tinkercad tie clip — and the general fixes they showed. A part made of bodies that share a wall now comes in as one solid instead of a mesh, one import that never finished now does, and a plate's 48 slots are one sketch instead of 48. Most of the new twelve still come back without sketches; the reasons are listed in the roadmap.
+
+### Fixed
+- **Bodies that share a wall came in as a mesh.** Many CAD exports write a part as its bodies, each closed, with the wall two of them share drawn once for each, back to back — four triangles on each edge round it. The join only followed edges two triangles share, so it saw scraps on each side, joined nothing, and the import was built from the one clean piece: a fifth of the Voron camera mount, then a mesh. Round such an edge the triangles are now paired as their solids go together. The camera mount comes in as a 41-face solid with its four chamfers as steps, within 0.02% of the mesh.
+- **An import that never finished.** The Autodesk FDM test part (15,700 triangles) built its solid in 5 s and then sat in WASMLib's STEP writer for good (stopped after 50 minutes): six of its faces are turned surfaces, which the writer turns to B-splines along with the rest before writing, and in WebAssembly that never came back. DadCAD now does that turning itself first, for such bodies only — the same file, in about a second; every other body goes to the writer as before. The part still comes in as the mesh, after about three minutes: its rebuilt solid is up to 1.5 mm off in places, and the import says so rather than bringing in something wrong.
+- **Stray facets stuck to the surface** (a quad written twice with its corners in another order — the OrcaSlicer quad OBJ has 92) are dropped before the pieces are read. A triangle is only dropped when every edge of it is open or crowded, never one that's part of a surface.
+- **A thin strip of floor could be merged into a round it doesn't lie on** (the hotend mount, between a round's end, a wall and a chamfer: 0.2 mm off it), so no corner there could be built. A strip now goes to a neighbour whose surface it lies on, or stays a face of its own. The hotend mount still comes in as a mesh: its shell stays open where the fins meet.
+- **Walls that lean a hundred-thousandth no longer block a sketch.** A face counted as upright only within a millionth of square, and a plane fitted to a mesh scaled from inches, or written in float32 far from the origin, leans more than that. Now the test is how far the lean moves the face across its own size, against the tolerance; the sketch is still checked against the solid as before. On the inch-sized pod bracket this took the faces wrongly in the way from 6,200 mm² to 540; what's left is real (walls 1.5–2.6° off upright and sideways holes).
+
+### Changed
+- **A plate's openings are one sketch and one cut.** Openings that run the same depth from the same face are drawn in one sketch and cut once, as a person would draw them: the dishwasher-rack plate's 48 slots went from 49 sketches and 48 cuts to 2 sketches and 1 cut, both fully defined.
+- **STL and OBJ files are read in the same units in the app, the tests and the benchmark** (`src/io/meshunits.ts`). The sensor module in metres and the pod bracket in inches are measured the way you'd get them.
+
+### Faster
+- **Defining a sketch of many openings:** a dimension between points that are already fixed is dropped without being worked out — once an opening's first corner is placed, its other corners are. The rack plate's 48-slot sketch: 1.8 s → 0.7 s.
+
+### Checked
+- **The corpus is 24 meshes now** (`npm test corpus`: 59 checks), with the camera and hotend mounts' STEP files as twins. Before → after on the new twelve: camera mount mesh → solid with steps (3.7 → 3.2 s); FDM test part never finished → finishes as the mesh (176 s); rack plate 49 → 2 sketches (2.0 → 1.8 s); tie clip 200 → 165 faces; the other eight the same. The first twelve and Adam's fixtures give exactly what they did.
+- **Fuzzing** after the repair and join changes: 1,500 broken meshes through mesh preparation (1,151 prepared, 343 refused with a reason, no crash or hang; six took about 31 s, all 23,000-triangle meshes with every corner jittered so nothing fits) and 100 through the whole import (76 checked parts, 24 refused with a reason).
+
 ## v0.26.1 — 2026-11-28
 
 Every Inspect tool run on parts whose answers are known, and held against what slicers and printing guides say. Most of it was right; this fixes what wasn't — a two-line wall called fragile, thread crests called too thin to print, gaps flagged at twice the size that fuses, Measure's ΔX / ΔY / ΔZ taken from where you tapped, and a ball that Avoid supports said needs nothing.

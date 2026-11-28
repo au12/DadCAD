@@ -4,6 +4,35 @@ import { type RawMesh, Topo, boundaryLoops, volume } from "./mesh";
 import { addScaled, sub, type V3, hyp } from "./la";
 
 /**
+ * Flaps: triangles hanging off the surface by edges three or more triangles share, with nothing else round them — a
+ * quad written twice with its corners in another order, a stray facet left on a face. Every edge of such a triangle is
+ * either open (no other triangle) or crowded; a triangle with any ordinary edge (shared with exactly one other) is part
+ * of a surface and stays. Dropped a few rounds over (a flap of two triangles goes from the outside in). Returns the
+ * mesh without them, or null when there were none.
+ */
+export function dropFlaps(m: RawMesh): { mesh: RawMesh; dropped: number } | null {
+  let F = m.F, dropped = 0;
+  const ek = (a: number, b: number) => (a < b ? a * 0x200000 + b : b * 0x200000 + a);
+  for (let pass = 0; pass < 4; pass++) {
+    const nf = F.length / 3, count = new Map<number, number>();
+    for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) { const e = ek(F[3 * t + k], F[3 * t + ((k + 1) % 3)]); count.set(e, (count.get(e) ?? 0) + 1); }
+    const keep: number[] = [];
+    let gone = 0;
+    for (let t = 0; t < nf; t++) {
+      let open = 0, crowded = 0;
+      for (let k = 0; k < 3; k++) { const n = count.get(ek(F[3 * t + k], F[3 * t + ((k + 1) % 3)]))!; if (n === 1) open++; else if (n >= 3) crowded++; }
+      if (crowded >= 1 && open >= 1 && open + crowded === 3) gone++;
+      else keep.push(t);
+    }
+    if (!gone) break;
+    const G = new Int32Array(3 * keep.length);
+    keep.forEach((t, i) => { G[3 * i] = F[3 * t]; G[3 * i + 1] = F[3 * t + 1]; G[3 * i + 2] = F[3 * t + 2]; });
+    F = G; dropped += gone;
+  }
+  return dropped ? { mesh: { ...m, F }, dropped } : null;
+}
+
+/**
  * Close the cracks that are T-junctions: an open edge with open-edge corners of the other side lying along it (one
  * long edge against several short ones — CAD exporters that mesh each face on its own write these, and a 3MF in
  * rounded numbers leaves its seams so). Each such edge's triangle is split at those corners, so the two sides share

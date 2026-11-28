@@ -31,14 +31,20 @@ export interface Tree {
 }
 
 // ------------------------------------------------------------------ reading the faces
-interface FaceInfo { type: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "other"; n?: V3; p?: V3; axis?: V3; loc?: V3; center?: V3 }
+interface FaceInfo { type: "plane" | "cylinder" | "cone" | "sphere" | "torus" | "other"; n?: V3; p?: V3; axis?: V3; loc?: V3; center?: V3; /** across its box */ size?: number }
 
 function faceInfo(f: Face): FaceInfo {
   const t = f.geomType;
+  const size = (() => { try { const b = f.bbox(); return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); } catch { return Infinity; } })();
   try {
-    if (t === "PLANE") { const s = f.surface() as Extract<Surface, { type: "PLANE" }>; return { type: "plane", n: unit(s.axis), p: s.origin }; }
-    if (t === "CYLINDRE") { const s = f.surface() as Extract<Surface, { type: "CYLINDRE" }>; return { type: "cylinder", axis: unit(s.axis), loc: s.origin }; }
-    if (t === "CONE") { const s = f.surface() as Extract<Surface, { type: "CONE" }>; return { type: "cone", axis: unit(s.axis), loc: s.origin }; }
+    if (t === "PLANE") {
+      const s = f.surface() as Extract<Surface, { type: "PLANE" }>;
+      // (a point on it in the face, not the plane's origin wherever that is: a cap's level is read from it)
+      const n = unit(s.axis), c = f.center, p = sub(c, scale(n, dot(sub(c, s.origin), n)));
+      return { type: "plane", n, p, size };
+    }
+    if (t === "CYLINDRE") { const s = f.surface() as Extract<Surface, { type: "CYLINDRE" }>; return { type: "cylinder", axis: unit(s.axis), loc: s.origin, size }; }
+    if (t === "CONE") { const s = f.surface() as Extract<Surface, { type: "CONE" }>; return { type: "cone", axis: unit(s.axis), loc: s.origin, size }; }
     if (t === "SPHERE") { const s = f.surface() as Extract<Surface, { type: "SPHERE" }>; return { type: "sphere", center: s.center }; }
     if (t === "TORUS") {
       // (no torus in the kernel's surface description: its axis from circles on it — round the axis, circles at two
@@ -65,6 +71,16 @@ function circleThrough(a: V3, b: V3, c: V3): { c: V3; n: V3 } | null {
 }
 const lineDist = (p: V3, o: V3, a: V3) => { const d = sub(p, o); return len(sub(d, scale(a, dot(d, a)))); };
 const PAR = 1 - 1e-7, PERP = 1e-6;
+/**
+ * How far a face may lean off square to a direction and still count as a cap or a wall along it: what the lean moves
+ * it across its own size (a fitted plane on a mesh written in float32 far from the origin, or scaled from inches, leans
+ * a hundred-thousandth: square, for every purpose). Set from the import's tolerance for each tree; the tree is then
+ * checked against the solid as ever.
+ */
+let SLACK = 0;
+const isCap = (f: FaceInfo, d: V3) => { const c = Math.abs(dot(f.n!, d)); return c > PAR || Math.sqrt(Math.max(0, 1 - c * c)) * (f.size ?? Infinity) <= SLACK; };
+const isWall = (f: FaceInfo, d: V3) => { const c = Math.abs(dot(f.n!, d)); return c < PERP || c * (f.size ?? Infinity) <= SLACK; };
+const isAlong = (f: FaceInfo, d: V3) => { const c = Math.abs(dot(f.axis!, d)); return c > PAR || Math.sqrt(Math.max(0, 1 - c * c)) * (f.size ?? Infinity) <= SLACK; };
 const boxOf = (s: { bbox(): [V3, V3] }) => s.bbox();
 const sizeOf = (s: Shape) => { const b = boxOf(s); return Math.max(...[0, 1, 2].map((k) => b[1][k] - b[0][k])); };
 
@@ -272,10 +288,9 @@ function extrudeOk(infos: FaceInfo[], d: V3): number[] | null {
   const caps: number[] = [];
   for (const f of infos) {
     if (f.type === "plane") {
-      const c = Math.abs(dot(f.n!, d));
-      if (c > PAR) caps.push(dot(f.p!, d));
-      else if (c > PERP) return null;
-    } else if (f.type === "cylinder" || f.type === "cone") { if (Math.abs(dot(f.axis!, d)) < PAR) return null; }
+      if (isCap(f, d)) caps.push(dot(f.p!, d));
+      else if (!isWall(f, d)) return null;
+    } else if (f.type === "cylinder" || f.type === "cone") { if (!isAlong(f, d)) return null; }
     else return null;
   }
   return caps;
@@ -325,7 +340,8 @@ const uniq = (xs: number[], eps: number) => { const s = [...xs].sort((a, b) => a
 
 const D = (...m: any[]) => { if ((globalThis as any).DBG || (globalThis as any).TREEDBG) console.log("  tree:", ...m); };
 
-export function rebuildTree(shape: Shape, units: Units, body: string): Tree | null {
+export function rebuildTree(shape: Shape, units: Units, body: string, tol = 0): Tree | null {
+  SLACK = 2 * tol;
   const faces = shape.faces;
   if (!faces.length || faces.length > 400) return null;
   const infos = faces.map((f) => faceInfo(f));
@@ -341,11 +357,12 @@ export function rebuildTree(shape: Shape, units: Units, body: string): Tree | nu
   for (const d0 of dirs) {
     const caps = extrudeOk(infos, d0);
     if (!caps && ((globalThis as any).TREEDBG)) {
-      const why: Record<string, number> = {};
+      const why: Record<string, number> = {}, worst: [number, number, number, number][] = [];
       infos.forEach((f, i) => {
-        const ok = f.type === "plane" ? (Math.abs(dot(f.n!, d0)) > PAR || Math.abs(dot(f.n!, d0)) < PERP) : (f.type === "cylinder" || f.type === "cone") ? Math.abs(dot(f.axis!, d0)) > PAR : false;
-        if (!ok) { const k = f.type; why[k] = (why[k] ?? 0) + faces[i].area(); }
+        const ok = f.type === "plane" ? (isCap(f, d0) || isWall(f, d0)) : (f.type === "cylinder" || f.type === "cone") ? isAlong(f, d0) : false;
+        if (!ok) { const k = f.type; why[k] = (why[k] ?? 0) + faces[i].area(); worst.push([faces[i].area(), i, f.n ? Math.abs(dot(f.n, d0)) : f.axis ? Math.sqrt(Math.max(0, 1 - dot(f.axis, d0) ** 2)) : NaN, f.size ?? NaN]); }
       });
+      if ((globalThis as any).TREEDBG > 1) D("  worst:", worst.sort((a, b) => b[0] - a[0]).slice(0, 6).map(([a, i, c, z]) => `#${i} ${infos[i].type} area ${a.toFixed(1)} lean ${c.toExponential(2)} size ${z.toFixed(1)}`).join("; "));
       D("dir", d0.map((x) => +x.toFixed(3)).join(","), "blocked by", JSON.stringify(why, (k, v) => typeof v === "number" ? +v.toFixed(1) : v));
     } else D("dir", d0.map((x) => +x.toFixed(3)).join(","), caps ? `${caps.length} caps` : "no");
     if (!caps) continue;
@@ -374,7 +391,8 @@ export function rebuildTree(shape: Shape, units: Units, body: string): Tree | nu
  * pieces to cut away — each as its own sketch pushed along its own direction (or spun round its own axis). Ranked by
  * how few sketches it takes; each one is checked by building it (pipeline.ts) before it's used.
  */
-export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, stepTol?: number): Tree[] {
+export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, stepTol?: number, tol = 0): Tree[] {
+  SLACK = 2 * tol;
   const faces = shape.faces;
   if (!faces.length || faces.length > 200) return [];
   const infos = faces.map((f) => faceInfo(f));
@@ -388,7 +406,7 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, 
   const out: Tree[] = [];
   // (with faces no sketch makes, the pieces that need them cost booleans and a STEP each: only the two directions
   // most of the part runs along are tried)
-  const share = (d: V3) => infos.reduce((s, f, i) => s + ((f.type === "plane" && (Math.abs(dot(f.n!, d)) > PAR || Math.abs(dot(f.n!, d)) < PERP)) || (f.type === "cylinder" && Math.abs(dot(f.axis!, d)) > PAR) ? areas[i] : 0), 0);
+  const share = (d: V3) => infos.reduce((s, f, i) => s + ((f.type === "plane" && (isCap(f, d) || isWall(f, d))) || (f.type === "cylinder" && isAlong(f, d)) ? areas[i] : 0), 0);
   const tryDirs = infos.some((f) => f.type === "other") ? dirs.map((d, k) => ({ d, k, s: share(d) })).sort((a, b) => b.s - a.s || a.k - b.k).slice(0, 2).map((x) => x.d) : dirs;
   for (const d of tryDirs) {
     try {
@@ -406,8 +424,8 @@ function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: nu
   let along = 0;
   infos.forEach((f, i) => {
     let ok = false;
-    if (f.type === "plane") { const c = Math.abs(dot(f.n!, d)); if (c > PAR) { caps.push(dot(f.p!, d)); ok = true; } else if (c < PERP) ok = true; }
-    else if (f.type === "cylinder") ok = Math.abs(dot(f.axis!, d)) > PAR;
+    if (f.type === "plane") { if (isCap(f, d)) { caps.push(dot(f.p!, d)); ok = true; } else if (isWall(f, d)) ok = true; }
+    else if (f.type === "cylinder") ok = isAlong(f, d);
     if (ok) { along += areas[i]; return; }
     const b = faces[i].bbox();
     let lo = Infinity, hi = -Infinity;
@@ -665,6 +683,9 @@ function extrudeTree(shape: Shape, d: V3, levels: number[], size: number, units:
   if (po.op === "cut" && voids.some((v) => v.length)) return null;
   const done = voids.map((v) => v.map(() => false));
   const top = layers[layers.length - 1].hi, bottom = layers[0].lo;
+  // (openings that run the same span from the same face are one sketch and one cut — a plate's 48 slots, a grid of
+  // holes — as they'd be drawn)
+  const spans = new Map<string, { lo: number; hi: number; fromTop: boolean; R: Region[] }>();
   for (let i = 0; i < layers.length; i++) for (let k = 0; k < voids[i].length; k++) {
     if (done[i][k]) continue;
     const v = voids[i][k];
@@ -678,13 +699,19 @@ function extrudeTree(shape: Shape, d: V3, levels: number[], size: number, units:
     const lo = layers[i].lo, hi = layers[j].hi;
     // a pocket opening at the top is sketched there and cut down; otherwise from its floor up
     const fromTop = hi >= top - 1e-9 || lo > bottom + 1e-9;
+    const key = `${i}|${j}|${fromTop}`;
+    const g = spans.get(key);
+    if (g) g.R.push(v); else spans.set(key, { lo, hi, fromTop, R: [v] });
+  }
+  for (const { lo, hi, fromTop, R } of spans.values()) {
     const h0 = fromTop ? hi : lo;
-    const s = sketchOf([v], frameAt(h0), "Pocket sketch");
+    const s = sketchOf(R, frameAt(h0), "Pocket sketch");
     if (!s) return (D("null at extrudeTree: pocket sketch"), null);
     sketches++;
     feats.push(s.sk);
+    const through = hi >= top - 1e-9 && lo <= bottom + 1e-9;
     feats.push({
-      id: fid("c"), name: `${hi >= top - 1e-9 && lo <= bottom + 1e-9 ? "Cut through" : "Pocket"} ${fmt(hi - lo, units)}${hi >= top - 1e-9 && lo <= bottom + 1e-9 ? "" : " deep"}`,
+      id: fid("c"), name: `${through ? "Cut through" : "Pocket"} ${fmt(hi - lo, units)}${through ? "" : " deep"}`,
       type: "extrude", profile: { sketch: s.sk.id, seeds: s.seeds }, mode: "one", distance: lenExpr(hi - lo, units), distance2: "0", taper: "0",
       ...(fromTop ? { flip: true } : {}), op: "cut", targets: [body],
     } as Feature);

@@ -38,10 +38,16 @@ function pieces(m: RawMesh) {
     if (!first.has(e)) first.set(e, t);
   }
   const uf = new UF(nf);
+  const crowded = new Map<number, number[]>();
   for (let t = 0; t < nf; t++) for (let k = 0; k < 3; k++) {
     const e = ek(F[3 * t + k], F[3 * t + ((k + 1) % 3)]);
-    if (count.get(e) === 2) uf.union(t, first.get(e)!);
+    const n = count.get(e)!;
+    if (n === 2) uf.union(t, first.get(e)!);
+    else if (n > 2 && n % 2 === 0) (crowded.get(e) ?? crowded.set(e, []).get(e)!).push(t);
   }
+  // an edge four (or six…) triangles meet on: bodies touching along it, or sharing a wall drawn once for each (two
+  // faces back to back). Each triangle goes with its neighbour round the edge on the side its solid lies
+  for (const ts of crowded.values()) for (const [a, b] of pairRound(m, ts)) uf.union(a, b);
   const byRoot = new Map<number, number[]>();
   for (let t = 0; t < nf; t++) { const r = uf.find(t); (byRoot.get(r) ?? byRoot.set(r, []).get(r)!).push(t); }
   return [...byRoot.values()].map((tris) => {
@@ -58,6 +64,54 @@ function pieces(m: RawMesh) {
     }
     return { tris, closed, box: { lo, hi } as Box, vol: vol / 6 };
   });
+}
+
+/**
+ * The triangles on one crowded edge, paired as the solids they bound go together. Round the edge (a → b), a triangle
+ * that runs a → b has its solid on the side of smaller angles (its normal points the way the angle grows), one that runs
+ * b → a on the side of larger ones: so each a → b triangle goes with the one before it, which must run b → a. Two faces
+ * back to back (the same angle) are ordered a → b first, so each faces away from the other — touching solids, not one
+ * solid with a sheet in it. Empty when the edge doesn't pair up that way.
+ */
+export function pairRound(m: RawMesh, ts: number[]): [number, number][] {
+  const F = m.F, V = m.V;
+  // the edge they share, as the first triangle runs it
+  const t0 = ts[0];
+  let a = -1, b = -1;
+  for (let k = 0; k < 3 && a < 0; k++) {
+    const p = F[3 * t0 + k], q = F[3 * t0 + ((k + 1) % 3)];
+    if (ts.every((t) => [0, 1, 2].some((j) => F[3 * t + j] === p) && [0, 1, 2].some((j) => F[3 * t + j] === q))) { a = p; b = q; }
+  }
+  if (a < 0) return [];
+  const u = [V[3 * b] - V[3 * a], V[3 * b + 1] - V[3 * a + 1], V[3 * b + 2] - V[3 * a + 2]];
+  const ul = Math.hypot(u[0], u[1], u[2]);
+  if (!(ul > 0)) return [];
+  u[0] /= ul; u[1] /= ul; u[2] /= ul;
+  // a frame square to the edge
+  const h = Math.abs(u[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const d = h[0] * u[0] + h[1] * u[1] + h[2] * u[2];
+  const x = [h[0] - d * u[0], h[1] - d * u[1], h[2] - d * u[2]];
+  const xl = Math.hypot(x[0], x[1], x[2]); x[0] /= xl; x[1] /= xl; x[2] /= xl;
+  const y = [u[1] * x[2] - u[2] * x[1], u[2] * x[0] - u[0] * x[2], u[0] * x[1] - u[1] * x[0]];
+  const round = ts.map((t) => {
+    let c = -1, fwd = false;
+    for (let k = 0; k < 3; k++) {
+      const p = F[3 * t + k], q = F[3 * t + ((k + 1) % 3)];
+      if (p === a && q === b) fwd = true;
+      if (p !== a && p !== b) c = p;
+    }
+    const w = [V[3 * c] - V[3 * a], V[3 * c + 1] - V[3 * a + 1], V[3 * c + 2] - V[3 * a + 2]];
+    return { t, fwd, ang: Math.atan2(w[0] * y[0] + w[1] * y[1] + w[2] * y[2], w[0] * x[0] + w[1] * x[1] + w[2] * x[2]) };
+  });
+  round.sort((p, q) => (Math.abs(p.ang - q.ang) > 1e-7 ? p.ang - q.ang : p.fwd === q.fwd ? 0 : p.fwd ? -1 : 1));
+  const n = round.length, out: [number, number][] = [];
+  for (let i = 0; i < n; i++) {
+    if (!round[i].fwd) continue;
+    const prev = round[(i + n - 1) % n];
+    if (prev.fwd) return [];
+    out.push([round[i].t, prev.t]);
+  }
+  return out.length * 2 === n ? out : [];
 }
 
 /** at most this many pieces are worked out together (each pair is checked for one inside the other) */

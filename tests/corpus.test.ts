@@ -9,6 +9,7 @@ import { read3MF } from "../src/io/export";
 import { meshToSolid as convert } from "../src/mesh2solid/pipeline";
 import { prepareJoined } from "../src/mesh2solid/convert";
 import { readTriangles } from "../src/mesh2solid/mesh";
+import { meshAsRead } from "../src/io/meshunits";
 
 const meshToSolid = (...a: Parameters<typeof convert>) => withWasmlib(() => convert(...a));
 const { files } = JSON.parse(readFileSync(new URL("./corpus/manifest.json", import.meta.url), "utf8")) as { files: { id: string; file: string; role: string }[] };
@@ -16,7 +17,10 @@ const pathOf = (id: string) => { const f = files.find((x) => x.id === id)!; retu
 const have = (id: string) => existsSync(pathOf(id));
 const bytesOf = (id: string) => {
   const b = new Uint8Array(readFileSync(pathOf(id)));
-  return /\.3mf$/i.test(pathOf(id).pathname) ? read3MF(b)[0].stl : b;
+  if (/\.3mf$/i.test(pathOf(id).pathname)) return read3MF(b)[0].stl;
+  // (an STL or OBJ in the units the app reads it in: the sensor module is in metres, the pod bracket in inches)
+  const a = meshAsRead(b, pathOf(id).pathname);
+  return a.bytes(a.choices[a.pick].scale);
 };
 const missing = files.filter((f) => !have(f.id)).map((f) => f.id);
 if (missing.length) console.log(`  (corpus: ${missing.length} of ${files.length} files not fetched — node scripts/corpus.mjs — skipped: ${missing.join(" ")})`);
@@ -35,7 +39,7 @@ async function rebuilt(r: any) {
 // what each comes back as (before v0.26 in brackets): `faces` at most, a sketch `tree`, at least `steps` things made
 // by steps (rounded or bevelled edges, holes, pockets, threads), and
 // built again it's the mesh's volume to `vol` (a tapped hole's thread takes away what the mesh's plain hole doesn't)
-const expect: Record<string, { faces?: number; tree?: boolean; steps?: number; vol?: number; mesh?: boolean; was: string }> = {
+const expect: Record<string, { faces?: number; tree?: boolean; sketches?: number; steps?: number; vol?: number; mesh?: boolean; was: string }> = {
   "DC-001": { faces: 18, tree: true, was: "the same" },
   "DC-005": { faces: 18, was: "the same (its walls have a 1.1° draft: no sketch yet)" },
   "DC-009": { faces: 14, tree: true, was: "the same" },
@@ -48,13 +52,26 @@ const expect: Record<string, { faces?: number; tree?: boolean; steps?: number; v
   "DC-057": { mesh: true, was: "a solid of 1,690 faces that didn't read back" },
   "DC-064": { faces: 100, was: "the same" },
   "DC-065": { faces: 40, steps: 3, vol: 0.012, was: "the same" },
+  // the second twelve (v0.26.2; what they were before it in `was`). The Autodesk FDM test part (DC-046) isn't here: it
+  // takes three minutes to come back as the mesh (node bench/meshimport.mjs has it)
+  "DC-021": { faces: 60, tree: true, steps: 10, was: "the same" },
+  "DC-024": { faces: 45, steps: 4, was: "a mesh: its bodies share walls, which the join didn't follow, and the solid was a fifth of the part" },
+  "DC-032": { mesh: true, was: "a mesh (a strip of floor merged into a round it isn't on; now a shell left open where the fins meet)" },
+  "DC-053": { faces: 48, steps: 2, was: "the same" },
+  "DC-058": { faces: 200, tree: true, sketches: 2, was: "49 sketches and 48 cuts, one for each slot" },
+  "DC-060": { mesh: true, was: "the same" },
+  "DC-062": { faces: 190, steps: 15, was: "the same" },
+  "DC-066": { faces: 170, was: "200 faces" },
+  "DC-068": { faces: 100, steps: 5, was: "the same" },
+  "DC-069": { faces: 13, steps: 10, vol: 0.002, was: "the same" },
+  "DC-097": { mesh: true, was: "the same, its 98 stray facets left in" },
 };
 for (const [id, e] of Object.entries(expect)) {
   if (!have(id)) continue;
   const bytes = bytesOf(id), name = files.find((f) => f.id === id)!.file;
   const vol = (await prepareJoined(bytes, "x.stl")).meshVolume;
   const t0 = Date.now();
-  const r: any = await meshToSolid(bytes, name.replace(/\.3mf$/i, ".stl"), { units: "mm" });
+  const r: any = await meshToSolid(bytes, name.replace(/\.(3mf|obj)$/i, ".stl"), { units: "mm" });
   const ms = Date.now() - t0;
   // (what came back as steps, counted by what they make: each rounded or bevelled edge, each hole, pocket and thread)
   const st = r.report?.steps ?? {}, nSteps = (st.fillets ?? 0) + (st.chamfers ?? 0) + (st.holes ?? 0) + (st.threads ?? 0) + (st.pockets ?? 0);
@@ -66,7 +83,7 @@ for (const [id, e] of Object.entries(expect)) {
     continue;
   }
   check(`corpus ${id}: ${name} comes back a solid${e.faces ? ` of at most ${e.faces} faces` : ""}${e.tree ? ", as sketches" : ""}${e.steps ? `, with ${e.steps}+ edges and holes as steps` : ""}`,
-    r.kind === "solid" && (!e.faces || r.report.faces <= e.faces) && (!e.tree || !!r.report.tree) && nSteps >= (e.steps ?? 0), what);
+    r.kind === "solid" && (!e.faces || r.report.faces <= e.faces) && (!e.tree || !!r.report.tree) && (!e.sketches || (r.report.tree?.sketches ?? Infinity) <= e.sketches) && nSteps >= (e.steps ?? 0), what);
   if (r.kind !== "solid") continue;
   const t = await rebuilt(r);
   check(`corpus ${id}: …and read back from its STEP and built, it's the part`, !t.problems.length && near(t.volume("imp"), vol, e.vol ?? 4e-3), `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);
@@ -77,6 +94,9 @@ for (const [id, e] of Object.entries(expect)) {
 const twins: Record<string, { faces: number; mesh?: string; ratio?: number }> = {
   "DC-002": { faces: 16, mesh: "DC-001" }, "DC-006": { faces: 18, mesh: "DC-005" }, "DC-010": { faces: 14 },
   "DC-012": { faces: 7, mesh: "DC-011", ratio: 2e-3 }, "DC-018": { faces: 59, mesh: "DC-017", ratio: 0.01 }, "DC-022": { faces: 96, mesh: "DC-023", ratio: 3e-3 },
+  // (the camera mount is three bodies that overlap where they meet, the mesh the part they make; the hotend mount's
+  // mesh cuts its rounds' corners)
+  "DC-025": { faces: 24, mesh: "DC-024", ratio: 0.012 }, "DC-033": { faces: 102, mesh: "DC-032", ratio: 0.01 },
 };
 for (const [id, e] of Object.entries(twins)) {
   if (!have(id)) continue;

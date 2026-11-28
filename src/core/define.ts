@@ -210,10 +210,22 @@ export function defineSketch(sk0: SketchFeature, o: DefineOptions): DefineResult
   // was made 2.9), and its angle is whatever those make it
   for (const l of slanted) if (taper.has(l.id)) cands.push(angleOf(l), lengthOf(l));
   let dims = 0;
+  // (what a constraint moves: its points, a line's ends, a round's centre and size. One that moves only what's pinned
+  // already can't take a freedom away — dropped without working it out, which a sketch of many openings needs: once an
+  // opening's first corner is placed, the rest of its corners are)
+  const byEnt = new Map(sk.entities.map((e) => [e.id, e]));
+  const moves = (c: SkConstraint) => c.refs.flatMap((r) => {
+    const e = byEnt.get(r);
+    if (!e) return [r];
+    if (e.kind === "line") return [e.p1, e.p2];
+    if (e.kind === "circle" || e.kind === "arc") return [e.c, e.id];
+    return [r];
+  }).filter((id) => !isSystem(id));
   for (const make of cands) {
     if (f.dof <= 0) break;
     const c = make();
     if (!c) continue;
+    if (f.free && !moves(c).some((id) => f!.free.has(id))) { sk.constraints = sk.constraints.filter((x) => x !== c); continue; }
     const g = analyzeFreedom(sk, { units: o.units });
     if (!g || g.dof >= f.dof || g.redundant.includes(c.id) || g.conflicting?.includes(c.id)) { sk.constraints = sk.constraints.filter((x) => x !== c); continue; }
     f = g; dims++;

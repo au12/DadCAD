@@ -1628,7 +1628,7 @@ export const wasmlib: GeomKernel = {
     return fromStep(new TextDecoder().decode(bytes), opts?.tol);
   },
   // WASMLib's own STEP writer (SMLib has none)
-  exportStep: (items: StepItem[]) => new Blob([W.stepWrite(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
+  exportStep: (items: StepItem[]) => new Blob([stepText(items.flatMap((i) => parts(i.shape).map((p) => ({ brep: p.p, name: i.name, color: rgb(i.color) }))), items[0]?.name ?? "part")]),
   // OpenCascade's own BRep files (bodies rebuilt from meshes before v0.17, which the app turns into STEP as a project
   // opens): written out as STEP here and read as that
   readBrep(bytes) {
@@ -1760,7 +1760,32 @@ export function facesToBody(faces: FaceSpec[], tol: number, areasOf: number[] = 
 }
 /** a shape as STEP (WASMLib's writer), at once */
 export function stepBytes(shape: Shape, name = "part"): Uint8Array {
-  return new TextEncoder().encode(W.stepWrite(parts(shape).map((p) => ({ brep: p.p, name, color: null })), name));
+  return new TextEncoder().encode(stepText(parts(shape).map((p) => ({ brep: p.p, name, color: null })), name));
+}
+/** what WASMLib's STEP writer writes as it is: anything else (a turned surface — SMLib's torus from a mesh — an offset
+ *  curve) makes it turn the whole body to B-splines first */
+const STEP_FACES = new Set(["plane", "cylinder", "cone", "sphere", "torus", "bspline"]);
+const STEP_EDGES = new Set(["line", "circle", "ellipse", "bspline"]);
+/**
+ * WASMLib's STEP writer, with a body it would turn to B-splines itself (a face or edge it can't write as it is) turned
+ * here first — the same text. Left to the writer, the import of the Autodesk FDM test part (908 faces, six of them turned
+ * surfaces) never finished in WebAssembly, though each step of it takes half a second called from here, and natively
+ * it all does (v0.26.2; the cause isn't found: see ROADMAP's kernel list). Bodies it writes as they are go straight to it.
+ */
+function stepText(items: { brep: number; name: string; color: [number, number, number] | null }[], product: string): string {
+  const temps: number[] = [];
+  try {
+    const ready = items.map((it) => {
+      const asIs = (W.brepFaces(it.brep as any) as any[]).every((f) => STEP_FACES.has((W as any).faceInfo(f).kind))
+        && (W.brepEdges(it.brep as any) as any[]).every((e) => STEP_EDGES.has(W.edgeInfo(e).kind));
+      if (asIs) return it;
+      const api = W as any, c = api.SmApiBrepCopy(it.brep);
+      temps.push(c);
+      api.SmApiTurnToNurbs(c);
+      return { ...it, brep: c };
+    });
+    return W.stepWrite(ready as any, product);
+  } finally { for (const c of temps) W.destroy(c as any); }
 }
 
 /** load WASMLib (once) and hand back the backend */

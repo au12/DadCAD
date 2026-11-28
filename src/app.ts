@@ -4,8 +4,8 @@ import { installBack } from "./ui/back";
 import * as wake from "./ui/wakelock";
 import * as THREE from "three";
 import { parseDXF, parseSVG, primsBox, scalePrim, sketchToPrims, toDXF, toSVG, type VPrim } from "./io/vector";
-import { askUnits, meshUnitChoices } from "./ui/units";
-import { readTriangles } from "./mesh2solid/mesh";
+import { askUnits } from "./ui/units";
+import { meshAsRead } from "./io/meshunits";
 import { evaluate, fmt, fmtBare, paramCtx, trimNum, wrapDeg, wrapTurn, type EvalCtx, type Units } from "./core/expr";
 import { findRegions, pointInRegion } from "./core/regions";
 import {
@@ -4302,18 +4302,12 @@ export class App {
     // the others with the size each would give
     let units: UnitsQuestion | undefined;
     if (ext !== "3mf") {
-      let soup: Float64Array;
-      try { soup = readTriangles(buf, file.name); } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
-      if (!soup.length) { this.toast("That file has no triangles in it", "error"); return; }
-      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-      for (let i = 0; i < soup.length; i++) { const a = i % 3; if (soup[i] < lo[a]) lo[a] = soup[i]; if (soup[i] > hi[a]) hi[a] = soup[i]; }
-      const dims = [0, 1, 2].map((a) => hi[a] - lo[a]);
-      // (what it holds, as read: the sum of each triangle's cone to the origin)
-      let vol = 0;
-      for (let i = 0; i + 8 < soup.length; i += 9) vol += soup[i] * (soup[i + 4] * soup[i + 8] - soup[i + 5] * soup[i + 7]) - soup[i + 1] * (soup[i + 3] * soup[i + 8] - soup[i + 5] * soup[i + 6]) + soup[i + 2] * (soup[i + 3] * soup[i + 7] - soup[i + 4] * soup[i + 6]);
-      const { choices, pick } = meshUnitChoices(Math.max(...dims), Math.abs(vol) / 6);
+      let read: ReturnType<typeof meshAsRead>;
+      try { read = meshAsRead(buf, file.name); } catch (e: any) { this.toast("Couldn't read that file: " + e.message, "error"); return; }
+      if (!read.soup.length) { this.toast("That file has no triangles in it", "error"); return; }
+      const { dims, choices, pick } = read;
       const name = ext === "obj" ? file.name.replace(/\.obj$/i, ".stl") : file.name;
-      const reread = (k: number): MeshPart => ({ name, bytes: k === 1 && ext !== "obj" ? buf : soupToSTL(soup, k) });
+      const reread = (k: number): MeshPart => ({ name, bytes: read.bytes(k) });
       units = { dims, choices, pick, reread };
       parts = [reread(choices[pick].scale)];
     }
@@ -6257,12 +6251,6 @@ function fileKind(f: File): "model" | "picture" | "drawing" | "other" {
   if (ext === "svg" || ext === "dxf" || f.type === "image/svg+xml") return "drawing";
   if (f.type.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif"].includes(ext)) return "picture";
   return "other";
-}
-function soupToSTL(soup: Float64Array, k: number): Uint8Array {
-  const n = soup.length / 9, buf = new ArrayBuffer(84 + 50 * n), dv = new DataView(buf);
-  dv.setUint32(80, n, true);
-  for (let t = 0; t < n; t++) for (let q = 0; q < 9; q++) dv.setFloat32(84 + 50 * t + 12 + 4 * q, soup[9 * t + q] * k, true);
-  return new Uint8Array(buf);
 }
 interface PreflightItem { key: string; ok: boolean; title: string; text?: string; fix?: { label: string; run: () => void } }
 function fmtArea(a: number, u: Units) { return u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`; }

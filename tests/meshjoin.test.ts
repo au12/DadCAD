@@ -8,7 +8,7 @@ import { check, near, withWasmlib } from "./lib";
 import { meshToSolid as convert } from "../src/mesh2solid/pipeline";
 import { despike } from "../src/mesh2solid/turned";
 import { defineSketch } from "../src/core/define";
-import { meshUnitChoices } from "../src/ui/units";
+import { meshUnitChoices } from "../src/io/meshunits";
 import { Engine } from "../src/kernel/engine";
 import { newDoc, type SketchFeature } from "../src/core/types";
 
@@ -127,4 +127,24 @@ for (const [name, tris, want, joins] of cases) {
   const pusher = meshUnitChoices(5, 26.3), bracket = meshUnitChoices(2, 0.5), cube = meshUnitChoices(2, 8.5), scan = meshUnitChoices(0.4, 0.02);
   check("units: a 5 mm part holding 26 mm³ is millimetres; a 2 × 1 × 0.25 bracket inches; a 2 mm cube millimetres; under a millimetre across, metres",
     label(pusher) === "Millimetres" && label(bracket) === "Inches" && label(cube) === "Millimetres" && label(scan) === "Metres", [pusher, bracket, cube, scan].map(label).join(", "));
+}
+
+// v0.26.2 — bodies that share a wall, each written closed with the shared face drawn once for each, back to back (the
+// Voron camera mount: three bodies, four edges where four triangles meet). The join only followed edges two triangles
+// share, saw scraps on either side of the wall, joined nothing, and the import was built from the one clean piece — a
+// fifth of the part, then a mesh. Round each crowded edge the triangles now pair as their solids go together
+{
+  const shared = [...box(0, 0, 0, 10, 10, 10), ...box(10, 0, 0, 20, 10, 10)];
+  const { readMesh } = await import("../src/mesh2solid/convert");
+  const { joinPieces } = await import("../src/mesh2solid/join");
+  const j = await joinPieces(readMesh(stl(shared), "x.stl"));
+  const { volume } = await import("../src/mesh2solid/mesh");
+  check("join: two boxes sharing a wall, each written closed, are joined — one piece of 2,000 mm³", !!j && j.pieces === 2 && near(Math.abs(volume(j.mesh.V, j.mesh.F)), 2000, 1e-6), JSON.stringify(j && { pieces: j.pieces, v: volume(j.mesh.V, j.mesh.F) }));
+  const r: any = await meshToSolid(stl(shared), "x.stl", { units: "mm" });
+  const b = await built(r);
+  check("join: …and come in as the one solid they make", r.kind === "solid" && near(b.volume, 2000, 1e-3), `${r.kind} ${b.volume} ${b.problems.join("; ")}`);
+  // three in a row, the middle one sharing a wall with each
+  const three = [...box(0, 0, 0, 10, 10, 10), ...box(10, 0, 0, 20, 10, 10), ...box(20, 0, 0, 30, 10, 10)];
+  const j3 = await joinPieces(readMesh(stl(three), "x.stl"));
+  check("join: …three in a row too (3,000 mm³)", !!j3 && j3.pieces === 3 && near(Math.abs(volume(j3.mesh.V, j3.mesh.F)), 3000, 1e-6), JSON.stringify(j3 && { pieces: j3.pieces, v: volume(j3.mesh.V, j3.mesh.F) }));
 }
