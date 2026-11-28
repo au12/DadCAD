@@ -148,6 +148,14 @@ I.parallel = () => {
   for (const q of [[2.5, 12.5], [12.5, 2.5], [7.5, 17.5], [17.5, 7.5]] as V2[]) pt(b, q, 1.5);
   return b;
 };
+/** two lines on one straight line: a dashed gap between them, on the same slant */
+I.collinear = () => {
+  const b = fit();
+  const A: V2 = [2.5, 16.5], B: V2 = [8, 12.1], C: V2 = [12, 8.9], D: V2 = [17.5, 4.5];
+  ink(b, [B, C], "k kw d"); ink(b, [A, B]); ink(b, [C, D]);
+  for (const q of [A, B, C, D]) pt(b, q, 1.5);
+  return b;
+};
 I.perpendicular = () => {
   const b = fit();
   ink(b, [[2.5, 16.5], [17.5, 16.5]]); ink(b, [[6.5, 16.5], [6.5, 2.5]]);

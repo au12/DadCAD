@@ -187,6 +187,12 @@ function rulesFor(c: SkConstraint, val: number | undefined, X: Ctx): Rule[] {
       const s = turnScale(lineLen(ea), lineLen(eb));
       return [c.type === "parallel" ? new Parallel(id, l1[0], l1[1], l2[0], l2[1], s) : new Perpendicular(id, l1[0], l1[1], l2[0], l2[1], s)];
     }
+    case "collinear": {
+      // two lines on one line: the second's ends on the first's line (an end they share is on it already)
+      const l1 = lineEnds(ea); if (!l1 || ea?.kind !== "line" || eb?.kind !== "line") return [];
+      return [eb.p1, eb.p2].filter((q) => q !== ea.p1 && q !== ea.p2).map((q) => P(q)).filter((q): q is P2 => !!q)
+        .map((q) => new LineDistance(id, q, l1[0], l1[1], 0, true));
+    }
     case "equal": {
       const l1 = lineEnds(ea), l2 = lineEnds(eb);
       if (l1 && l2) return [new EqualLength(id, l1[0], l1[1], l2[0], l2[1])];

@@ -90,7 +90,7 @@ async function run(label, phone) {
       const all = await page.evaluate(() => window.dadcad.sketcher.sk.entities.filter((e) => e.kind === "line" && !["axX", "axY", "a", "b"].includes(e.id)).length);
       if (all !== 2) throw new Error(`${all} pieces left, not 2`);
       const cs = await cons();
-      if (cs.filter((t) => t === "horizontal").length !== 2) throw new Error(`the pieces aren't both held level: ${cs}`);
+      if (!cs.includes("horizontal") || !cs.includes("collinear")) throw new Error(`the pieces aren't held level and in line: ${cs}`);
       if (cs.filter((t) => t === "onEntity").length !== 2) throw new Error("the cut ends aren't held on the lines that cut them");
     });
     await step("Tangent (the tool, by taps): the line picked first stays, the circle comes to it the size it was", async () => {
@@ -119,6 +119,24 @@ async function run(label, phone) {
       if (!near(b.p1[1], b.p2[1], 1e-6)) throw new Error(`the second isn't parallel: ${JSON.stringify(b)}`);
       const len = Math.hypot(b.p2[0] - b.p1[0], b.p2[1] - b.p1[1]);
       if (!near(len, Math.hypot(38, 10), 1e-6)) throw new Error(`the second line's length changed: ${len}`);
+    });
+    await step("Collinear (picked in Select, then the chip): the first line stays, the second comes onto its line, its length kept", async () => {
+      await sketch([{ id: "a", line: [-28, -6, -6, -2] }, { id: "b", line: [4, 6, 24, 10] }]);
+      await page.evaluate(() => window.dadcad.sketcher.setTool("select"));
+      await tap(-17, -4); await tap(14, 8);
+      const picked = await page.evaluate(() => [...window.dadcad.sketcher.selection]);
+      if (picked.join() !== "a,b") throw new Error(`picked ${picked}`);
+      const chip = page.locator(".chip:visible, button:visible").filter({ hasText: /^Collinear$/ }).first();
+      await chip.waitFor({ state: "visible", timeout: 5000 });
+      if (phone) await chip.tap(); else await chip.click();
+      await page.waitForTimeout(200);
+      const a = await ent("a"), b = await ent("b");
+      if (!near(a.p1[0], -28) || !near(a.p1[1], -6) || !near(a.p2[0], -6) || !near(a.p2[1], -2)) throw new Error(`the first line moved: ${JSON.stringify(a)}`);
+      const off = (p) => ((a.p2[0] - a.p1[0]) * (p[1] - a.p1[1]) - (a.p2[1] - a.p1[1]) * (p[0] - a.p1[0])) / Math.hypot(a.p2[0] - a.p1[0], a.p2[1] - a.p1[1]);
+      if (Math.abs(off(b.p1)) > 1e-6 || Math.abs(off(b.p2)) > 1e-6) throw new Error(`the second isn't on the first's line: ${off(b.p1)}, ${off(b.p2)}`);
+      const len = Math.hypot(b.p2[0] - b.p1[0], b.p2[1] - b.p1[1]);
+      if (!near(len, Math.hypot(20, 4), 1e-6)) throw new Error(`the second line's length changed: ${len}`);
+      if (!(await page.evaluate(() => document.querySelectorAll(".con-badge").length))) throw new Error("no badge for it");
     });
     await step("constraint badges find their places again when the view moves (once a frame, not on every move)", async () => {
       await sketch([{ id: "a", line: [-20, 0, 20, 0] }]);

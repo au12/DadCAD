@@ -125,6 +125,28 @@ async function run(label, phone) {
         if (!(d1 < d0 * 0.6)) throw new Error(`didn't zoom in: ${d0.toFixed(1)} → ${d1.toFixed(1)}`);
         if (Math.hypot(b[0] - a[0], b[1] - a[1]) > 1.5) throw new Error(`the corner slid ${Math.hypot(b[0] - a[0], b[1] - a[1]).toFixed(1)} px from under the pointer`);
       });
+      await step("Settings → Trackpad: two fingers slide the view, holding what's under the pointer; a pinch still zooms", async () => {
+        await home();
+        // switched on as a person would: Settings, Display, the Trackpad row
+        await page.evaluate(() => { const a = window.dadcad; a.settings.settingsTab = "display"; a.settingsDialog(); });
+        const row = page.locator(".toggle-row", { hasText: "Trackpad" });
+        await row.waitFor({ state: "visible", timeout: 5000 });
+        if ((await row.getAttribute("aria-checked")) !== "false") throw new Error("it starts on");
+        await row.click();
+        if ((await page.locator(".toggle-row", { hasText: "Trackpad" }).getAttribute("aria-checked")) !== "true") throw new Error("the switch didn't turn on");
+        await page.evaluate(() => window.dadcad.closeModal());
+        const a = await scr(corner), d0 = (await view()).dist;
+        await page.mouse.move(a[0], a[1]);
+        // fingers moving left and down: the page would scroll right and up, the part follows the fingers
+        for (let i = 0; i < 10; i++) { await page.mouse.wheel(12, -6); await page.waitForTimeout(10); }
+        const b = await scr(corner), d1 = (await view()).dist;
+        if (Math.abs(d1 - d0) > 1e-6) throw new Error(`a two-finger scroll zoomed: ${d0} → ${d1}`);
+        if (!near(b[0] - a[0], -120, 1.5) || !near(b[1] - a[1], 60, 1.5)) throw new Error(`the corner moved ${(b[0] - a[0]).toFixed(1)}, ${(b[1] - a[1]).toFixed(1)} for fingers moving -120, 60`);
+        // a pinch arrives as a wheel with Ctrl held: still a zoom, towards the pointer
+        await page.keyboard.down("Control"); for (let i = 0; i < 6; i++) { await page.mouse.wheel(0, -20); await page.waitForTimeout(10); } await page.keyboard.up("Control");
+        if (!((await view()).dist < d1 * 0.6)) throw new Error("a pinch didn't zoom in");
+        await page.evaluate(() => { const a = window.dadcad; a.settings.trackpad = false; a.vp.trackpad = false; });
+      });
       await step("Shift + the middle button turns the view", async () => {
         await home(); const v0 = await view();
         await page.keyboard.down("Shift"); await drag(E, 100, 0, 10, { button: "middle" }); await page.keyboard.up("Shift");

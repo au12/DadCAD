@@ -420,7 +420,7 @@ export function applyMirror(sk: Sk, ids: string[], lineId: string): string[] {
 // ------------------------------------------------------------------ pattern
 export interface PatternOpts { kind: "linear" | "circular"; count: number; spacing: number; angle: number; total: number; center: V2 }
 
-const COPY_TYPES: SkConstraintType[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "equal", "tangent", "concentric", "midpoint", "onEntity", "symmetric"];
+const COPY_TYPES: SkConstraintType[] = ["coincident", "horizontal", "vertical", "parallel", "perpendicular", "collinear", "equal", "tangent", "concentric", "midpoint", "onEntity", "symmetric"];
 
 /** copies of the entities in a row or around a centre; copies keep the originals' internal shape relations */
 export function applyPattern(sk: Sk, ids: string[], o: PatternOpts): string[] {
@@ -693,13 +693,13 @@ export function applyTrim(sk: Sk, eid: string, at: V2, hold = true): "piece" | "
     const [p1, p2] = [e.p1, e.p2];
     // its length and its middle aren't what they were
     sk.constraints = sk.constraints.filter((c) => !(c.refs.includes(eid) && ((c.type === "distance" && c.refs.length === 1) || c.type === "equal" || c.type === "midpoint")));
-    const level = sk.constraints.filter((c) => c.refs.length === 1 && c.refs[0] === eid && (c.type === "horizontal" || c.type === "vertical"));
     if (lo && hi) {
       const a = cutPoint(lo), b = cutPoint(hi);
       e.p2 = a;
       const l2 = addEnt(sk, { kind: "line", p1: b, p2, ...(e.construction ? { construction: true } : {}) } as any);
-      for (const c of level) addCon(sk, c.type, [l2]);
-      if (!level.length && hold) addCon(sk, "parallel", [eid, l2]);
+      // the two pieces stay one straight line — level or upright with the first, if it was (one constraint, not two)
+      if (hold) addCon(sk, "collinear", [eid, l2]);
+      else for (const c of sk.constraints.filter((c) => c.refs.length === 1 && c.refs[0] === eid && (c.type === "horizontal" || c.type === "vertical"))) addCon(sk, c.type, [l2]);
     } else if (lo) { e.p2 = cutPoint(lo); dropLoose([p2]); }
     else { e.p1 = cutPoint(hi!); dropLoose([p1]); }
     return "piece";

@@ -1217,6 +1217,14 @@ export class Viewport {
    * of the view, as a turntable, and never moves the middle.
    */
   orbitMode: "object" | "classic" = "object";
+  /**
+   * Settings → Trackpad: a two-finger scroll slides the view (holding what's under the pointer, as a right-drag does)
+   * and a pinch zooms. Off, a scroll zooms like a mouse wheel. The browser can't say which device a scroll came from,
+   * so it's a switch rather than a guess.
+   */
+  trackpad = false;
+  /** where a run of two-finger slides took its depth (the pointer rests while the fingers move) */
+  private slideRun: { x: number; y: number; t: number; depth: number | null } | null = null;
   private pivotAt(clientX: number, clientY: number, touch = false): THREE.Vector3 | null {
     // what was grabbed: the body under the finger — or, a little off it, the nearest one (fingers aren't precise)
     let hit = this.bodyHitAt(clientX, clientY);
@@ -1653,8 +1661,18 @@ export class Viewport {
       e.preventDefault();
       this.userNav();
       if (e.ctrlKey && !e.deltaMode) { this.zoomAt(Math.exp(e.deltaY * 0.01), e.clientX, e.clientY); return; } // trackpad pinch
+      if (this.trackpad) { this.slideBy(e); return; }
       this.zoomAt(Math.exp((e.deltaMode ? e.deltaY * 30 : e.deltaY) * 0.0015), e.clientX, e.clientY);
     }, { passive: false });
+  }
+  /** a two-finger scroll on a trackpad: the view moves with the fingers, what's under the pointer staying under it */
+  private slideBy(e: WheelEvent) {
+    const k = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.cssH : 1;
+    const now = performance.now(), r = this.slideRun;
+    if (!r || Math.hypot(r.x - e.clientX, r.y - e.clientY) > 4 || now - r.t > 450) this.slideRun = { x: e.clientX, y: e.clientY, t: now, depth: this.depthAt(e.clientX, e.clientY) };
+    else r.t = now;
+    // (a scroll's delta is the way the page would go: the fingers, and so the part, go the other way)
+    this.pan(-e.deltaX * k, -e.deltaY * k, this.slideRun!.depth);
   }
   private onDown(e: PointerEvent) {
     capture(this.canvas, e.pointerId);

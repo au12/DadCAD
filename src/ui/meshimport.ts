@@ -243,6 +243,9 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
   };
   /** the result the picture and summary are of, for the choice in hand */
   const resultOf = (st: PartState): ConvertResult | null => (st.choice === "solid" ? st.plain ?? (st.res && st.res.kind === "solid" && !st.res.steps.length && !st.res.tree ? st.res : st.solid) : st.res ?? st.solid);
+  /** what the review's line describes: for Solid, what Confirm brings in; for Steps, the finished result only (till then
+   *  the line says the solid's ready and how many steps so far — Confirm brings that solid in and offers the steps later) */
+  const said = (st: PartState): ConvertResult | null => (st.choice === "solid" ? resultOf(st) : st.res);
   const currentView = (st: PartState): MeshView | null => (st.choice === "mesh" ? null : resultOf(st)?.report.view ?? null);
 
   // ---- confirm, cancel
@@ -368,7 +371,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     if (!busy) return;
     // (the plain line, while it works)
     const line = panel.querySelector(".imp-line");
-    if (line && !st.res) line.textContent = lineFor(st);
+    if (line && !st.res) line.textContent = lineFor(st, said(st));
   };
 
   const render = () => {
@@ -380,7 +383,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     // tabs (several parts)
     const tabs = states.length > 1 ? h("div", { class: "m2s-tabs" }, ...states.map((s, i) => h("button", { class: `chip${i === cur ? " on" : ""}`, onclick: () => { cur = i; preview.focus(i); render(); } }, stem(s.part.name), s.job ? h("span", { class: "busy" }) : null))) : null;
     const head = h("header", { class: "panel-head" }, icon("import", 20), h("h2", null, stem(st.part.name)), st.remembered ? h("span", { class: "imp-tag", title: "Worked out the last time this file came in" }, "Remembered") : null);
-    const line = h("p", { class: "imp-line" }, lineFor(st));
+    const line = h("p", { class: "imp-line" }, lineFor(st, said(st)));
     // saved tilted (turned to print, or exported at an angle): stand it square, its main faces on the axes
     const tilt = (st.res ?? st.solid)?.report.square;
     const squareRow = st.square
@@ -507,10 +510,14 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
 }
 
 // ------------------------------------------------------------------ words
-function lineFor(st: PartState): string {
-  const r = st.choice === "solid" ? st.plain ?? st.res ?? st.solid : st.res;
+/**
+ * What the review says it has (`r`: `said`). With the Solid choice the line used to pick its own result and described
+ * the steps' solid ("A solid of 29 faces") while the plain solid was still being worked out — Confirm brought the mesh.
+ */
+function lineFor(st: PartState, r: ConvertResult | null): string {
   if (st.error && !r) return `It couldn't be rebuilt (${st.error}): it can come in as a mesh.`;
   if (st.choice === "mesh") return "The mesh, as it is.";
+  if (!r && st.choice === "solid") return "Working out the plain solid. Confirm whenever you like — it can follow.";
   if (!r) {
     if (st.solid) return `The solid's ready — ${st.steps.length ? `${st.steps.filter((s) => s.type !== "sketch").length} steps so far` : "working out its steps"}. Confirm whenever you like.`;
     return "Working out how it was made. Confirm whenever you like — the rest can follow.";

@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.25.1 — 2026-11-27
+
+A trackpad switch, a Collinear constraint, a fillet's handles kept clear of the phone's view buttons — and the import test that failed on CI for v0.25.0 passes, because the review no longer says a solid is ready before it is.
+
+### Added
+- **Settings → Display → Trackpad.** With it on, two fingers on a laptop's trackpad slide the view — holding on to what's under the pointer, as a right-drag does — and a pinch zooms; click and drag still turns it. Off (the default), a two-finger scroll zooms like a mouse wheel, as before. It's a switch rather than a guess because the browser doesn't say whether a scroll came from a trackpad or a mouse. Also in the command search (*Trackpad on*).
+- **Collinear**, the thirteenth constraint: two lines kept on one straight line, in the Constrain menu and offered when two lines are picked. As with the others, the line picked first stays where it is and the second comes onto its line, its length unchanged. Before, it took Parallel plus *On line* on one end.
+
+### Changed
+- **Trim and Break keep the pieces of a line in line.** A line cut in two used to have its second piece held parallel to the first (or level, if the first was), so the pieces could drift apart sideways; now they're collinear, and stay one straight line however the sketch moves.
+
+### Fixed
+- **A tool's handles and tags could land under the view buttons on a phone.** A fillet on the top right edge of a block, from the Home view, put its size tag under the column of buttons down the right, where a tap hit Fit or Home instead. With a tool open, the view now treats that column as a panel and frames the work clear of it (desktop is unchanged: its panels already leave room).
+- **A line could be squashed to nothing without a word.** Making a line upright when its end was already on a level line through its other end (or level, with its end on an upright one) has only one answer — the line shrunk to a point — and the solver took it as solved and quietly did it. It's turned down now, naming what it clashes with, as every other squash already was. Found by the comparison with planegcs once it started making Collinear sketches.
+- **The import review could say "A solid of 29 faces" when choosing *Solid* while the plain solid was still being worked out** — and Confirm then brought in the mesh. It says "Working out the plain solid" until it's ready. That's what failed v0.25.0's automatic tests: on CI's four-core machine the plain solid is built on a second worker, so it takes a few seconds, and the test pressed Confirm while the review said it was ready. The test now runs the desktop as a four-core machine, as CI does, and waits for the solid.
+
+### Under the hood
+- The comparison with planegcs (the solver DadCAD replaced) now generates Collinear too, leaves out of its freedom count the sketches whose constraints refer to themselves (a point mirrored about a line it's an end of — planegcs counts those wrong, and the counts it should give are tested separately), and compares named clashes as a share of what each solver turns down rather than a count (solving more left fewer to name, which counted against it).
+
 ## v0.25.0 — 2026-11-27
 
 Turning, sliding and zooming the view hold on to what you grab; a sketch snaps to the part behind it — its edges, centre lines and outlines, wherever they are — as the part was when the sketch was drawn; Trim cuts a circle back to an arc and keeps what's left constrained; a constraint moves the second thing you pick to the first, not both half-way. Then a pass over everything for mistakes, leaks and slowness: a big sketch drags five times as fast.

@@ -44,7 +44,7 @@ export type SkEntity =
   | { id: string; kind: "ellipse"; c: string; a: string; b: string; s?: string; e?: string; construction?: boolean; ref?: boolean; link?: string };
 
 export type SkConstraintType =
-  | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "equal" | "tangent"
+  | "coincident" | "horizontal" | "vertical" | "parallel" | "perpendicular" | "collinear" | "equal" | "tangent"
   | "fix" | "midpoint" | "concentric" | "onEntity" | "symmetric"
   | "distance" | "hdistance" | "vdistance" | "radius" | "diameter" | "angle";
 

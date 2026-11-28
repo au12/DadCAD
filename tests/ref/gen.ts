@@ -27,12 +27,12 @@ export function make(): SketchFeature {
   const nudge = () => (rnd() < 0.5 ? 1 : 1 + (rnd() - 0.5) * 0.2);
   const n = 2 + Math.floor(rnd() * 9);
   for (let i = 0; i < n; i++) {
-    const t = pick(["coincident", "horizontal", "vertical", "parallel", "perpendicular", "equal", "tangent", "fix", "midpoint", "onEntity", "symmetric", "distance", "hdistance", "vdistance", "radius", "diameter", "angle", "concentric"]);
+    const t = pick(["coincident", "horizontal", "vertical", "parallel", "perpendicular", "collinear", "equal", "tangent", "fix", "midpoint", "onEntity", "symmetric", "distance", "hdistance", "vdistance", "radius", "diameter", "angle", "concentric"]);
     const C = (c: Partial<SkConstraint>) => constraints.push({ id: id("k"), refs: [], ...c } as SkConstraint);
     const p1 = pick(points).id, p2 = pick(points).id;
     if (t === "coincident" && p1 !== p2) C({ type: "coincident", refs: [p1, p2] });
     else if ((t === "horizontal" || t === "vertical") && lines.length) C({ type: t, refs: rnd() < 0.6 ? [pick(lines).id] : [p1, p2] });
-    else if ((t === "parallel" || t === "perpendicular") && lines.length > 1) { const a = pick(lines), b = pick(lines); if (a !== b) C({ type: t, refs: [a.id, b.id] }); }
+    else if ((t === "parallel" || t === "perpendicular" || t === "collinear") && lines.length > 1) { const a = pick(lines), b = pick(lines); if (a !== b) C({ type: t, refs: [a.id, b.id] }); }
     else if (t === "equal") { if (rnd() < 0.5 && lines.length > 1) { const a = pick(lines), b = pick(lines); if (a !== b) C({ type: t, refs: [a.id, b.id] }); } else if (circs.length > 1) { const a = pick(circs), b = pick(circs); if (a !== b) C({ type: t, refs: [a.id, b.id] }); } }
     else if (t === "tangent" && circs.length) { const c = pick(circs); if (rnd() < 0.5 && lines.length) C({ type: t, refs: [pick(lines).id, c.id] }); else { const d = pick(circs); if (d !== c) C({ type: t, refs: [c.id, d.id] }); } }
     else if (t === "fix") C({ type: "fix", refs: [p1], ...(rnd() < 0.3 ? { at: [pt(p1).x + 1, pt(p1).y - 1] as [number, number] } : {}) });

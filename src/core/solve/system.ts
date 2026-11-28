@@ -456,6 +456,9 @@ export class System {
       const L = this.layout(C, grp.classes, hard, ones), r = new Float64Array(L.A.m);
       this.evalGroup(C, L, hard, C.z, r, false, this.expand(C));
       best = 0; for (const v of r) best = Math.max(best, Math.abs(v));
+      // ...unless the start is itself squashed: the links merged it shut (a line made vertical whose end is already on
+      // a level line through its other end). Its rules hold there, so it passed for solved — with the line gone.
+      if (this.collapsed(C, gs, Infinity, 0, grp)) return Infinity;
     }
     return best;
   }

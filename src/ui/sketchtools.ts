@@ -55,6 +55,7 @@ export const CONSTRAIN: SkTool[] = [
   { id: "con-coincident", label: "Coincident", icon: "coincident", hint: "Tap two points to join them" },
   { id: "con-parallel", label: "Parallel", icon: "parallel", hint: "Tap two lines to make them parallel" },
   { id: "con-perpendicular", label: "Perpen­dicular", name: "Perpendicular", icon: "perpendicular", hint: "Tap two lines to set them square" },
+  { id: "con-collinear", label: "Collinear", icon: "collinear", hint: "Tap two lines to put them on one straight line" },
   { id: "con-tangent", label: "Tangent", icon: "tangent", hint: "Tap a line and a curve so they meet smoothly" },
   { id: "con-equal", label: "Equal", icon: "equal", hint: "Tap two lines or circles to make them the same size" },
   { id: "con-concentric", label: "Concentric", icon: "concentric", hint: "Tap two circles or arcs to share a centre" },

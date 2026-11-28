@@ -23,6 +23,23 @@ const fails: string[] = [];
 const note = (what: string, s: SketchFeature) => { if (fails.length < 12 || process.env.SOLVER_COMPARE_DUMP) fails.push(`${what} ${JSON.stringify(s)}`); };
 const copy = <T,>(s: T): T => JSON.parse(JSON.stringify(s));
 const time = <T,>(f: () => T): [T, number] => { const t = performance.now(); const r = f(); return [r, performance.now() - t]; };
+/**
+ * a sketch with a constraint that refers to itself, which planegcs counts wrong: a point mirrored about itself or about a
+ * line it's an end of, a point put on (or in the middle of) its own line — or on a line kept collinear with its own.
+ * tests/solver.test.ts checks the right counts for these; the freedom comparison leaves them out.
+ */
+function selfReferring(s: SketchFeature): boolean {
+  const ent = new Map(s.entities.map((e) => [e.id, e]));
+  const ends = (id: string): string[] => { const e = ent.get(id); return e?.kind === "line" ? [e.p1, e.p2] : e?.kind === "arc" ? [e.s, e.e, e.c] : e?.kind === "circle" ? [e.c] : []; };
+  const lineOf = new Map<string, Set<string>>(); // a line and the lines kept collinear with it
+  for (const c of s.constraints) if (c.type === "collinear") for (const [a, b] of [[c.refs[0], c.refs[1]], [c.refs[1], c.refs[0]]]) { if (!lineOf.has(a)) lineOf.set(a, new Set([a])); lineOf.get(a)!.add(b); }
+  return s.constraints.some((c) => {
+    const [a, b, x] = c.refs;
+    if (c.type === "symmetric") return x === a || x === b || ends(x).includes(a) || ends(x).includes(b);
+    if (c.type === "onEntity" || c.type === "midpoint") return [...(lineOf.get(b) ?? [b])].some((l) => ends(l).includes(a));
+    return false;
+  });
+}
 /** a good answer: solved, holds, and squashes nothing */
 const good = (r: SolveResult, s: SketchFeature, start: SketchFeature, slack = 1e-6) => r.ok && !collapsed(s, start) && worst(s, start) <= slack;
 
@@ -45,7 +62,7 @@ const good = (r: SolveResult, s: SketchFeature, start: SketchFeature, slack = 1e
     if (newOk && oldOk) {
       const [fn, fnt] = time(() => analyzeFreedom(copy(a))), [fo, fot] = time(() => REF.analyzeFreedom(copy(a), {}, 5000));
       st.freeNewMs += fnt; st.freeOldMs += fot;
-      if (fn && fo) { st.dofBoth++; if (fn.dof === fo.dof) st.dofSame++; else note(`DOF ${fn.dof} ${fo.dof}`, a); }
+      if (fn && fo && !selfReferring(a)) { st.dofBoth++; if (fn.dof === fo.dof) st.dofSame++; else note(`DOF ${fn.dof} ${fo.dof}`, a); }
     }
   }
   console.log(`    (all at once, ${400 * K} sketches — solved by both ${st.both}, only by the new ${st.onlyNew}, only by planegcs ${st.onlyOld}, neither ${st.neither};`
@@ -56,9 +73,8 @@ const good = (r: SolveResult, s: SketchFeature, start: SketchFeature, slack = 1e
   check("all at once: every answer holds (checked independently)", st.newBad === 0, `${st.newBad} bad`);
   check("all at once: it never squashes a line to a point or a circle to nothing", st.newSquashed === 0, `${st.newSquashed}`);
   check("all at once: it solves everything planegcs solves", st.onlyOld === 0, `${st.onlyOld} only planegcs solved`);
-  // (planegcs miscounts constraints that refer to themselves — two points mirrored about one of them, a point on its
-  // own line, a point mirrored about a line it's on — which the random sketches make now and then; tests/solver.test.ts
-  // checks the right counts for those)
+  // (planegcs miscounts constraints that refer to themselves, which the random sketches make now and then: those are left
+  // out — `selfReferring` — and tests/solver.test.ts checks the right counts for them)
   check("all at once: freedom counts agree with planegcs", st.dofSame >= 0.98 * st.dofBoth, `${st.dofBoth - st.dofSame} of ${st.dofBoth} differ`);
   check("all at once: names the clash in nearly every one it can't solve", st.clashNamed >= 0.95 * st.clashes, `${st.clashNamed}/${st.clashes}`);
   check("all at once: faster on what both solve, and far faster at freedom", st.bothNewMs < st.bothOldMs && st.freeNewMs * 5 < st.freeOldMs,
@@ -88,7 +104,10 @@ const good = (r: SolveResult, s: SketchFeature, start: SketchFeature, slack = 1e
   console.log(`    (one at a time, ${st.adds} constraints added — held: new ${st.newHeld}, planegcs ${st.oldHeld}; refused with the clash named: ${st.newNamed} vs ${st.oldNamed};`
     + ` refused naming nothing: ${st.newStuck} vs ${st.oldStuck}; "held" by squashing something: 0 vs ${st.oldSquashed}; time ${st.newMs.toFixed(0)} vs ${st.oldMs.toFixed(0)} ms)`);
   check("one at a time: every answer holds and squashes nothing", st.newBad === 0, `${st.newBad}`);
-  check("one at a time: holds at least as many as planegcs, and names more clashes", st.newHeld >= st.oldHeld && st.newNamed >= st.oldNamed, JSON.stringify(st));
+  // (named clashes as a share of what each turns down: holding more leaves fewer to turn down, so a plain count of named
+  // clashes would count against the solver for solving more — planegcs's "held" by squashing counts as turned down)
+  const share = (named: number, rest: number) => named / Math.max(1, named + rest);
+  check("one at a time: holds at least as many as planegcs, and names more clashes", st.newHeld >= st.oldHeld && share(st.newNamed, st.newStuck) >= share(st.oldNamed, st.oldStuck + st.oldSquashed) && st.newStuck <= st.oldStuck, JSON.stringify(st));
   check("one at a time: hardly ever refuses without naming a reason", st.newStuck <= 0.01 * st.adds, `${st.newStuck} of ${st.adds}`);
   check("one at a time: faster", st.newMs < st.oldMs, `${st.newMs.toFixed(0)} vs ${st.oldMs.toFixed(0)} ms`);
 }

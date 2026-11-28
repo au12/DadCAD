@@ -102,6 +102,8 @@ export class App {
     paint: "",
     /** how a drag turns the view: round what you grab, or round the middle of the view (the classic turntable) */
     orbit: "object" as "object" | "classic",
+    /** a trackpad: two fingers slide the view and a pinch zooms (off: a scroll zooms, as a mouse wheel does) */
+    trackpad: false,
     /** exports go to a download or the share sheet */
     exportVia: "download" as "download" | "share" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
@@ -175,7 +177,7 @@ export class App {
     this.setTimelineShown(!!this.settings.timeline, false); // hidden until asked for (the history-clock button)
     this.vp.setBed(this.bedSize()); // the floor grid is the printer's bed
     this.setBuildVolumeShown(!!this.settings.buildVolume, false);
-    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object"; this.vp.trackpad = !!this.settings.trackpad;
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => this.applyTheme());
     window.addEventListener("keydown", (e) => this.onKey(e));
     this.watchBrowserOutside();
@@ -1710,7 +1712,7 @@ export class App {
     this.editingSketch = null;
     this.el.sketchbar.classList.remove("open");
     this.el.histBtns.querySelector(".sk-dof")?.remove();
-    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object"; this.vp.trackpad = !!this.settings.trackpad;
     this.vp.filter = "any";
     if (JSON.stringify(sk) !== this.sketchBefore) { this.doc.modified = Date.now(); this.scheduleSave(); }
     if (exit) {
@@ -1747,7 +1749,7 @@ export class App {
     this.editingSketch = null; this.sketchEntry = null;
     this.el.sketchbar.classList.remove("open");
     this.el.histBtns.querySelector(".sk-dof")?.remove();
-    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object";
+    this.vp.setOrtho(this.settings.ortho); this.vp.orbitMode = this.settings.orbit === "classic" ? "classic" : "object"; this.vp.trackpad = !!this.settings.trackpad;
     this.vp.filter = "any";
     // history goes back to the moment the sketch was opened: its steps can't be redone into a sketch that's gone
     const at = entry.top == null ? 0 : this.undoStack.lastIndexOf(entry.top) + 1;
@@ -4650,7 +4652,7 @@ export class App {
     this.modal("Shortcuts", h("div", { class: "shortcuts" },
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
-      group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag, Shift middle drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
+      group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag, Shift middle drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], [this.settings.trackpad ? "Two-finger scroll · pinch" : "Wheel", this.settings.trackpad ? "Pan · zoom to the pointer" : "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
       group("Sketch", [["L R C A", "Line · rectangle · circle · arc (the shape of each you used last)"], ["P O E N", "Polygon · slot · ellipse · spline"], ["Right-click a shape's button", "Its other shapes"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"], ["Tab (while drawing)", "Next snap, where several overlap"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
@@ -4703,7 +4705,11 @@ export class App {
               field("Orbit", null, seg([["object", "Object oriented"], ["classic", "Classic"]], s.orbit === "classic" ? "classic" : "object", (v) => { this.setOrbitMode(v as "object" | "classic"); })),
               note(s.orbit === "classic"
                 ? "Dragging turns the view round the middle of the screen, like a turntable — the middle stays put. Pan to move what it turns round."
-                : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point.")),
+                : "Dragging turns round what you grab — the object, or the feature you're zoomed in on — so it stays under your finger. A small marker shows the turning point."),
+              toggle(!!s.trackpad, "Trackpad", s.trackpad
+                ? "Two fingers slide the view, a pinch zooms, and a click-and-drag turns it. A mouse wheel slides too while this is on (Ctrl + wheel zooms)."
+                : "Turn on if you use a laptop's trackpad: two fingers slide the view and a pinch zooms. Off, a two-finger scroll zooms like a mouse wheel.",
+                () => { s.trackpad = !s.trackpad; this.vp.trackpad = s.trackpad; this.saveSettings(); })),
             card("Detail",
               field("Threads & knurling in the view", null, seg([["full", "Real geometry"], ["preview", "Quick look"]], s.quickThreads ? "preview" : "full", (v) => { s.quickThreads = v === "preview"; this.saveSettings(); this.rebuild(); })),
               note("Real geometry shows threads and knurls exactly as they'll print. Quick look draws them as lines on a plain surface — the lightest view on an older phone. Exports always get the real thing.")));
@@ -5107,7 +5113,14 @@ export class App {
     const desktop = window.matchMedia("(min-width: 820px)").matches;
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
     const z = uiZoom();
-    const right = desktop && el ? (el.offsetWidth + 24) * z : 0;
+    let right = desktop && el ? (el.offsetWidth + 24) * z : 0;
+    // on a phone, with a tool open: the column of view buttons down the right is a panel too — the tool's handles and
+    // tags are framed clear of it (they landed under it, where a tap hits the buttons instead)
+    if (!desktop && this.mode === "feature") {
+      const st = this.el.stage.getBoundingClientRect();
+      const lefts = [this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
+      if (lefts.length) right = Math.max(right, st.right - Math.min(...lefts) + 8);
+    }
     // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
     const kp = document.querySelector<HTMLElement>(".keypad.docked");
     const stage = this.el.stage.getBoundingClientRect();
@@ -5521,6 +5534,7 @@ export class App {
       view(st ? "Make solid" : "Make see-through", undefined, "xray", "transparent ghost translucent body", () => { for (const id of one) this.doc.bodies[id] = { ...(this.doc.bodies[id] ?? { name: id }), seeThrough: !st }; this.commit("Body", false); this.vp.refreshVisuals((x) => this.bodyVisual(x)); this.renderBrowser(); });
     }
     view(this.settings.orbit === "classic" ? "Object Oriented orbit" : "Classic orbit", undefined, "orient", "orbit rotate turn turntable pivot object oriented", () => { this.setOrbitMode(this.settings.orbit === "classic" ? "object" : "classic"); this.toast(this.settings.orbit === "classic" ? "Classic orbit — turns round the middle of the view" : "Object Oriented orbit — turns round what you grab"); });
+    view(this.settings.trackpad ? "Trackpad off" : "Trackpad on", undefined, "move", "trackpad touchpad laptop two finger scroll pinch zoom pan slide macbook", () => { this.settings.trackpad = !this.settings.trackpad; this.vp.trackpad = this.settings.trackpad; this.saveSettings(); this.toast(this.settings.trackpad ? "Trackpad — two fingers slide the view, a pinch zooms" : "Trackpad off — a scroll zooms, as a mouse wheel does"); });
     view(this.settings.ortho ? "Perspective camera" : "Orthographic camera", undefined, this.settings.ortho ? "persp" : "ortho", "camera projection", () => { this.settings.ortho = !this.settings.ortho; this.vp.setOrtho(this.settings.ortho); this.saveSettings(); });
     const hist = (label: string, keys: string, icn: string, run: () => void, ok: boolean) => out.push({ label, path: "Edit", icon: icn, keys, run, disabled: ok ? undefined : "Nothing to " + label.toLowerCase() });
     if (this.stepping()) {

@@ -13,6 +13,9 @@ const stl = readFileSync(new URL("./fixtures/mesh/usb-c-connector.stl", import.m
 
 async function run(label, phone) {
   const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+  // (the desktop as a four-core machine, as CI's is: the import then runs two workers and builds the plain solid on the
+  // other one, which is the case that failed on CI for v0.25.0 and never on a two-core machine)
+  if (!phone) await ctx.addInitScript(() => Object.defineProperty(navigator, "hardwareConcurrency", { get: () => 4 }));
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -68,9 +71,12 @@ async function run(label, phone) {
     check("the same file again comes back at once, remembered", /Remembered/.test(remembered), remembered);
     // ---- brought in as a plain solid, then a hole tapped: Make this a step
     await tap(page.locator(".m2s-choice .seg", { hasText: "Solid" }));
-    await page.waitForTimeout(400);
+    // (wait for the plain solid itself: Confirm never makes you wait, so pressed before it's ready it brings the mesh
+    // in and offers the solid later — CI got that (four cores: the plain solid is built on a second worker, from
+    // scratch), and then no chip. v0.25.0 failed on CI so; the review used to say "A solid of 29 faces" meanwhile.)
+    await page.waitForFunction(() => /^A solid of/.test(document.querySelector(".imp-line")?.textContent ?? ""), null, { timeout: 120000 });
     await tap(page.locator(".btn.primary.confirm"));
-    await page.waitForFunction(() => window.dadcad.mode === "model" && window.dadcad.lastResult?.bodies.length === 1, null, { timeout: 30000 });
+    await page.waitForFunction(() => window.dadcad.mode === "model" && window.dadcad.lastResult?.bodies.length === 1 && window.dadcad.doc.features[0]?.format === "step", null, { timeout: 30000 });
     const imp = await page.evaluate(() => window.dadcad.doc.features.map((f) => f.type).join());
     await page.evaluate((at) => { const a = window.dadcad, id = a.doc.features[0].id; a.selection = [{ kind: "face", body: id, index: 0, point: at, normal: [0, 0, 1], faceType: "CYLINDRE" }]; a.updateSelectionHighlight(); a.renderContext(); }, holeAt);
     await page.waitForTimeout(300);

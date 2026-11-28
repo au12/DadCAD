@@ -66,6 +66,11 @@ function constraintPrims(c: SkConstraint, ent: Map<string, SkEntity>, val: numbe
       return [P({ id, type: "parallel", l1_id: a, l2_id: b } as any)];
     case "perpendicular":
       return [P({ id, type: "perpendicular_ll", l1_id: a, l2_id: b } as any)];
+    case "collinear": {
+      // the second line's ends on the first (an end they share is on it already)
+      const la = ends(ea), lb = ends(eb); if (!la || !lb) return [];
+      return lb.filter((q) => !la.includes(q)).map((q, i) => P({ id: id + "#" + i, type: "point_on_line_pl", p_id: q, l_id: a } as any));
+    }
     case "equal": {
       if (ea?.kind === "line" && eb?.kind === "line") return [P({ id, type: "equal_length", l1_id: a, l2_id: b } as any)];
       const k = (e?: SkEntity) => (e?.kind === "arc" ? "a" : "c");

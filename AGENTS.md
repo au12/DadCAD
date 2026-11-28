@@ -62,7 +62,10 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   go back to turning about the camera's own up and right (v0.24: Top rolled onto its side and could end upside down).
   **A slide and a pinch hold what was grabbed:** the pan's scale is taken at the depth of what's under the pointer
   when it starts (`depthAt`), a pinch zooms about and slides with the point the fingers started on, and re-bases when
-  the fingers change. Shift + middle turns the view. `tests/turntable.test.ts` and `tests/nav.mjs` check it.
+  the fingers change. Shift + middle turns the view. **Settings → Trackpad** (Adam's call, v0.25.1: a switch, not a
+  guess — the browser doesn't say which device scrolled): on, a two-finger scroll slides the view at the depth under
+  the pointer (`slideBy`) and Ctrl + wheel (a pinch) zooms; off, a scroll zooms. `tests/turntable.test.ts` and
+  `tests/nav.mjs` check it.
 - **Panels make room; they don't hide the part.** When a menu, panel, keypad, Parameters or the banner opens (or
   the window or phone changes shape), the model slides into the uncovered space. If what you're looking at (the
   tool's work, the sketch, else the model) was all in view and no longer fits, the view backs off **just enough**,
@@ -77,6 +80,8 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   navigates; never move the camera under a finger. While a tool is open the view follows its work **both ways**: grown
   or moved out of sight, it slides back in (backing off only if it no longer fits); shrunk below a fifth of the view,
   it zooms back in — no waiting for Confirm. In between, it stays put. Prefer a slide at the same zoom to a zoom.
+  **On a phone, with a tool open, the column of view buttons down the right counts as a panel** (`updateInsets`; Adam's
+  call, v0.25.1): a fillet's tag landed under it, where a tap hit Fit or Home. `tests/viewfit.mjs` checks it.
 - **Confirm never Fits all.** What was just made is likely what's worked on next: back to the view from before the
   tool if it shows the new work whole and at a workable size, else stay on the work as the tool left it. Cancel
   restores the previous view. Undo / redo / the timeline slider move only if the model left the view or shrank to a
@@ -117,7 +122,7 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   Dimension, Trim (Extend, Break), Fillet (Chamfer), Offset, Mirror, Pattern, Project · **Photo before More**; the
   switches sit by Finish. Desktop tools stay on until another is picked. **Phone:** five dock buttons — Constrain,
   Dimension, Draw, Modify, More — whose trays work like Create's; only Draw has a second level (family tile → starts
-  its last-used variant and shows the others); Constrain (12) and Modify are flat; More has the switches first, then
+  its last-used variant and shows the others); Constrain (13, Collinear added in v0.25.1) and Modify are flat; More has the switches first, then
   Photo and DXF / SVG. **Select is the resting state, with no button: every tool goes back to Select when it finishes**
   (phone layout; `Sketcher.toolDone`); **long-press** a tool keeps it on until ✕. ✕ is grey with a tool on (puts it
   down), red in Select (leaves the sketch).
@@ -156,7 +161,7 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   soft goals, then as before — never refused because of it. `tests/solverkeep.test.ts`, `tests/sketchtools.mjs`.
 - **Trim leaves what's left constrained** (`applyTrim` in `sketcher/ops.ts`, a pure function like the other ops): a
   circle between two crossings becomes an arc under the same id; pieces keep level / upright / parallel, an arc its
-  centre and radius; cut ends stay on what cut them. Trim's tap looks for entities only (a point under the tap isn't
+  centre and radius; the pieces of a line (Trim and Break) stay collinear; cut ends stay on what cut them. Trim's tap looks for entities only (a point under the tap isn't
   what's being trimmed). `tests/sketchtrim.test.ts`.
 - **Photo-tracing underlay** is a top-priority, high-use feature. Treat regressions there as serious.
 
@@ -255,10 +260,16 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   constraint in `docs/solver.md`). It replaced planegcs (LGPL), which stays only as a devDependency for
   `tests/solver-compare`. Its promises are tested and must hold: every answer checked independently, never solved by
   squashing a line/circle or running off to infinity, everything planegcs solves, clashes named. A change to it runs
-  `SOLVER_COMPARE_N=4 npm test solver-compare` before it's merged. A continuation (homotopy) fallback was tried and
+  `SOLVER_COMPARE_N=4 npm test solver-compare` before it's merged (it leaves planegcs's known miscounts out of the
+  freedom count — `selfReferring` — and compares named clashes as a share of refusals, v0.25.1). A squash can come
+  from the links alone (merging x and y shut before any iteration): `solveGroup` checks the start too. A continuation (homotopy) fallback was tried and
   dropped: it never rescued a solve in ~5,000 test solves and doubled the time to report a clash.
 - **Threads:** OpenCascade's threaded build was measured (Nov 2026) and gave no faster rebuilds — replicad meshes
   on one thread. Deferred, and moot now SMLib is the kernel; see ROADMAP before re-arguing threads for SMLib.
+- **A review says only what Confirm would bring in** (`said` in `src/ui/meshimport.ts`): with *Solid* chosen, the line
+  described the steps' solid while the plain one was still being built on a second worker, and Confirm brought the
+  mesh (v0.25.0's CI failure). `tests/import.mjs` runs the desktop as a four-core machine, as CI's is, so it takes
+  that path.
 - **Several devices, one server: never overwrite another device's work** (`src/storage/store.ts`, `server.mjs`; v0.23.1).
   Each copy keeps the server version it was last in step with (its base, `base:<id>` on the device); a save sends it as
   `X-DadCAD-Base`, and the server (one save of a part at a time, both on the device and on the server) refuses one made

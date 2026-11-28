@@ -88,7 +88,7 @@ const sound = (sk: SketchFeature) => {
   check("the first piece is the original, ending on the left line", lines.some((x) => x.id === l) && at(P(sk, E(sk, l).p1), -10, 5) && at(P(sk, E(sk, l).p2), 0, 5));
   const other = lines.find((x) => x.id !== l)!;
   check("the second runs from the right line to the old end", at(P(sk, other.p1), 20, 5) && at(P(sk, other.p2), 30, 5));
-  check("both stay level (the constraint is kept, and copied to the new piece)", sk.constraints.some((k) => k.id === h) && sk.constraints.some((k) => k.type === "horizontal" && k.refs[0] === other.id));
+  check("the first keeps its level, the second is collinear with it", sk.constraints.some((k) => k.id === h) && sk.constraints.some((k) => k.type === "collinear" && k.refs.join() === `${l},${other.id}`) && !sk.constraints.some((k) => k.type === "horizontal" && k.refs[0] === other.id));
   check("its length no longer means what it did, and goes", !sk.constraints.some((k) => k.id === len));
   check("each cut end is held on the line that cut it", sk.constraints.some((k) => k.type === "onEntity" && k.refs[0] === E(sk, l).p2 && k.refs[1] === left) && sk.constraints.some((k) => k.type === "onEntity" && k.refs[0] === other.p1 && k.refs[1] === right));
   const s = sound(sk); check("it solves as it stands", s.ok, s.why);
@@ -96,6 +96,9 @@ const sound = (sk: SketchFeature) => {
   const lp = E(sk, left);
   solveSketch(sk, {}, [{ point: lp.p1, x: 3, y: 0 }, { point: lp.p2, x: 3, y: 10 }]);
   check("move the cutting line and the trimmed end goes with it", near(P(sk, E(sk, l).p2)[0], P(sk, lp.p1)[0], 1e-6) && near(P(sk, E(sk, l).p2)[1], 5, 1e-6), JSON.stringify([P(sk, E(sk, l).p2), P(sk, lp.p1)]));
+  // move the far end of the second piece up: the first piece (still level) comes with it — they stay one line
+  solveSketch(sk, {}, [{ point: other.p2, x: 30, y: 8 }]);
+  check("the two pieces stay on one level line when one is moved", near(P(sk, other.p1)[1], P(sk, other.p2)[1], 1e-6) && near(P(sk, E(sk, l).p1)[1], P(sk, other.p2)[1], 1e-6), JSON.stringify([P(sk, E(sk, l).p1), P(sk, other.p1), P(sk, other.p2)]));
 }
 
 // ---- an end piece: the original line is shortened, and a T keeps the cutting line's own end

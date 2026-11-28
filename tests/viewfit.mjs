@@ -94,6 +94,28 @@ async function run(label, phone) {
       await page.evaluate(() => window.dadcad.exitMode(true)); await idle(600);
       if (Math.abs(d1 - d0) > 0.01) throw new Error(`zoom changed ${d0} → ${d1}`);
     });
+    if (phone) await step("a tool's handles and tags stay clear of the view buttons down the right", async () => {
+      // a 40 × 30 × 20 block from the Home view, and a fillet on its top right edge: the tool's tag landed under the
+      // buttons, where a tap hits Fit or Home instead (v0.25.0)
+      await page.evaluate(() => window.dadcad.newProject()); await idle();
+      await page.evaluate(() => { const a = window.dadcad; a.startFeature("primitive", "box"); const f = a.draft; f.params.width = "40"; f.params.depth = "30"; f.params.height = "20"; a.draftChanged(false, 0); });
+      await idle(); await confirm(); await idle();
+      await page.evaluate(() => {
+        const a = window.dadcad, b = a.lastResult.bodies.at(-1), [lo, hi] = b.bbox;
+        a.vp.home(false);
+        a.selection = [{ kind: "edge", body: b.id, index: -1, point: [hi[0], (lo[1] + hi[1]) / 2, hi[2]] }]; a.startFeature("fillet");
+      });
+      await idle(1200);
+      const r = await page.evaluate(() => {
+        const box = (el) => { const q = el.getBoundingClientRect(); return [q.left, q.top, q.right, q.bottom]; };
+        const cols = [...document.querySelectorAll(".view-btns, .viewcube")].filter((e) => e.offsetParent).map(box);
+        const ctl = [...document.querySelectorAll(".vp-handles .vp-handle-decos > *, .vp-pill, .vp-handle-val")].map(box).filter((b) => b[2] > b[0] && b[3] > b[1]);
+        return { n: ctl.length, under: ctl.filter((c) => cols.some((k) => c[0] < k[2] && c[2] > k[0] && c[1] < k[3] && c[3] > k[1])).length, mode: window.dadcad.mode };
+      });
+      await page.evaluate(() => { for (let i = 0; i < 4; i++) window.dadcad.backStep(); }); await idle(600);
+      if (r.mode !== "feature" || !r.n) throw new Error(`no fillet controls to look at (${JSON.stringify(r)})`);
+      if (r.under) throw new Error(`${r.under} of ${r.n} controls under the buttons`);
+    });
     if (errors.length) { failed++; console.log(`  FAIL ${label}: page errors — ${errors[0]}`); }
   } finally { await ctx.close(); }
 }

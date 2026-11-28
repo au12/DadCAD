@@ -27,7 +27,7 @@ export type DrawTool = "line" | "centerline" | "lineMid" | "lineArc" | "rect" | 
   | "circle" | "circle2" | "circle3" | "circleTan2" | "circleTan3" | "arc" | "arcTangent" | "arcCenter" | "polygon" | "polyOut" | "polyEdge"
   | "slot" | "slotOverall" | "slotCenter" | "slotArc3" | "slotArcCenter" | "ellipse" | "ellipsePart" | "spline" | "splineCP" | "point";
 /** the constraints, each as a tool: pick one, then tap what it applies to */
-export const CON_TOOLS = ["horizontal", "vertical", "coincident", "parallel", "perpendicular", "tangent", "equal", "concentric", "midpoint", "symmetric", "onEntity", "fix"] as const;
+export const CON_TOOLS = ["horizontal", "vertical", "coincident", "parallel", "perpendicular", "collinear", "tangent", "equal", "concentric", "midpoint", "symmetric", "onEntity", "fix"] as const;
 export type ConTool = `con-${(typeof CON_TOOLS)[number]}`;
 export type SketchTool = "photo" | "select" | DrawTool | ConTool | "dimension" | "trim" | "extend" | "break"
   | "fillet" | "chamfer" | "offset" | "mirror" | "pattern" | "project";
@@ -69,14 +69,14 @@ export { DEFAULT_SNAP, type SnapConfig };
 
 /** constraints' names on chips and badges */
 const CON_LABEL: Partial<Record<SkConstraintType, string>> = {
-  coincident: "Joined", horizontal: "Horizontal", vertical: "Vertical", parallel: "Parallel", perpendicular: "Perpendicular", equal: "Equal",
+  coincident: "Joined", horizontal: "Horizontal", vertical: "Vertical", parallel: "Parallel", perpendicular: "Perpendicular", collinear: "Collinear", equal: "Equal",
   tangent: "Tangent", fix: "Lock", midpoint: "Midpoint", concentric: "Concentric", onEntity: "On line", symmetric: "Symmetric",
   distance: "Distance", hdistance: "Horizontal distance", vdistance: "Vertical distance", radius: "Radius", diameter: "Diameter", angle: "Angle",
 };
 /** what each one does (the chips' tooltips) */
 const CON_HELP: Partial<Record<SkConstraintType, string>> = {
   horizontal: "Horizontal — keep it level", vertical: "Vertical — keep it upright", parallel: "Parallel — keep these running the same way",
-  perpendicular: "Perpendicular — keep these square to each other (90°)", equal: "Equal — keep these the same size", tangent: "Tangent — make these meet smoothly, with no corner",
+  perpendicular: "Perpendicular — keep these square to each other (90°)", collinear: "Collinear — keep these two lines on one straight line", equal: "Equal — keep these the same size", tangent: "Tangent — make these meet smoothly, with no corner",
   fix: "Lock — pin this point where it is", midpoint: "Midpoint — keep the point in the middle of the line", concentric: "Concentric — give these the same centre",
   onEntity: "On — keep the point on it (it can still slide along)", symmetric: "Symmetric — mirror the two points across the line", coincident: "Join — make these two points one",
 };
@@ -85,6 +85,7 @@ const CON_HELP: Partial<Record<SkConstraintType, string>> = {
 const CON_TAP: Partial<Record<SkConstraintType, string>> = {
   horizontal: "Tap a line, or two points, to make it level", vertical: "Tap a line, or two points, to make it upright",
   coincident: "Tap two points to join them", parallel: "Tap two lines to make them parallel", perpendicular: "Tap two lines to set them square",
+  collinear: "Tap two lines to put them on one straight line",
   tangent: "Tap a line and a curve, or two curves, so they meet smoothly", equal: "Tap two lines, or two circles or arcs, to make them the same size",
   concentric: "Tap two circles or arcs to give them the same centre", midpoint: "Tap a point and a line to put the point in its middle",
   symmetric: "Tap two points, then the line they mirror across", onEntity: "Tap a point and the line or curve it should sit on",
@@ -2106,13 +2107,12 @@ export class Sketcher {
       if (t < 1e-3 || t > 1 - 1e-3) { this.host.toast("Tap away from the ends — that's where it already ends", "info"); return; }
       const m: V2 = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
       if (this.mutate("Break", () => {
-        const level = this.sk.constraints.filter((c) => c.refs.length === 1 && c.refs[0] === e.id && (c.type === "horizontal" || c.type === "vertical"));
         this.sk.constraints = this.sk.constraints.filter((c) => !drop(c));
         const mid = this.addPoint(m, d2(s.p, m) < 1e-9 ? s : undefined), end = e.p2;
         e.p2 = mid;
         const l2 = this.addEnt({ kind: "line", p1: mid, p2: end, construction: e.construction } as any);
-        for (const c of level) this.addCon(c.type, [l2]);
-        if (!level.length) this.addCon("parallel", [e.id, l2]);
+        // the two halves stay one straight line (level or upright with it, if the line was)
+        this.addCon("collinear", [e.id, l2]);
       })) this.toolDone();
       return;
     }
@@ -2287,7 +2287,8 @@ export class Sketcher {
       out.push({ type: "coincident", icon: "coincident", label: "Join", refs: pts, title: "Join — make these two points one (Coincident)" }, { type: "horizontal", icon: "horizontal", label: "Horizontal", refs: pts, title: "Horizontal — keep these two points level with each other" }, { type: "vertical", icon: "vertical", label: "Vertical", refs: pts, title: "Vertical — keep one point straight above the other" });
     }
     if (n === 2 && lines.length === 2) {
-      out.push({ type: "parallel", icon: "parallel", label: "Parallel", refs: lines.map((l) => l.id) }, { type: "perpendicular", icon: "perpendicular", label: "Perpendicular", refs: lines.map((l) => l.id) });
+      out.push({ type: "parallel", icon: "parallel", label: "Parallel", refs: lines.map((l) => l.id) }, { type: "perpendicular", icon: "perpendicular", label: "Perpendicular", refs: lines.map((l) => l.id) },
+        { type: "collinear", icon: "collinear", label: "Collinear", refs: lines.map((l) => l.id) });
       if (!lines.some((l) => isSystem(l.id))) out.push({ type: "equal", icon: "equal", label: "Equal", refs: lines.map((l) => l.id) });
     }
     if (n === 2 && curves.length === 2) {
@@ -2367,6 +2368,7 @@ export class Sketcher {
       case "vertical": return r0 ? "this line stays upright" : "these two points stay one straight above the other";
       case "parallel": return "these two lines always run the same way";
       case "perpendicular": return "these two lines stay square to each other (90°)";
+      case "collinear": return "these two lines stay on one straight line";
       case "equal": return r0?.kind === "line" ? "these two lines stay the same length" : "these two stay the same size";
       case "tangent": return "these meet smoothly, with no corner";
       case "fix": return "this point is pinned where it is";
@@ -2441,7 +2443,7 @@ export class Sketcher {
     this.sk.constraints = this.sk.constraints.filter((c) => {
       c.refs = c.refs.map(sw);
       if (new Set(c.refs).size < c.refs.length) return false; // about the point and itself: nothing left to say
-      const sym = ["coincident", "parallel", "perpendicular", "equal", "concentric", "tangent"].includes(c.type);
+      const sym = ["coincident", "parallel", "perpendicular", "collinear", "equal", "concentric", "tangent"].includes(c.type);
       const sig = c.type + ":" + (sym ? [...c.refs].sort() : c.refs).join(",") + (DIMENSIONAL.includes(c.type) ? "#" + c.id : "");
       if (seen.has(sig)) return false;
       seen.add(sig);

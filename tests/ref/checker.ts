@@ -24,6 +24,7 @@ export function worst(s: SketchFeature, start: SketchFeature): number {
       case "concentric": r = d(ctr(ea)!, ctr(eb)!); break;
       case "horizontal": case "vertical": { const k = c.type === "horizontal" ? 1 : 0, l = ends(ea) ?? [P(a)!, P(b)!]; r = Math.abs(l[1][k] - l[0][k]); break; }
       case "parallel": { const u = dir(ends(ea)!), t = dir(ends(eb)!); r = Math.abs(Math.sin(ang(u, t))) * Math.min(Math.hypot(u[0], u[1]), Math.hypot(t[0], t[1])); break; }
+      case "collinear": { const l = ends(ea)! as [number[], number[]], m = ends(eb)!; r = Math.max(Math.abs(ldist(m[0], ...l)), Math.abs(ldist(m[1], ...l))); break; }
       case "perpendicular": { const u = dir(ends(ea)!), t = dir(ends(eb)!); r = Math.abs(Math.cos(ang(u, t))) * Math.min(Math.hypot(u[0], u[1]), Math.hypot(t[0], t[1])); break; }
       case "equal": r = ea.kind === "line" ? Math.abs(d(...(ends(ea) as [number[], number[]])) - d(...(ends(eb) as [number[], number[]]))) : Math.abs(ea.r - eb.r); break;
       case "tangent": {
@@ -85,7 +86,7 @@ export function collapsed(s: SketchFeature, start: SketchFeature): boolean {
   const dirOf = (c: any): string[] => {
     const lines = (ids: string[]) => ids.filter((id) => e0.get(id)?.kind === "line");
     switch (c.type) {
-      case "parallel": case "perpendicular": case "angle": case "tangent": return lines(c.refs);
+      case "parallel": case "perpendicular": case "collinear": case "angle": case "tangent": return lines(c.refs);
       case "onEntity": case "distance": return c.refs.length === 2 ? lines([c.refs[1]]) : [];
       case "symmetric": return lines([c.refs[2]]);
       default: return [];

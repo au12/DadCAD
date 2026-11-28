@@ -232,6 +232,7 @@ export const ICONS: Record<string, string> = {
   coincident: `<circle cx="12" cy="12" r="3"/><path d="M4 20l5-5M20 4l-5 5"/>`,
   parallel: `<path d="M6 18L14 4M10 20L18 6"/>`,
   perpendicular: `<path d="M5 19h14M12 19V5"/><path d="M12 15h4v4" opacity=".5"/>`,
+  collinear: `<path d="M3 17L10 12.5M14 9.5L21 5"/><path d="M10 12.5L14 9.5" opacity=".4" stroke-dasharray="1.5 2"/>`,
   equal: `<path d="M5 9h14M5 15h14"/>`,
   tangent: `<circle cx="12" cy="14" r="5"/><path d="M3 9h18"/>`,
   fix: `<path d="M12 3v7M8 10h8l-1 5H9z"/><path d="M12 15v6"/>`,

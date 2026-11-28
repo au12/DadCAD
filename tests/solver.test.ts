@@ -99,6 +99,8 @@ function solved(name: string, s: SketchFeature, test: (s: SketchFeature) => bool
   solved("vertical (two points)", sk(base(), [], [{ type: "vertical", refs: ["a", "c"] }]), (s) => Math.abs(pt(s, "a")[0] - pt(s, "c")[0]) < T);
   solved("parallel", sk(base(), [L("l1", "a", "b"), L("l2", "c", "d")], [{ type: "parallel", refs: ["l1", "l2"] }]), (s) => Math.abs(Math.sin(ang(lineDir(s, "l1"), lineDir(s, "l2")))) < T);
   solved("perpendicular", sk(base(), [L("l1", "a", "b"), L("l2", "c", "d")], [{ type: "perpendicular", refs: ["l1", "l2"] }]), (s) => Math.abs(Math.cos(ang(lineDir(s, "l1"), lineDir(s, "l2")))) < T);
+  solved("collinear", sk(base(), [L("l1", "a", "b"), L("l2", "c", "d")], [{ type: "collinear", refs: ["l1", "l2"] }]), (s) => Math.abs(lineDistOf(pt(s, "c"), pt(s, "a"), pt(s, "b"))) < T && Math.abs(lineDistOf(pt(s, "d"), pt(s, "a"), pt(s, "b"))) < T);
+  solved("collinear sharing an end", sk(base(), [L("l1", "a", "b"), L("l2", "b", "d")], [{ type: "collinear", refs: ["l1", "l2"] }]), (s) => Math.abs(lineDistOf(pt(s, "d"), pt(s, "a"), pt(s, "b"))) < T && dist(pt(s, "a"), pt(s, "b")) > 1 && dist(pt(s, "b"), pt(s, "d")) > 1);
   solved("equal lines", sk(base(), [L("l1", "a", "b"), L("l2", "c", "d")], [{ type: "equal", refs: ["l1", "l2"] }]), (s) => Math.abs(dist(pt(s, "a"), pt(s, "b")) - dist(pt(s, "c"), pt(s, "d"))) < T);
   solved("equal circles", sk([["o1", 0, 0], ["o2", 20, 0]], [C("c1", "o1", 4), C("c2", "o2", 6)], [{ type: "equal", refs: ["c1", "c2"] }]), (s) => Math.abs(en(s, "c1").r - en(s, "c2").r) < T && Math.abs(en(s, "c1").r - 5) < T);
   solved("concentric", sk([["o1", 0, 0], ["o2", 2, 1]], [C("c1", "o1", 4), C("c2", "o2", 6)], [{ type: "concentric", refs: ["c1", "c2"] }]), (s) => dist(pt(s, "o1"), pt(s, "o2")) < T);
@@ -198,6 +200,12 @@ const rect = (extra: Partial<SkConstraint>[] = []) => sk(
   check("repeat: Parallel on two lines already horizontal", r4.ok && r4.redundant.join() === "p", JSON.stringify(r4));
   const f = analyzeFreedom(rect([{ id: "p", type: "parallel", refs: ["l1", "l3"] }]));
   check("repeat: the freedom count isn't fooled by it", f?.dof === 4 && f.redundant.join() === "p");
+  // Collinear: two loose lines on one line keep 6 of their 8 freedoms (5 sharing an end); Parallel after it repeats it
+  const two = (cons: Partial<SkConstraint>[], shared = false) => sk([["a", 0, 0], ["b", 10, 1], ["c", 14, 3], ["d", 24, 2]], [L("l1", "a", "b"), L("l2", shared ? "b" : "c", "d")], cons);
+  const fc1 = analyzeFreedom(two([{ id: "col", type: "collinear", refs: ["l1", "l2"] }])), fc2 = analyzeFreedom(two([{ id: "col", type: "collinear", refs: ["l1", "l2"] }], true));
+  check("freedom: two lines kept collinear have 6, sharing an end 5", fc1?.dof === 6 && fc2?.dof === 5, `${fc1?.dof}, ${fc2?.dof}`);
+  const rc = solveSketch(two([{ id: "col", type: "collinear", refs: ["l1", "l2"] }, { id: "par", type: "parallel", refs: ["l1", "l2"] }]));
+  check("repeat: Parallel on two lines already collinear", rc.ok && rc.redundant.join() === "par", JSON.stringify(rc));
 }
 {
   // clashes: not solved, nothing moved, and the whole set named
@@ -226,6 +234,13 @@ const rect = (extra: Partial<SkConstraint>[] = []) => sk(
   check("squash: Parallel and Perpendicular on the same two lines clash (not one line squashed to fit)", !r2.ok && ["par", "per"].every((x) => r2.conflicting.includes(x)), JSON.stringify(r2));
   // a line whose ends the constraints join can't give a direction: what leans on it is named with what joined it
   const r3 = solveSketch(sk([["a", 0, 0], ["b", 10, 0], ["c", 0, 5], ["d", 8, 9]], [L("l1", "a", "b"), L("l2", "c", "d")], [{ id: "j", type: "coincident", refs: ["a", "b"] }, { id: "par", type: "parallel", refs: ["l1", "l2"] }]));
+  // a line made upright whose end is already on a level line through its other end: the links alone would merge it shut,
+  // and that passed for solved (found by the planegcs comparison, v0.25.1)
+  const ru = solveSketch(sk([["a", 1.5, -11.4], ["b", -3.4, -11.4], ["c", -45, -11.4]], [L("l2", "a", "b"), L("l4", "b", "c")], [{ id: "on", type: "onEntity", refs: ["a", "l4"] }, { id: "h", type: "horizontal", refs: ["l4"] }, { id: "v", type: "vertical", refs: ["l2"] }]));
+  check("squash: a line made upright with its end on a level line through its other end is refused, not merged shut", !ru.ok && ru.conflicting.length > 0 && !!ru.squashed?.includes("l2"), JSON.stringify(ru));
+  // a rectangle's top put on the line of its bottom: only by flattening its sides to nothing — refused, and said
+  const rf = solveSketch(rect([{ id: "col", type: "collinear", refs: ["l1", "l3"] }]));
+  check("squash: Collinear on a rectangle's opposite sides is refused, not flattened", !rf.ok && rf.conflicting.includes("col"), JSON.stringify(rf));
   check("squash: Parallel to a line squashed by a Join", !r3.ok && ["j", "par"].every((x) => r3.conflicting.includes(x)), JSON.stringify(r3));
   // ...but joining a line's ends on purpose is the user's call (the sketcher warns about it)
   const r4 = solveSketch(sk([["a", 0, 0], ["b", 10, 0]], [L("l", "a", "b")], [{ id: "j", type: "coincident", refs: ["a", "b"] }]));
