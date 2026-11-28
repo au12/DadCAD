@@ -11,6 +11,8 @@ import { layoutPills } from "./pills";
 import { ControlRoom } from "./controls";
 import { sliceMesh } from "./section";
 import { overhangColors } from "./print";
+import { orbitStep, tableOf, viewOf } from "./turntable";
+import { capture } from "../ui/dom";
 
 /** "surface": like "plane", but round (cylindrical) faces count too — for things that can wrap round them */
 /** `line`: straight / round edges, round faces and construction axes; `point`: corners, edges and construction points */
@@ -94,7 +96,9 @@ export class Viewport {
   private anim: { t0: number; dur: number; from: CamState; to: CamState } | null = null;
   private pointers = new Map<number, { x: number; y: number; sx: number; sy: number; t: number; type: string; button: number }>();
   private gesture: "none" | "orbit" | "pan" | "pinch" | "handler" | "tapCandidate" = "none";
-  private pinch0: { d: number; mid: [number, number]; dist: number; target: THREE.Vector3 } | null = null;
+  /** a two-finger gesture under way: how far apart the fingers last were, and the point of the model (or of the
+   *  plane through the middle of the view) they took hold of — it stays under the middle of the two fingers */
+  private pinch: { d: number; anchor: THREE.Vector3 } | null = null;
   handler: InputHandler | null = null;
   /** drag arrows for the feature being edited (set up by the app) */
   handles: HandleLayer | null = null;
@@ -857,7 +861,7 @@ export class Viewport {
     };
   }
   private updateLabels() {
-    const w = this.el.clientWidth, h = this.el.clientHeight;
+    const w = this.cssW, h = this.cssH;
     for (const l of this.labels) {
       const v = l.pos.clone().project(this.camera);
       const off = l.offset ?? [0, 0];
@@ -866,13 +870,22 @@ export class Viewport {
       l.el.style.transform = `translate(${((v.x + 1) / 2) * w + off[0]}px, ${((1 - v.y) / 2) * h + off[1]}px) translate(-50%, -50%)`;
     }
   }
+  /**
+   * the view's size in CSS pixels, as of the last resize. Asking the element instead makes the browser lay the whole
+   * page out again whenever something was just added to it — and a sketch places every label by `worldToScreen` right
+   * after adding it: half the time of a redraw went there (58 of 111 ms with 40 rectangles).
+   */
+  private cssW = 1; private cssH = 1;
+  /** the view's size in CSS pixels (no layout asked of the browser) */
+  screenSize(): [number, number] { return [this.cssW, this.cssH]; }
+  private readonly scr = new THREE.Vector3();
   worldToScreen(p: Vec3): [number, number] {
-    const v = new THREE.Vector3(...p).project(this.camera);
-    return [((v.x + 1) / 2) * this.el.clientWidth, ((1 - v.y) / 2) * this.el.clientHeight];
+    const v = this.scr.set(p[0], p[1], p[2]).project(this.camera);
+    return [((v.x + 1) / 2) * this.cssW, ((1 - v.y) / 2) * this.cssH];
   }
   /** world size of one CSS pixel at the target distance */
   pixelSize(): number {
-    const h = this.el.clientHeight || 1;
+    const h = this.cssH || 1;
     return (2 * this.distance * Math.tan(THREE.MathUtils.degToRad(this.persp.fov / 2))) / h;
   }
 
@@ -931,6 +944,9 @@ export class Viewport {
     for (const o of this.overlayGroup.children) {
       const m = (o as any).material; if (m?.isLineMaterial) m.resolution.set(w, h);
     }
+    // whatever asks next where something is on screen (a pinch keeping hold of its point, a pick, a label) must see
+    // the camera as it is now, not as it was last drawn — several moves can come in between two frames
+    this.persp.updateMatrixWorld(); this.ortho.updateMatrixWorld();
   }
   setOrtho(o: boolean) { this.isOrtho = o; this.camera = o ? this.ortho : this.persp; this.updateProjection(); this.requestRender(); this.onCameraChange(); }
 
@@ -1269,40 +1285,52 @@ export class Viewport {
     if (this.section) hits = hits.filter((h) => this.clip.distanceToPoint(h.point) >= 0);
     return hits[0]?.point.clone() ?? null;
   }
+  /**
+   * Turn the view: a turntable about Z (see turntable.ts). It reaches straight overhead and straight underneath and
+   * stops there; from the Top view a drag across spins the view about Z and a drag down tips it towards the Front; a
+   * view that isn't level (straight at a sketch on a tilted face) comes level as the drag goes on. What's turned
+   * round — the middle of the view, or what was grabbed (`orbitPivot`) — stays exactly where it is on screen.
+   */
   orbit(dxPx: number, dyPx: number) {
     if (!this.rotateEnabled) return;
-    const speed = 0.0055;
-    const pivot = this.orbitPivot;
-    const tgt0 = this.target.clone();
     const off = new THREE.Vector3().subVectors(this.persp.position, this.target);
-    const up = this.persp.up.clone();
-    // turntable around world Z (if up is Z-ish) else around camera up
-    const zUp = Math.abs(up.z) > 0.5;
-    const yawAxis = zUp ? new THREE.Vector3(0, 0, Math.sign(up.z) || 1) : up.clone().normalize();
-    const q = new THREE.Quaternion().setFromAxisAngle(yawAxis, -dxPx * speed);
-    off.applyQuaternion(q);
-    const right = new THREE.Vector3().crossVectors(off, yawAxis).normalize();
-    // drag up = the near edge of the model moves up with your finger ("grab and tilt")
-    const qp = new THREE.Quaternion().setFromAxisAngle(right, dyPx * speed);
-    const pitched = off.clone().applyQuaternion(qp);
-    // prevent flipping over the pole for turntable
-    let pitch = false;
-    if (!zUp || Math.abs(pitched.clone().normalize().dot(yawAxis)) < 0.995) { off.copy(pitched); pitch = true; }
-    const rot = pitch ? qp.clone().multiply(q) : q;
+    const dist = off.length() || this.distance;
+    const d0 = off.clone().normalize();
+    const t0 = tableOf(d0.toArray() as Vec3, this.persp.up.toArray() as Vec3);
+    const from = viewOf(t0), to = viewOf(orbitStep(t0, dxPx, dyPx));
+    // (the view as it is, not as rounded to turntable angles: exactly straight down counts as straight down, the rest
+    // is taken as found, so a drag of nothing moves nothing)
+    const basis = (dir: Vec3, up: Vec3) => { const z = new THREE.Vector3(...dir), y = new THREE.Vector3(...up), x = new THREE.Vector3().crossVectors(y, z); return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)); };
+    const rot = basis(to.dir, to.up).multiply(basis(from.dir, from.up).invert());
+    const pivot = this.orbitPivot;
     // turning round a pivot that isn't the middle of the view: the middle swings round it too
-    if (pivot) this.target.copy(tgt0.clone().sub(pivot).applyQuaternion(rot).add(pivot));
-    const pos = this.target.clone().add(off);
-    if (!zUp) {
-      const newUp = pitch ? up.applyQuaternion(qp) : up;
-      this.persp.up.copy(newUp); this.ortho.up.copy(newUp);
-    } else { this.persp.up.set(0, 0, Math.sign(up.z) || 1); this.ortho.up.copy(this.persp.up); }
-    this.persp.position.copy(pos);
+    if (pivot) this.target.sub(pivot).applyQuaternion(rot).add(pivot);
+    const up = new THREE.Vector3(...to.up);
+    this.persp.up.copy(up); this.ortho.up.copy(up);
+    this.persp.position.copy(this.target).addScaledVector(new THREE.Vector3(...to.dir), dist);
     this.persp.lookAt(this.target);
     this.updateProjection(); this.onCameraChange(); this.requestRender();
   }
-  pan(dxPx: number, dyPx: number) {
-    const ps = this.pixelSize();
+  /**
+   * How far what a pan took hold of is from the camera, along the line of sight (null: nothing in particular — the
+   * depth of the middle of the view). With perspective, things nearer than the middle of the view cross the screen
+   * faster than things behind it: a pan is sized for what was grabbed, so that stays under the pointer.
+   */
+  private grabDepth: number | null = null;
+  /** the depth (along the line of sight) of the model under a screen point; null off the model, or with no perspective */
+  private depthAt(clientX: number, clientY: number): number | null {
+    if (this.isOrtho) return null;
+    const p = this.surfaceAt(clientX, clientY);
+    return p ? this.depthOf(p) : null;
+  }
+  private depthOf(p: THREE.Vector3): number {
+    const look = new THREE.Vector3().subVectors(this.target, this.persp.position).normalize();
+    return Math.max(this.persp.near * 2, p.clone().sub(this.persp.position).dot(look));
+  }
+  pan(dxPx: number, dyPx: number, depth: number | null = this.grabDepth) {
+    const ps = this.pixelSize() * (depth != null && !this.isOrtho ? depth / Math.max(1e-9, this.distance) : 1);
     const cam = this.persp;
+    cam.updateMatrixWorld();
     const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
     const upv = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
     const d = right.multiplyScalar(-dxPx * ps).add(upv.multiplyScalar(dyPx * ps));
@@ -1321,7 +1349,11 @@ export class Viewport {
     let anchor: THREE.Vector3 | null;
     if (za && Math.hypot(za.x - clientX, za.y - clientY) < 4 && now - za.t < 450) { anchor = za.p; za.t = now; }
     else { anchor = this.surfaceAt(clientX, clientY); this.zoomAnchor = { x: clientX, y: clientY, t: now, p: anchor }; }
-    const p = anchor ?? this.pointOnViewPlane(clientX - rect.left, clientY - rect.top);
+    this.zoomAbout(factor, anchor ?? this.pointOnViewPlane(clientX - rect.left, clientY - rect.top));
+  }
+  /** zoom by `factor` (under 1: closer) so that the point `p` stays where it is on screen */
+  zoomAbout(factor: number, p: THREE.Vector3) {
+    if (!isFinite(factor) || factor <= 0) return;
     const newDist = Math.min(1e5, Math.max(0.5, this.distance * factor));
     const f = newDist / this.distance;
     const dir = new THREE.Vector3().subVectors(this.persp.position, this.target).normalize();
@@ -1477,27 +1509,37 @@ export class Viewport {
   }
   private pickEdge(x: number, y: number, tolPx: number): Pick | null {
     const w = this.el.clientWidth, h = this.el.clientHeight;
-    const v = new THREE.Vector3(), v2 = new THREE.Vector3();
-    // nearest point of each edge to the cursor, in screen space
+    // every stretch of every edge is looked at on each move of the pointer: worked out in plain numbers (the view's
+    // one matrix, no objects made per point), which is several times quicker on a part with thousands of edges
+    this.camera.updateMatrixWorld();
+    const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse).elements;
+    const sec = this.section ? this.clip : null;
     const cands: { d: number; body: string; index: number; point: THREE.Vector3 }[] = [];
+    const tol2 = tolPx * tolPx;
     for (const b of this.bodies.values()) {
       if (!b.group.visible) continue;
       const pos = b.mesh.edges, eg = b.mesh.edgeGroups;
       for (let gi = 0; gi < eg.length / 2; gi++) {
         const s = eg[gi * 2], c = eg[gi * 2 + 1];
-        let best: { d: number; p: THREE.Vector3 } | null = null;
+        let bd = Infinity, bk = -1, bt = 0;
         for (let k = s; k + 1 < s + c; k += 2) {
-          v.set(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]); v2.set(pos[k * 3 + 3], pos[k * 3 + 4], pos[k * 3 + 5]);
-          if (this.section && (this.clip.distanceToPoint(v) < -1e-6 && this.clip.distanceToPoint(v2) < -1e-6)) continue;
-          const a = v.clone().project(this.camera), bb = v2.clone().project(this.camera);
-          if (a.z > 1 || bb.z > 1) continue;
-          const ax = ((a.x + 1) / 2) * w, ay = ((1 - a.y) / 2) * h, bx = ((bb.x + 1) / 2) * w, by = ((1 - bb.y) / 2) * h;
-          const vx = bx - ax, vy = by - ay; const l2 = vx * vx + vy * vy || 1e-9;
+          const i = k * 3;
+          const x0 = pos[i], y0 = pos[i + 1], z0 = pos[i + 2], x1 = pos[i + 3], y1 = pos[i + 4], z1 = pos[i + 5];
+          if (sec && sec.normal.x * x0 + sec.normal.y * y0 + sec.normal.z * z0 + sec.constant < -1e-6 && sec.normal.x * x1 + sec.normal.y * y1 + sec.normal.z * z1 + sec.constant < -1e-6) continue;
+          const w0 = m[3] * x0 + m[7] * y0 + m[11] * z0 + m[15], w1 = m[3] * x1 + m[7] * y1 + m[11] * z1 + m[15];
+          if (w0 <= 0 || w1 <= 0) continue; // behind the camera
+          if ((m[2] * x0 + m[6] * y0 + m[10] * z0 + m[14]) / w0 > 1 || (m[2] * x1 + m[6] * y1 + m[10] * z1 + m[14]) / w1 > 1) continue;
+          const ax = ((m[0] * x0 + m[4] * y0 + m[8] * z0 + m[12]) / w0 + 1) / 2 * w, ay = (1 - (m[1] * x0 + m[5] * y0 + m[9] * z0 + m[13]) / w0) / 2 * h;
+          const bx = ((m[0] * x1 + m[4] * y1 + m[8] * z1 + m[12]) / w1 + 1) / 2 * w, by = (1 - (m[1] * x1 + m[5] * y1 + m[9] * z1 + m[13]) / w1) / 2 * h;
+          const vx = bx - ax, vy = by - ay, l2 = vx * vx + vy * vy || 1e-9;
           const t = Math.max(0, Math.min(1, ((x - ax) * vx + (y - ay) * vy) / l2));
-          const d = Math.hypot(ax + vx * t - x, ay + vy * t - y);
-          if (d <= tolPx && (!best || d < best.d)) best = { d, p: v.clone().lerp(v2, t) };
+          const dx = ax + vx * t - x, dy = ay + vy * t - y, d2 = dx * dx + dy * dy;
+          if (d2 <= tol2 && d2 < bd) { bd = d2; bk = k; bt = t; }
         }
-        if (best) cands.push({ d: best.d, body: b.id, index: gi, point: best.p });
+        if (bk >= 0) {
+          const i = bk * 3;
+          cands.push({ d: Math.sqrt(bd), body: b.id, index: gi, point: new THREE.Vector3(pos[i] + (pos[i + 3] - pos[i]) * bt, pos[i + 1] + (pos[i + 4] - pos[i + 1]) * bt, pos[i + 2] + (pos[i + 5] - pos[i + 2]) * bt) });
+        }
       }
     }
     // closest on screen first — but only edges you can actually see
@@ -1615,18 +1657,24 @@ export class Viewport {
     }, { passive: false });
   }
   private onDown(e: PointerEvent) {
-    this.canvas.setPointerCapture(e.pointerId);
+    capture(this.canvas, e.pointerId);
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), type: e.pointerType, button: e.button });
     this.clearLong();
     if (this.pointers.size === 2) {
       if (this.gesture === "handler") this.handler?.cancel?.();
-      const [a, b] = [...this.pointers.values()];
-      this.pinch0 = { d: Math.hypot(a.x - b.x, a.y - b.y), mid: [(a.x + b.x) / 2, (a.y + b.y) / 2], dist: this.distance, target: this.target.clone() };
       this.gesture = "pinch"; this.zoomAnchor = null; this.userNav(); this.orbitPivot = null; this.hidePivot();
+      this.pinchBase();
       return;
     }
+    // a third finger (a palm, a slip): the first two carry on as they were
     if (this.pointers.size > 2) return;
-    if (e.pointerType === "mouse" && (e.button === 1 || e.button === 2)) { this.gesture = "pan"; this.panStart = true; return; }
+    if (e.pointerType === "mouse" && (e.button === 1 || e.button === 2)) {
+      // Shift + the middle button turns the view (as in Fusion); otherwise the middle and right buttons slide it
+      this.gesture = e.button === 1 && e.shiftKey && this.rotateEnabled ? "orbit" : "pan"; this.panStart = true;
+      if (this.gesture === "orbit") { this.orbitPivot = this.orbitMode === "object" ? this.pivotAt(e.clientX, e.clientY) : null; if (this.orbitPivot) this.showPivot(this.orbitPivot); }
+      else this.grabDepth = this.depthAt(e.clientX, e.clientY);
+      return;
+    }
     if (this.handler?.down?.(e)) { this.gesture = "handler"; return; }
     this.gesture = "tapCandidate";
     if (e.pointerType !== "mouse") {
@@ -1637,6 +1685,19 @@ export class Viewport {
         }
       }, 550);
     }
+  }
+  /** the first two fingers down, as they are now */
+  private pinchPair(): { d: number; mid: [number, number] } | null {
+    const it = this.pointers.values(), a = it.next().value, b = it.next().value;
+    if (!a || !b) return null;
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), mid: [(a.x + b.x) / 2, (a.y + b.y) / 2] };
+  }
+  /** a two-finger gesture starts (or carries on with a different pair of fingers): what they hold is found afresh */
+  private pinchBase() {
+    const pr = this.pinchPair(); if (!pr) { this.pinch = null; return; }
+    const r = this.el.getBoundingClientRect();
+    const anchor = this.surfaceAt(pr.mid[0], pr.mid[1]) ?? this.pointOnViewPlane(pr.mid[0] - r.left, pr.mid[1] - r.top);
+    this.pinch = { d: pr.d, anchor };
   }
   private onMove(e: PointerEvent) {
     const p = this.pointers.get(e.pointerId);
@@ -1650,17 +1711,16 @@ export class Viewport {
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
     if (this.gesture === "handler") { this.handler?.move?.(e); return; }
-    if (this.gesture === "pinch" && this.pointers.size >= 2 && this.pinch0) {
-      const [a, b] = [...this.pointers.values()];
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      const mid: [number, number] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
-      // pan by mid movement, zoom about mid
-      const prevMid = (this as any)._lastMid ?? this.pinch0.mid;
-      this.pan(mid[0] - prevMid[0], mid[1] - prevMid[1]);
-      (this as any)._lastMid = mid;
-      const prevD = (this as any)._lastD ?? this.pinch0.d;
-      if (d > 10 && prevD > 10) this.zoomAt(prevD / d, mid[0], mid[1]);
-      (this as any)._lastD = d;
+    if (this.gesture === "pinch") {
+      const pr = this.pinchPair(), P = this.pinch;
+      if (!pr || !P) return;
+      // closer or further by how the fingers spread, about what they hold…
+      if (pr.d > 10 && P.d > 10) this.zoomAbout(P.d / pr.d, P.anchor);
+      P.d = pr.d;
+      // …which then slides to stay under the middle of them (sized for how far away it is, so it keeps up exactly)
+      const r = this.el.getBoundingClientRect(), at = this.worldToScreen(P.anchor.toArray() as Vec3);
+      const mx = pr.mid[0] - r.left - at[0], my = pr.mid[1] - r.top - at[1];
+      if (isFinite(mx) && isFinite(my) && (mx || my)) this.pan(mx, my, this.isOrtho ? null : this.depthOf(P.anchor));
       return;
     }
     if (this.gesture === "tapCandidate") {
@@ -1671,9 +1731,10 @@ export class Viewport {
         this.userNav();
         this.orbitPivot = this.gesture === "orbit" && this.orbitMode === "object" ? this.pivotAt(p.sx, p.sy, p.type !== "mouse") : null;
         if (this.orbitPivot) this.showPivot(this.orbitPivot);
+        this.grabDepth = this.gesture === "pan" ? this.depthAt(p.sx, p.sy) : null;
       } else return;
     }
-    if (this.panStart && this.gesture === "pan") { this.panStart = false; this.userNav(); }
+    if (this.panStart && (this.gesture === "pan" || this.gesture === "orbit")) { this.panStart = false; this.userNav(); }
     if (this.gesture === "orbit") this.orbit(dx, dy);
     else if (this.gesture === "pan") this.pan(dx, dy);
   }
@@ -1685,7 +1746,10 @@ export class Viewport {
     this.clearLong();
     if (this.gesture === "handler") { this.handler?.up?.(e); this.gesture = "none"; return; }
     if (this.gesture === "pinch") {
-      if (this.pointers.size < 2) { this.gesture = this.pointers.size ? "none" : "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; }
+      // one of three fingers lifted: the two still down carry on from where they are (no jump to a new pair's spread);
+      // down to one finger, the gesture is over — that finger does nothing more until it's lifted too
+      if (this.pointers.size >= 2) this.pinchBase();
+      else { this.gesture = "none"; this.pinch = null; }
       return;
     }
     if (this.gesture === "tapCandidate" && p) {
@@ -1695,13 +1759,15 @@ export class Viewport {
     // right-click without dragging = context menu (right-drag still pans)
     if (this.gesture === "pan" && p && p.button === 2 && Math.hypot(e.clientX - p.sx, e.clientY - p.sy) < 5)
       this.onLongPress(this.pick(e.clientX, e.clientY, this.filter, false), e);
-    if (!this.pointers.size) { this.gesture = "none"; this.orbitPivot = null; this.hidePivot(); }
+    if (!this.pointers.size) { this.gesture = "none"; this.orbitPivot = null; this.grabDepth = null; this.hidePivot(); }
   }
   private onCancel(e: PointerEvent) {
     this.pointers.delete(e.pointerId);
     this.clearLong();
-    if (this.gesture === "handler") this.handler?.cancel?.();
-    if (!this.pointers.size) { this.gesture = "none"; this.pinch0 = null; (this as any)._lastMid = null; (this as any)._lastD = null; this.orbitPivot = null; this.hidePivot(); }
+    if (this.gesture === "handler") { this.handler?.cancel?.(); this.gesture = "none"; }
+    if (this.gesture === "pinch" && this.pointers.size >= 2) { this.pinchBase(); return; }
+    if (!this.pointers.size) { this.gesture = "none"; this.pinch = null; this.orbitPivot = null; this.grabDepth = null; this.hidePivot(); }
+    else if (this.gesture === "pinch") { this.gesture = "none"; this.pinch = null; }
   }
   private panStart = false;
   /** a small mark where the view is turning round, while it turns */
@@ -1764,7 +1830,7 @@ export class Viewport {
       this.distance *= f;
       this.persp.position.copy(this.target).addScaledVector(dir, this.distance);
     }
-    this.lastH = h;
+    this.lastH = h; this.cssW = w; this.cssH = h;
     this.renderer.setSize(w, h, false);
     this.constructGroup.traverse((o: any) => { if (o.material instanceof LineMaterial) o.material.resolution.set(w, h); });
     this.updateProjection();
@@ -1988,7 +2054,7 @@ class ViewCube {
     this.canvas.addEventListener("pointerdown", (e) => {
       if (e.button !== 0 || this.press) return;
       this.press = { id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, dragging: false };
-      this.canvas.setPointerCapture(e.pointerId);
+      capture(this.canvas, e.pointerId);
       // touch has no hover: light up what the finger is on while it's down
       if (e.pointerType !== "mouse") this.hover(this.regionAt(e));
     });

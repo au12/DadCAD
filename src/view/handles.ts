@@ -11,6 +11,7 @@ import { rectAt, touchR, worst, type Foot, type Pt } from "./controls";
 import type { HandleGeom, HandleLook } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
 import type { Viewport } from "./viewport";
+import { capture } from "../ui/dom";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 /** the arrow's shape in its own pixels: tail at 0, tip at +45 along it, ±13 across at the head */
@@ -1369,7 +1370,7 @@ export class HandleLayer {
     if (!e.isPrimary || this.drag) return;
     const s = this.shown.find((x) => x.el === el); if (!s) return;
     e.preventDefault(); e.stopPropagation();
-    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    capture(e.currentTarget as Element, e.pointerId);
     const h = this.dragHandle(s, e, onShape);
     const ray = this.ray(e);
     const t0 = h.turn ? 0 : this.lineParam(v3(h.at), v3(h.axis), ray) ?? 0;

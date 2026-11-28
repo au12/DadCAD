@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.25.0 — 2026-11-27
+
+Turning, sliding and zooming the view hold on to what you grab; a sketch snaps to the part behind it — its edges, centre lines and outlines, wherever they are — as the part was when the sketch was drawn; Trim cuts a circle back to an arc and keeps what's left constrained; a constraint moves the second thing you pick to the first, not both half-way. Then a pass over everything for mistakes, leaks and slowness: a big sketch drags five times as fast.
+
+### Changed
+- **The view turns like a turntable, from any view.** The part stands on the bed and the camera goes round it and over it. From the **Top** view a drag across used to roll the world onto its side, and a drag down could leave it upside down or stuck; now a drag across spins it about the upright axis and a drag up or down tips it, the right way up. A fast drag over the top stops straight overhead rather than flipping down the far side. A view that isn't level to start with (straight on to a sketch on a tilted face) comes level as you turn it, without a jump. Turning still goes round what you grab.
+- **Sliding the view keeps what you grabbed under the pointer.** In perspective, a right-drag on a far corner used to slide the view by the amount that suited the middle of the part: the corner drifted away from the pointer, or raced ahead of it. The slide now goes by how far away the thing you grabbed is.
+- **A pinch holds what's between your fingers.** Zoom and slide together, about the point the fingers started on; it stays between them. Putting a third finger down, or lifting one and carrying on with another, no longer makes the view jump.
+- **Shift + the middle button turns the view** (as in Fusion), for mice where that's the habit. Middle or right alone still slides it.
+- **A sketch snaps to the part as it was at that step.** Editing an early sketch snapped to holes, corners and edges made *later* — things the view wasn't even showing. It snaps to what's drawn behind the sketch now, and a body you hide while sketching is no longer snapped to.
+- **Snapping to the part wherever it is, not only where it touches the sketch's plane.** Every edge of the part is there to slide along or cross, seen straight through the plane — before, only edges lying on the plane were. Straight edges are exact lines and round ones seen square-on exact circles, so *Tangent*, *Intersection* and *On edge* are right to the last decimal. And two things that are no edge at all: a hole's or a shaft's **centre line** and its **outline** when you sketch looking at it from the side (*On centre line*, *On outline*) — the two things a side view of a round part is drawn from. A ball has its middle and its outline.
+- **"On edge" on a round edge lands on the circle.** It used to land on the short flats the edge is drawn with, a little inside the true circle, and just beside each corner of them it found nothing.
+- **A face's middle is the middle of its outline.** A hole near one side used to pull it towards the other.
+- **One snap for one spot.** A corner that's also the end of an edge seen through the part, or the origin sitting on a face's middle, no longer makes you step through two or three snaps that land on the same point.
+- **Trim cuts a circle between two crossings and leaves the rest** as an arc — it used to take the whole circle away (and a whole arc with it). What's left stays put: a trimmed line keeps its level or upright, the two pieces of a line cut through the middle stay parallel, an arc keeps its centre and radius, and each cut end stays on the line or curve that cut it, so the shape is still closed when something moves.
+- **Trim works next to a point.** A tap on a line near its end, or near the sketch's origin, picked the point and did nothing.
+- **A constraint moves the second thing to the first.** Pick a line, then a circle, then *Tangent*: the line stays exactly where it is and the circle comes to it, the size it was. Before, both moved to meet half-way, and a circle could change size to get there. The same for Parallel, Perpendicular, Equal (the second changes size where it is), Concentric and the rest; a point put on a line, or at its middle, goes to the line; of two points joined, the first stays. Where what should stay can't (it's held by something else), the sketch solves as it did before.
+
+### Fixed
+- **DadCAD used more and more of the graphics card the longer it was open.** Every redraw of a sketch, a tool's preview or the sketches on the model left its shapes behind on the graphics card: after a thousand actions there were 993 of them, climbing without end — the kind of thing that ends with a phone's browser throwing the page away. Now about 25, however long it's open.
+- **A tool opened while a size was being typed could open half-way** (*"the node to be removed is no longer a child"*): the box being typed in committed its value as it was taken away, redrawing the panel that was being emptied. Found by the random-input test.
+- **Measure could fail when picks came quickly** — a measurement that finished after the next pick tried to draw with picks that had gone.
+- **A drag started with a pointer the browser had already let go of** could throw an error instead of being ignored (the view, the move arrows and the size handles).
+
+### Faster
+- **Dragging in a big sketch.** One step of a drag (solve, find the areas, redraw), before → after: a 40-line sketch 24 → 7 ms, 200 lines and circles 133 → 26 ms, 1,000 of them 768 → 95 ms. Half of a redraw was the browser laying the whole page out again for every label placed; the rest was looking things up by searching the whole sketch each time, and making every label again on every move of the view (now once a frame).
+- **Finding a sketch's closed areas** is ten times as fast on a sketch of many separate shapes (a hundred plates with a hole each: 69 → 7 ms), by only trying curves against the ones near them. Checked to give exactly the same areas as before on 7,000 random sketches.
+- **Pointing at edges** no longer makes thousands of small objects for the browser to clear up on every move of the pointer.
+
+### Checked
+- **Sizes against the maths.** 28 kinds of part — extrusions, revolves, fillets, chamfers, shells, holes, threads, patterns, sweeps, lofts, combines — built and their volumes compared with the exact answers worked out by hand: the worst is 0.045% off (a thread). The thread, tap-drill, nut and clearance tables were read against ISO 261 / 724 / 273 / 4032 and ASME B1.1 / B18.2.2: no wrong value found.
+- **Random sketches.** 6,000 random sketches put through Trim, Fillet, Chamfer, Offset, Mirror and Pattern, the solver and the area finder: each tool either does its job or says why not — no crash, nothing left pointing at something deleted, no broken number, no hang. None found in the 6,000; 300 run with every test from now on.
+- **Random input.** Thousands of random taps, drags, keys, tools and undos on a desktop and a phone screen, watching for errors and for anything left growing. That's what found the two faults above.
+
+### Under the hood
+- New tests, all in CI: `turntable` and `nav` (the view), `modelsnap` and `sketchsnap` (snapping to the part), `sketchtrim`, `solverkeep` and `sketchtools` (Trim and constraints, by real taps), `regions`, `accuracy`, `sketchfuzz`.
+
 ## v0.24.0 — 2026-11-25
 
 Meshes made of shapes stacked together — a stem pushed into a cup, a pin through a block, letters sunk into a plate — import as the one part they make. Before, any file with more than one piece in it came in as an empty solid that wouldn't open. A small STL is no longer taken for inches, small parts cut coarsely keep their rounds round, and a coarse turned part comes back at its true size.

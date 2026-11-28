@@ -25,7 +25,18 @@ export function append(el: Element, children: Child[]) {
     el.append(c instanceof Node ? c : document.createTextNode(String(c)));
   }
 }
-export function clear(el: Element) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+/**
+ * Empty an element. A box being typed in is let go of first: Chrome tells a focused box it lost focus as it's taken out
+ * of the page, a box's blur commits its value, and committing can redraw this very element — the removal then failed
+ * half-way ("the node to be removed is no longer a child"), leaving a tool half-opened. Blurring first lets that redraw
+ * finish before anything is removed, and makes Safari and Firefox (which don't blur on removal) commit the same way.
+ */
+export function clear(el: Element) {
+  const a = document.activeElement;
+  if (a instanceof HTMLElement && a !== el && el.contains(a)) a.blur();
+  el.replaceChildren();
+  return el;
+}
 /**
  * The UI size from Settings: the app's buttons, menus and panels are drawn this much bigger (CSS zoom, set as --ui);
  * the 3D view itself is not. Things placed from screen positions (menus beside a button, the keypad) divide by it,
@@ -286,3 +297,12 @@ export const ICONS: Record<string, string> = {
   supports: `<path d="M3 20h18"/><path d="M5 8h14"/><path d="M8 8l-3 12M16 8l3 12"/><path d="M12 4v4"/>`,
   size: `<path d="M4 18 9 6l5 12M5.7 14h6.6"/><path d="M15 18l3-7 3 7M15.9 16h4.2"/>`,
 };
+
+/**
+ * Keep a pointer's moves coming to `el` until it lifts. A pointer that has already gone (a tap so quick it lifted
+ * before this ran, a touch the system took back) makes the browser throw — which must never leave a press half
+ * handled, so it's swallowed: the press just isn't captured.
+ */
+export function capture(el: Element | null | undefined, pointerId: number): void {
+  try { el?.setPointerCapture?.(pointerId); } catch { /* the pointer is no longer down */ }
+}

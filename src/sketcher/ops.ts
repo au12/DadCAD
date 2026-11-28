@@ -7,7 +7,7 @@ import { uid } from "../core/types";
 import { isSystem } from "../core/solver";
 import { cross, d2, dot, norm, normAngle, toLocal } from "../core/vec";
 import { bezAt, bezDeriv, curveBeziers, spanBeziers, splineAt, splineBeziers, splinePoly, type Bez } from "../core/spline";
-import { splineCrossings } from "../core/regions";
+import { curveCrossings, curveParamNear, splineCrossings } from "../core/regions";
 
 type Sk = SketchFeature;
 const EPS = 1e-7;
@@ -636,3 +636,81 @@ function minRadius(bs: Bez[]): number {
   return r;
 }
 const fmtMm = (v: number) => (isFinite(v) ? `${Math.max(0, v).toFixed(v < 1 ? 2 : 1)} mm` : "that");
+
+// ------------------------------------------------------------------ trim
+/**
+ * Trim a line, an arc or a circle: the stretch under `at`, between the nearest things crossing it on either side (or
+ * its own end), goes; the rest stays what it was.
+ *  - What's left keeps the original's constraints where they still mean the same (level, upright, parallel, square,
+ *    tangent, its radius); a second piece of a line is held in line with the first the way it was held (level /
+ *    upright, else parallel), a second piece of an arc keeps the centre and the size. A line's own length, "equal"
+ *    and "midpoint" no longer mean what they did, and go.
+ *  - Each new end sits on what cut it: it shares the cutting curve's own end when that's exactly there (a T), else —
+ *    with `hold` — it's kept on the curve by an On constraint, so the corner stays a corner when things move.
+ *  - A circle cut between two crossings becomes the arc that's left (the same shape, with its constraints); with
+ *    nothing crossing a shape (or a circle crossed once), there's no piece to take: the whole of it goes.
+ * Returns "piece" or "all" (the whole shape was removed).
+ */
+export function applyTrim(sk: Sk, eid: string, at: V2, hold = true): "piece" | "all" {
+  const e = entOf(sk, eid);
+  if (!e || (e.kind !== "line" && e.kind !== "arc" && e.kind !== "circle")) throw new Error("Trim works on lines, arcs, circles and splines");
+  const removeAll = (): "all" => {
+    sk.entities = sk.entities.filter((x) => x.id !== eid);
+    sk.constraints = sk.constraints.filter((c) => !c.refs.includes(eid));
+    return "all";
+  };
+  const xs = curveCrossings(sk, eid), tap = curveParamNear(sk, eid, at);
+  if (tap == null || !xs.length) return removeAll();
+  /** the point for a cut: the cutting curve's own end if it's right there, else a new one (held on the cutter) */
+  const cutPoint = (x: { p: V2; by: string }): string => {
+    const by = entOf(sk, x.by);
+    if (by) for (const id of entPoints(by)) { const q = sk.points.find((k) => k.id === id); if (q && Math.hypot(q.x - x.p[0], q.y - x.p[1]) < 1e-7 && !(by.kind === "circle" || (by.kind === "arc" && id === by.c))) return id; }
+    const id = addPt(sk, x.p);
+    if (hold && by && (by.kind === "line" || by.kind === "arc" || by.kind === "circle")) addCon(sk, "onEntity", [id, x.by]);
+    return id;
+  };
+  /** an end that nothing draws to any more goes, with what was said about it */
+  const dropLoose = (ids: string[]) => {
+    for (const id of ids) {
+      if (isSystem(id) || sk.entities.some((x) => entPoints(x).includes(id))) continue;
+      sk.constraints = sk.constraints.filter((c) => !c.refs.includes(id));
+      sk.points = sk.points.filter((q) => q.id !== id);
+    }
+  };
+  if (e.kind === "circle") {
+    if (xs.length < 2) return removeAll();
+    // the crossing after the tap (going round anticlockwise) and the one before it: the arc from the first on round to the second stays
+    const after = xs.find((x) => x.t > tap) ?? xs[0], before = [...xs].reverse().find((x) => x.t < tap) ?? xs[xs.length - 1];
+    if (after === before) return removeAll();
+    const sId = cutPoint(after), eId = cutPoint(before);
+    const i = sk.entities.indexOf(e);
+    sk.entities[i] = { id: e.id, kind: "arc", c: e.c, s: sId, e: eId, r: e.r, ...(e.construction ? { construction: true } : {}) } as SkEntity;
+    return "piece";
+  }
+  const lo = [...xs].reverse().find((x) => x.t < tap - 1e-9), hi = xs.find((x) => x.t > tap + 1e-9);
+  if (!lo && !hi) return removeAll();
+  if (e.kind === "line") {
+    const [p1, p2] = [e.p1, e.p2];
+    // its length and its middle aren't what they were
+    sk.constraints = sk.constraints.filter((c) => !(c.refs.includes(eid) && ((c.type === "distance" && c.refs.length === 1) || c.type === "equal" || c.type === "midpoint")));
+    const level = sk.constraints.filter((c) => c.refs.length === 1 && c.refs[0] === eid && (c.type === "horizontal" || c.type === "vertical"));
+    if (lo && hi) {
+      const a = cutPoint(lo), b = cutPoint(hi);
+      e.p2 = a;
+      const l2 = addEnt(sk, { kind: "line", p1: b, p2, ...(e.construction ? { construction: true } : {}) } as any);
+      for (const c of level) addCon(sk, c.type, [l2]);
+      if (!level.length && hold) addCon(sk, "parallel", [eid, l2]);
+    } else if (lo) { e.p2 = cutPoint(lo); dropLoose([p2]); }
+    else { e.p1 = cutPoint(hi!); dropLoose([p1]); }
+    return "piece";
+  }
+  const [s0, e0] = [e.s, e.e];
+  if (lo && hi) {
+    const a = cutPoint(lo), b = cutPoint(hi);
+    e.e = a;
+    const a2 = addEnt(sk, { kind: "arc", c: e.c, s: b, e: e0, r: e.r, ...(e.construction ? { construction: true } : {}) } as any);
+    if (hold) addCon(sk, "equal", [eid, a2]);
+  } else if (lo) { e.e = cutPoint(lo); dropLoose([e0]); }
+  else { e.s = cutPoint(hi!); dropLoose([s0]); }
+  return "piece";
+}

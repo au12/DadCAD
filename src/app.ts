@@ -28,9 +28,10 @@ import { alignMove, bodyKeyPoints, type KeyPt } from "./view/movesnap";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
+import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
+import { disposeObject } from "./view/dispose";
 import { GizmoLayer } from "./view/gizmo";
 import { Tutorial } from "./ui/tutorial";
 import { closeKeypad, keypadOpen, numBox, openKeypad } from "./ui/keypad";
@@ -1035,10 +1036,18 @@ export class App {
   toggleSeeThrough(id: string) { this.setBodyMeta(id, { seeThrough: !this.doc.bodies[id]?.seeThrough }); }
   bodyIds(): string[] { return this.lastResult?.bodies.map((b) => b.id) ?? []; }
   /** the shown bodies, for the sketcher to snap to (the same list until the model changes) */
-  private skMeshes: { res: unknown; list: BodyMesh[] } | null = null;
+  private skMeshes: { res: unknown; vis: string; list: BodyMesh[] } | null = null;
+  /**
+   * The model as it's drawn behind the sketch being edited: the part as it was before that sketch (what comes after
+   * it in the timeline isn't there to snap to — until v0.25 a sketch early in the timeline snapped to holes and
+   * edges made later, which weren't even on screen).
+   */
+  private sketchBodies: BodyMesh[] | null = null;
   private sketchMeshes(): BodyMesh[] {
-    const r = this.lastResult; if (!r) return [];
-    if (this.skMeshes?.res !== r) this.skMeshes = { res: r, list: r.bodies.filter((b) => this.bodyVisual(b.id).visible) };
+    const r = this.mode === "sketch" && this.sketchBodies ? this.sketchBodies : this.lastResult?.bodies; if (!r) return [];
+    // (a body hidden or shown while sketching: what can be snapped to follows what can be seen)
+    const shown = r.filter((b) => this.bodyVisual(b.id).visible), vis = shown.map((b) => b.id).join("|");
+    if (this.skMeshes?.res !== r || this.skMeshes.vis !== vis) this.skMeshes = { res: r, vis, list: shown };
     return this.skMeshes.list;
   }
   bodyName(id: string) { return this.doc.bodies[id]?.name ?? id; }
@@ -1672,12 +1681,12 @@ export class App {
     this.preSketchView = this.vp.saveView();
     this.setMode("sketch");
     this.selection = []; this.vp.clearHighlights();
-    this.editingSketch = sk;
+    this.editingSketch = sk; this.sketchBodies = null;
     this.sketchBefore = JSON.stringify(sk);
     this.sketchEntry = this.entryPoint();
     // show the model as it was before this sketch
     const idx = this.doc.features.indexOf(sk);
-    this.kernel.evaluate({ ...this.doc, assets: undefined, prints: undefined, printBlobs: undefined, rollback: idx }, this.detail).then((r) => { if (r && this.mode === "sketch") { this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
+    this.kernel.evaluate({ ...this.doc, assets: undefined, prints: undefined, printBlobs: undefined, rollback: idx }, this.detail).then((r) => { if (r && this.mode === "sketch" && this.editingSketch === sk) { this.sketchBodies = r.bodies; this.vp.setBodies(r.bodies, (id) => this.bodyVisual(id)); } });
     this.renderSketchDisplays();
     this.sketcher.snapCfg = this.settings.snap;
     this.sketcher.begin(sk);
@@ -2772,7 +2781,7 @@ export class App {
 
   // ---------------------------------------------------------------- sketch displays & profile picking
   private renderSketchDisplays() {
-    for (const o of this.sketchDisplays) this.vp.sketchGroup.remove(o);
+    for (const o of this.sketchDisplays) { this.vp.sketchGroup.remove(o); disposeObject(o); }
     this.sketchDisplays = [];
     const feats = this.mode === "feature" && this.draft ? this.docForEval().features.slice(0, (this.docForEval().rollback ?? 1e9)) : this.activeFeatures();
     const consumed = new Set(feats.flatMap((f) => sketchesUsedBy(f)));
@@ -2911,17 +2920,22 @@ export class App {
     this.renderMeasure();
   }
   private clearMeasure() { for (const l of this.measureLabels) l.remove(); this.measureLabels = []; this.measurePicks = []; this.el.panel.classList.remove("open"); }
+  private measureRun = 0;
   private async renderMeasure() {
     const panel = this.el.panel;
     for (const l of this.measureLabels) l.remove(); this.measureLabels = [];
     const u = this.doc.units;
     const rows: [string, string][] = [];
-    const picks = this.measurePicks;
+    // what's picked as this started (a tap while the answers are on their way changes the list — the measurements
+    // asked for then are for a different pair, and the newer run shows its own)
+    const picks = [...this.measurePicks], run = ++this.measureRun;
+    const stale = () => run !== this.measureRun || this.mode !== "measure";
     const info = await Promise.all(picks.map(async (p) => {
       if (p.kind === "face") return { p, f: await this.kernel.faceInfo(p.body, p.index) };
       if (p.kind === "edge") return { p, e: await this.kernel.edgeInfo(p.body, p.index) };
       return { p };
     }));
+    if (stale()) return;
     for (const it of info as any[]) {
       if (it.f) {
         const f: FaceInfo = it.f;
@@ -2936,6 +2950,7 @@ export class App {
     if (picks.length === 2) {
       const toRef = (p: Pick): any => p.kind === "face" || p.kind === "edge" ? { kind: p.kind, body: p.body, index: p.index } : p.kind === "body" ? { kind: "body", body: p.body } : { kind: "point", p: p.point };
       const r = await this.kernel.measure(toRef(picks[0]), toRef(picks[1]));
+      if (stale()) return;
       if (r) rows.unshift(["Minimum distance", fmt(r.distance, u)]);
       const [a, b] = info as any[];
       const ca = a.f?.radius ? a.f.origin : a.e?.center, cb = b.f?.radius ? b.f.origin : b.e?.center;
@@ -4635,7 +4650,7 @@ export class App {
     this.modal("Shortcuts", h("div", { class: "shortcuts" },
       group("Anywhere", [["Ctrl/⌘ K  or  /", "Command search"], ["? or F1", "This list"], ["Ctrl/⌘ Z / Y", "Undo / redo"], ["Ctrl/⌘ S", "Save now"], ["Ctrl/⌘ E", "Export"], ["Ctrl/⌘ O", "Import a file"], ["Esc", "Cancel / clear"]]),
       group("Model", [["K", "Sketch"], ["E", "Extrude"], ["R", "Revolve"], ["Q", "Push/Pull"], ["F", "Fillet"], ["C", "Chamfer"], ["H", "Hole"], ["T", "Thread"], ["M", "Measure"], ["P", "Print check"], ["X", "X-ray"], ["S", "Search"], ["Del", "Delete selected bodies or sketches"]]),
-      group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
+      group("View", [["0", "Home (¾ view)"], ["1 / 3 / 7", "Front / right / top"], ["Shift F", "Fit what you're working on (again: everything)"], ["Drag, Shift middle drag", "Orbit"], ["Right / middle drag, Shift drag", "Pan"], ["Wheel", "Zoom to the pointer"], ["Double-click", "Look square-on at a face"]]),
       group("Sketch", [["L R C A", "Line · rectangle · circle · arc (the shape of each you used last)"], ["P O E N", "Polygon · slot · ellipse · spline"], ["Right-click a shape's button", "Its other shapes"], ["D T F M", "Dimension · trim · fillet · mirror"], ["S", "Select"], ["X", "Construction on/off"], ["Tab", "Next size box"], ["Enter", "Finish the shape"], ["Del", "Delete selection"], ["Hold Alt / Ctrl", "No snapping while held"], ["Tab (while drawing)", "Next snap, where several overlap"]]),
       group("In a tool", [["Enter", "Confirm"], ["Esc", "Cancel"], ["Tab (keypad: Next)", "Next size on the model"]])));
   }
@@ -5949,7 +5964,7 @@ export class App {
     m.addEventListener("pointerdown", (e) => {
       if (this.mode !== "model" || this.readOnly || !e.isPrimary) return;
       e.preventDefault();
-      m.setPointerCapture(e.pointerId);
+      capture(m, e.pointerId);
       start = this.doc.rollback ?? this.doc.features.length; cur = start; sx = e.clientX; moved = false; shift = 0;
       this.markerDrag = true; m.classList.add("dragging");
     });

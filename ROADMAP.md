@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.24.0 (25 November 2026).
+Last updated: after v0.25.0 (27 November 2026).
 
 ---
 
@@ -185,6 +185,8 @@ What's open today, and where in the plan it goes.
 | Idea | Why it matters | Notes |
 |---|---|---|
 | **Pick what's under your finger** | A small edge next to a face is hard to hit | Tap again, or hold still, to step through face → edge → body under the finger, as overlapping snaps already do in a sketch; the magnifier for small edges |
+| **Trackpad gestures** | A laptop's two-finger scroll zooms like a wheel; in Onshape and Shapr3D it slides or turns the view and a pinch zooms | The browser doesn't say which device a wheel event is from: guess from its shape (small, both ways at once, no ctrl key) or add a *Trackpad* switch in Settings. Adam's call which |
+| **Size handles clear of the side buttons** | On a phone a fillet's handle can sit under the column of view buttons: framing allows for panels, not for those | Count the button column in what a tool's framing must keep clear |
 | **Pen draws, fingers move the view** | Apple Pencil and S Pen users expect it | A pen picks and draws precisely (no magnifier needed, a preview while it hovers); fingers always orbit, pan and zoom |
 | **Two devices' changes merged** | When both changed a part, v0.23.1 asks which to keep (or keeps both side by side) — the work isn't lost, but it isn't combined either | Show the two timelines side by side and take steps from either; steps that only one side added go in without asking |
 | **A history of each part on the server** | A version kept by mistake (*Keep this one*) or a part deleted can't be got back except from the trash folder | The server keeps the last few versions of each part (and deleted ones for 30 days); *Your parts → Versions* lists them by device and time. Pairs with the bin idea under [Everyday speed](#everyday-speed) |
@@ -210,7 +212,8 @@ What's open today, and where in the plan it goes.
 | Linked (parametric) sketch offsets | Offsets that resize with the original | Today offsets stay parallel but don't share one driving value |
 | Tangent to a spline or ellipse | A line leaving a curve smoothly | A tangent rule on the curve's direction where the point sits (the solver already knows where along the curve that is) |
 | Ellipses as exact curves, trimmed in pieces | Ellipses are eight close Bézier pieces (a few millionths of their size off); Tangent, Break and partial Trim don't know them | Rational curves through the kernel's `bezier` |
-| Break and Trim that cut a circle or spline in pieces | Break takes lines and arcs; Trim takes a whole circle away | Circle → two arcs between the nearest crossings, as a spline's range already does |
+| Break that cuts a circle; Trim and Break on an ellipse | Trim cuts circles, arcs, lines and splines in pieces since v0.25; Break still takes lines and arcs only, and Trim takes a whole ellipse away | Circle → two arcs at the tap; an ellipse's range as a part ellipse already has |
+| **Collinear** | Two lines kept in one line is Parallel plus an end *On line* today: two steps where Fusion, SolidWorks and Onshape have one | A thirteenth constraint (the solver's rule is two point-on-line rules); needs a place in the Constrain tray, which is Adam's layout |
 | Photo lens correction without paper | The lens's bulge is measured from the paper's edges, so a photo with only a ruler isn't corrected | A *Lens* slider (or straight-line picks) in the photo tool |
 
 ### Modeling
@@ -249,6 +252,8 @@ What's open today, and where in the plan it goes.
 |---|---|---|
 | Line up a joined shape by its own corners | A box joined onto a part lines up only by its middle while it's moved | Mesh the placed shape on its own for the drag (the quick-preview tool shape is already there) |
 | Snap turning to other bodies | Squaring a part up to another means typing an angle | Snap the angle where one of its edges runs parallel to another body's edge |
+| **Snaps to the part that follow it** | A point snapped to a hole's centre behind the sketch lands there but stays behind when the hole moves; *Project* is the linked way, and a step more | Keep the snap as a link (as Project's are: matched by position and kind, marked broken rather than guessed), projecting just the point or edge snapped to |
+| Outlines of round faces seen at a slant | A hole seen askew gives its rims and their middles, no outline | The outline of a tilted cylinder is two lines too (its axis projected, offset by the radius); a cone's and a torus's need more |
 
 ### Fit, strength and printing
 
@@ -353,6 +358,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.25 | The view as a turntable (level from any view, no flip over the top), slides and pinches that hold what's grabbed, Shift + middle to turn; sketches snap to the part behind them as it was at that step — every edge seen through the plane, true lines and circles, centre lines and outlines of round faces from the side; Trim cuts circles and arcs in pieces and keeps what's left constrained; a constraint brings the second pick to the first, sizes kept; a graphics-memory leak, a half-opened tool and a Measure race fixed; big sketches drag five times as fast; sizes checked against the maths, random sketches and random input |
 | v0.24 | Meshes of shapes stacked together import as the one part they make (an empty solid before, for any file of more than one piece), as a mesh too; a small STL read as millimetres, as the slicers read it; Auto keeps a coarse small part's rounds round; coarse turned parts at their true size; a crack inside a mesh ignored; tapers in recovered sketches sized by their ends |
 | v0.23 | Printed brackets import properly: rounds the face finder split up put back together, rounds that ease into their faces as fillets, finding faces twice as fast, the plain solid beside the steps; holes in rows, grids and rings as a count (the Hole tool's *Repeat*), teardrop holes as steps. Watertight thread exports, 5× quicker. Printed versions, Share an export, Back that steps back, the screen kept awake, storage kept, Trace a photo and Import on the start screen, Trace edges in the photo tool. Phones and several devices (.1): two devices never overwrite each other (brought up to date, asked on a clash, *Keep both*), saved the moment the app is put away, iPhone file picking, Share for STEP / DadCAD, Back closes the search and a tool's sheets, a deleted part stays deleted, a photo-only sketch kept, the top bar below an iPhone's clock, a start screen and action bar that fit a phone, Reload for a new version, a quick parts list. Double tap that works with something already picked and on a slow phone (.2) |
 | v0.22 | Imported sketches worth having: every recovered sketch fully defined in round numbers; holes named and matched to the Hole tool's presets (clearance, insert, cap-screw counterbore, nut trap, magnet, bearing, pilot); Stand it square; a piece that isn't a sketch comes in as a solid beside the sketches; *Make this a step* on a round or hole left in an imported solid. The floor grid is the printer's bed, and a button under Home shows its build volume (.1) |

@@ -1,6 +1,6 @@
 {
   "name": "dadcad",
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "Quick, touch-first parametric CAD for busy tinkerers",
   "scripts": {
     "dev": "vite",
@@ -19,7 +19,10 @@
     "test:buildvolume": "node tests/buildvolume.mjs",
     "test:back": "node tests/back.mjs",
     "test:mobile": "node tests/mobile.mjs",
-    "test:sync": "node tests/sync.mjs"
+    "test:sync": "node tests/sync.mjs",
+    "test:nav": "node tests/nav.mjs",
+    "test:sketchsnap": "node tests/sketchsnap.mjs",
+    "test:sketchtools": "node tests/sketchtools.mjs"
   },
   "keywords": [],
   "author": "",

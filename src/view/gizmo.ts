@@ -14,6 +14,7 @@ import type { GizmoGeom } from "../kernel/handles";
 import type { Vec3 } from "../core/types";
 import { wrapDeg } from "../core/expr";
 import type { Viewport } from "./viewport";
+import { capture } from "../ui/dom";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 /** screen pixels: where an arrow starts (from the dot), how long it is, the turning ring's radius */
@@ -538,7 +539,7 @@ export class GizmoLayer {
     const g = this.g;
     if (!g || !e.isPrimary || this.drag) return;
     e.preventDefault(); e.stopPropagation();
-    el.setPointerCapture(e.pointerId);
+    capture(el, e.pointerId);
     const base: GizmoGeom = JSON.parse(JSON.stringify(g));
     const d: Drag = { kind, id: e.pointerId, i, base, sx: e.clientX, sy: e.clientY, moved: false, vals: {}, a0: 0, last: 0, turned: 0, v0: g.rotate?.value ?? 0 };
     this.dragSeq++;

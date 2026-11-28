@@ -25,11 +25,13 @@ type Round = Extract<Curve, { kind: "arc" | "circle" }>;
 const ARC_STEPS = 48;
 
 function curvesOf(sk: SketchFeature): Curve[] {
-  return sk.entities.filter((e) => !(e as any).construction).map((e) => curveOf(sk, e)).filter(Boolean) as Curve[];
+  // (the points looked up once for the whole sketch: a map per shape made this take the square of the sketch's size)
+  const P = pointMap(sk);
+  return sk.entities.filter((e) => !(e as any).construction).map((e) => curveOf(sk, e, P)).filter(Boolean) as Curve[];
 }
+const pointMap = (sk: SketchFeature) => new Map(sk.points.map((p) => [p.id, [p.x, p.y] as V2]));
 /** one sketch entity as a curve (null for points and degenerate shapes) */
-function curveOf(sk: SketchFeature, e: SketchFeature["entities"][number]): Curve | null {
-  const P = new Map(sk.points.map((p) => [p.id, [p.x, p.y] as V2]));
+function curveOf(sk: SketchFeature, e: SketchFeature["entities"][number], P = pointMap(sk)): Curve | null {
   const out: Curve[] = [];
   {
     if (e.kind === "line") {
@@ -76,10 +78,11 @@ export function splineCrossings(sk: SketchFeature, eid: string, only?: string): 
   const size = Math.max(1, ...c.bs.flatMap((b) => b.map((q) => Math.max(Math.abs(q[0]), Math.abs(q[1])))));
   const eps = 1e-6 * size;
   const ts: { t: number; by: string }[] = [];
+  const P = pointMap(sk);
   for (const o of sk.entities) {
     if (o.id === eid || (o as any).construction || o.id === "axX" || o.id === "axY") continue;
     if (only && o.id !== only) continue;
-    const oc = curveOf(sk, o); if (!oc) continue;
+    const oc = curveOf(sk, o, P); if (!oc) continue;
     for (const p of intersect(c, oc, eps)) {
       const t = paramOf(c, p) ?? splineNearest(c.bs, p).t;
       if (t > 1e-6 && t < 1 - 1e-6 && (only || inRange(t, e.range))) ts.push({ t, by: o.id });
@@ -87,6 +90,48 @@ export function splineCrossings(sk: SketchFeature, eid: string, only?: string): 
   }
   ts.sort((a, b) => a.t - b.t);
   return ts.filter((x, i) => i === 0 || x.t - ts[i - 1].t > 1e-6);
+}
+
+/**
+ * Where the other (non-construction) curves of a sketch cross or touch a line, an arc or a circle: how far along it
+ * (a line or arc: 0…1 from its start, its own ends left out; a circle: the angle, 0…2π), where, and which curve.
+ * Sorted along it. Used to trim it back to what it crosses.
+ */
+export function curveCrossings(sk: SketchFeature, eid: string): { t: number; p: V2; by: string }[] {
+  const e = sk.entities.find((x) => x.id === eid);
+  if (!e || (e.kind !== "line" && e.kind !== "arc" && e.kind !== "circle")) return [];
+  const c = curveOf(sk, e); if (!c || c.kind === "bez") return [];
+  const size = Math.max(1, ...sk.points.map((q) => Math.max(Math.abs(q.x), Math.abs(q.y))));
+  const eps = 1e-7 * size;
+  const out: { t: number; p: V2; by: string }[] = [];
+  const P = pointMap(sk);
+  for (const o of sk.entities) {
+    if (o.id === eid || o.kind === "point" || (o as any).construction || o.id === "axX" || o.id === "axY") continue;
+    const oc = curveOf(sk, o, P); if (!oc) continue;
+    for (const p of intersect(c, oc, eps)) {
+      const t = paramOf(c, p); if (t == null) continue;
+      if (c.kind !== "circle" && (t < 1e-7 || t > 1 - 1e-7)) continue;
+      out.push({ t, p: evalC(c, t), by: o.id });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  const span = c.kind === "circle" ? 2 * Math.PI : 1;
+  // the same place twice (two curves crossing it at one spot, a tangent touch found from both sides): once
+  const once = out.filter((x, i) => i === 0 || x.t - out[i - 1].t > 1e-7 * span);
+  if (c.kind === "circle" && once.length > 1 && once[once.length - 1].t - once[0].t > span * (1 - 1e-7)) once.pop();
+  return once;
+}
+/** how far along a line, arc or circle the point nearest `p` is (as curveCrossings measures); null if it isn't one */
+export function curveParamNear(sk: SketchFeature, eid: string, p: V2): number | null {
+  const e = sk.entities.find((x) => x.id === eid); if (!e) return null;
+  const c = curveOf(sk, e); if (!c || c.kind === "bez") return null;
+  if (c.kind === "line") { const vx = c.b[0] - c.a[0], vy = c.b[1] - c.a[1]; return Math.max(0, Math.min(1, ((p[0] - c.a[0]) * vx + (p[1] - c.a[1]) * vy) / (vx * vx + vy * vy))); }
+  const ang = Math.atan2(p[1] - c.c[1], p[0] - c.c[0]);
+  if (c.kind === "circle") return normAngle(ang);
+  // an arc: past either end, the nearer end
+  const da = normAngle(ang - c.t0);
+  if (da <= c.sweep) return da / c.sweep;
+  return da - c.sweep < 2 * Math.PI - da ? 1 : 0;
 }
 
 // --- parametric evaluation: param in [0,1] for line/arc, angle in [0,2π) for circle ---
@@ -176,6 +221,16 @@ function samples(c: Curve): { p: V2; t: number }[] {
   const n = c.kind === "arc" ? Math.max(8, Math.ceil((c.sweep / (2 * Math.PI)) * 96)) : c.bs.length * 32;
   const out = []; for (let i = 0; i <= n; i++) { const t = i / n; out.push({ p: evalC(c, t), t }); }
   return out;
+}
+/** a curve's box [x0, y0, x1, y1], grown by `pad` */
+function curveBox(c: Curve, pad: number): number[] {
+  if (c.kind === "line") return [Math.min(c.a[0], c.b[0]) - pad, Math.min(c.a[1], c.b[1]) - pad, Math.max(c.a[0], c.b[0]) + pad, Math.max(c.a[1], c.b[1]) + pad];
+  // (an arc: its whole circle's box — never too small)
+  if (c.kind === "circle" || c.kind === "arc") return [c.c[0] - c.r - pad, c.c[1] - c.r - pad, c.c[0] + c.r + pad, c.c[1] + c.r + pad];
+  // a spline lies inside the hull of its Bézier pieces' points
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const b of c.bs) for (const q of b) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+  return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
 }
 function bbox(pts: { p: V2 }[]) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const { p } of pts) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } return [x0, y0, x1, y1]; }
 const clampT = (c: Curve, t: number) => (c.kind === "circle" ? t : Math.min(1, Math.max(0, t)));
@@ -277,16 +332,18 @@ export const loopPoly = (segs: Seg[]): V2[] => {
   for (const s of segs) { const p = segPoly(s); out.push(...(out.length ? p.slice(1) : p)); }
   return out;
 };
+// (these run for every shape on every move of a drag: plain indexing, nothing taken apart into new arrays)
 export function polyArea(p: V2[]): number {
   let a = 0;
-  for (let i = 0, n = p.length; i < n; i++) { const [x1, y1] = p[i], [x2, y2] = p[(i + 1) % n]; a += x1 * y2 - x2 * y1; }
+  for (let i = 0, n = p.length; i < n; i++) { const u = p[i], v = p[i + 1 === n ? 0 : i + 1]; a += u[0] * v[1] - v[0] * u[1]; }
   return a / 2;
 }
 export function pointInPoly(pt: V2, poly: V2[]): boolean {
   let inside = false;
+  const x = pt[0], y = pt[1];
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i], [xj, yj] = poly[j];
-    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) inside = !inside;
+    const a = poly[i], b = poly[j], yi = a[1], yj = b[1];
+    if ((yi > y) !== (yj > y) && x < ((b[0] - a[0]) * (y - yi)) / (yj - yi) + a[0]) inside = !inside;
   }
   return inside;
 }
@@ -311,27 +368,41 @@ export function findRegions(sk: SketchFeature): Region[] {
   }
   const eps = ext * 1e-7 + 1e-7;
 
-  // 1. split parameters
+  // 1. split parameters (only curves whose boxes meet can cross: most pairs in a big sketch are nowhere near each other)
   const splits: number[][] = curves.map((c) => (c.kind === "circle" ? [] : [0, 1]));
-  for (let i = 0; i < curves.length; i++)
-    for (let j = i + 1; j < curves.length; j++)
+  const boxes = curves.map((c) => curveBox(c, eps * 20));
+  // (taken left to right, so a curve is only tried against those that start before it ends: the rest are skipped
+  // without being looked at. The splits are sorted afterwards, so the order pairs are found in doesn't matter.)
+  const order = curves.map((_, i) => i).sort((x, y) => boxes[x][0] - boxes[y][0]);
+  for (let oi = 0; oi < order.length; oi++) {
+    const a = boxes[order[oi]];
+    for (let oj = oi + 1; oj < order.length; oj++) {
+      const b = boxes[order[oj]];
+      if (b[0] > a[2]) break;
+      if (a[1] > b[3] || b[1] > a[3]) continue;
+      const i = Math.min(order[oi], order[oj]), j = Math.max(order[oi], order[oj]);
       for (const p of intersect(curves[i], curves[j], eps * 10)) {
         const ti = paramOf(curves[i], p), tj = paramOf(curves[j], p);
         if (ti != null) splits[i].push(ti);
         if (tj != null) splits[j].push(tj);
       }
+    }
+  }
 
   // 2. vertices (merged by tolerance)
   const verts: V2[] = [];
-  const vkey = new Map<string, number>();
+  // (squares numbered rather than named: a vertex is never more than 1e5 squares from the origin, since a square is a
+  // hundred-thousandth of the sketch's extent — and the distance is checked anyway)
+  const vkey = new Map<number, number>();
+  const sq = (x: number, y: number) => (x + 1048576) * 2097152 + (y + 1048576);
   const q = eps * 100;
   const vid = (p: V2): number => {
     const kx = Math.round(p[0] / q), ky = Math.round(p[1] / q);
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
-      const k = vkey.get(`${kx + dx},${ky + dy}`);
+      const k = vkey.get(sq(kx + dx, ky + dy));
       if (k != null && Math.hypot(verts[k][0] - p[0], verts[k][1] - p[1]) < q * 1.5) return k;
     }
-    verts.push(p); vkey.set(`${kx},${ky}`, verts.length - 1); return verts.length - 1;
+    verts.push(p); vkey.set(sq(kx, ky), verts.length - 1); return verts.length - 1;
   };
 
   const edges: Edge[] = [];
@@ -469,12 +540,18 @@ export function findRegions(sk: SketchFeature): Region[] {
 
   // 5. nesting: for each face, holes = outer boundaries directly inside it
   const regions: Region[] = [];
-  const contains = (big: Loop, small: Loop) => big !== small && big.area > small.area && pointInPoly(interiorProbe(small), big.poly);
+  // (each loop's box and a point just inside it, worked out once: asking afresh for every pair of loops made a sketch
+  // of a hundred separate shapes take a tenth of a second to read — on every move of a drag)
+  const info = new Map<Loop, { bb: number[]; probe: V2 }>();
+  const of = (l: Loop) => { let i = info.get(l); if (!i) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const p of l.poly) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } i = { bb: [x0, y0, x1, y1], probe: interiorProbe(l) }; info.set(l, i); } return i; };
+  const inBox = (p: V2, bb: number[]) => p[0] >= bb[0] && p[0] <= bb[2] && p[1] >= bb[1] && p[1] <= bb[3];
+  const contains = (big: Loop, small: Loop) => big !== small && big.area > small.area && inBox(of(small).probe, of(big).bb) && pointInPoly(of(small).probe, big.poly);
   const allFaces = faces;
   for (const f of allFaces) {
     const inside = outerLoops.filter((o) => o !== f && contains(f, o) && !sameLoop(o, f));
     // keep only direct children (not inside another face that is inside f)
-    const direct = inside.filter((o) => !allFaces.some((g) => g !== f && !sameLoop(g, o) && contains(f, g) && contains(g, o)));
+    const within = inside.length ? allFaces.filter((g) => g !== f && contains(f, g)) : [];
+    const direct = inside.filter((o) => !within.some((g) => !sameLoop(g, o) && contains(g, o)));
     // de-dup holes that touch/overlap (a face of the same component) – keep largest
     const holes = direct.filter((o) => !sharesVertexWith(o, f));
     const area = f.area - holes.reduce((s, hh) => s + hh.area, 0);
@@ -486,11 +563,15 @@ export function findRegions(sk: SketchFeature): Region[] {
   }
   return regions.sort((a, b) => b.area - a.area);
 
-  function sameLoop(a: Loop, b: Loop) { return a === b || (Math.abs(a.area - b.area) < eps * 10 && a.poly.length === b.poly.length && pointInPoly(interiorProbe(a), b.poly) && pointInPoly(interiorProbe(b), a.poly)); }
+  function sameLoop(a: Loop, b: Loop) { return a === b || (Math.abs(a.area - b.area) < eps * 10 && a.poly.length === b.poly.length && pointInPoly(of(a).probe, b.poly) && pointInPoly(of(b).probe, a.poly)); }
   function sharesVertexWith(a: Loop, b: Loop) {
     // an outer loop of the face's own component (same vertices) is not a hole
     let shared = 0;
-    for (const p of a.poly) for (const q2 of b.poly) if (Math.hypot(p[0] - q2[0], p[1] - q2[1]) < q) { shared++; if (shared > 1) return true; }
+    const bb = of(b).bb, q2s = q * q;
+    for (const p of a.poly) {
+      if (p[0] < bb[0] - q || p[0] > bb[2] + q || p[1] < bb[1] - q || p[1] > bb[3] + q) continue;
+      for (const k of b.poly) { const dx = p[0] - k[0], dy = p[1] - k[1]; if (dx * dx + dy * dy < q2s) { shared++; if (shared > 1) return true; } }
+    }
     return false;
   }
 }
@@ -514,15 +595,16 @@ function interiorProbe(l: Loop): V2 {
 function findSeed(r: Region): V2 {
   // horizontal scan lines; choose the widest inside interval
   let minY = Infinity, maxY = -Infinity;
-  for (const [, y] of r.outer.poly) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  const op = r.outer.poly;
+  for (let i = 0; i < op.length; i++) { const y = op[i][1]; if (y < minY) minY = y; if (y > maxY) maxY = y; }
   let best: { w: number; p: V2 } = { w: -1, p: r.outer.poly[0] };
   for (let k = 1; k < 12; k++) {
     const y = minY + ((maxY - minY) * k) / 12 + (maxY - minY) * 1e-4;
     const xs: number[] = [];
     for (const poly of r.poly)
       for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i], [xj, yj] = poly[j];
-        if ((yi > y) !== (yj > y)) xs.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
+        const a = poly[i], b = poly[j], yi = a[1], yj = b[1];
+        if ((yi > y) !== (yj > y)) xs.push(((b[0] - a[0]) * (y - yi)) / (yj - yi) + a[0]);
       }
     xs.sort((a, b) => a - b);
     for (let i = 0; i + 1 < xs.length; i += 2) {

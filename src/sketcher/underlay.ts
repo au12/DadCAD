@@ -16,6 +16,7 @@ import type { Viewport } from "../view/viewport";
 import { h, icon, pickFile, readyInput, touchUI } from "../ui/dom";
 import { closeKeypad, openKeypad } from "../ui/keypad";
 import { cornersFromSides, distort, edgePoints, findPaper, fitLens, toGray, undistort, type Gray, type Lens } from "./paper";
+import { OwnGroup } from "../view/dispose";
 
 export interface UnderlayHost {
   vp: Viewport;
@@ -51,7 +52,7 @@ export class UnderlayEditor {
   /** lives in the sketcher's group, so it's in sketch coordinates (mm, on the plane) */
   readonly group = new THREE.Group();
   private photoMesh: THREE.Mesh | null = null;
-  private overlay = new THREE.Group();
+  private overlay: THREE.Group = new OwnGroup();
   private imgs = new Map<string, { img: HTMLImageElement; tex: THREE.Texture } | "loading" | "error">();
   private shown = "";          // signature of what's on screen
   active = false;              // the Photo tool is open
@@ -230,7 +231,7 @@ export class UnderlayEditor {
     const pos: number[] = [];
     for (let i = 0; i + 1 < pts.length; i += 2) pos.push(pts[i][0], pts[i][1], 0, pts[i + 1][0], pts[i + 1][1], 0);
     const mat = new LineMaterial({ color, linewidth: width, depthTest: false, transparent: true, worldUnits: false });
-    mat.resolution.set(this.host.vp.el.clientWidth, this.host.vp.el.clientHeight);
+    mat.resolution.set(...this.host.vp.screenSize());
     const l = new LineSegments2(new LineSegmentsGeometry().setPositions(pos), mat);
     l.renderOrder = 40;
     return l;

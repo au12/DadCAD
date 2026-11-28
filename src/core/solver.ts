@@ -364,7 +364,16 @@ function pastTheEnd(B: Built): Map<string, number> {
  * Solve in place. Geometry is only updated when the solve succeeds. While dragging (`drag` given) the dragged points
  * are pulled towards their targets as far as the constraints allow, everything else moving as little as it can.
  */
-export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = []): SolveResult {
+/**
+ * What should stay as it is, if the constraints allow, while a change is solved: these points where they are, these
+ * circles' and arcs' sizes, these lines' lengths. Wishes, not rules — where they can't all be met the solver gets as
+ * near as it can, and the answer still holds every constraint exactly. Used when a constraint is added between two
+ * things: the one picked first stays put and the other comes to it, keeping its own size, instead of both meeting
+ * half-way and a circle growing to reach a line.
+ */
+export interface Keep { points?: string[]; radii?: string[]; lengths?: string[] }
+
+export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarget[] = [], keep?: Keep): SolveResult {
   try {
     ensureSystemGeometry(sk);
     const once = (hold?: Map<string, number>) => {
@@ -373,6 +382,16 @@ export function solveSketch(sk: SketchFeature, ctx: EvalCtx = {}, drag: DragTarg
       for (const d of drag) {
         const q = B.pt.get(d.point); if (!q) continue;
         goals.push(new Pin("drag", q[0], d.x), new Pin("drag", q[1], d.y));
+      }
+      if (keep) {
+        const at = new Map(sk.points.map((p) => [p.id, p]));
+        for (const id of keep.points ?? []) { const q = B.pt.get(id), p = at.get(id); if (q && p) goals.push(new Pin("keep", q[0], p.x), new Pin("keep", q[1], p.y)); }
+        for (const id of keep.radii ?? []) { const a = B.rad.get(id), e = sk.entities.find((x) => x.id === id); if (a != null && e && (e.kind === "circle" || e.kind === "arc")) goals.push(new Pin("keep", a, e.r)); }
+        for (const id of keep.lengths ?? []) {
+          const e = sk.entities.find((x) => x.id === id); if (!e || e.kind !== "line") continue;
+          const a = B.pt.get(e.p1), b = B.pt.get(e.p2), pa = at.get(e.p1), pb = at.get(e.p2);
+          if (a && b && pa && pb) goals.push(new Distance("keep", a, b, Math.hypot(pa.x - pb.x, pa.y - pb.y)));
+        }
       }
       // a point on a spline keeps its place along the curve as the spline is reshaped — a goal, so other constraints
       // (a line it's also on) can still slide it; dragging it slides it along freely

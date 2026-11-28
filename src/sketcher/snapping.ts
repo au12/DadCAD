@@ -18,6 +18,8 @@
 import type { PlaneDef, V2, Vec3 } from "../core/types";
 import { toLocal } from "../core/vec";
 import { nearestInRange, splineAt, splinePoly, splineSub, type Bez } from "../core/spline";
+import { nearestOnEdge, type ModelEdge, type ModelPt, type ModelSnaps } from "./modelsnap";
+export { modelSnapData, type MeshLike, type ModelEdge, type ModelPt, type ModelSnaps } from "./modelsnap";
 
 export interface SnapConfig {
   enabled: boolean;       // master switch
@@ -85,8 +87,8 @@ export interface Snap {
   rounded?: boolean;
   /** dashed lines to draw: from the point lined up with, or a line's end along its extension */
   guides?: Guide[];
-  /** an edge of the part to light up */
-  edge?: V2[];
+  /** an edge of the part to light up, and what it is in words ("On edge (projected)", "On centre line"…) */
+  edge?: V2[]; edgeName?: string;
   /** identity, so a snap can stay put a little past its reach */
   key?: string;
   /** snaps to choose between here: how many points are within reach (`overlap`), and which option this is of
@@ -97,8 +99,6 @@ export interface Snap {
 export interface SnapPoint { id: string; p: V2; role: "origin" | "center" | "end" | "point" }
 export interface SnapLine { id: string; a: V2; b: V2; axis?: "x" | "y" }
 export interface SnapCircle { id: string; c: V2; r: number; cid: string; arc?: [number, number] }
-export interface ModelPt { p: V2; kind: "corner" | "mid" | "center" | "face"; name: string }
-export interface ModelSnaps { pts: ModelPt[]; edges: { pts: V2[]; lo: V2; hi: V2 }[] }
 export interface SnapSpline { id: string; bs: Bez[]; range?: [number, number] }
 export interface SnapGeom { points: SnapPoint[]; lines: SnapLine[]; circles: SnapCircle[]; splines?: SnapSpline[]; model?: ModelSnaps | null }
 
@@ -182,8 +182,8 @@ interface TrackTag {
   line?: Lineup;
   /** lined up with this point (a dashed guide from it) */
   from?: V2;
-  /** an edge of the part */
-  edge?: V2[];
+  /** an edge of the part, and its name in words */
+  edge?: V2[]; edgeName?: string;
   /** slides along a line of the sketch or an axis: round the position along it to the grid */
   gridAlong?: boolean;
 }
@@ -280,7 +280,7 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
       const tr = splineTrack(sp, sp.id, tolPt, 0, {});
       const r = trackDist(tr, raw); if (r && r.d < tolPt) xs.push({ id: sp.id, tr });
     }
-    if (cfg.model && g.model) for (const e of nearEdges(g.model, raw, tolPt).slice(0, 6)) xs.push({ tr: { t: "line", o: e.a, u: unit(sub(e.b, e.a)), lo: 0, hi: dist(e.a, e.b), id: "edge", tol: 0, prio: 0, tag: {} } });
+    if (cfg.model && g.model) for (const tr of modelTracks(g.model, raw, tolPt, 0, 6)) xs.push({ tr });
     for (let i = 0; i < xs.length; i++) for (let j = i + 1; j < xs.length; j++) {
       if (!xs[i].id && !xs[j].id) continue; // (two of the part's own edges: those are its corners)
       for (const p of trackCross(xs[i].tr, xs[j].tr)) {
@@ -331,7 +331,11 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
     const seen = new Set<string>(), list: Snap[] = [];
     // (a crossing exactly on a point is that point — lines meeting at a corner — not a choice of its own)
     const onPoint = (s: Snap) => s.kind === "int" && cands.some((c) => (c.s.kind === "point" || c.s.kind === "model") && dist(c.s.p, s.p) < q.px * 0.5);
-    for (const c of cands) { const k = c.s.key ?? `${c.s.kind}:${c.s.p[0]}:${c.s.p[1]}`; if (!seen.has(k) && !onPoint(c.s)) { seen.add(k); list.push(c.s); } if (list.length >= 5) break; }
+    // (and anything else that's the very spot a better snap already is — the middle of a face that's on the origin, a
+    // corner of the part where a sketch point sits — is no choice either: one place, one snap. Two sketch points on one
+    // spot stay two: they're different things to join to)
+    const taken = (s: Snap) => s.kind !== "point" && list.some((l) => dist(l.p, s.p) < q.px * 0.5);
+    for (const c of cands) { const k = c.s.key ?? `${c.s.kind}:${c.s.p[0]}:${c.s.p[1]}`; if (!seen.has(k) && !onPoint(c.s) && !taken(c.s)) { seen.add(k); list.push(c.s); } if (list.length >= 5) break; }
     const alts = list.length + 1, alt = pick % alts;
     if (alt < list.length) return { ...list[alt], overlap: list.length, alt, alts };
     choice = { overlap: list.length, alt, alts };
@@ -354,8 +358,7 @@ export function findSnap(g: SnapGeom, q: SnapQuery): Snap {
     }
     for (const c of g.circles) tracks.push({ t: "circle", c: c.c, r: c.r, arc: c.arc, id: "on:" + c.id, tol: tolLn, prio: 0.1, tag: { on: c.id } });
     if (cfg.splines) for (const sp of g.splines ?? []) tracks.push(splineTrack(sp, "on:" + sp.id, tolLn, 0.12, { on: sp.id }));
-    if (cfg.model && g.model) for (const e of nearEdges(g.model, raw, tolLn).slice(0, 4))
-      tracks.push({ t: "line", o: e.a, u: unit(sub(e.b, e.a)), lo: 0, hi: dist(e.a, e.b), id: `edge:${e.a[0].toFixed(3)}:${e.a[1].toFixed(3)}`, tol: tolLn, prio: 0.25, tag: { edge: e.poly } });
+    if (cfg.model && g.model) tracks.push(...modelTracks(g.model, raw, tolLn, 0.25, 4));
   }
   if (cfg.axes) for (const l of g.lines) if (l.axis)
     tracks.push({ t: "line", o: [0, 0], u: l.axis === "x" ? [1, 0] : [0, 1], id: "on:" + l.id, tol: tolLn, prio: 0.3, tag: { on: l.id, gridAlong: true } });
@@ -509,16 +512,25 @@ function splineTrack(sp: SnapSpline, id: string, tol: number, prio: number, tag:
   return { t: "poly", pts, lo: a, hi: b, exact: (p) => splineAt(sp.bs, nearestInRange(sp.bs, p, sp.range).t), id, tol, prio, tag };
 }
 
-/** the nearest bit of each of the part's edges near a point */
-function nearEdges(m: ModelSnaps, p: V2, tol: number): { a: V2; b: V2; poly: V2[]; d: number }[] {
-  const out: { a: V2; b: V2; poly: V2[]; d: number }[] = [];
+/**
+ * The part's edges near a point, nearest first, as things to slide along and to cross: a straight edge as its exact
+ * line, a round one as its exact circle or arc, any other curve as it's drawn (found by its nearest point, corners
+ * included — a point just outside a corner of the drawn curve is still beside it).
+ */
+function modelTracks(m: ModelSnaps, p: V2, tol: number, prio: number, most: number): Track[] {
+  const near: { e: ModelEdge; d: number }[] = [];
   for (const e of m.edges) {
     if (p[0] < e.lo[0] - tol || p[0] > e.hi[0] + tol || p[1] < e.lo[1] - tol || p[1] > e.hi[1] + tol) continue;
-    let bd = tol, bi = -1;
-    for (let i = 0; i + 1 < e.pts.length; i++) { const d = segDist(p, e.pts[i], e.pts[i + 1]).d; if (d < bd) { bd = d; bi = i; } }
-    if (bi >= 0) out.push({ a: e.pts[bi], b: e.pts[bi + 1], poly: e.pts, d: bd });
+    const d = nearestOnEdge(e, p).d;
+    if (d <= tol * 1.6) near.push({ e, d });
   }
-  return out.sort((a, b) => a.d - b.d);
+  near.sort((a, b) => a.d - b.d);
+  return near.slice(0, most).map(({ e }): Track => {
+    const tag: TrackTag = { edge: e.pts, edgeName: e.name };
+    if (e.circle) return { t: "circle", c: e.circle.c, r: e.circle.r, arc: e.circle.arc, id: e.id, tol, prio, tag };
+    if (e.line) { const a = e.pts[0], b = e.pts[e.pts.length - 1]; return { t: "line", o: a, u: unit(sub(b, a)), lo: 0, hi: dist(a, b), id: e.id, tol, prio, tag }; }
+    return { t: "poly", pts: e.pts, lo: e.lo, hi: e.hi, id: e.id, tol, prio, tag };
+  });
 }
 
 /** one track: slide along it — rounding the length (from the start) or the position (along a line) to the grid */
@@ -576,7 +588,7 @@ function compose(p: V2, trs: Track[], g: SnapGeom, q: SnapQuery): Snap {
     s.kind = ons.length > 1 ? "int" : ons[0].tag.ext ? "ext" : "on";
   }
   const edge = trs.find((t) => t.tag.edge);
-  if (edge) { s.edge = edge.tag.edge; if (s.kind === "free") s.kind = "edge"; }
+  if (edge) { s.edge = edge.tag.edge; s.edgeName = edge.tag.edgeName; if (s.kind === "free") s.kind = "edge"; }
   const ln = trs.find((t) => t.tag.line);
   if (ln) { s.line = { ...ln.tag.line!, u: unit(sub(p, ln.tag.line!.from)) }; if (s.kind === "free") s.kind = "dir"; }
   const guides = trs.filter((t) => t.tag.from).map((t) => ({ a: t.tag.from!, b: p }));
@@ -604,7 +616,7 @@ export function snapWords(s: Snap | null, look: NameLookup): string {
     case "tan": parts.push("Tangent"); break;
     case "perp": parts.push("Perpendicular"); break;
     case "ext": parts.push("Extension"); break;
-    case "edge": parts.push("On edge"); break;
+    case "edge": parts.push(s.edgeName ?? "On edge"); break;
     case "on": parts.push(on(s.entity)); break;
   }
   const L = s.line;
@@ -616,82 +628,4 @@ export function snapWords(s: Snap | null, look: NameLookup): string {
   }
   if (s.equal) parts.push(look.kindOf(s.equal) === "line" ? "Equal length" : "Same size");
   return parts.join(" · ");
-}
-
-// ------------------------------------------------------------------ the part under the sketch
-export interface MeshLike { vertices: Float32Array; triangles: Uint32Array; faceGroups: Int32Array; edges: Float32Array; edgeGroups: Int32Array }
-/**
- * Points of the model that matter to a sketch on this plane: in the plane itself (the face it's drawn on, and edges
- * lying in it) — hole and arc centres, corners, edge middles, face centres, and the edges themselves to slide along;
- * and, seen straight through the plane, the corners and centres of edges running parallel to it elsewhere on the part
- * (the top of a boss below, the holes in a face above).
- */
-export function modelSnapData(ms: MeshLike[], pl: PlaneDef): ModelSnaps {
-  const pts: ModelPt[] = [], edges: ModelSnaps["edges"] = [];
-  const addPt = (p: V2, kind: ModelPt["kind"], name: string) => { if (!pts.some((q) => dist(q.p, p) < 1e-4)) pts.push({ p, kind, name }); };
-  const n0 = pl.normal, nl = Math.hypot(...n0) || 1, nrm: Vec3 = [n0[0] / nl, n0[1] / nl, n0[2] / nl];
-  const L = (a: Float32Array, i: number): [number, number, number] => {
-    const v: Vec3 = [a[i * 3], a[i * 3 + 1], a[i * 3 + 2]]; const l = toLocal(pl, v);
-    return [l[0], l[1], (v[0] - pl.origin[0]) * nrm[0] + (v[1] - pl.origin[1]) * nrm[1] + (v[2] - pl.origin[2]) * nrm[2]];
-  };
-  const later: { p: V2; kind: ModelPt["kind"]; name: string }[] = [];
-  for (const m of ms) {
-    // how flat counts as on the plane: a little, for the mesh's rounding
-    let lo = Infinity, hi = -Infinity; for (let i = 0; i < m.vertices.length; i++) { lo = Math.min(lo, m.vertices[i]); hi = Math.max(hi, m.vertices[i]); }
-    const tz = Math.max(1e-3, (hi - lo) * 1e-5);
-    // faces lying in the plane (their centres, and which way round the holes in them are)
-    const onFaces: [V2, V2, V2][] = [];
-    for (let g = 0; g < m.faceGroups.length; g += 2) {
-      const s = m.faceGroups[g], n = m.faceGroups[g + 1];
-      let flat = n > 0, A = 0, cx = 0, cy = 0; const tris: [V2, V2, V2][] = [];
-      for (let t = s; t < s + n && flat; t++) {
-        const a = L(m.vertices, m.triangles[t * 3]), b = L(m.vertices, m.triangles[t * 3 + 1]), c = L(m.vertices, m.triangles[t * 3 + 2]);
-        if (Math.abs(a[2]) > tz || Math.abs(b[2]) > tz || Math.abs(c[2]) > tz) { flat = false; break; }
-        const ar = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
-        A += ar; cx += ar * (a[0] + b[0] + c[0]) / 3; cy += ar * (a[1] + b[1] + c[1]) / 3;
-        tris.push([[a[0], a[1]], [b[0], b[1]], [c[0], c[1]]]);
-      }
-      if (flat && A > 1e-9) { addPt([cx / A, cy / A], "face", "Face center"); onFaces.push(...tris); }
-    }
-    const covered = (p: V2) => onFaces.some(([a, b, c]) => { const s1 = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]), s2 = (c[0] - b[0]) * (p[1] - b[1]) - (c[1] - b[1]) * (p[0] - b[0]), s3 = (a[0] - c[0]) * (p[1] - c[1]) - (a[1] - c[1]) * (p[0] - c[0]); return (s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0); });
-    for (let g = 0; g < m.edgeGroups.length; g += 2) {
-      const s = m.edgeGroups[g], n = m.edgeGroups[g + 1]; if (n < 2) continue;
-      // edges lying in the plane, or parallel to it (all at one height above or below)
-      const pts2: V2[] = []; let z0 = NaN, level = true;
-      for (let k = s; k < s + n; k++) {
-        const q = L(m.edges, k);
-        if (Number.isNaN(z0)) z0 = q[2]; else if (Math.abs(q[2] - z0) > tz) { level = false; break; }
-        const p: V2 = [q[0], q[1]]; if (!pts2.length || dist(pts2[pts2.length - 1], p) > 1e-7) pts2.push(p);
-      }
-      if (!level || pts2.length < 2) continue;
-      const inPlane = Math.abs(z0) <= tz;
-      const put = (p: V2, kind: ModelPt["kind"], name: string) => (inPlane ? addPt(p, kind, name) : later.push({ p, kind, name: name + " (projected)" }));
-      const closed = dist(pts2[0], pts2[pts2.length - 1]) < Math.max(1e-4, tz);
-      if (inPlane) {
-        let lo2: V2 = [Infinity, Infinity], hi2: V2 = [-Infinity, -Infinity];
-        for (const p of pts2) { lo2 = [Math.min(lo2[0], p[0]), Math.min(lo2[1], p[1])]; hi2 = [Math.max(hi2[0], p[0]), Math.max(hi2[1], p[1])]; }
-        edges.push({ pts: pts2, lo: lo2, hi: hi2 });
-      }
-      if (closed && pts2.length >= 8) {
-        const ring = pts2.slice(0, -1); // (the last point is the first again)
-        let cx = 0, cy = 0; for (const p of ring) { cx += p[0]; cy += p[1]; } cx /= ring.length; cy /= ring.length;
-        const rs = pts2.map((p) => dist(p, [cx, cy])), mr = rs.reduce((a, b) => a + b, 0) / rs.length;
-        if (mr > 1e-6 && Math.max(...rs) - Math.min(...rs) < mr * 0.03) put([cx, cy], "center", inPlane ? (covered([cx, cy]) ? "Circle center" : "Hole center") : "Circle center");
-        continue;
-      }
-      if (closed) continue;
-      const a = pts2[0], b = pts2[pts2.length - 1];
-      put(a, "corner", "Corner"); put(b, "corner", "Corner");
-      // the middle by length along it
-      let total = 0; for (let i = 1; i < pts2.length; i++) total += dist(pts2[i - 1], pts2[i]);
-      let acc = 0, mid: V2 = a;
-      for (let i = 1; i < pts2.length; i++) { const l = dist(pts2[i - 1], pts2[i]); if (acc + l >= total / 2) { const t = (total / 2 - acc) / (l || 1); mid = [pts2[i - 1][0] + (pts2[i][0] - pts2[i - 1][0]) * t, pts2[i - 1][1] + (pts2[i][1] - pts2[i - 1][1]) * t]; break; } acc += l; }
-      put(mid, "mid", "Edge midpoint");
-      // an arc: its centre too
-      if (pts2.length > 3 && segDist(mid, a, b).d > total * 0.02) { const c = circumcenter(a, mid, b); if (c) put(c, "center", "Arc center"); }
-    }
-  }
-  // what's in the plane wins where both land on one spot; a few hundred of the rest at most
-  for (const l of later.slice(0, 600)) addPt(l.p, l.kind, l.name);
-  return { pts, edges };
 }

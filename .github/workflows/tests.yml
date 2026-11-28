@@ -80,6 +80,18 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sync
 
+      - name: "The view: a turntable from any view, slides and pinches that hold what's grabbed (desktop + phone)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:nav
+
+      - name: "Sketch snaps to the part behind it: edges, centre lines, outlines, as it was at that step (desktop + phone)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:sketchsnap
+
+      - name: "Sketch tools by taps: Trim in pieces, the first pick stays, tools open whole (desktop + phone)"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:sketchtools
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

@@ -13,6 +13,7 @@ put together, what it promises, and how to add to it.
 | `src/core/solve/system.ts` | The solver: elimination, splitting, Levenberg–Marquardt and its fallbacks, guards, and the diagnosis. |
 | `src/core/solve/linalg.ts` | Sparse factorisation (envelope Cholesky in a bandwidth-reducing order) and the ordered QR the diagnosis uses. |
 | `tests/solver.test.ts` | Every rule's derivatives against finite differences, every constraint the sketcher makes, the diagnosis, dragging, speed. |
+| `tests/solverkeep.test.ts` | A new constraint leaves what was picked first where it is, and what moves the size it was. |
 | `tests/solver-compare.test.ts` | Thousands of random sketches through both this solver and planegcs, every answer checked independently (`tests/ref/checker.ts`). |
 
 ## How a solve goes
@@ -32,6 +33,10 @@ put together, what it promises, and how to add to it.
    - a small nudge off a singular start.
    If a group still fails, it's tried once more without merging first (every parameter from exactly where it is).
    A drag pulls towards the pointer as a soft goal, then polishes to the rules alone, halving the pull if needed.
+   A new constraint can say what should stay (`Keep`, the fourth argument of `solveSketch`: points to stay put, radii
+   and line lengths to stay the size they are) — soft goals of the same kind, so what was picked first stays and what
+   was picked second comes to it. The sketcher first tries with them held hard (`settleKeeping`), so what stays is
+   exact; if that can't be solved it falls back to the soft goals, and a constraint is never refused because of them.
 4. **Guards.** An answer that squashes a line to a point or a circle to nothing (a zero-length line points every way
    at once, so it meets almost anything), or runs off towards infinity (a line parallel to a horizontal one that also
    has to rise "meets" both a hundred million mm out), isn't an answer. Lines whose ends the user joined on purpose are

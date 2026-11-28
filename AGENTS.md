@@ -56,6 +56,13 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 - **Vertical orbit is "grab and tilt":** dragging up moves the near edge up, like tilting the object in your
   hand. Orbit goes round what you grab ("Object Oriented", the default); "classic" round the view centre is a
   setting.
+- **The view is a turntable** (`src/view/turntable.ts`: which way round, how high, and a roll that an orbit takes out
+  as it goes; v0.25): Z stays up from every view, straight overhead and underneath are reached and never passed, and
+  looking straight down "which way round" is read from what's up on screen — so Top turns like any other view. Don't
+  go back to turning about the camera's own up and right (v0.24: Top rolled onto its side and could end upside down).
+  **A slide and a pinch hold what was grabbed:** the pan's scale is taken at the depth of what's under the pointer
+  when it starts (`depthAt`), a pinch zooms about and slides with the point the fingers started on, and re-bases when
+  the fingers change. Shift + middle turns the view. `tests/turntable.test.ts` and `tests/nav.mjs` check it.
 - **Panels make room; they don't hide the part.** When a menu, panel, keypad, Parameters or the banner opens (or
   the window or phone changes shape), the model slides into the uncovered space. If what you're looking at (the
   tool's work, the sketch, else the model) was all in view and no longer fits, the view backs off **just enough**,
@@ -136,6 +143,21 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   never over the snap tag. The photo tool keeps its own magnifier.
 - **Moving lines things up:** Move's (and placed shapes') arrows line up with other bodies' corners, centres and edge
   middles, with a dashed guide and a tag under the arrows (`src/view/movesnap.ts`). Alt / Ctrl / ⌘ moves freely.
+- **A sketch snaps to the part behind it, as it was at that step** (`src/sketcher/modelsnap.ts`, `App.sketchBodies`;
+  v0.25): the bodies of the rolled-back build, less any hidden — never the finished part. Every edge is projected
+  through the plane: straight ones as exact lines (a rim seen edge-on is a line), round ones seen square-on as exact
+  circles or arcs, the rest as polylines; round faces give *Hole center* / *Circle center* end-on and a centre line and
+  an outline side-on (fitted from the mesh's normals, only when the face is seen square or side-on: nothing is made up
+  for a face seen askew). Coordinates are rounded to 1e-5 (the mesh is float32) and each spot is listed once.
+  `tests/modelsnap.test.ts` and `tests/sketchsnap.mjs` check it.
+- **What's picked first stays** (`keepFor`, `settleKeeping` in the sketcher; `Keep` in `core/solver.ts`; v0.25): a
+  constraint between two things leaves the first where it is and brings the other to it, the size it was (Equal: the
+  second changes size where it is; a point put on a line goes to the line). Tried with the first held hard, then as
+  soft goals, then as before — never refused because of it. `tests/solverkeep.test.ts`, `tests/sketchtools.mjs`.
+- **Trim leaves what's left constrained** (`applyTrim` in `sketcher/ops.ts`, a pure function like the other ops): a
+  circle between two crossings becomes an arc under the same id; pieces keep level / upright / parallel, an arc its
+  centre and radius; cut ends stay on what cut them. Trim's tap looks for entities only (a point under the tap isn't
+  what's being trimmed). `tests/sketchtrim.test.ts`.
 - **Photo-tracing underlay** is a top-priority, high-use feature. Treat regressions there as serious.
 
 ### Modeling
@@ -247,6 +269,20 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   the version the server already has (every rebuild re-saves for the thumbnail) goes up only when its picture is new,
   and a `409` for it isn't a clash. Deleting the open part must not save it on the way out (`newProject(false)`).
   `tests/sync.mjs` and `tests/server.test.ts` check it.
+- **What's drawn and redrawn is disposed of** (`src/view/dispose.ts`; v0.25): a group that's cleared and refilled on
+  every move (a sketch's lines, a tool's preview, the photo overlay) is an `OwnGroup`, whose `clear()` frees its
+  geometry; anything else taken out of the scene for good goes through `disposeObject`. Left to three.js, every redraw
+  stayed on the graphics card (993 geometries after a thousand actions, v0.24). **Materials are not disposed** in
+  those paths: freeing the last of a kind makes three.js recompile its shader on the next redraw (13 ms a redraw).
+  `renderer.info.memory.geometries` is what the random-input run watches.
+- **No layout reads in a redraw.** `vp.worldToScreen`, `pixelSize` and `screenSize()` use the size kept at the last
+  resize; `el.clientWidth` after adding a label makes the browser lay the page out again, once per label (half of a
+  sketch redraw until v0.25). A sketch's labels are remade once a frame when the view moves (`onCamera`), and `pt` /
+  `ent` use tables for the length of a redraw (`looked`): don't call them in a loop outside one on a big sketch.
+- **`clear(el)` blurs before it empties** (`src/ui/dom.ts`): a focused box's blur commits its value and can redraw the
+  element being emptied; removing children one by one then threw half-way (v0.24, a tool half-opened).
+- **Pointer capture goes through `capture(el, id)`** (`src/ui/dom.ts`): `setPointerCapture` throws for a pointer the
+  browser has already let go of.
 - **File pickers go through `pickFile`** (`src/ui/dom.ts`): the input sits in the page while the picker is open (iOS
   can drop a detached one and its file), and an iPhone or iPad gets no extension-only `accept` (iOS greys out every
   file whose type it doesn't know — .stl, .3mf, .step, .dxf); MIME types like `image/*` are fine. Check the file once
@@ -454,6 +490,10 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:mobile` | Phone polish: start screen clear of the side buttons, menus whose names fit, the action bar within the screen, Share for STEP / DadCAD, file pickers iOS can use, a photo-only sketch kept, saved when put away, a new version a tap away, a deleted part stays deleted, the top bar below an iPhone's clock | CI runs it |
 | `npm run test:sync` | Two devices on one part: brought up to date back in front, asked on a clash, *Keep both* keeps both | CI runs it |
 | `npm run test:buildvolume` | The floor grid covers the bed; the build-volume box follows the printer's size, lights its button, hides in sketches, is remembered; desktop + phone | CI runs it |
+| `npm run test:nav` | The view: Top turns level and never ends upside down, overhead reached and not passed, a tilted view comes level, a slide and the wheel hold what's under the pointer, Shift + middle turns, a pinch holds what's between the fingers (also as fingers come and go); desktop + phone | CI runs it |
+| `npm run test:sketchsnap` | A sketch snaps to the part behind it: as it was at that step, a hole's rim as a true circle, edges below a plane, a boss's centre line and sides from the front, a hidden body left out; desktop + phone | CI runs it |
+| `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
+| `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
@@ -469,6 +509,9 @@ in the README. Don't remove or let any of them go stale.
   failed on CI for v0.23.0 and v0.23.1 while passing locally. Aim taps at spots checked to hit what's meant alone (the
   canvas on top, the hit test answering it), so a pass can't come from a tap landing on a label, and put panels away as
   the app does (`backStep`, the keypad's keys), never by removing their elements: the app still thinks they're open.
+- **A speed-up of something that must give the same answer is checked against the old code** on thousands of random
+  inputs before the old code goes (`findRegions`, v0.25: identical on 7,000 sketches), and keeps a test with answers
+  worked out by hand (`tests/regions.test.ts`). `tests/accuracy.test.ts` holds every modeling tool to the exact volume.
 - Check both a phone viewport (upright *and* on its side) and a desktop for anything visible.
 - **Tutorials are paused** (greyed out, "Coming soon"): don't write tutorial tests, don't build tutorial
   screenshots, don't update tutorial steps — until Adam un-pauses them.
@@ -480,6 +523,7 @@ in the README. Don't remove or let any of them go stale.
 - Auto-focusing inputs or summoning the system keyboard on touch devices.
 - Writing over another device's newer save without asking; a file input that isn't in the page, or an extension-only
   `accept` on iOS (use `pickFile`).
+- A view that rolls, flips over the top, or lets go of what was grabbed in a slide or a pinch.
 - Jarring camera moves: Fit all where the work would do, a zoom where a slide would do, moving a view you set
   yourself, or rescaling when a panel opens on a part that still fits.
 - Whole-app restyles, new colour schemes or layout overhauls without previews and a yes (see Graphite).
