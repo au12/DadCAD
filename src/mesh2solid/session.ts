@@ -1,7 +1,7 @@
 // One file's import, kept in the worker for whatever's asked of it next. The file is read and welded once; its faces
 // are found once per tolerance; each finished result is remembered. So switching Steps ↔ Solid, leaving a step in the
 // solid or trying another tolerance starts from what's already known, never from reading the file again.
-import { type Prepared, type PrepareHooks, prepareMesh, readJoined, turnMesh } from "./convert";
+import { type Prepared, type PrepareHooks, prepareMesh, prepareTrued, readJoined, turnMesh } from "./convert";
 import type { RawMesh } from "./mesh";
 import { type ConvertEvents, type ConvertOptions, type ConvertResult, convertPrepared } from "./pipeline";
 import { triLabels } from "./segment";
@@ -81,7 +81,7 @@ export class ImportSession {
         if (now - last > 120) { last = now; ev.onRoles?.(role.slice(), false); }
       },
     };
-    const p = prepareMesh(square ? turnMesh(this.raw, square) : this.raw, progress, tolerance, hooks);
+    const p = square ? prepareMesh(turnMesh(this.raw, square), progress, tolerance, hooks) : prepareTrued(this.raw, progress, tolerance, hooks);
     this.stats.prepares++;
     this.prepared.set(tk, p);
     if (this.prepared.size > 2) this.prepared.delete(this.prepared.keys().next().value!);

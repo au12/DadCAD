@@ -1,4 +1,5 @@
-// The import test corpus (tests/corpus/manifest.json): twelve real downloads — SolidWorks, Onshape, Fusion 360,
+// The import test corpus (tests/corpus/manifest.json): real downloads (twelve in v0.26, twelve more in v0.26.2, fifty
+// in v0.27) — SolidWorks, Onshape, Fusion 360,
 // FreeCAD, OpenSCAD and Tinkercad parts, two 3MF among them — each brought in as the app does, built again from its
 // steps as the app reads them (from the import's STEP), and held to what it gave when the corpus came in (v0.26).
 // Also the corpus's STEP twins (the same parts as their CAD wrote them) and its parser cases. The files aren't kept in
@@ -65,6 +66,41 @@ const expect: Record<string, { faces?: number; tree?: boolean; sketches?: number
   "DC-068": { faces: 100, steps: 5, was: "the same" },
   "DC-069": { faces: 13, steps: 10, vol: 0.002, was: "the same" },
   "DC-097": { mesh: true, was: "the same, its 98 stray facets left in" },
+  // thirty-one of the fifty of v0.27 (printer, robot and keyboard parts; what they were before it in `was`): the ones
+  // that come back in under about twelve seconds. node bench/meshimport.mjs has the rest
+  "DC-110": { faces: 790, was: "674 faces, no sketches, 9 edges and holes as steps" },
+  "DC-111": { faces: 18, steps: 2, was: "the same" },
+  "DC-114": { faces: 16, tree: true, steps: 20, was: "68 faces, no sketches, 0 edges and holes as steps" },
+  "DC-116": { faces: 125, was: "the same" },
+  "DC-117": { faces: 255, was: "the same" },
+  "DC-118": { faces: 245, steps: 3, was: "a mesh" },
+  "DC-120": { faces: 50, steps: 2, was: "42 faces, no sketches, 3 edges and holes as steps" },
+  "DC-121": { faces: 40, steps: 6, was: "the same" },
+  "DC-123": { faces: 335, was: "the same" },
+  "DC-124": { faces: 65, steps: 4, was: "the same" },
+  "DC-125": { faces: 350, steps: 1, was: "the same" },
+  "DC-129": { faces: 35, steps: 10, was: "41 faces, no sketches, 8 edges and holes as steps" },
+  "DC-130": { faces: 215, was: "the same" },
+  "DC-131": { faces: 205, steps: 14, was: "the same" },
+  "DC-133": { faces: 555, steps: 6, was: "the same" },
+  "DC-134": { faces: 20, tree: true, steps: 4, was: "the same" },
+  // (the jam nut: its M42x3 thread was dropped with its hole, and the nut came in with a plain hole, 17% too heavy)
+  "DC-135": { faces: 11, tree: true, steps: 10, vol: 0.006, was: "39 faces, sketches, no steps, and its thread gone" },
+  "DC-136": { faces: 14, tree: true, steps: 1, was: "the same" },
+  // (740 and 1,120 triangles: the true round faces hold 0.5% and 1.2% less than their coarse facets)
+  "DC-137": { faces: 15, vol: 0.006, was: "the same" },
+  "DC-138": { faces: 22, tree: true, was: "the same" },
+  "DC-143": { faces: 205, was: "the same" },
+  "DC-144": { faces: 110, steps: 7, was: "the same" },
+  "DC-145": { mesh: true, was: "the same" },
+  "DC-149": { faces: 440, was: "the same" },
+  "DC-151": { faces: 35, tree: true, steps: 15, was: "the same" },
+  "DC-152": { faces: 80, steps: 1, was: "71 faces, no sketches, 0 edges and holes as steps" },
+  "DC-153": { mesh: true, was: "the same" },
+  "DC-154": { faces: 85, steps: 3, was: "the same" },
+  "DC-155": { faces: 70, tree: true, steps: 13, was: "the same" },
+  "DC-156": { faces: 35, tree: true, was: "the same" },
+  "DC-157": { faces: 6, tree: true, vol: 0.015, was: "the same" },
 };
 for (const [id, e] of Object.entries(expect)) {
   if (!have(id)) continue;
@@ -75,7 +111,7 @@ for (const [id, e] of Object.entries(expect)) {
   const ms = Date.now() - t0;
   // (what came back as steps, counted by what they make: each rounded or bevelled edge, each hole, pocket and thread)
   const st = r.report?.steps ?? {}, nSteps = (st.fillets ?? 0) + (st.chamfers ?? 0) + (st.holes ?? 0) + (st.threads ?? 0) + (st.pockets ?? 0);
-  const what = `${r.kind} ${r.report?.faces} faces, tree ${JSON.stringify(r.report?.tree ?? null)}, steps ${JSON.stringify(st)}, ${ms} ms (before v0.26: ${e.was})`;
+  const what = `${r.kind} ${r.report?.faces} faces, tree ${JSON.stringify(r.report?.tree ?? null)}, steps ${JSON.stringify(st)}, ${ms} ms (before: ${e.was})`;
   if (e.mesh) {
     // (a solid that wouldn't close is no answer: a mesh, or a solid that reads back)
     if (r.kind === "solid") { const t = await rebuilt(r); check(`corpus ${id}: ${name} — a solid that reads back, or the mesh`, !t.problems.length && near(t.volume("imp"), vol, 0.02), `${what} ${t.problems.join("; ")}`); }

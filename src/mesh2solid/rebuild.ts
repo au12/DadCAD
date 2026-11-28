@@ -112,6 +112,83 @@ function section(solid: Shape, o: V3, n: V3, x: V3, size: number, half = false):
   });
 }
 
+/**
+ * Sections with their corners set true. The kernel finds where a plane cuts the solid to a few hundred-thousandths of a
+ * millimetre, so two layers' outlines of one wall sit that far apart — and extruded and joined, walls that almost line
+ * up are what the kernel's booleans fail on (they take walls exactly flush). Each corner's place along the frame's x
+ * and y is set to the solid's own wall there when it has one square to that axis, else to the mean of the corners
+ * within a few ten-thousandths of it, across all the layers; straight edges and arcs are drawn again between them. A
+ * face with any other kind of edge, or one that doesn't come out the same size facing the same way, is left as it was.
+ */
+function trueSections(S: Face[][], fr: Frame, shape: Shape, d: V3): Face[][] {
+  const TAU = 2e-4;
+  try {
+    // the solid's walls square to the frame's x or y: where they stand
+    const wallU: number[] = [], wallV: number[] = [];
+    for (const f of shape.faces) {
+      if (f.geomType !== "PLANE") continue;
+      const c = f.center, n = f.normalAt(c);
+      if (Math.abs(dot(n, d)) > 1e-9) continue;
+      if (Math.abs(dot(n, fr.x)) > 1 - 1e-12) wallU.push(dot(sub(c, fr.o), fr.x));
+      else if (Math.abs(dot(n, fr.y)) > 1 - 1e-12) wallV.push(dot(sub(c, fr.o), fr.y));
+    }
+    const parts = S.map((fs) => fs.map((f) => ({ f, wires: f.wires.map((w) => w.edges.map((e) => ({ e, t: e.geomType, a: loc2(fr, e.startPoint), b: loc2(fr, e.endPoint), h: dot(sub(e.startPoint, fr.o), fr.n) }))) })));
+    const us: number[] = [], vs: number[] = [];
+    for (const l of parts) for (const p of l) for (const w of p.wires) for (const x of w) { us.push(x.a[0], x.b[0]); vs.push(x.a[1], x.b[1]); }
+    const snapper = (vals: number[], walls: number[]) => {
+      const sorted = [...vals].sort((a, b) => a - b), groups: { lo: number; hi: number; to: number }[] = [];
+      for (let i = 0; i < sorted.length;) {
+        let j = i, sum = 0;
+        while (j < sorted.length && (j === i || sorted[j] - sorted[j - 1] <= TAU)) sum += sorted[j++];
+        const mean = sum / (j - i);
+        let to = mean, bd = TAU;
+        for (const w of walls) { const dd = Math.abs(w - mean); if (dd <= bd) { bd = dd; to = w; } }
+        groups.push({ lo: sorted[i], hi: sorted[j - 1], to });
+        i = j;
+      }
+      return (x: number) => { let lo = 0, hi = groups.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (groups[m].hi < x) lo = m + 1; else hi = m; } return groups[lo] && x >= groups[lo].lo - 1e-12 ? groups[lo].to : x; };
+    };
+    const su = snapper(us, wallU), sv = snapper(vs, wallV);
+    return parts.map((l) => l.map(({ f, wires }) => {
+      // (drawn the way the wire runs, or the other way round: whichever gives a face that looks along the frame's normal)
+      const build = (back: boolean): Face | null => {
+        const made: Wire[] = [];
+        for (const w0 of wires) {
+          const w = back ? [...w0].reverse() : w0;
+          const edges: Edge[] = [];
+          for (const x of w) {
+            const P = (q: [number, number]): V3 => add(add(fr.o, scale(fr.n, x.h)), add(scale(fr.x, su(q[0])), scale(fr.y, sv(q[1]))));
+            const a = P(back ? x.b : x.a), b = P(back ? x.a : x.b), gone = Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-9;
+            if (x.t === "LINE") { if (!gone) edges.push(K.line(a, b)); continue; }
+            const ci = x.t === "CIRCLE" ? x.e.circle() : null;
+            if (!ci) return null;
+            if (Math.hypot(x.a[0] - x.b[0], x.a[1] - x.b[1]) < 1e-7) { edges.push(K.circle(ci.radius, ci.center, back ? scale(ci.axis, -1) : ci.axis)); continue; }
+            if (gone) continue;
+            edges.push(K.arc(a, x.e.pointAt(0.5), b));
+          }
+          if (!edges.length) return null;
+          made.push(K.wire(edges));
+        }
+        // (the outer boundary first, as planarFace wants it)
+        const o = outerOf(made, fr);
+        return K.planarFace(o, made.filter((w) => w !== o));
+      };
+      try {
+        const a0 = f.area();
+        for (const back of [false, true]) {
+          const g = build(back);
+          if (!g) return f;
+          const a1 = g.area();
+          if (!(Math.abs(a1 - a0) <= 1e-4 * a0 + 1e-6)) { D("  trued: area", a1, "was", a0); return f; }
+          if (dot(g.normalAt(g.center), fr.n) > 0.999) return g;
+        }
+        D("  trued: faces the other way both ways");
+        return f;
+      } catch (e: any) { D("  trued: threw", e?.message ?? e); return f; }
+    }));
+  } catch (e: any) { D("  trued: all threw", e?.message ?? e); return S; }
+}
+
 /** a region in a plane: its boundary (the outer wire first, then holes) and its area */
 interface Region { wires: Wire[]; area: number }
 /** points along an edge, as plane coordinates */
@@ -401,13 +478,19 @@ export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, 
   const eps = Math.max(1e-6, size * 1e-7);
   const areas = faces.map((f) => f.area()), total = areas.reduce((a, b) => a + b, 0);
   const vol = shape.volume();
-  const dirs: V3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
-  [...infos.keys()].filter((i) => infos[i].type === "plane").sort((a, b) => areas[b] - areas[a]).slice(0, 3).forEach((i) => { const n = infos[i].n!; if (!dirs.some((x) => Math.abs(dot(x, n)) > PAR)) dirs.push(unit(n)); });
+  // the directions most of the part runs along: the axes and every flat face's normal, by how much of the surface is a
+  // cap or a wall along each (the three biggest faces' normals alone missed the way a part runs when its caps are
+  // small: a profile pushed sideways)
+  const all: V3[] = [[0, 0, 1], [1, 0, 0], [0, 1, 0]];
+  [...infos.keys()].filter((i) => infos[i].type === "plane").sort((a, b) => areas[b] - areas[a]).slice(0, 40).forEach((i) => { const n = infos[i].n!; if (!all.some((x) => Math.abs(dot(x, n)) > PAR)) all.push(unit(n)); });
   const out: Tree[] = [];
-  // (with faces no sketch makes, the pieces that need them cost booleans and a STEP each: only the two directions
-  // most of the part runs along are tried)
   const share = (d: V3) => infos.reduce((s, f, i) => s + ((f.type === "plane" && (isCap(f, d) || isWall(f, d))) || (f.type === "cylinder" && isAlong(f, d)) ? areas[i] : 0), 0);
-  const tryDirs = infos.some((f) => f.type === "other") ? dirs.map((d, k) => ({ d, k, s: share(d) })).sort((a, b) => b.s - a.s || a.k - b.k).slice(0, 2).map((x) => x.d) : dirs;
+  // (with faces no sketch makes, the pieces that need them cost booleans and a STEP each: only the two directions
+  // most of the part runs along are tried; otherwise the best four)
+  const ranked = all.map((d, k) => ({ d, k, s: share(d) })).sort((a, b) => b.s - a.s || a.k - b.k);
+  // (tried in the old order — up first, then the other axes, then the part's own directions — so trees that tie on
+  // sketches come out as they did: a plate with ribs two ways is the plate from above, not from its end)
+  const tryDirs = ranked.slice(0, infos.some((f) => f.type === "other") ? 2 : 4).sort((a, b) => a.k - b.k).map((x) => x.d);
   for (const d of tryDirs) {
     try {
       const t = mainAndPieces(shape, faces, infos, areas, total, vol, d, size, eps, units, body, stepTol);
@@ -443,6 +526,10 @@ function mainAndPieces(shape: Shape, faces: Face[], infos: FaceInfo[], areas: nu
   const addAll = shape.cut(main.prism), cutAll = main.prism.cut(shape);
   const adds = pieces(addAll), cuts = pieces(cutAll);
   D("  along", d.join(","), "adds", adds.length, "cuts", cuts.length);
+  // (what the layers hold, less what the part holds, is what's to cut less what's to add: when it isn't, a boolean gave
+  // back something else — SMLib's can, without saying so — and nothing built on it would be this part)
+  { const vp = main.prism.volume(), va = adds.reduce((s, x) => s + x.volume(), 0), vc = cuts.reduce((s, x) => s + x.volume(), 0);
+    if (Math.abs(vp - vol - (vc - va)) > Math.max(2e-3 * vol, 4 * minV)) { D("  along", d.join(","), "the pieces don't add up: layers", vp, "part", vol, "to add", va, "to cut", vc); return null; } }
   if (adds.length + cuts.length > 8) return null;
   const feats = [...main.features];
   let sketches = main.sketches, pieceCount = 0, pieceVol = 0;
@@ -616,10 +703,17 @@ function extrudeTree(shape: Shape, d: V3, levels: number[], size: number, units:
   const base: V3 = scale(d, levels[0]);
   const fr0 = frameFor(d, base);
   const layers: { lo: number; hi: number; mid: number; S: Face[]; R: Region[] }[] = [];
+  // every level's section first, then their corners set on the solid's own walls and on each other (`trueSections`)
+  const cutAt: { mid: number; S: Face[] }[] = [];
   for (let i = 0; i + 1 < levels.length; i++) {
     const mid = sectionAt(levels[i], levels[i + 1]);
     const S = section(shape, scale(d, mid), d, fr0.x, size).filter((f) => f.area() > aeps);
     if (!S.length) return (D("null at extrudeTree: no section"), null);
+    cutAt.push({ mid, S });
+  }
+  const trued = trueSections(cutAt.map((c) => c.S), fr0, shape, d);
+  for (let i = 0; i + 1 < levels.length; i++) {
+    const mid = cutAt[i].mid, S = trued[i];
     const R = S.map((f) => regionOf(f, fr0));
     // the same section as the layer below: one taller layer
     const prev = layers[layers.length - 1];

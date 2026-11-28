@@ -10,7 +10,16 @@ export interface Square { R: number[]; degrees: number }
 const AXES: V3[] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 
 /** null when the part is square already (to half a degree), or has too few flat faces to say */
-export function squareUp(p: Prepared): Square | null {
+export function squareUp(p: Prepared): Square | null { return squareTurn(p, 0.5); }
+/**
+ * A part a hair off square — under half a degree, as one exported where it sat in an assembly is (a Voron hinge at
+ * 0.065°) — and the turn that sets it exactly square. Nobody means such a tilt, and everything after it goes wrong by
+ * microns: walls that should line up layer to layer sit 0.005 mm apart, and the kernel's joins of those fail. Null when
+ * it's square to a few millionths, or tilted for real (`squareUp`'s, offered in the review).
+ */
+export function hairOff(p: Prepared): Square | null { const s = squareTurn(p, 0.003); return s && s.degrees < 0.5 ? s : null; }
+/** the turn that stands the part's main flat faces on the axes, when it's at least `min` degrees */
+function squareTurn(p: Prepared, min: number): Square | null {
   const { topo, regions } = p;
   let total = 0;
   for (let t = 0; t < topo.nf; t++) total += topo.TA[t];
@@ -71,6 +80,6 @@ export function squareUp(p: Prepared): Square | null {
     ];
   }
   const degrees = (Math.acos(Math.max(-1, Math.min(1, (R[0] + R[4] + R[8] - 1) / 2))) * 180) / Math.PI;
-  if (degrees < 0.5) return null;
+  if (degrees < min) return null;
   return { R, degrees };
 }

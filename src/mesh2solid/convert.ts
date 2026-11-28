@@ -3,6 +3,7 @@
 import * as fit from "./fit";
 import { type RawMesh, Topo, MeshError, compact, fixWinding, readTriangles, volume, weld } from "./mesh";
 import { bodies, closeGaps, dropFlaps, fixTJunctions, orientPieces } from "./repair";
+import { hairOff } from "./square";
 import { type Region, estimateSag, regionAdjacency, segment, triLabels } from "./segment";
 import { findThreads } from "./threads";
 import { joinPieces } from "./join";
@@ -13,6 +14,8 @@ import { type V3, add, dot, scale, sub } from "./la";
 export { MeshError };
 
 export interface Prepared {
+  /** it sat a hair off square and was set square first: by this many degrees (`prepareTrued`) */
+  trued?: number;
   topo: Topo;
   regions: Region[];
   tol: number;
@@ -42,12 +45,27 @@ export function autoTolerance(scale: number) { return Math.min(0.01, Math.max(0.
  *  overlapping pieces aren't joined — `prepareJoined` does that, as the import does) */
 export function prepare(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number, square?: number[]): Prepared {
   const read = readMesh(bytes, name, progress);
-  return prepareMesh(square ? turnMesh(read, square) : read, progress, tolerance);
+  return square ? prepareMesh(turnMesh(read, square), progress, tolerance) : prepareTrued(read, progress, tolerance);
+}
+/**
+ * `prepareMesh`, with a part that sits a hair off square (`hairOff`: under half a degree) set exactly square first —
+ * turned about its own middle, so it stays where it is — and its faces found again on that. `trued` says by how much.
+ */
+export function prepareTrued(read: RawMesh & { thinnedFrom?: number; joined?: number; skipped?: number }, progress?: Progress, tolerance?: number, hooks: PrepareHooks = {}): Prepared {
+  const p = prepareMesh(read, progress, tolerance, hooks);
+  const h = hairOff(p);
+  if (!h) return p;
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < read.V.length; i++) { const k = i % 3; if (read.V[i] < lo[k]) lo[k] = read.V[i]; if (read.V[i] > hi[k]) hi[k] = read.V[i]; }
+  const c = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+  const q = prepareMesh(turnMesh(read, h.R, c), progress, tolerance, hooks);
+  q.trued = h.degrees;
+  return q;
 }
 /** `prepare`, its overlapping pieces joined into one first, as the import works on it */
 export async function prepareJoined(bytes: Uint8Array, name: string, progress?: Progress, tolerance?: number, square?: number[]): Promise<Prepared> {
   const read = await readJoined(bytes, name, progress);
-  return prepareMesh(square ? turnMesh(read, square) : read, progress, tolerance);
+  return square ? prepareMesh(turnMesh(read, square), progress, tolerance) : prepareTrued(read, progress, tolerance);
 }
 
 /** the file read and welded (`readMesh`), and its overlapping pieces joined into one (join.ts) */
@@ -58,12 +76,12 @@ export async function readJoined(bytes: Uint8Array, name: string, progress?: Pro
   return j ? { ...j.mesh, thinnedFrom: raw.thinnedFrom, joined: j.pieces, skipped: raw.skipped } : raw;
 }
 
-/** the mesh turned (3×3 row-major: p' = R p) — Stand it square */
-export function turnMesh<M extends RawMesh>(m: M, R: number[]): M {
+/** the mesh turned (3×3 row-major: p' = R p, or about `about`: p' = c + R (p − c)) — Stand it square */
+export function turnMesh<M extends RawMesh>(m: M, R: number[], about: number[] = [0, 0, 0]): M {
   const V = new Float64Array(m.V.length);
   for (let i = 0; i < V.length; i += 3) {
-    const x = m.V[i], y = m.V[i + 1], z = m.V[i + 2];
-    V[i] = R[0] * x + R[1] * y + R[2] * z; V[i + 1] = R[3] * x + R[4] * y + R[5] * z; V[i + 2] = R[6] * x + R[7] * y + R[8] * z;
+    const x = m.V[i] - about[0], y = m.V[i + 1] - about[1], z = m.V[i + 2] - about[2];
+    V[i] = about[0] + R[0] * x + R[1] * y + R[2] * z; V[i + 1] = about[1] + R[3] * x + R[4] * y + R[5] * z; V[i + 2] = about[2] + R[6] * x + R[7] * y + R[8] * z;
   }
   return { ...m, V };
 }

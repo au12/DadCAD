@@ -854,8 +854,24 @@ function surfaceFor(m: Model, pts: V3[]) {
   if (m.type === "torus") {
     let f = frameOf(m.center, m.axis);
     f = turnFrame(f, seamAngle(f, pts));
-    const phi = widestGap(pts.map((q) => tubeAngle(f, m.major, q)));
-    return torusSurface(f, m.major, m.minor, phi, phi + 2 * Math.PI);
+    // round the tube, only as far as the face goes (and a little more): a torus closed both ways — round its axis and
+    // round its tube — is a surface SMLib's mesher gives up on for some faces, which then had no triangles at all
+    // (holes in the view, and a part "off the mesh" by the hole's size: every round going round a corner, until v0.27)
+    const tube = pts.map((q) => tubeAngle(f, m.major, q));
+    const phi = widestGap(tube);
+    const norm = (a: number) => ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    let lo = 2 * Math.PI, hi = 0;
+    for (const a of tube) { const d = norm(a - phi); lo = Math.min(lo, d); hi = Math.max(hi, d); }
+    const gap = lo + (2 * Math.PI - hi), more = Math.min(0.3, gap / 4);
+    if (!(hi > lo) || gap < 0.2) return torusSurface(f, m.major, m.minor, phi, phi + 2 * Math.PI);
+    let from = phi + lo - more, to = phi + hi + more;
+    if (m.minor >= m.major) {
+      // (a lemon — its tube crosses its own axis: only the outside of it, short of where it meets the axis)
+      const edge = Math.acos(-m.major / m.minor) - 0.02, mid = (from + to) / 2, turn = Math.round(mid / (2 * Math.PI)) * 2 * Math.PI;
+      from = Math.max(from, turn - edge); to = Math.min(to, turn + edge);
+      if (!(to > from) || lo + phi < from - 1e-9 || hi + phi > to + 1e-9) return torusSurface(f, m.major, m.minor, phi, phi + 2 * Math.PI);
+    }
+    return torusSurface(f, m.major, m.minor, from, to);
   }
   throw new Error("surface " + (m as any).type);
 }

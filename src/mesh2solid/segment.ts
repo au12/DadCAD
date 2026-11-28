@@ -1056,6 +1056,24 @@ export function stripFillets(topo: Topo, regions: Region[], tol: number, maxAngl
   }
   const cand = new Set(regions.filter(narrow).map((r) => r.id));
   const merged: Region[] = [], gone = new Set<number>();
+  // how far this mesh's facets sag off its round faces (their middles off the fitted surface): what its mesher allowed.
+  // 0 when it has no round face to tell by
+  let sagOf = -1;
+  const meshSag = (): number => {
+    if (sagOf >= 0) return sagOf;
+    sagOf = 0;
+    for (const r of regions) {
+      const ty = r.model?.type;
+      if (!(ty === "cylinder" || ty === "cone" || ty === "sphere" || ty === "torus") || r.tris.length < 8 || narrow(r)) continue;
+      const d = topo.regionData(r.tris);
+      const ds: number[] = [];
+      for (let i = 0; i < r.tris.length; i++) ds.push(Math.abs(fit.distance1(r.model!, d.C[3 * i], d.C[3 * i + 1], d.C[3 * i + 2])));
+      // (its typical facet, not a stray long one)
+      ds.sort((a, b) => a - b);
+      sagOf = Math.max(sagOf, ds[Math.floor(0.9 * (ds.length - 1))]);
+    }
+    return sagOf;
+  };
   const outwardOf = (r: Region): V3 => { let n: V3 = [0, 0, 0]; for (const t of r.tris) n = addScaled(n, [topo.TN[3 * t], topo.TN[3 * t + 1], topo.TN[3 * t + 2]], topo.TA[t]); return unit(n); };
   const attempt = (comp: number[], A: Region, B: Region): { tris: number[]; model: Model } | { drop: number[] } | null => {
       const nA = outwardOf(A), nB = outwardOf(B);
@@ -1112,6 +1130,23 @@ export function stripFillets(topo: Topo, regions: Region[], tol: number, maxAngl
       if (off.length) return { drop: off };
       const tris = comp.flatMap((k) => byId.get(k)!.tris);
       const dd = topo.regionData(tris);
+      // a round, or a chamfer? Flat facets across a corner are a round only if a mesher would have cut a round that
+      // coarsely: the arc's sag over each facet no more than this mesh's rounds sag elsewhere (or a few tolerances). A
+      // 0.4 mm chamfer between two walls is one flat facet "on" a 0.4 mm round at its edges and 0.12 mm off it in the
+      // middle, in a file whose real rounds sag a thousandth — every Voron part's chamfers came in as rounds until v0.27
+      { const dirs: V3[] = [];
+        for (let i = 0; i < tris.length; i++) {
+          const t = tris[i];
+          const a = topo.vertex(topo.F[3 * t]), b = topo.vertex(topo.F[3 * t + 1]), cc = topo.vertex(topo.F[3 * t + 2]);
+          const longest = Math.max(Math.hypot(...sub(a, b)), Math.hypot(...sub(b, cc)), Math.hypot(...sub(cc, a)));
+          if (topo.TA[t] < 2 * tol * longest) continue;
+          const n: V3 = [dd.N[3 * i], dd.N[3 * i + 1], dd.N[3 * i + 2]];
+          if (!dirs.some((d) => dot(d, n) > 0.99985)) dirs.push(n);
+        }
+        const flats = Math.max(1, dirs.length), span = Math.PI - 2 * half;
+        const sag = r * (1 - Math.cos(span / (2 * flats)));
+        const allowed = Math.max(4 * tol, 2 * meshSag());
+        if (sag > allowed && (flats === 1 || meshSag() > 0)) return null; }
       // (facets facing its way; their middles may sag off it as far as the mesher let them — the round is known from the
       // faces either side, not fitted to these few facets, so a long flat facet can't pass for it)
       // (needles — facets far thinner than the tolerance across — face anywhere and don't count)

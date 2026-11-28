@@ -475,7 +475,37 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   writer: turning a box would lose its exact planes in an export (`tests/step.test.ts` caught that).
 - **The app, the tests and the benchmark read an STL or OBJ in the same units** (`meshAsRead` in `src/io/meshunits.ts`).
   `bench/meshimport.mjs` passes any `…DBG` environment switch through to the code (`STAGEDBG=1` and the like).
-- **The import test corpus stays out of the repo** (`tests/corpus/manifest.json` lists 24 meshes, their STEP twins and
+- **A bevel isn't a round because a cylinder fits it** (`stripFillets`' sag test, segment.ts, v0.27): a narrow strip
+  between two planes is a round only when it's cut into the flats the file's other round faces would need for that
+  curve (`meshSag`: what the mesh's fitted curves sag by); one flat facet in a finely cut file is a bevel. Voron's
+  0.4 mm bevels came back as R0.4 rounds, and the solid then missed the mesh at each. `tests/import27.test.ts`.
+- **A torus patch covers only the tube the face uses** (`surfaceFor`, brep.ts, v0.27): closed both ways, SMLib's mesher
+  gives the face no triangles. Margin `min(0.3, gap / 4)`; the whole tube when the face nearly goes round it; a lemon
+  torus (minor ≥ major) is kept clear of where it crosses its own axis.
+- **Never hand the kernel faces that almost lie on one another.** SMLib's booleans work on exactly flush faces and
+  fail, or quietly return the wrong solid, on faces 1e-5 to 5e-3 mm apart or a few thousandths of a degree out of line
+  (`FindRadialSector`, ROADMAP's kernel list). So: a part a hair off square (0.003° to 0.5°) is turned square about its
+  middle before faces are found (`hairOff`, `prepareTrued`; `Prepared.trued`; half a degree or more is *Stand it
+  square*, offered, never done); sections read off a solid are put on its walls, the same in every layer
+  (`trueSections`, rebuild.ts); pieces beside sketches must add up to the part before they're used (`mainAndPieces`).
+  Snapping fitted plane normals to one another was tried (`squarePlanes`) and dropped: it made one file a mesh and
+  helped none.
+- **When the volume is off and no step is to blame, try by kind** (`kindTry`, pipeline.ts, v0.27): holes and pockets
+  alone, then rounds and bevels alone, before dropping every step.
+- **A mixed part's directions are ranked by share** (`mixedTrees`): the axes and up to 40 plane normals, by how much of
+  the surface is along or square to each; the top four are tried (two with freeform faces). Each costs booleans.
+- **A thread is never dropped quietly** (pipeline.ts, v0.27): the quick check cuts a tapped hole as a plain hole of its
+  thread's size, so it's allowed a fiftieth of the pitch round its wall (`tapSlack`); a tapped hole that can't be a
+  step leaves its thread as a thread step (`tapsOf`); and a by-kind result says which kind stayed in the solid
+  (`kindNote`). The jam nut came in with a plain hole, 17% heavy, no warning.
+- **A read-back is a solid only if every face is in one** (`validateOnce`, pipeline.ts, v0.27): faces all made and a
+  triangle volume that matches isn't enough — a piece that didn't close is a sheet. `solids()`' faces must be all of
+  `faces`, else `unreadable` and the usual fall-back. Two of the fifty came in half sheet before.
+- **A corpus file isn't done until it's built again from its steps** (`rebuilt` in `tests/corpus.test.ts`): the
+  benchmark's kind, faces and seconds didn't show the jam nut's lost thread; the rebuild against the mesh's volume did.
+- **Check engines do no view work** (`engine.ts`: `if (!this.meshes) continue` in the where-the-view-looks block;
+  `nearestEdge` on cached boxes): a third of the Voron idler's check time was for a view nobody sees.
+- **The import test corpus stays out of the repo** (`tests/corpus/manifest.json` lists 74 meshes, their STEP twins and
   parser cases, each pinned to a commit and a SHA-256; `node scripts/corpus.mjs` fetches them into the gitignored `tests/corpus/files`): their licences are GPL,
   CC BY-SA and AGPL. `tests/corpus.test.ts` skips a file that isn't there. A change to the importers runs
   `npm test corpus` with the files fetched; a change to a reader or the repairs runs a round of
@@ -536,7 +566,7 @@ in the README. Don't remove or let any of them go stale.
 
 | Command | What | When |
 |---|---|---|
-| `npm test [filter]` | Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app), and the server's project store (`server.test.ts` runs the real server) | Every change; CI runs it |
+| `npm test [filter]` | (the corpus runs in a process of its own inside the full run: with it in, the kernel's memory passed 6 GB) Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app), and the server's project store (`server.test.ts` runs the real server) | Every change; CI runs it |
 | `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller | Kernel or engine changes |
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
@@ -554,7 +584,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
 | `npm run test:inspect` | The Inspect menu by real taps on a part with known answers: Measure (distance, ΔX / ΔY / ΔZ, the line drawn, inches), Mass & Size, Overlaps, Section's areas, Print-in-place gaps, Thin walls, Print Check, Avoid supports looked at from underneath and fixed; nothing on the console; desktop + phone | CI runs it |
 | `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
-| `node scripts/corpus.mjs && npm test corpus` | The import test corpus: 24 real downloads, their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
+| `node scripts/corpus.mjs && npm test corpus` | The import test corpus: 74 real downloads (54 run in the test, the slow ones by `node bench/meshimport.mjs`), their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
 | `node bench/importfuzz.mjs [target] [cases]` | Fuzzing the importers with broken files (parse / prepare / convert / step); anything but a clean answer or a refusal with a reason is written to `/tmp/importfuzz` | A change to a reader or the mesh repairs |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |

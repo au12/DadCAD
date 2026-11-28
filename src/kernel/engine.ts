@@ -291,7 +291,7 @@ export function nearestEdge(s: Shape, p: Vec3): Edge | null {
   const boxed = s.edges.map((e) => {
     let lb = 0;
     try {
-      const b = e.bbox(), g = Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]);
+      const b = bboxOf(e), g = Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]);
       const o = [0, 1, 2].map((k) => Math.max(b[0][k] - p[k], 0, p[k] - b[1][k]));
       lb = Math.max(0, Math.hypot(o[0], o[1], o[2]) - 0.1 * g - 1e-6);
     } catch { /* measured exactly */ }
@@ -880,8 +880,16 @@ export class Engine {
         try {
           this.noteTool(bboxOf(e));
           // an edge faces the way between the faces either side of it
-          const v = K.vertex(edges[i].p); let sum: Vec3 = [0, 0, 0], k = 0;
-          for (const fc of b!.shape.faces) { let d = Infinity; try { d = K.distance(v, fc); } catch { /* */ } if (d < 1e-3) { const n = faceNormal(fc, edges[i].p); sum = sum.map((x, j) => x + n[j]) as Vec3; k++; } }
+          // (only for the view, so not in a check engine; and only the faces whose box holds the point are measured:
+          // a closest point on every face of a 300-face import, for a dozen edges a step, was a fifth of a mesh
+          // import's time)
+          if (!this.meshes) continue;
+          const v = K.vertex(edges[i].p), q = edges[i].p; let sum: Vec3 = [0, 0, 0], k = 0;
+          for (const fc of b!.shape.faces) {
+            let d = Infinity;
+            try { const bb = bboxOf(fc); if (!q.every((x, j) => x >= bb[0][j] - 1e-3 && x <= bb[1][j] + 1e-3)) continue; d = K.distance(v, fc); } catch { /* */ }
+            if (d < 1e-3) { const n = faceNormal(fc, edges[i].p); sum = sum.map((x, j) => x + n[j]) as Vec3; k++; }
+          }
           if (k && Math.hypot(...sum) > 1e-6) this.toolNormals.push(norm(sum));
         } catch { /* */ }
       }

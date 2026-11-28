@@ -102,6 +102,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   if (p.joined) warnings.push(`The file had ${p.joined} shapes stacked together but never joined: they were joined into one first`);
   if (p.gapsFilled) warnings.push(`Closed ${p.gapsFilled} small gap${p.gapsFilled > 1 ? "s" : ""} in the mesh`);
   if (p.skipped) warnings.push(`${p.skipped === 1 ? "One triangle" : `${p.skipped.toLocaleString("en")} triangles`} in the file had a corner that isn't a number, and ${p.skipped === 1 ? "was" : "were"} left out`);
+  if (p.trued) warnings.push(`It sat a hair off square (${p.trued < 0.01 ? p.trued.toFixed(3) : p.trued.toFixed(2)}°): set square first`);
   if (p.thinnedFrom) warnings.push(`It was thinned from ${p.thinnedFrom.toLocaleString("en")} triangles to ${p.topo.nf.toLocaleString("en")} first, to be rebuilt; as a mesh it comes in whole`);
   // (tilted? the turn that stands it square, offered in the review)
   const square = squareUp(p);
@@ -175,6 +176,9 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
   }
 
   const none: Recognised = { blends: [], corners: [], holes: [], threads: [], pockets: [] };
+  let kindTry = 0, kindAll: Recognised | null = null, kindSaid = "";
+  // (which kind stayed in the solid, said once: replaced as the tries go on)
+  const kindNote = (m: string | null) => { const i = warnings.indexOf(kindSaid); if (kindSaid && i >= 0) warnings.splice(i, 1); kindSaid = m ?? ""; if (m) warnings.push(m); };
   // (steps the review asked to leave in the solid start out excluded)
   const asked = opts.exclude ?? {};
   const exclude: Excluded & { pockets: Set<number> } = { blends: new Set<number>(asked.blends), holes: new Set<number>(asked.holes), threads: new Set<number>(asked.threads), pockets: new Set<number>(asked.pockets) };
@@ -343,7 +347,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       if (culprits.size && !exclude.strictFolds) { L("gaps: every fold counts"); exclude.strictFolds = true; rec = find(); continue; }
       // blends that left gaps when taken out: try again without them
       if (culprits.size && culprits.size < rec.blends.length) { L(`blends ${[...culprits].join(",")} left gaps: leaving them in`); culprits.forEach((b) => exclude.blends.add(b)); rec = find(); continue; }
-      rec = { ...none, threads: rec.threads };
+      rec = { ...none, threads: [...(kindAll ?? rec).threads.filter((t) => !tapsOf(kindAll ?? rec).includes(t)), ...tapsOf(kindAll ?? rec)] };
       continue;
     }
     // a face that wouldn't build once the blends beside it were taken out (it came back as facets): those blends
@@ -377,7 +381,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
       else for (const th of rec.threads) { const r = p.regions.find((x) => x.id === th.rid); if (r && r.model?.type === "thread") expected += threadVolumeDelta(p.topo, r.tris, r.model); }
     }
     mark("steps");
-    const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
+    const check = await validate(base, steps.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec), volSlack: tapSlack(rec) });
     checks++;
     mark("validate");
     // the solid itself doesn't read back from its STEP: no step is to blame. The last round that checked out, else the
@@ -473,7 +477,16 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
         continue;
       }
     }
+    // the volume off with every step in, and nothing on the surface to say where: one kind of step at a time before
+    // giving them all up — the holes and pockets without the rounds and chamfers, then the other way round (a chamfer
+    // that went the wrong way took the two good holes with it on the trimesh angle block until v0.27)
+    if (!check.volumeOk && (kindTry === 0 ? rec.blends.length && (rec.holes.length || rec.pockets.length) : kindTry === 1 && kindAll)) {
+      if (kindTry === 0) { kindTry = 1; kindAll = rec; rec = { ...rec, blends: [], corners: [] }; kindNote("Its rounded and bevelled edges stay part of the solid: put back as steps they changed the shape"); L("volume off, nothing to place it by: the holes and pockets alone"); continue; }
+      kindNote("Its holes and pockets stay part of the solid: put back as steps they changed the shape");
+      kindTry = 2; rec = { ...kindAll!, holes: [], pockets: [], threads: [...kindAll!.threads, ...tapsOf(kindAll!)] }; L("…still off: the rounds and chamfers alone"); continue;
+    }
     if (!check.volumeOk && (rec.blends.length || rec.holes.length || rec.pockets.length)) {
+      kindNote(null);
       warnings.push("Couldn't make the fillets, chamfers and holes editable without changing the shape, so they're part of the solid");
       rec = { ...none, threads: rec.threads };
       continue;
@@ -483,7 +496,7 @@ export async function convertPrepared(p: Prepared, name: string, opts: ConvertOp
     if (solo.size && checks < SURFACE_CHECKS) {
       const merged = toSteps(BODY, rec, opts.units, p.tol, undefined, early);
       if (merged.length < steps.length) {
-        const c2 = await validate(base, merged.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec) });
+        const c2 = await validate(base, merged.map((s) => s.feature), opts.units, name, expected, mt, { ...surface(), loose: cornerSlack(p, rec), volSlack: tapSlack(rec) });
         checks++;
         L(`edges one by one put back together: ${c2.failed.size} failed, volume ${c2.volumeOk ? "ok" : "off"}, ${offCount(c2)} off (was ${offCount(check)})`);
         if (!c2.failed.size && c2.volumeOk && offCount(c2) <= offCount(check)) return finish(base, merged, c2, rec);
@@ -996,6 +1009,15 @@ async function extendFailedBlends(eng: Engine, doc: ReturnType<typeof newDoc>, i
   return any;
 }
 
+/**
+ * What a tapped hole may be off by in the quick check, where it's cut as a plain hole of its thread's size against
+ * the crest as the facets gave it: a fiftieth of the pitch all round its wall (a jam nut's M42x3 hole is most of the
+ * part, and 0.03 mm on its radius was more than the whole part's 0.4%: the thread was dropped, and the nut came in
+ * with a plain hole, until v0.27).
+ */
+const tapSlack = (rec: Recognised) => rec.holes.reduce((a, h) => a + (h.tapped ? Math.PI * h.diameter * Math.max(h.depth, h.tapped.pitch) * 0.02 * h.tapped.pitch : 0), 0);
+/** the threads of tapped holes: steps of their own when their holes aren't */
+const tapsOf = (rec: Recognised) => rec.holes.filter((h) => h.tapped).map((h) => h.tapped!);
 const isThreaded = (s: Feature) => s.type === "thread" || (s.type === "hole" && s.tapped);
 /**
  * The steps as the volume check sees them: threads left off (the solid has them at their crest) and tapped holes
@@ -1072,9 +1094,13 @@ async function validateOnce(base: Base, steps: Feature[], units: Units, name: st
   // the triangles the surface check meshes anyway: milliseconds, not the kernel's seconds
   const shape = bodyShape(eng);
   if (!shape) return none;
+  // (every face made isn't a solid read: a piece that didn't close when read back is a sheet — drawn, and counted by
+  // the triangles' volume below, but nothing to build on. The Prusa z-axis top's second part came in so until v0.27)
+  const inSolids = shape.solids().reduce((n, x) => n + x.faces.length, 0);
+  if (inSolids < shape.faces.length) return { ...none, unreadable: `${shape.faces.length - inSolids} of its ${shape.faces.length} faces didn't close into a solid when it was read back` };
   const ms = measure(shape, mt);
   const volume = ms.volume;
-  const volumeOk = Math.abs(volume - meshVolume) <= Math.max(0.004 * meshVolume, 0.5);
+  const volumeOk = Math.abs(volume - meshVolume) <= Math.max(0.004 * meshVolume, 0.5) + (surface?.volSlack ?? 0);
   if ((globalThis as any).DBG || (globalThis as any).PIPEDBG) {
     console.log("validate: volume", volume, "mesh", meshVolume, volumeOk);
     if (!volumeOk) for (let k = 0; k <= solidSteps.length; k++) {
@@ -1103,6 +1129,9 @@ async function validateOnce(base: Base, steps: Feature[], units: Units, name: st
 /** what the surface check measures: the mesh's own corners (on the part's true surface), and how far off counts */
 interface SurfaceCheck {
   topo: Topo; skip: Set<number>; limit: number; tol: number; loose?: Map<number, number>;
+  /** volume the check allows on top of its own: a tapped hole is checked as a plain hole of its thread's size, the
+   *  mesh's crest read off facets */
+  volSlack?: number;
   /** for the check the other way round (the built part's surface against the mesh): each triangle's region, the
    *  regions' surfaces, and the mesh ready to measure against */
   labels?: Int32Array; models?: Map<number, fit.Model | null>; near?: () => Nearest;

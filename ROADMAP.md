@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: after v0.26.2 (28 November 2026).
+Last updated: after v0.27.0 (28 November 2026).
 
 ---
 
@@ -61,6 +61,13 @@ moment, so these are the times until the *steps* are ready, not times anyone has
 | Rounded box cut very finely (118k) | 11 s | A 26-face solid |
 | Very fine CAD export (150k) | about 2 min | A solid; fillets stay part of it |
 | Sculpted or scanned shapes | seconds | Stays a mesh |
+| v0.27's fifty downloads (printer, robot, keyboard and fastener parts, 0.7–16k) | 0.3–86 s, about 670 s in all (805 s before) | 9 as sketches (8 before), 34 as solids — most with rounds, bevels and holes as steps — and 7 as meshes (11, and two more that were half sheet) |
+| …still meshes: Nevermore filter lid, FreeCAD quadruped tibia, Framework case cover, trimesh idler riser | 4–23 s | A shell left open at a corner (a rim's round meeting cylinders; an edge curve that can't be made) |
+| …Adafruit 8-way switch | 19 s | Many shells: its bodies cross one another |
+| …NASA ISS part (1,354 faces, many pieces) | 21 s | A mesh since v0.27: read back, most of its pieces didn't close into solids (before, it came in as sheets that looked like a solid) |
+| …Prusa z-axis top (two parts in one file) | 10 s | A plain solid of both parts; with some faces as facets one part didn't close when read back |
+| …Voron design cube | 5.5 s | A 686-face solid; its bevels are found but only 1 goes back on as a step (9 before, as rounds that weren't) |
+| …a bevel step that adds instead of removes (trimesh angle block), a tree whose cut of a STEP piece gives the wrong volume (Voron hinge), a sketch arc refused (Prusa fs-lever), countersinks 2.9° off their holes' axes | — | Open, each seen once; not yet traced |
 
 **What's solid.** Every result is built with DadCAD's own steps and measured against the mesh's surface before it's
 offered, so it's never quietly wrong. Simple pushed-up parts and turned parts come back properly editable in seconds.
@@ -68,12 +75,14 @@ Threads come back as real sizes. The review shows what was found before anything
 
 **What holds it back**, biggest first:
 
-1. **Most real downloads still come back without sketches.** The test set is 24 real downloads since v0.26.2
+1. **Most real downloads still come back without sketches.** The test set is 74 real downloads since v0.27
    (`tests/corpus`, fetched by `node scripts/corpus.mjs`: SolidWorks, Onshape, Fusion, FreeCAD, Inventor, OpenSCAD,
-   Blender and Tinkercad parts, STL, 3MF and OBJ) beside the six in the repo, picked from a manifest of 107 split into
-   files to tune on and files kept back. Of the 24, seven come back as sketches, twelve as solids with steps or as
-   plain solids, five as meshes (see [Known cases](#known-cases)). The biggest single cause is SMLib's booleans on
-   faces that lie on one another (below), then rounds cut so coarsely they're flat facets.
+   Blender, KiCad and Tinkercad parts, STL, 3MF and OBJ) beside the six in the repo. Of the 74, sixteen come back as
+   sketches, forty-six as solids with steps or as plain solids, twelve as meshes (see [Known cases](#known-cases)).
+   On v0.27's fifty the cause was counted: about eighteen fail in SMLib's booleans on faces that *almost* lie on one
+   another (below; exactly flush ones work), and about fourteen have more than 200 faces, which the sketch finder
+   doesn't try. Truing a part that's a hair off square and truing the sections (v0.27) removed two sources of
+   almost-flush faces; the kernel fix is what's left.
 2. **Sketches are found last.** The part is stitched together face by face into a solid first, and only then read for
    sketches. One round that won't come off, or one face that won't stitch, and the base stays an imported solid (the
    storage unit). Since v0.22 a piece that isn't a sketch comes in as a solid beside the sketches, but only once the
@@ -172,7 +181,7 @@ What's open today, and where in the plan it goes.
 - **There and back.** Every template and test part DadCAD can make is exported as an STL at three finenesses and
   imported again; it should come back as the same kinds of steps. The right answer is known, the supply is endless, and
   it runs on every push.
-- **The corpus** (v0.26: twelve of them, `npm test corpus`): real downloads held to what they gave, each built again from
+- **The corpus** (74 meshes since v0.27, 54 of them in `npm test corpus`; the slow ones by `node bench/meshimport.mjs`): real downloads held to what they gave, each built again from
   its steps as the timeline reads them, with STEP twins and parser cases; and **fuzzing** (`node bench/importfuzz.mjs`),
   run once for v0.26 with 32,000 broken files, to run again when a reader or the repairs change.
 - **A wider set of real downloads** — thirty or more, spread across where they came from (Fusion, SolidWorks, FreeCAD,
@@ -330,11 +339,14 @@ OpenCascade left the app in v0.17.0. What it handled that DadCAD still can't:
 | **Tori from STEP files** | A torus comes back as the same surface turned about its axis: the same shape, but face info calls it a turned surface, and tools that look for a torus don't see one | Have WASMLib's `withAnalytics` recognise a torus |
 | **STEP files with unusual entities** | A file using a surface or curve type the reader doesn't know is refused, naming it (OpenCascade read a few more) | Add each one when a real file needs it |
 
-### Found by the import corpus (v0.26.2)
+### Found by the import corpus (v0.26.2, v0.27)
 
 | What | Today | Direction |
 |---|---|---|
 | **Booleans of faces that lie on one another** | Joining layers that meet face to face, with notches in those faces, leaves separate solids or fails (`SM_ERR`); cutting a box whose sides line up with another cut's can quietly do nothing. The main reason recovered trees fail on the calibration cube and the tie clip | Replay the failing union natively with `-DSM_DEBUG_CODE=1` (the calibration cube's first two layers are enough) |
+| **Booleans of faces that almost lie on one another** (v0.27) | The cause behind the row above, found natively: two bodies whose faces are 1e-5 to 5e-3 mm apart, or a few thousandths of a degree out of line, make SMLib's merge fail in `FindRadialSector` (`SmMerge.cpp:7086`, from `MakeFaceuse` → `ManifoldBoolean`, `SM_ERR 1001`) — or return a wrong solid without an error. Exactly flush faces work. About 18 of v0.27's fifty lose their sketches to it | Fix it in WASMLib's `smlib/`: save the two bodies of a failing call (`writeBrep`), replay natively built with `-DSM_DEBUG_CODE=1`, and make the radial sort treat faces within the model tolerance as coincident. WASMLib then needs rebuilding with emsdk (fetchable from storage.googleapis.com; not tried yet) |
+| **The mesher on a torus closed both ways** (v0.27) | `SmApiTessellate` gives no triangles (`SM_ERR`) for a face on a torus patch that's closed round the ring and round the tube. DadCAD now builds a rim round's surface over only the part of the tube the face uses; a face that needs the whole tube still can't be drawn | Replay natively; likely the seam handling where both parameters wrap |
+| **A solid that won't stitch when read back** (v0.27) | Jubilee's spring guide block builds, writes to STEP, and read back nothing stitches: 282 shells of one face each, no error. The import falls back to the mesh | Replay `StitchAndOrient` natively on the faces as read; cause not found |
 | **The STEP writer hanging in WebAssembly** | `stepWrite` on the Autodesk FDM test part's 908-face solid never returned in WebAssembly, though copying it, turning it to B-splines and writing that each take under a second called from JavaScript, and natively the same solid writes in 1.4 s. For a body the writer would convert (one with turned surfaces), DadCAD converts it first (the same file). Not found: the solid read back natively is already all B-splines, so the native replay doesn't take the same path | Replay with the solid as built (not read back): save `brepFromFaces`' arguments *and* the `withAnalytics` step, then step through `stepWrite` natively |
 
 ### What SMLib doesn't do yet
@@ -381,6 +393,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.27 | Mesh import on fifty more real downloads: small bevels come back as bevels (they were read as rounds), a rim's round always has its triangles, a part a hair off square is trued first, sections are trued to the solid's walls, one bad kind of step no longer loses the rest. a tapped hole keeps its thread, and a read-back with a piece that didn't close is refused. Of the fifty: meshes 11 → 7, solids 31 → 34, sketches 8 → 9; 805 → 670 s |
 | v0.26 | Mesh import measured on twelve real downloads and fuzzed with 32,000 broken files: imports that wouldn't open (faces lost reading the solid back) fixed, STEP in inches at its true size, T-junction cracks split instead of skinned over, round faces with a stepped rim built, sketches for parts drawn away from the origin, a 3MF sample 11.5 → 2.1 s; readers that leave out a bad triangle instead of failing, linear 3MF parsing, no crashes or hangs on damaged files (v0.26.1: every Inspect tool checked on parts with known answers and against slicers' rules — two-line walls and thread crests no longer flagged, gaps flagged at half a line, Measure's ΔX / ΔY / ΔZ between the closest points or centers, center to center for holes, curved undersides found, spots shown from underneath) (v0.26.2: twelve more downloads — bodies that share a wall joined (a mesh before), an import that hung in the STEP writer finishes, stray facets dropped, a plate's 48 openings one sketch, walls leaning a hundred-thousandth upright, STL/OBJ units the same everywhere) |
 | v0.25 | The view as a turntable (level from any view, no flip over the top), slides and pinches that hold what's grabbed, Shift + middle to turn; sketches snap to the part behind them as it was at that step — every edge seen through the plane, true lines and circles, centre lines and outlines of round faces from the side; Trim cuts circles and arcs in pieces and keeps what's left constrained; a constraint brings the second pick to the first, sizes kept; a graphics-memory leak, a half-opened tool and a Measure race fixed; big sketches drag five times as fast; sizes checked against the maths, random sketches and random input; a Trackpad switch, Collinear, a tool's handles clear of the phone's view buttons (.1) |
 | v0.24 | Meshes of shapes stacked together import as the one part they make (an empty solid before, for any file of more than one piece), as a mesh too; a small STL read as millimetres, as the slicers read it; Auto keeps a coarse small part's rounds round; coarse turned parts at their true size; a crack inside a mesh ignored; tapers in recovered sketches sized by their ends |
