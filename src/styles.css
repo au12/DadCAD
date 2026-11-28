@@ -321,6 +321,9 @@ body[data-mode="sketch"] .view-btns .home-btn, body[data-mode="sketch"] .view-bt
 .sk-tray.cats .tray-btn { padding: 12px 2px 10px; gap: 6px; line-height: 1.2; }
 .sk-tray .tray-btn { position: relative; }
 .sk-tray .tray-btn span { overflow-wrap: anywhere; hyphens: manual; }
+/* Constrain, five across (13 in rows of 5): whole words on a 360 px phone — only Perpen-dicular breaks, at its hyphen */
+.sk-tray.five .tray-btn { padding-left: 0; padding-right: 0; }
+.sk-tray.five .tray-btn span { font-size: min(12.5px, 3.05vw); letter-spacing: -.01em; overflow-wrap: normal; }
 .sk-tray .tray-btn.on { background: color-mix(in srgb, var(--marigold) 30%, var(--surface)); }
 .sk-tray .tray-btn .fam { position: absolute; right: 9px; top: 9px; border: 3.5px solid transparent; border-right-color: currentColor; border-bottom-color: currentColor; opacity: .5; }
 .sk-tray .tray-btn.tog .pill { font-size: 10.5px; font-weight: 800; padding: 1px 7px; border-radius: 999px; background: var(--chip); color: var(--muted); }

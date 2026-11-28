@@ -2068,7 +2068,8 @@ export class App {
         tray.append(tile(t.icon, f.label, f.tools.some((x) => x.id === sk.toolId), () => { remember(t.id); sk.setTool(t.id); this.skTray = many ? "draw" : null; this.skFam = many ? f.id : null; if (!many) this.closeSkMenus(); this.renderSketchUI(); }, () => this.pickSkTool(t.id, true), many));
       }
     } else if (g === "constrain") {
-      tray.style.setProperty("--cols", "4");
+      tray.style.setProperty("--cols", "5");
+      tray.classList.add("five");
       for (const t of CONSTRAIN) tray.append(pick(t));
       tray.append(h("div", { class: "tray-note" }, "Pick one, then tap what it applies to. With them already selected, it's added straight away."));
     } else if (g === "modify") {

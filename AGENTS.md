@@ -122,7 +122,7 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   Dimension, Trim (Extend, Break), Fillet (Chamfer), Offset, Mirror, Pattern, Project · **Photo before More**; the
   switches sit by Finish. Desktop tools stay on until another is picked. **Phone:** five dock buttons — Constrain,
   Dimension, Draw, Modify, More — whose trays work like Create's; only Draw has a second level (family tile → starts
-  its last-used variant and shows the others); Constrain (13, Collinear added in v0.25.1) and Modify are flat; More has the switches first, then
+  its last-used variant and shows the others); Constrain (13 in rows of 5, Adam's call after v0.25.1; labels sized to fit whole words on a 320 px phone) and Modify are flat; More has the switches first, then
   Photo and DXF / SVG. **Select is the resting state, with no button: every tool goes back to Select when it finishes**
   (phone layout; `Sketcher.toolDone`); **long-press** a tool keeps it on until ✕. ✕ is grey with a tool on (puts it
   down), red in Select (leaves the sketch).
