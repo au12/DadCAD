@@ -91,9 +91,10 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0
 function classify(meshes: BodyMesh[], down: Vec3, maxAngleDeg: number, each?: (m: BodyMesh, tri: number, kind: 0 | 1 | 2, severity: number) => void): PrintStats {
   const d = norm(down);
   const sinMax = Math.sin((maxAngleDeg * Math.PI) / 180);
-  // build-direction frame: up = -d, and two in-plane axes for the footprint
-  const ref: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
-  const ux = norm(cross(ref, d)), uy = cross(d, ux);
+  // build-direction frame: up = -d, and two in-plane axes for the footprint — X then Y for a part printed as it's
+  // modelled, so the footprint reads the same way round as Mass & Size (it read Y × X until v0.26.1)
+  const ref: Vec3 = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [0, 1, 0];
+  const ux0 = norm(cross(ref, d)), ux: Vec3 = Math.abs(d[2]) < 0.9 ? ux0 : [Math.abs(ux0[0]), Math.abs(ux0[1]), Math.abs(ux0[2])], uy = cross(d, ux);
   let minH = Infinity, maxH = -Infinity, minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const m of meshes) {
     const v = m.vertices;

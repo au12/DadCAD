@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.26.1 — 2026-11-28
+
+Every Inspect tool run on parts whose answers are known, and held against what slicers and printing guides say. Most of it was right; this fixes what wasn't — a two-line wall called fragile, thread crests called too thin to print, gaps flagged at twice the size that fuses, Measure's ΔX / ΔY / ΔZ taken from where you tapped, and a ball that Avoid supports said needs nothing.
+
+### Fixed
+- **A wall exactly two lines thick was shaded "one line wide".** 0.8 mm on a 0.4 mm nozzle — the commonest thin wall there is — came up orange: a cup shelled to 0.8 mm showed 6,149 mm² of "fragile" wall, and now shows none. Round walls were worse, because the view's facets lie a hair inside a round face; each measurement is now put back on the true surface, so a Ø200 tube with a 0.8 mm wall reads the same as a flat plate.
+- **Thread crests were "walls too thin to print".** An M8 thread showed 60 mm² in red and 193 mm² in orange, and the check before export warned of walls thinner than the nozzle on every threaded part. A wall is two faces back to back; a sharp edge (a thread's crest, a chamfer's tip, where a thread runs out at the end of a bolt) narrows to nothing by its nature and prints with its tip rounded off. Those aren't counted now.
+- **Gaps were flagged under a whole line's width; they fuse at about half.** A 0.3 mm gap — what Print-in-place gaps itself suggests — was painted as one that "will close up" on a 0.4 mm nozzle. The limit is now half a line and never under 0.2 mm: 0.2 mm for a 0.25 or 0.4 mm nozzle, 0.3 for 0.6, 0.4 for 0.8.
+- **Measure's ΔX, ΔY and ΔZ ran between your two taps,** so they changed with where you happened to tap and didn't add up to the distance beside them (25 mm apart, with ΔX 12.12 and ΔY 5). They now run between the two closest points — or between the centers of two round things — and the panel says which.
+- **Areas in an inch part were 25 times too big in Measure** (square millimetres over 25.4, with "in²" after them): a 1 in² face read 25.4 in².
+- **Avoid supports said "Nothing needs support" of a ball,** while Print Check counted its underside. Curved faces were judged by their middle alone; they're now looked at across the face, so a ball, a dome hung upside down or a cone on its tip is listed (as something to turn).
+- **Avoid supports showed you a spot from above** — where what needs support, which always faces down, can't be seen. Tapping a spot now looks up at it from a little under level.
+- **Two bodies that touch had five faces each marked red** in Print-in-place gaps: the four round the shared face meet the other body along its rim. Only the two faces that lie against each other are marked.
+- **Print Check's footprint read Y × X** (40 × 60 for a part Mass & Size calls 60 × 40).
+- **Small things:** "-0 mm" is "0 mm"; the center of mass has its unit; an overlap's volume is in cubic inches in an inch part.
+
+### Added
+- **Measure: center to center for holes.** Two round faces — two bores, a bore and a shaft — give the distance between their center lines, with ΔX, ΔY and ΔZ of it (hole spacing); a round face and a round edge too. It was there for two round edges only.
+- **Measure: more angles.** Between two straight edges, and between a straight edge and a flat face, as well as between two flat faces.
+- **Measure: the distance drawn where it is** — a line between the two closest points with its size on it (the tag used to float between your taps). A picked body gives its size.
+- **Print Check says how its angle is measured** — from straight up, so 0° is an upright wall and 90° a flat ceiling. Slicers disagree on this (Cura measures from upright, PrusaSlicer from level), so a bare "45°" only happens to mean the same in both.
+
+### Changed
+- **Thin walls & details says what slicers do now.** A wall under one line is "left out, or printed fatter than drawn" (slicers that vary the line's width print it at their narrowest line instead of dropping it), not "it'll be missing".
+
+### Checked, and left as it was
+- **45° as the steepest overhang, 30–75° on the slider.** Prusa's guide gives 45–60° depending on nozzle and settings, less with a 0.25 mm nozzle, up to 75° with all-round cooling.
+- **Bridges up to 10 mm aren't listed.** The usual design rule; tuned printers manage more.
+- **Walls in whole lines of the nozzle's width.** Prusa's own figures for a 0.4 mm nozzle are 0.45 mm for one line and 0.9 for two, so 0.4 and 0.8 are on the generous side by about a tenth.
+- **0.3 mm as the gap between parts printed together,** 0.2 to 0.6 on offer: 0.3 is Prusa's starting value for parts that move; print-in-place models are published with 0.25–0.5.
+- **A 0.4 mm chamfer against the first layer's flare.** Slicers shrink the first layer by 0.15–0.2 mm; guides suggest a 0.3–0.5 mm chamfer on top where the fit matters.
+- **Material densities.** PLA at 1.24 and PETG at 1.27 g/cm³ sit inside the ranges on a filament maker's data sheets (1.17–1.24 and 1.24–1.30); matte and filled filaments run heavier. The other materials weren't looked up.
+- **Text:** engraving under 0.5 mm deep, raised text under 0.4 mm and letters under 3 mm tall are flagged; FDM guides give 0.5 mm as the least depth for engraving and 0.3–0.5 mm for raised detail.
+- **Mass & Size, Overlaps, Section and the gap check's distances** came out exact on blocks, rods, tubes, balls and a pin in its hole. A section's area is cut from the drawn mesh, so on round parts it reads up to about 0.3% under (a ball's middle: 313.3 mm² for 314.2).
+
+### Under the hood
+- `tests/inspect.test.ts` (60 checks worked out by hand, on both kernels) and `npm run test:inspect` (every Inspect tool by real taps, desktop and phone, in CI).
+- Measure's geometry is in `src/core/measure.ts`; the kernel's `measure` returns the two closest points with the distance.
+
 ## v0.26.0 — 2026-11-28
 
 Mesh import tested on twelve real downloads — Voron, Prusa, Framework, Thor, Moveo and Gridfinity parts, from SolidWorks, Onshape, Fusion, FreeCAD, OpenSCAD and Tinkercad — and fixed where they showed it fell short: two of them came in as solids that wouldn't open, two came back as hundreds of facets with no sketches, one of them after 11 s. Then the importers were fuzzed with 32,000 broken files; everything they found is fixed, and a damaged file now gets a plain refusal instead of a hang, a crash or a wrong part.

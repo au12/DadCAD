@@ -15,7 +15,8 @@ import {
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
-import { measureThin, thinColors, type ThinResult } from "./view/thin";
+import { gapLimit, measureThin, thinColors, type ThinResult } from "./view/thin";
+import { between, deltaOf } from "./core/measure";
 import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo, stressDir, suggest as suggestOrientation, triAt, type LayerFit, type LoadKind, type Suggestion } from "./view/print";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { byKey, CONSTRAIN, DESK_CONSTRAIN, DESK_MODIFY, DIMENSION, DRAW, familyOf, lastOf, MODIFY, PHOTO, remember, SELECT_HINT, toolInfo, toolName, type SkFamily, type SkTool } from "./ui/sketchtools";
@@ -2922,11 +2923,12 @@ export class App {
     this.vp.setSelection(this.measurePicks);
     this.renderMeasure();
   }
-  private clearMeasure() { for (const l of this.measureLabels) l.remove(); this.measureLabels = []; this.measurePicks = []; this.el.panel.classList.remove("open"); }
+  private clearMeasure() { for (const l of this.measureLabels) l.remove(); this.measureLabels = []; this.vp.setSpan(null); this.measurePicks = []; this.el.panel.classList.remove("open"); }
   private measureRun = 0;
   private async renderMeasure() {
     const panel = this.el.panel;
     for (const l of this.measureLabels) l.remove(); this.measureLabels = [];
+    this.vp.setSpan(null);
     const u = this.doc.units;
     const rows: [string, string][] = [];
     // what's picked as this started (a tap while the answers are on their way changes the list — the measurements
@@ -2939,40 +2941,53 @@ export class App {
       return { p };
     }));
     if (stale()) return;
+    const sq = u === "in" ? " in²" : " mm²";
     for (const it of info as any[]) {
       if (it.f) {
         const f: FaceInfo = it.f;
-        rows.push([`${f.type === "PLANE" ? "Flat face" : f.type === "CYLINDRE" ? "Round face" : "Face"}`, `area ${fmtBare(f.area, u)}${u === "in" ? " in²" : " mm²"}`]);
+        rows.push([`${f.type === "PLANE" ? "Flat face" : f.type === "CYLINDRE" ? "Round face" : "Face"}`, `area ${u === "in" ? trimNum(f.area / 645.16, 3) : trimNum(f.area, 2)}${sq}`]);
         if (f.radius) rows.push(["Diameter", fmt(f.radius * 2, u)]);
       }
       if (it.e) {
         rows.push([it.e.type === "CIRCLE" ? "Circular edge" : "Edge", `length ${fmt(it.e.length, u)}`]);
         if (it.e.radius) rows.push(["Diameter", fmt(it.e.radius * 2, u)]);
       }
+      if (it.p.kind === "body") {
+        // a whole body: its size, as Mass & Size gives it
+        const bb = this.vp.getBodyMesh(it.p.body)?.bbox;
+        rows.push([this.bodyName(it.p.body), bb ? [0, 1, 2].map((i) => fmtBare(bb[1][i] - bb[0][i], u)).join(" × ") + " " + u : "body"]);
+      }
     }
+    let note = "";
     if (picks.length === 2) {
       const toRef = (p: Pick): any => p.kind === "face" || p.kind === "edge" ? { kind: p.kind, body: p.body, index: p.index } : p.kind === "body" ? { kind: "body", body: p.body } : { kind: "point", p: p.point };
       const r = await this.kernel.measure(toRef(picks[0]), toRef(picks[1]));
       if (stale()) return;
       if (r) rows.unshift(["Minimum distance", fmt(r.distance, u)]);
       const [a, b] = info as any[];
-      const ca = a.f?.radius ? a.f.origin : a.e?.center, cb = b.f?.radius ? b.f.origin : b.e?.center;
-      if (a.e?.center && b.e?.center) rows.push(["Center to center", fmt(Math.hypot(...sub3(a.e.center, b.e.center)), u)]);
-      void ca; void cb;
-      if (a.f?.type === "PLANE" && b.f?.type === "PLANE" && a.f.normal && b.f.normal) {
-        const ang = Math.acos(Math.min(1, Math.abs(dot3(a.f.normal, b.f.normal)))) * 180 / Math.PI;
-        rows.push(["Angle between faces", `${trimNum(ang, 2)}°`]);
+      const bt = between(a, b);
+      if (bt.centers) rows.push(["Center to center", fmt(bt.centers.distance, u)]);
+      if (bt.angle) rows.push([`Angle between ${bt.angle.of}`, `${trimNum(bt.angle.deg, 2)}°`]);
+      // which way the distance runs: between the centres of two round things (hole spacing), else between the two
+      // closest points — never between where the taps happened to land, which says nothing about the part
+      const d = bt.centers ? bt.centers.delta : r?.pa && r.pb ? deltaOf(r.pa, r.pb) : null;
+      if (d) {
+        const dg = u === "in" ? 3 : 2;
+        rows.push(["ΔX", fmt(d[0], u, dg)], ["ΔY", fmt(d[1], u, dg)], ["ΔZ", fmt(d[2], u, dg)]);
+        note = bt.centers ? "ΔX, ΔY and ΔZ run from one center to the other." : "ΔX, ΔY and ΔZ run between the two closest points.";
       }
-      const d = sub3(picks[1].point, picks[0].point);
-      // one row each, same precision as the distance, with units
-      rows.push(["ΔX", fmt(d[0], u, u === "in" ? 3 : 2)], ["ΔY", fmt(d[1], u, u === "in" ? 3 : 2)], ["ΔZ", fmt(d[2], u, u === "in" ? 3 : 2)]);
-      const mid = picks[0].point.map((v, i) => (v + picks[1].point[i]) / 2) as Vec3;
-      if (r) this.measureLabels.push(this.vp.addLabel(h("div", { class: "measure-tag" }, fmt(r.distance, u)), mid));
+      if (r) {
+        // the distance drawn where it is: a line between the closest points, its size in the middle
+        const pa = r.pa ?? picks[0].point, pb = r.pb ?? picks[1].point;
+        if (r.pa && r.pb && r.distance > 1e-6) this.vp.setSpan(r.pa, r.pb);
+        this.measureLabels.push(this.vp.addLabel(h("div", { class: "measure-tag" }, fmt(r.distance, u)), pa.map((v, i) => (v + pb[i]) / 2) as Vec3));
+      }
     }
     clear(panel);
     panel.append(
       h("header", { class: "panel-head" }, icon("measure", 20), h("h2", null, "Measure"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
       picks.length ? h("dl", { class: "readout" }, ...rows.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)])) : h("p", { class: "note" }, "Tap one or two faces, edges or bodies."),
+      note ? h("p", { class: "note sm" }, note) : "",
       h("div", { class: "panel-actions" },
         h("button", { class: "chip", onclick: () => this.showProperties() }, icon("props", 18), "Mass & Size"),
         h("button", { class: "chip", onclick: () => this.enterSection() }, icon("section", 18), "Section view"),
@@ -2995,7 +3010,7 @@ export class App {
         h("dt", null, "Volume"), h("dd", null, vol),
         h("dt", null, "Surface area"), h("dd", null, u === "in" ? `${trimNum(p.area / 645.16, 2)} in²` : `${trimNum(p.area / 100, 2)} cm²`),
         h("dt", null, "Weight if solid"), h("dd", null, `${trimNum(p.mass, 1)} g`),
-        h("dt", null, "Center of mass"), h("dd", null, p.centerOfMass.map((v) => fmtBare(v, u)).join(", "))),
+        h("dt", null, "Center of mass"), h("dd", null, `${p.centerOfMass.map((v) => fmtBare(v, u, u === "in" ? 3 : 2)).join(", ")} ${u}`)),
       h("label", { class: "field" }, h("div", { class: "field-label" }, "Material"), mat),
       h("p", { class: "note" }, "Printed weight is usually 30–60% of solid weight, depending on infill and walls.")));
   }
@@ -3004,7 +3019,7 @@ export class App {
     if (ids.length < 2) { this.toast("Need at least two bodies to check"); return; }
     const res = await this.kernel.interference(ids);
     if (!res.length) this.toast("No overlaps — parts are clear of each other ✓");
-    else this.toast(res.map((r) => `${this.bodyName(r.a)} ∩ ${this.bodyName(r.b)}: ${trimNum(r.volume, 2)} mm³`).join(" · "), "warn");
+    else this.toast(res.map((r) => `${this.bodyName(r.a)} ∩ ${this.bodyName(r.b)}: ${this.doc.units === "in" ? `${trimNum(r.volume / 16387.064, 4)} in³` : `${trimNum(r.volume, 2)} mm³`}`).join(" · "), "warn");
   }
   enterSection() {
     if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to cut through yet", "info"); return; }
@@ -3176,7 +3191,7 @@ export class App {
     clear(panel);
     panel.append(
       h("header", { class: "panel-head" }, icon("thin", 20), h("h2", null, "Thin walls & details"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("p", { class: "note" }, "A printer draws walls in lines as wide as its nozzle. A wall thinner than one line won't print; one line wide prints, but weak. Gaps narrower than a line close up."),
+      h("p", { class: "note" }, "A printer draws walls in lines about as wide as its nozzle. A wall thinner than one line is left out, or printed fatter than drawn; one line wide prints, but weak. Gaps under about half a line fuse shut."),
       h("div", { class: "field" }, h("div", { class: "field-label" }, "Nozzle", h("span", { class: "unit" }, "mm")),
         h("div", { class: "segmented" }, ...nozzles.map((n) => h("button", { class: "seg" + (Math.abs(noz - n) < 1e-9 ? " on" : ""), onclick: () => { this.settings.nozzle = String(n); this.saveSettings(); void this.runThin(); } }, String(n))))));
     if (st.busy || !st.result) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Measuring the walls…")); return; }
@@ -3185,14 +3200,14 @@ export class App {
     const look = (p: [number, number, number] | null) => p ? h("button", { class: "chip", onclick: () => this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, p, Math.min(this.vp.distance, 50)) }, icon("eye", 16), "Show me") : null;
     const row = (cls: string, title: string, sub: string, a: number, p: [number, number, number] | null) =>
       h("div", { class: "thin-row" }, h("i", { class: "thin-swatch " + cls }), h("div", { class: "thin-text" }, h("strong", null, title), h("span", { class: "sub" }, a > 0 ? `${area(a)} · ${sub}` : "none")), a > 0 ? look(p) : null);
-    const clean = r.area.tooThin + r.area.oneLine + r.area.narrowGap < 0.05;
+    const clean = r.area.tooThin + r.area.oneLine + r.area.narrowGap < 0.05, gapMin = gapLimit(noz);
     panel.append(clean
-      ? h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every wall is at least two lines (${trimNum(noz * 2, 2)} mm) thick, and no gap will close up.`))
+      ? h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every wall is at least two lines (${trimNum(noz * 2, 2)} mm) thick, and no gap is under ${trimNum(gapMin, 2)} mm.`))
       : h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, "Some walls or gaps are too fine for this nozzle — shaded on the part.")));
     panel.append(
-      row("red", `Too thin to print (under ${noz} mm)`, "thicken it, or it'll be missing", r.area.tooThin, r.worst.tooThin),
+      row("red", `Too thin to print as drawn (under ${noz} mm)`, "thicken it, or it's left out or printed fatter", r.area.tooThin, r.worst.tooThin),
       row("orange", `One line wide (${noz}–${trimNum(noz * 2, 2)} mm)`, "prints, but fragile", r.area.oneLine, r.worst.oneLine),
-      row("magenta", `Gaps narrower than ${noz} mm`, "they'll close up", r.area.narrowGap, r.worst.narrowGap));
+      row("magenta", `Gaps narrower than ${trimNum(gapMin, 2)} mm`, "they'll fuse shut", r.area.narrowGap, r.worst.narrowGap));
     const tx = this.textIssues();
     if (tx.length) {
       panel.append(h("h3", { class: "browser-sub" }, "Text"));
@@ -3398,7 +3413,8 @@ export class App {
       h("header", { class: "panel-head" }, icon("printer", 20), h("h2", null, "Print Check"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
       h("p", { class: "verdict " + verdict.cls }, icon(verdict.cls === "ok" ? "check" : "overhang", 18), verdict.text),
       h("div", { class: "legend" }, h("span", null, h("i", { class: "swatch", style: { background: "#e5484d" } }), "Needs support"), h("span", null, h("i", { class: "swatch", style: { background: "#2e8c86" } }), "On the bed")),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang your printer handles", angleLbl), slider),
+      h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang your printer handles", angleLbl), slider,
+        h("p", { class: "note sm" }, "Measured from straight up: 0° is an upright wall, 90° a flat ceiling. Most printers manage 45°; good cooling reaches 60° or more.")),
       h("dl", { class: "readout" },
         h("dt", null, "Overhangs"), h("dd", null, area(stats.overhangArea)),
         h("dt", null, "On the bed"), h("dd", null, area(stats.contactArea)),
@@ -3532,6 +3548,15 @@ export class App {
     this.markSupports();
     this.renderSupports();
   }
+  /**
+   * The way to look at something that faces down: from where the view is now, dropped to a little under level (as
+   * Print Check looks). What needs support is always underneath — from above, the spot shown was the top of the part.
+   */
+  private fromBelow(): Vec3 {
+    const d = this.vp.viewDir(), flat = Math.hypot(d[0], d[1]);
+    if (flat < 1e-3) return [1, -1.4, -0.35];
+    return d[2] < -0.2 * flat ? d : [d[0], d[1], -0.3 * flat];
+  }
   private markSupports() {
     const st = this.supState;
     st.label?.remove(); st.label = null;
@@ -3643,7 +3668,7 @@ export class App {
       const t = this.supportText(it), on = st.focus === i;
       const act = fix && t.action ? h("button", { class: "chip primary", onclick: (e: Event) => { e.stopPropagation(); this.applySupportFixes([it]); } }, t.action) : null;
       return h("div", { class: "sup-row" + (on ? " on" : ""), role: "button", tabindex: "0", "aria-expanded": String(on),
-        onclick: () => { st.focus = on ? null : i; this.markSupports(); this.renderSupports(); if (!on) this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, it.point, Math.min(this.vp.distance, 90)); } },
+        onclick: () => { st.focus = on ? null : i; this.markSupports(); this.renderSupports(); if (!on) this.vp.setView(this.fromBelow(), [0, 0, 1], true, it.point, Math.min(this.vp.distance, 90)); } },
         h("span", { class: "sup-icon" }, icon(t.icon, 18)),
         h("div", { class: "sup-text" }, h("strong", null, t.title), many ? h("span", { class: "sub" }, this.bodyName(it.body)) : null, on ? h("p", { class: "sup-why" }, t.text) : null),
         act);

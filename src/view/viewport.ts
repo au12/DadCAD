@@ -850,6 +850,24 @@ export class Viewport {
     this.requestRender();
   }
 
+  /** a measured span drawn over the model: a line from one point to another, a dot at each end (Measure) */
+  private spanObj: THREE.Object3D | null = null;
+  setSpan(a: Vec3 | null, b?: Vec3) {
+    if (this.spanObj) { this.overlayGroup.remove(this.spanObj); disposeObj(this.spanObj); this.spanObj = null; }
+    if (a && b) {
+      const mat = new LineMaterial({ color: C.edge.getHex(), linewidth: 2, depthTest: false, transparent: true });
+      mat.resolution.set(this.cssW, this.cssH);
+      const l = new LineSegments2(new LineSegmentsGeometry().setPositions([a[0], a[1], a[2], b[0], b[1], b[2]]), mat);
+      const dots = new THREE.Points(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([...a, ...b], 3)),
+        new THREE.PointsMaterial({ color: C.edge, size: 7, sizeAttenuation: false, depthTest: false, transparent: true }));
+      l.raycast = () => {}; dots.raycast = () => {};
+      l.renderOrder = 6; dots.renderOrder = 6;
+      l.add(dots);
+      this.spanObj = l; this.overlayGroup.add(l);
+    }
+    this.requestRender();
+  }
+
   // ------------------------------------------------------------------ labels (HTML overlay)
   addLabel(el: HTMLElement, pos: Vec3, offset?: [number, number]) {
     const l = { el, pos: new THREE.Vector3(...pos), offset };

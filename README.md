@@ -191,14 +191,14 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Clean thread files.** Threads are exported from the same even grid the view draws them with, stitched watertight to the faces beside them: no folded triangles, and an M8 bolt exports in under half a second.
 - **A quick check before every STL / 3MF:** a closed solid, no overlapping bodies, no walls too thin, nothing that needs support, a sensible size (a 2 mm part was probably drawn in inches), fits your bed, no text too small. All green goes straight through; otherwise each line has a *Fix* (or *Show me*), and *Export anyway* is always there. Your printer's bed, nozzle and layer height are in Settings.
 - **Multi-colour 3MF:** painted faces and bodies of different colours come out as a 3MF colour group, with every triangle also painted the way PrusaSlicer, Bambu Studio and OrcaSlicer read it — each colour on its own filament, numbered in the Export dialog.
-- **Print check** (`P`): overhangs shaded amber → red, faces on the bed in teal, for the steepest overhang your printer manages; overhang area, bed contact, height and a brim hint.
+- **Print check** (`P`): overhangs shaded amber → red, faces on the bed in teal, for the steepest overhang your printer manages (measured from straight up: 0° is an upright wall, 90° a flat ceiling); overhang area, bed contact, height, footprint and a brim hint.
 - **Layer lines and loads:** Print check draws the layer lines on the model as it sits. Mark how the part gets used — a **pull**, a **bend** or a **twist** on a face — and it says whether that runs along the layers (strong) or across them (it can split along a layer at a fraction of the plastic's strength), with *Turn it* to lay it the strong way.
 - **Avoid supports** counts the spots that would need support and fixes them in one tap — or one at a time: a **teardrop** roof for a sideways hole, a **45° fill** under a ledge, **pillars** under a long bridge (as many as it takes to get each span under 10 mm), a **45° slope** under a flat overhang with no wall to grow from, and **chamfers instead of rounds** on edges that face down. Spots only turning the part will fix are kept apart, with a way to Print check; tap any spot to see it and why. Each fix is an ordinary step.
 - **Best orientation** ranks the ways up (strength first when you've marked loads, then least support, most bed contact, lowest height), and **Lay flat on a face** turns a part onto the face you tap.
 - **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
 - **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
 - **Calibrated for your printer:** turn on *Automatically Adjust Tolerances for My Printer* when exporting. Every round hole in the STL or 3MF is widened by the *Tolerance Adjustment* you measured from a test print, and every thread (Thread steps and tapped holes) gets the *Thread Tolerance Adjustment* added to its clearance on each side. Your design keeps its true sizes, and STEP stays exact.
-- **Thin walls & small details** (Inspect): paints walls too thin to print red, walls only one line wide orange and gaps that will close up magenta, for your nozzle size, with the area of each and a tap to look at the worst spot.
+- **Thin walls & small details** (Inspect): paints walls too thin to print red (under one line of your nozzle), walls only one line wide orange and gaps that will fuse magenta (under about half a line, never under 0.2 mm), with the area of each and a tap to look at the worst spot. A wall is measured to its true surface, so a round 0.8 mm wall reads 0.8; sharp edges — a thread's crests, a chamfer's tip — aren't walls and aren't flagged.
 - **Reference bodies** are drawn ghosted and never exported — a board, a motor or the thing your part clips onto, there to design round. Any body can be made one (long-press → *Reference*).
 
 ### Threads, gears, hinges and more
@@ -235,7 +235,7 @@ References to build on, from the **Construct** button. They aren't part of the s
   <img src="docs/screenshots/desk-section.png" width="74%" alt="A section through the M10 bolt, washer and nut: the cut faces hatched in each body's colour, showing the threads engaged, and the cut's tab on the model to drag it through the part">
 </p>
 
-- **Measure** distances, diameters, lengths, areas and angles.
+- **Measure** distances, diameters, lengths, areas and angles: tap two faces, edges or bodies for the shortest distance between them, drawn on the model where it is, with how far that runs along X, Y and Z. Two holes (or a hole and a rim) give center to center — hole spacing; flat faces and straight edges give the angle between them.
 - **Section view** with a live slider; the cut faces are hatched in each body's colour.
 - **Mass & Size:** volume, area, bounding box, centre of mass and **print weight** by material.
 - **Overlaps** between bodies; **see-through** bodies and **X-ray** (`X`) to look inside.
@@ -501,6 +501,7 @@ unraid/         Unraid container template
 
 ## Honest limitations
 
+- **The print checks are rules of thumb, and Section's area comes from the drawn mesh.** Thin walls counts lines as wide as the nozzle (slicers draw a 0.4 mm nozzle's line 0.42–0.45 mm wide), Avoid supports lists every sideways hole from Ø2 mm though small ones usually print round, and a section's area on a round part reads up to about 0.3% under.
 - **Edge/face references are geometric, not topological.** Big upstream changes can make a fillet or shell lose its selection; DadCAD warns you and you re-pick.
 - **Threads are heavy geometry.** An M8 bolt's thread builds in a few hundredths of a second on a laptop and exports in under half a second, but a long fine thread's STL can be large. They're cached, so it only happens when something upstream changes.
 - **Linked projections match by position and type.** If an upstream change turns the edge you projected into a different kind of curve (or removes it), the link is marked broken rather than guessed — re-project it.

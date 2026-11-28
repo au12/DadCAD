@@ -179,7 +179,8 @@ export function fmtBare(mm: number, units: Units = "mm", digits?: number): strin
 }
 export function trimNum(v: number, digits = 3): string {
   const s = v.toFixed(digits);
-  return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
+  const t = s.includes(".") ? s.replace(/\.?0+$/, "") : s;
+  return t === "-0" ? "0" : t; // (a hair under zero rounds to nothing: "0", never "-0")
 }
 
 /**

@@ -79,7 +79,7 @@ export class Kernel {
   edgeInfo(body: string, index: number) { return this.call<EdgeInfo | null>("edgeInfo", { body, index }); }
   project(items: { body: string; kind: "edge" | "face"; index: number; point?: Vec3 }[], plane: PlaneDef) { return this.call<{ prims: ProjPrim[]; src: ProjLink["src"] | null }>("project", { items, plane }); }
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
-  measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number } | null>("measure", { a, b }); }
+  measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number; pa?: Vec3; pb?: Vec3 } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
   faceOutline(body: string, index: number) { return this.call<VPrim[] | null>("faceOutline", { body, index }); }
   solidCheck(ids: string[]) { return this.call<{ id: string; open: boolean; invalid: boolean }[]>("solidCheck", { ids }); }

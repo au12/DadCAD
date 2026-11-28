@@ -2086,10 +2086,13 @@ export class Engine {
     return { volume: vol, area, centerOfMass: com, bbox: bb, mass: (vol / 1000) * density };
   }
 
-  measure(a: MeasureRef, b: MeasureRef | null) {
+  /** the shortest distance between two things, and the point on each where it is (when the kernel can say) */
+  measure(a: MeasureRef, b: MeasureRef | null): { distance: number; pa?: Vec3; pb?: Vec3 } | null {
     const sa = this.refShape(a); if (!sa) return null;
     if (!b) return null;
     const sb = this.refShape(b); if (!sb) return null;
+    const ok = (p: unknown): p is Vec3 => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+    try { const c = K.closest(sa, sb); if (c && Number.isFinite(c.d) && ok(c.p1) && ok(c.p2)) return { distance: c.d, pa: c.p1, pb: c.p2 }; } catch { /* the plain distance, then */ }
     let d: number; try { d = K.distance(sa, sb); } catch { return null; }
     return Number.isFinite(d) ? { distance: d } : null;
   }
@@ -2176,16 +2179,31 @@ export class Engine {
     // (faces that don't face the other body are dropped when one that does exists)
     // does the face look towards the other body at its closest point (its normal along the gap)? A face that only
     // comes close along its rim — the flat top round a bore — doesn't; the bore wall does, and that's what to fix
-    const facing = (f: Face, p1: Vec3, p2: Vec3) => {
+    const facing = (f: Face, p1: Vec3, p2: Vec3, to: Topo) => {
       const d = [p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]], l = Math.hypot(d[0], d[1], d[2]);
-      if (l < 1e-7) return true;
-      try { const n = f.normalAt(p1); const c = Math.abs(n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / l; return c > 0.5; } catch { return true; }
+      try {
+        const n = norm(f.normalAt(p1));
+        if (l >= 1e-7) return Math.abs(n[0] * d[0] + n[1] * d[1] + n[2] * d[2]) / l > 0.5;
+        // touching: there's no gap to look along. It faces the other body if a face of that body lies against it
+        // there, looking back at it — two boxes side by side touch on one face each, though four more meet them
+        // along their rims
+        const v = K.vertex(p1);
+        try {
+          for (const g of (to as any).faces as Face[]) {
+            if (!bboxOverlap(grow(bboxOf(g), 1e-4), [p1, p1])) continue;
+            const r = dist(v, g); if (!r || r.d > 1e-5) continue;
+            const m = norm(g.normalAt(p1));
+            if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] < -0.5) return true;
+          }
+        } finally { v.delete(); }
+        return false;
+      } catch { return true; }
     };
     const near = (from: Topo, to: Topo, toBox: [Vec3, Vec3]) => {
       const hits: { i: number; mid: boolean }[] = [];
       (from as any).faces.forEach((f: Face, i: number) => {
         if (!bboxOverlap(grow(bboxOf(f), gap), toBox)) return;
-        const r = dist(f, to); if (r && r.d < gap - 1e-6) hits.push({ i, mid: facing(f, r.p1, r.p2) });
+        const r = dist(f, to); if (r && r.d < gap - 1e-6) hits.push({ i, mid: facing(f, r.p1, r.p2, to) });
       });
       const mid = hits.filter((x) => x.mid);
       return (mid.length ? mid : hits).map((x) => x.i);
@@ -2365,10 +2383,18 @@ export class Engine {
             else { curved.push(i); curvedArea += area(f) * share; }
             return;
           }
-          // anything else curved that faces down where it is
-          if (!above) return;
-          let n: Vec3; try { n = faceNormal(f, c); } catch { return; }
-          if (-n[2] > sinMax + 1e-6) { curved.push(i); curvedArea += area(f); }
+          // anything else curved (a ball, a cone, a dome, a swept face): the share of it that faces down past the
+          // limit, looked at across the face — its middle alone says nothing of a ball, whose underside overhangs
+          // whether it floats or sits on the bed (Print Check counts that; until v0.26.1 this didn't)
+          if (bb[1][2] - bed <= 0.05) return;
+          let down = 0, seen = 0;
+          const ts = [0.1, 0.3, 0.5, 0.7, 0.9];
+          for (const u of ts) for (const v of ts) {
+            try { const q = f.pointOnSurface(u, v); if (!q.every(Number.isFinite)) continue; const n = faceNormal(f, q); seen++; if (-n[2] > sinMax + 1e-6) down++; } catch { /* */ }
+          }
+          if (!seen) { try { if (above && -faceNormal(f, c)[2] > sinMax + 1e-6) { curved.push(i); curvedArea += area(f); } } catch { /* */ } return; }
+          // (one sample in twenty-five is a sliver at the limit: a cone at 45° on a printer that manages 45°)
+          if (down >= 2) { curved.push(i); curvedArea += area(f) * (down / seen); }
         });
         if (rounded.length) out.push({ kind: "roundEdge", body: id, faces: rounded, point: faces[rounded[0]].center, size: 0, area: roundedArea, fix: { kind: "chamferRounds" } });
         if (curved.length) out.push({ kind: "curved", body: id, faces: curved, point: faces[curved[0]].center, size: 0, area: curvedArea, fix: { kind: "orient" } });
