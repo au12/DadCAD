@@ -489,7 +489,12 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   square*, offered, never done); sections read off a solid are put on its walls, the same in every layer
   (`trueSections`, rebuild.ts); pieces beside sketches must add up to the part before they're used (`mainAndPieces`).
   Snapping fitted plane normals to one another was tried (`squarePlanes`) and dropped: it made one file a mesh and
-  helped none.
+  helped none; snapping them square alone, a nudged retry of refused booleans, and a 450-face limit for mixed trees were
+  each measured after v0.27 and gave no new sketch (ROADMAP's Deferred, with the numbers) — don't bring one back without
+  a file it turns into sketches. The refusals aren't one SMLib bug: ~40 replayed natively stop in about ten places.
+- **WASMLib builds here** with emsdk 7.0.0 (`git clone emsdk; ./emsdk install 7.0.0`, then `tools/build.sh` in WASMLib,
+  about 10 minutes on two cores). The build isn't byte-for-byte the shipped `dist/wasmlib.wasm`: a kernel change is
+  measured against a rebuild of the pinned commit, not against the shipped file.
 - **When the volume is off and no step is to blame, try by kind** (`kindTry`, pipeline.ts, v0.27): holes and pockets
   alone, then rounds and bevels alone, before dropping every step.
 - **A mixed part's directions are ranked by share** (`mixedTrees`): the axes and up to 40 plane normals, by how much of
