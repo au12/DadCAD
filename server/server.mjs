@@ -210,6 +210,8 @@ async function api(req, res, url) {
 /** connecting an app (POST, with the password if there is one), what's connected (GET), signing one out (DELETE; "me" is the one asking) */
 async function deviceApi(req, res, parts) {
   if (req.method === "POST" && !parts[1]) {
+    // (a web page from somewhere else can't send this header without being let: it could fill the list of a server with no password)
+    if (!req.headers["x-dadcad-app"]) return send(res, 400, { error: "Only an app can be connected (X-DadCAD-App is missing)" });
     if (tooMany()) return send(res, 429, { error: "Too many wrong passwords. Try again in five minutes." });
     if (!authorized(req)) { if (req.headers.authorization) WRONG.push(Date.now()); return send(res, 401, { error: req.headers.authorization ? "Wrong user name or password" : "This server asks for a password", password: true }); }
     let name = ""; try { name = String(JSON.parse((await readBody(req, 4096)).toString("utf8")).name ?? ""); } catch { return send(res, 400, { error: "Invalid JSON" }); }

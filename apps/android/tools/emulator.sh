@@ -8,11 +8,14 @@ BASIC_AUTH_USER=dad BASIC_AUTH_PASS=cad PORT=${SERVER##*:} DATA_DIR="$D" node se
 trap 'kill $SRV' EXIT
 # (an emulator can go down half-way, and adb then waits for it for ever)
 dev() { timeout "${T:-90}" adb "$@"; }
+# (an emulator is slow to begin with, more so while the app is built beside it, and then puts "Pixel Launcher isn't responding" over
+#  everything, where it catches the touches. The setting is only looked at when something about the screen changes, so something does)
+dev shell settings put global hide_error_dialogs 1; dev shell cmd uimode night yes > /dev/null; sleep 2; dev shell cmd uimode night no > /dev/null
 (cd apps/android && gradle --no-daemon -q :app:assembleDebug :app:assembleDebugAndroidTest) || exit 1
 T=300 dev install -r apps/android/app/build/outputs/apk/debug/app-debug.apk && T=300 dev install -r apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
 dev shell settings put secure show_ime_with_hard_keyboard 1
-# (an emulator is slow to begin with, and then puts "Pixel Launcher isn't responding" over everything, where it catches the touches)
-dev shell settings put global hide_error_dialogs 1
+# (a box that came up before that goes with what it's about)
+dev shell am force-stop com.google.android.apps.nexuslauncher; sleep 5
 echo "draws with: $(dev shell dumpsys SurfaceFlinger | grep -m1 GLES)"
 run() { T=900 dev shell am instrument -w -e server "$SERVER" $P.test/androidx.test.runner.AndroidJUnitRunner | tee "$OUT/said.txt"; grep -q "^OK (" "$OUT/said.txt"; }
 there() { T=20 dev shell true > /dev/null 2>&1 || { echo "error: the emulator itself went down"; return 1; }; }

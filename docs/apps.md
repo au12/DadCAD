@@ -45,7 +45,7 @@ every step in it.
 - The modeling runs in the web view, as in a browser. The kernel by itself would take about two thirds of the time built into the
   app, but it can't move alone: see the [roadmap](../ROADMAP.md#next-up).
 - iPhones and iPads draw web pages at 60 frames a second, also the ones with a 120 Hz screen.
-- On an iPhone, an app's web page may use about 2 GB. A very big import can go over it; DadCAD then starts again where it was.
+- A phone limits how much memory a web page may use. A very big import can go over it; DadCAD then starts again where it was.
 
 ## For developers
 

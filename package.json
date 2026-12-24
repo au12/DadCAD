@@ -26,7 +26,8 @@
     "test:inspect": "node tests/inspect.mjs",
     "test:stop": "node tests/stop.mjs",
     "test:apps": "node tests/apps.mjs",
-    "test:sideways": "node tests/sideways.mjs"
+    "test:sideways": "node tests/sideways.mjs",
+    "test:readable": "node tests/readable.mjs"
   },
   "keywords": [],
   "author": "",

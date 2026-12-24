@@ -466,7 +466,7 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 | `PUT` | `/api/projects/:id` | save. With `X-DadCAD-Base: <modified>` (the version it was made from), a save made from an older version than the server's is refused with `409` and `conflict: true`; without it, an older copy is refused with `409`. `X-DadCAD-Force: 1` saves regardless |
 | `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` (and turns off its share links) |
 | `GET` / `POST` / `DELETE` | `/api/projects/:id/share` | the part's share token / make one / turn sharing off |
-| `POST` | `/api/devices` | connect a phone: `{ name }` with the password gives `{ id, token }`; the token then stands in for the password (`Authorization: Bearer …`) |
+| `POST` | `/api/devices` | connect a phone: `{ name }` with the password and an `X-DadCAD-App: 1` header gives `{ id, token }`; the token then stands in for the password (`Authorization: Bearer …`) |
 | `GET` / `DELETE` | `/api/devices`, `/api/devices/:id` | the phones connected / sign one out (`me`: the one asking) |
 | `GET` | `/api/shared/:token` | the shared part, read-only — **no auth** |
 

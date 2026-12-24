@@ -72,8 +72,9 @@ const doc = (modified: number, name = "Bracket") => JSON.stringify({ format: "da
 {
   // phones and tablets: each connects with the password once and gets a token of its own
   const env = { BASIC_AUTH_USER: "adam", BASIC_AUTH_PASS: "p:w" }, s = await serve(env), pw = authHeader(env);
-  const post = (h: Record<string, string>, body = JSON.stringify({ name: "Phone" })) => fetch(`${s.base}/api/devices`, { method: "POST", headers: h, body });
+  const post = (h: Record<string, string>, body = JSON.stringify({ name: "Phone" })) => fetch(`${s.base}/api/devices`, { method: "POST", headers: { "X-DadCAD-App": "1", ...h }, body });
   try {
+    check("server: only an app is connected, not whatever page asks", (await fetch(`${s.base}/api/devices`, { method: "POST", headers: pw, body: "{}" })).status === 400);
     const none = await post({}); check("server: connecting without the password says one is needed", none.status === 401 && (await none.json()).password === true);
     check("server: …and the wrong one is refused", (await post({ Authorization: "Basic " + Buffer.from("adam:nope").toString("base64") })).status === 401);
     const a = await (await post(pw)).json(), b = await (await post(pw, JSON.stringify({ name: "Tab\nlet" }))).json(), as = (t: string) => ({ Authorization: `Bearer ${t}` });

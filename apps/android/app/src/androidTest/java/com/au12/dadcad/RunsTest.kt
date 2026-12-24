@@ -55,8 +55,14 @@ class RunsTest {
     private fun say(s: String) = at.sendStatus(0, Bundle().apply { putString(Instrumentation.REPORT_KEY_STREAMRESULT, "\n    $s") })
     private fun shell(c: String) = ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(c)).use { it.readBytes().decodeToString() }
     private fun until(what: String, wait: Long = 30, f: () -> Boolean) { val end = SystemClock.uptimeMillis() + wait * 1000; while (SystemClock.uptimeMillis() < end) { if (runCatching(f).getOrDefault(false)) return; SystemClock.sleep(200) }; picture("wrong"); throw AssertionError(what) }
+    /** the phone's own "… isn't responding" lies over everything and catches the touches: told to wait, it goes */
+    private fun clear() {
+        val r = ui.rootInActiveWindow ?: return; if (r.packageName != "android" || r.findAccessibilityNodeInfosByText("responding").isEmpty()) return
+        var n: AccessibilityNodeInfo? = r.findAccessibilityNodeInfosByText("Wait").firstOrNull(); while (n != null && !n.isClickable) n = n.parent
+        n?.performAction(AccessibilityNodeInfo.ACTION_CLICK); say("(put a “… isn't responding” away)"); SystemClock.sleep(800)
+    }
     private var shots = 0
-    private fun picture(name: String) { at.waitForIdleSync(); val f = File(app.getExternalFilesDir(null), "$name.png"); f.outputStream().use { ui.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }; shots++ }
+    private fun picture(name: String) { clear(); at.waitForIdleSync(); val f = File(app.getExternalFilesDir(null), "$name.png"); f.outputStream().use { ui.takeScreenshot().compress(Bitmap.CompressFormat.PNG, 100, it) }; shots++ }
     private fun page(s: ActivityScenario<MainActivity>): WebView { var w: WebView? = null; until("no page") { s.onActivity { w = (it.findViewById<FrameLayout>(android.R.id.content).getChildAt(0) as FrameLayout).getChildAt(0) as? WebView }; w != null }; return w!! }
     /** what some JavaScript comes to; a promise is waited for */
     private fun js(w: WebView, code: String, wait: Long = 60): String {
@@ -71,7 +77,7 @@ class RunsTest {
 
     /** each finger along its own path, as a hand would */
     private fun fingers(vararg paths: Pair<PointF, PointF>, steps: Int = 12, hold: Long = 0) {
-        val down = SystemClock.uptimeMillis(); val n = paths.size
+        clear(); val down = SystemClock.uptimeMillis(); val n = paths.size
         val props = Array(n) { i -> MotionEvent.PointerProperties().apply { id = i; toolType = MotionEvent.TOOL_TYPE_FINGER } }
         fun send(action: Int, k: Int, count: Int) {
             val c = Array(count) { i -> MotionEvent.PointerCoords().apply { val (a, b) = paths[i]; x = a.x + (b.x - a.x) * k / steps; y = a.y + (b.y - a.y) * k / steps; pressure = 1f; size = 1f } }

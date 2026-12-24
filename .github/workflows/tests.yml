@@ -111,6 +111,9 @@ jobs:
       - name: A phone on its side
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sideways
+      - name: Every word can be read, in both themes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:readable
 
       - name: Keep the smoke test's pictures
         if: failure()

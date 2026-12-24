@@ -191,7 +191,8 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 
 ### Look
 - Monochrome UI with the **marigold** accent; tokens live on `:root` in `src/styles.css` (`--ink`, `--paper`,
-  `--marigold`, `--teal`, …) with a dark theme. Use tokens, never hard-coded colours.
+  `--marigold`, `--teal`, …) with a dark theme. Use tokens, never hard-coded colours. `--ink` and `--paper` are the same in both themes (for what stands on marigold): text on the
+  app's own surfaces takes `--fg`, `--muted` or `--ink-2`. `tests/readable.mjs` measures every screen in both.
 - Fonts: **Geist Sans** for UI, **Geist Mono** for values (bundled, offline).
 - **Icons: "matte + ink"** — monochrome matte gradient fills with sharp ~1.5 px near-black mitered outlines,
   shaded from **one shared gradient sheet** in the page (no per-icon `<defs>`). New icons must match.
@@ -753,6 +754,8 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **A key for each phone** (`/api/devices`): the password is used once and not kept. The server keeps the key's hash. Plain http goes to home addresses only (`Address.swift` / `Address.kt`, the same
   tests in both).
 - **Anything saved is kept twice**, in the web view's storage and among the app's files (`keep`), which is what the phone backs up.
+- **What's typed into stays in sight above the phone's keyboard** (`watchKeyboard` in `src/app.ts`; windows end at `--app-h`), and Return presses the window's button (`App.onKey`): don't handle Return in a field as well.
+- **In an asset catalog, write a number with its decimal point** (`"alpha": "1.000"`): `"1"` is read as one out of 255, and the app started black. `CoreTests` checks the launch screen's colour.
 - **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
   in every message, so that it can be taken out.
 - **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. `ios.yml` and `android.yml` can be started by hand.
@@ -831,6 +834,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:apps` | The screens as they run inside the phone apps, the phone's side played by the test, against a real server with a password: by itself, connected, a part sent up, files out and in, the storage cleared, a kernel fall named in the report, signed out | CI runs it |
 | `gradle :app:testDebugUnitTest` in `apps/android`, `apps/ios/tools/check-core.sh` | The apps' own logic: addresses, kept parts, the record, connecting to the real server | A change to an app or to the server's API; CI runs them for a release |
 | `npm run test:sideways` | A phone on its side, three sizes: nothing over anything else, room left to see the part in a tool, the keypad whole, the sketch's buttons in the rail, turned upright and back in the middle of a sketch | CI runs it |
+| `npm run test:readable` | Every word can be read: some thirty screens in the light theme and the dark one, the colour of all their text held against what's behind it (3 to 1 at least) | CI runs it |
 | `apps/android/tools/emulator.sh`, `apps/ios/tools/simulator.sh` | The apps themselves, used by touch, against a real server; a picture of each step in `shots/` | A change to an app; CI runs them for a release |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
