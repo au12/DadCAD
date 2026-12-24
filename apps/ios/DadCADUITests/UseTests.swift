@@ -23,7 +23,6 @@ final class UseTests: XCTestCase {
     private func until(_ what: String, _ wait: TimeInterval = 30, _ f: () -> Bool) { let end = Date(timeIntervalSinceNow: wait); while Date() < end { if f() { return }; RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3)) }; picture("wrong"); XCTFail(what) }
     private func pause(_ s: TimeInterval) { RunLoop.current.run(until: Date(timeIntervalSinceNow: s)) }
     private func says(_ words: String) -> Bool { web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.exists }
-    private var name: String { (web.textFields.matching(NSPredicate(format: "label CONTAINS[c] 'name'")).firstMatch.value as? String) ?? "" }
 
     func testA_aPartByTouch() {
         picture("01-start"); tap("Templates"); XCTAssertTrue(button("Box with lid").waitForExistence(timeout: 10)); pause(0.6); picture("02-templates"); tap("Box with lid")

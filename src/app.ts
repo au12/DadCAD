@@ -39,7 +39,7 @@ import { alignMove, bodyKeyPoints, type KeyPt } from "./view/movesnap";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
+import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, wide, lying, LYING, WIDE, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, samePick, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { disposeObject } from "./view/dispose";
@@ -204,6 +204,8 @@ export class App {
     this.watchTimelineOutside();
     this.watchTrayOutside();
     window.addEventListener("resize", () => this.updateInsets());
+    // (a phone turned over: what stood along the bottom stands down the side, or back)
+    for (const q of [WIDE, LYING]) window.matchMedia(q).addEventListener("change", () => { this.closeTray(); this.closeSkMenus(); this.renderDock(); this.renderSketchUI(); this.updateInsets(); });
     this.watchKeyboard();
     // the keypad docked along the bottom of a phone: keep the model centred in the view above it
     window.addEventListener("keypad", () => requestAnimationFrame(() => this.updateInsets()));
@@ -1659,7 +1661,7 @@ export class App {
     this.closeTray();
     // (on a phone, Bodies & Sketches covers most of the view: a tool or mode starting — from a shortcut, a dropped file —
     // puts it away, as a tap outside it would)
-    if (!window.matchMedia("(min-width: 820px)").matches) this.closeBrowser();
+    if (!wide()) this.closeBrowser();
     this.renderDock();
     this.renderTop();
   }
@@ -1845,7 +1847,10 @@ export class App {
     this.el.toolCancel.setAttribute("aria-label", phone && sk.toolId !== "select" ? `Put ${name} down, back to Select` : "Cancel sketch");
     clear(bar);
     this.renderSkToggles(phone);
-    const toolsRow = phone ? this.skDock() : this.skDeskBar();    // context: constraints for selection
+    // (on its side a phone has no height for them along the bottom: they stand in the rail)
+    const toolsRow = lying() ? null : phone ? this.skDock() : this.skDeskBar();
+    if (!toolsRow) this.renderDock();
+    // context: constraints for selection
     const cons = sk.applicableConstraints();
     const ctx = h("div", { class: "sk-context" });
     const op = sk.opContext();
@@ -1923,7 +1928,7 @@ export class App {
     this.setBanner(say || null, "info");
     // a phone's open menu sits over the buttons that would be along the bottom
     const tray = phone ? this.skTrayEl() : null, fly = phone ? null : this.skFlyEl();
-    bar.append(...(tray ? [tray] : [ctx]), toolsRow);
+    bar.append(...(tray ? [tray] : [ctx]), ...(toolsRow ? [toolsRow] : []));
     if (fly) { bar.append(fly); requestAnimationFrame(() => this.placeSkFly(fly)); }
     this.renderTop();
     this.fitToolTitle();
@@ -1940,8 +1945,8 @@ export class App {
     if (tt.scrollWidth > tt.clientWidth + 1) tt.classList.add("tight");
   }
   // ---------------------------------------------------------------- the sketch's tools: desktop bar, phone dock
-  /** the phone layout (the five-button dock and its menus) */
-  private skPhone() { return !window.matchMedia("(min-width: 820px)").matches; }
+  /** the phone layout (the five buttons and their menus): along the bottom, or in the rail when the phone's on its side */
+  private skPhone() { return !wide() || lying(); }
   /** the phone's open menu (Constrain, Draw, Modify, More) and, in Draw, the family whose shapes it shows */
   private skTray: "constrain" | "draw" | "modify" | "more" | null = null;
   private skFam: string | null = null;
@@ -2045,9 +2050,9 @@ export class App {
     const group = CONSTRAIN.some((t) => t.id === id) ? "constrain" : DRAW.some((f) => f.tools.some((t) => t.id === id)) ? "draw" : MODIFY.some((t) => t.id === id) ? "modify" : id === "photo" ? "more" : null;
     const ic = toolInfo(id)?.icon;
     const btn = (key: "constrain" | "draw" | "modify" | "more", label: string, idle: string) => h("button", {
-      class: "dock-btn" + (group === key ? " on" : "") + (this.skTray === key ? " open" : ""), "aria-haspopup": "menu", "aria-expanded": String(this.skTray === key),
+      class: "dock-btn" + (group === key ? " on" : "") + (this.skTray === key ? " open" : ""), "aria-haspopup": "menu", "aria-expanded": String(this.skTray === key), title: label,
       onclick: () => { if (this.skTray === key) { this.closeSkMenus(); this.renderSketchUI(); } else this.openSkTray(key); } }, icon(group === key && ic ? ic : idle, 24), h("span", null, label));
-    const dim = this.holdable(h("button", { class: "dock-btn" + (id === "dimension" ? " on" : ""), "aria-pressed": String(id === "dimension") }, icon("dimension", 24), h("span", null, "Dimension")),
+    const dim = this.holdable(h("button", { class: "dock-btn" + (id === "dimension" ? " on" : ""), "aria-pressed": String(id === "dimension"), title: "Dimension" }, icon("dimension", 24), h("span", null, "Dimension")),
       () => { if (id === "dimension") { this.closeSkMenus(); sk.cancelTool(); } else this.pickSkTool("dimension"); }, () => this.pickSkTool("dimension", true));
     return h("div", { class: "sk-tools sk-dock", role: "toolbar", "aria-label": "Sketch tools" },
       btn("constrain", "Constrain", "cons"), dim, btn("draw", "Draw", "sketch"), btn("modify", "Modify", "modify"), btn("more", "More", "more"));
@@ -2549,7 +2554,7 @@ export class App {
     // on a phone the handle works: drag (or tap) it up for a taller sheet, drag it down to put it away
     for (const el of [grip, head]) {
       el.addEventListener("pointerdown", (e) => {
-        if ((e.target as HTMLElement).closest("button") || window.matchMedia("(min-width: 820px)").matches) return;
+        if ((e.target as HTMLElement).closest("button") || wide()) return;
         const y0 = e.clientY, id = e.pointerId;
         const up = (ev: PointerEvent) => {
           if (ev.pointerId !== id) return;
@@ -2582,7 +2587,7 @@ export class App {
    */
   private watchParamsTap() {
     let down: { x: number; y: number; t: number; id: number } | null = null;
-    const phone = () => !window.matchMedia("(min-width: 820px)").matches;
+    const phone = () => !wide();
     const onModel = (e: PointerEvent) => e.target instanceof HTMLCanvasElement && this.el.viewport.contains(e.target) && !e.target.classList.contains("viewcube");
     this.el.viewport.addEventListener("pointerdown", (e) => { down = this.mode === "feature" && this.paramsOpen && phone() && onModel(e) ? { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId } : null; }, true);
     this.el.viewport.addEventListener("pointerup", (e) => {
@@ -2607,7 +2612,7 @@ export class App {
    * happens when the tool has no tags yet (nothing picked) or the keypad is already open.
    */
   private focusFirstTag() {
-    if (window.matchMedia("(min-width: 820px)").matches) return;
+    if (wide()) return;
     const f = this.draft;
     setTimeout(() => {
       if (!f || this.draft !== f || this.mode !== "feature" || this.paramsOpen || keypadOpen()) return;
@@ -4391,7 +4396,7 @@ export class App {
     this.el.stage.classList.toggle("short", short);
     this.placeHist();
     if (this.mode === "sketch" || this.mode === "feature") this.fitToolTitle();
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
     const z = uiZoom();
     let right = desktop && el ? (el.offsetWidth + 24) * z : 0;
@@ -4854,6 +4859,7 @@ export class App {
   private renderDock() {
     const dock = this.el.dock; clear(dock);
     const sketching = this.mode === "sketch";
+    if (sketching && lying()) { dock.append(...this.skDock().children); return; }
     for (const g of this.dockGroups()) {
       if (g.id === "file") continue; // under the logo, not on the rail
       // while sketching, the Sketch button finishes the sketch; Settings stays usable (snapping lives there);
@@ -4887,7 +4893,7 @@ export class App {
     const g = this.dockGroups().find((x) => x.id === id)!;
     this.openTray = id;
     const tray = this.el.tray; clear(tray);
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     tray.setAttribute("role", "menu");
     const cat = subIdx != null ? g.tools[subIdx] : null;
     const tools = cat?.sub ?? g.tools;
@@ -5145,7 +5151,7 @@ export class App {
     // the first few as chips; the rest under More (a row of a dozen chips runs off the screen, and finding one there
     // is slower than one tap more); Clear last, as a small ✕
     const clearAct = acts.find((a) => a.label === "Clear"), main = acts.filter((a) => a !== clearAct);
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     const fill = (room: number, how: "title" | "wrap" | "none") => {
       clear(row);
       if (title && how !== "none") row.append(h("span", { class: "ctx-title" + (how === "wrap" ? " wrap" : "") }, title));

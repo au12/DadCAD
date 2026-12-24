@@ -308,3 +308,13 @@ export const ICONS: Record<string, string> = {
 export function capture(el: Element | null | undefined, pointerId: number): void {
   try { el?.setPointerCapture?.(pointerId); } catch { /* the pointer is no longer down */ }
 }
+
+/**
+ * The wide layout: a rail down the left and panels down the right. A tablet or a desktop, and a phone on its side, where there's no height for
+ * anything along the bottom. (The same words as in styles.css.)
+ */
+/** a phone on its side */
+export const LYING = "(min-width: 600px) and (max-height: 480px)";
+export const WIDE = `(min-width: 820px), ${LYING}`;
+export const wide = () => window.matchMedia(WIDE).matches;
+export const lying = () => window.matchMedia(LYING).matches;
