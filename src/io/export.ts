@@ -1,9 +1,11 @@
 // Mesh exporters (binary STL, 3MF) and download helper.
+import { host } from "../native/host";
 import { zipSync, unzipSync, strToU8, strFromU8 } from "fflate";
 import type { BodyMesh } from "../kernel/engine";
 
 export function downloadBlob(data: BlobPart, name: string, type = "application/octet-stream") {
   const blob = data instanceof Blob ? data : new Blob([data], { type });
+  if (host) { void host.send(new File([blob], name, { type }), "share"); return; }
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = name;

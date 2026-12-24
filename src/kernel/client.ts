@@ -1,5 +1,9 @@
 // Main-thread side of the kernel worker: promise RPC + "latest wins" evaluation queue.
+import { note } from "../record";
 import type { CadDoc, PlaneDef, ProjLink, Vec3 } from "../core/types";
+import type { About } from "../core/measure";
+import type { GaugeKind } from "../core/calibration";
+import type { Adjust, TrialPrint, TrialSpot } from "./trialrun";
 import type { VPrim } from "../io/vector";
 import type { ProjPrim } from "../sketcher/ops";
 import type { BodyMesh, EvalResult, MeasureRef, PrintIssue } from "./engine";
@@ -78,7 +82,7 @@ export class Kernel {
    * of, and a new one builds the part again: without the step it was on, if it was building one.
    */
   stop() {
-    const was = this.at; this.worker.terminate();
+    const was = this.at; this.worker.terminate(); note("kernel", "stopped by hand");
     const left = [...this.pending.values()]; this.pending.clear();
     this.meshes.clear(); this.stopped = was;
     this.ready = this.start();
@@ -92,7 +96,9 @@ export class Kernel {
   call<T = any>(cmd: string, args: any): Promise<T> {
     const id = ++this.seq;
     this.setBusy(1);
-    return new Promise<T>((resolve, reject) => {
+    const t0 = performance.now();
+    return new Promise<T>((ok, no) => {
+      const resolve = (v: T) => { const ms = performance.now() - t0; note("kernel", cmd, ms, ms < 5000); ok(v); }, reject = (e: any) => { note("kernel", `${cmd} failed: ${e?.message ?? e}`, performance.now() - t0); no(e); };
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ id, cmd, args });
     });
@@ -137,6 +143,7 @@ export class Kernel {
   }
 
   faceInfo(body: string, index: number) { return this.call<FaceInfo | null>("faceInfo", { body, index }); }
+  about(body: string, kind: "face" | "edge", index: number, p: Vec3 | null) { return this.call<About | null>("about", { body, kind, index, p }); }
   edgeInfo(body: string, index: number) { return this.call<EdgeInfo | null>("edgeInfo", { body, index }); }
   project(items: { body: string; kind: "edge" | "face"; index: number; point?: Vec3 }[], plane: PlaneDef) { return this.call<{ prims: ProjPrim[]; src: ProjLink["src"] | null }>("project", { items, plane }); }
   properties(ids: string[], density: number) { return this.call<Props>("properties", { ids, density }); }
@@ -144,12 +151,18 @@ export class Kernel {
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
   faceOutline(body: string, index: number) { return this.call<VPrim[] | null>("faceOutline", { body, index }); }
   solidCheck(ids: string[]) { return this.call<{ id: string; open: boolean; invalid: boolean; touching: Vec3[] }[]>("solidCheck", { ids }); }
-  printIssues(ids: string[], maxAngle: number) { return this.call<PrintIssue[]>("printIssues", { ids, maxAngle }); }
+  /** `line`: how wide the nozzle draws (mm) · `down`: as they'd stand turned that way up (the points stay on the part as it is) */
+  printIssues(ids: string[], maxAngle: number, o: { bridge?: number; line?: number; down?: Vec3 } = {}) { return this.call<PrintIssue[]>("printIssues", { ids, maxAngle, o }); }
   clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */
   /** `threadExtra`: mm more clearance per side on every thread, for an STL / 3MF adjusted to the printer */
   prepareExport(threadExtra = 0) { return this.call<{ built: boolean; ms: number; problems: { id: string; error: string }[]; threads: number }>("prepareExport", { threadExtra }); }
-  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0, threadExtra = 0) { return this.call<BodyMesh[]>("exportMesh", { ids, quality, holeComp, threadExtra }); }
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0, threadExtra = 0, sideComp = holeComp) { return this.call<BodyMesh[]>("exportMesh", { ids, quality, holeComp, sideComp, threadExtra }); }
+  /** what a test print of the face tapped would be of, and the pieces to print (trialrun.ts) */
+  trialSpot(body: string, index: number, p: Vec3, room = 0) { return this.call<TrialSpot>("trialSpot", { body, index, p, room }); }
+  trialPrint(body: string, spot: TrialSpot, steps: number[], adjust: Adjust) { return this.call<TrialPrint>("trialPrint", { body, spot, steps, adjust }); }
+  /** one of the prints that find out how the printer prints (gauge.ts) */
+  gauge(kind: GaugeKind) { return this.call<{ name: string; mesh: BodyMesh; volume: number }[]>("gauge", { kind }); }
   exportSTEP(items: { id: string; name: string; color?: string }[]) { return this.call<ArrayBuffer>("exportSTEP", { items }); }
 }
 

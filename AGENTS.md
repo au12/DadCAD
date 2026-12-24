@@ -170,12 +170,20 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 - Real metric and imperial thread tables, with print clearance.
 
 ### Inspect and the print checks
-- **Every number an Inspect tool shows is held to a hand-worked answer** (`tests/inspect.test.ts`, `tests/inspect.mjs`; v0.26.1). A new readout gets a case there.
-- **A threshold comes from what slicers and printers do, with the source in the CHANGELOG** — and two tools never disagree about the same part. Thin walls called a 0.3 mm gap one that "will close up" while Print-in-place gaps suggested 0.3 mm; Avoid supports said a ball needs nothing while Print Check counted its underside (both until v0.26.1).
-- **Thin walls (`src/view/thin.ts`):** a wall or a gap is two faces opposite each other (`OPPOSED`: within about 25°) — a thread's crests and a chamfer's tip are sharp edges, not walls; a measurement is put back on the true surface (`bulge`) and a fiftieth of a line is allowed (`slack`), so a wall of exactly two lines is two lines on a flat plate and on a Ø200 tube; gaps fuse under `gapLimit` (half a line, at least 0.2 mm), not a whole line.
-- **Measure says what the part says, not where the taps landed** (`src/core/measure.ts`): ΔX / ΔY / ΔZ run between the closest points the kernel gives (`measure` returns `pa`, `pb`), or between centers for two round things; with neither, they're left out.
-- **Areas and volumes in an inch part divide by 645.16 and 16387.064** — never `fmtBare` (a length) with "in²" after it, which read 25.4 times too big in Measure until v0.26.1.
-- **What needs support faces down: show it from underneath** (`fromBelow`), as Print Check looks.
+- **Three tools: Measure, Section, Print check** (Adam's pick from the mockups, v0.29). There were eight. Something new about printing is a line in the Print check, not a tool of its own.
+- **The Print check is a list that opens into cards** (his "A, opening into B"): worst first, each with a number that's also pinned on the part; tapping one shows a picture, a sentence or two on why, and the fixes. `src/print/check.ts` decides what's said (pure: meshes and the kernel's answers in, findings out), `src/ui/printcheck.ts` shows it, `src/print/fixes.ts` makes the steps.
+- **One set of rules**, for the Print check and the look before an export alike. Every limit is in `docs/printing.md` with its source; change the two together.
+- **Every number shown is held to a hand-worked answer** (`tests/inspect.test.ts`, `tests/printcheck.test.ts`, `tests/printspots.test.ts`, `tests/measurewords.test.ts`, `tests/inspect.mjs`). A new readout gets a case there.
+- **Words a first-timer knows.** "Lay it on its back", not "rotate −90° about X"; what goes wrong, then what to do. One line in the list, at most three sentences in the card.
+- **A fix is offered only where it helps**: the check is run on what it makes (`tests/supports.test.ts`), and turning the part is offered only when the other way up leaves less to put right.
+- **What's meant stays off the list** ("It's meant to be", kept in the project) until it changes by more than a tenth.
+- **Ledges and bridges are measured on the faces, not the triangles** (`src/kernel/printspots.ts`): how far from the nearest wall that holds it, along the way a slicer would string its lines.
+- **Walls (`src/view/thin.ts`):** two faces opposite each other (`OPPOSED`: within about 25°); a thread's crests and a bevel's tip are sharp edges, not walls. A measurement is put back on the true surface (`bulge`), and a fiftieth of a line is allowed (`slack`). Upright walls go by lines, floors by layers.
+- **A test print is the part itself, cut out** (`src/kernel/trial.ts`), standing the way the part stands, so it prints the same. What it finds out goes into that hole, or into what every export gets (`src/print/trial.ts`).
+- **Calibration belongs to a printer** (`src/core/calibration.ts`): another printer or nozzle picked has its own.
+- **Measure says what the part says, not where the taps landed** (`src/core/measure.ts`): ΔX / ΔY / ΔZ run between the closest points the kernel gives, or between centers for two round things.
+- **Areas and volumes in an inch part divide by 645.16 and 16387.064**, never `fmtBare` (a length) with "in²" after it.
+- **What hangs is shown from underneath** (`fromBelow`).
 
 ### Look
 - Monochrome UI with the **marigold** accent; tokens live on `:root` in `src/styles.css` (`--ink`, `--paper`,
@@ -792,7 +800,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:sketchsnap` | A sketch snaps to the part behind it: as it was at that step, a hole's rim as a true circle, edges below a plane, a boss's centre line and sides from the front, a hidden body left out; desktop + phone | CI runs it |
 | `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
 | `npm run test:stop` | A question and a step that never end: said after ten seconds, stopped by the button, the part built again without that step, tried again once it's changed | CI runs it |
-| `npm run test:inspect` | The Inspect menu by real taps on a part with known answers: Measure (distance, ΔX / ΔY / ΔZ, the line drawn, inches), Mass & Size, Overlaps, Section's areas, Print-in-place gaps, Thin walls, Print Check, Avoid supports looked at from underneath and fixed; nothing on the console; desktop + phone | CI runs it |
+| `npm run test:inspect` | Inspect by real taps on parts with known answers: Measure (the whole part, one thing, two things, inches), Section, the Print check (its list, a card, a fix, *It's meant to be*, turned the better way up), a test print, calibration, the old names in the search; nothing on the console; desktop + phone | CI runs it |
 | `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
 | `node scripts/corpus.mjs && npm test corpus` | The import test corpus: 74 real downloads (54 run in the test, the slow ones by `node bench/meshimport.mjs`), their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
 | `node bench/importfuzz.mjs [target] [cases]` | Fuzzing the importers with broken files (parse / prepare / convert / step); anything but a clean answer or a refusal with a reason is written to `/tmp/importfuzz` | A change to a reader or the mesh repairs |

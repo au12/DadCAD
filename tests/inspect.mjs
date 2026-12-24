@@ -1,9 +1,9 @@
-// The Inspect menu by real taps, on a desktop and a phone: every tool opens, says the right thing about a part whose
-// answers are known, and puts itself away — with nothing on the console.
+// Inspect by real taps, on a desktop and a phone: Measure, Section and Print check open, say the right thing about a part
+// whose answers are known, fix what they offer to fix, and put themselves away — with nothing on the console.
 // Usage: node tests/inspect.mjs [url]   (expects DadCAD served at the url, default http://localhost:3000/)
 import { chromium } from "playwright";
 const url = process.argv[2] || "http://localhost:3000/";
-const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const browser = await chromium.launch({ ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}), args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 let failed = 0;
 const XY = { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] };
 const prim = (id, shape, params, at, op = "new", targets = []) => ({ id, name: id, type: "primitive", shape, params, plane: XY, offset: at.map(String), rotate: "0", centered: false, op, targets });
@@ -41,7 +41,9 @@ async function run(label, phone) {
     }
     throw new Error(`no clear spot on top of ${id}`);
   }, [id, z, phone]);
-  const pickTops = async () => { for (const [id, z] of [["base", 10], ["block", 10]]) { const s = await topSpot(id, z); await tapAt(s[0], s[1]); await idle(); } };
+  const tags = () => page.evaluate(() => [...document.querySelectorAll(".measure-tag")].map((e) => e.innerText).join(","));
+  /** the check has run (and said which way up is best) */
+  const settled = async () => { await idle(500); await page.waitForFunction(() => { const c = window.dadcad.printCheck; return !!c.checked && !c.busy; }, null, { timeout: 120000 }); await idle(300); };
   const panel = () => page.evaluate(() => (document.querySelector(".panel.open")?.innerText ?? "").replace(/\s+/g, " "));
   const press = (sel, text) => page.evaluate(([sel, text]) => { const b = [...document.querySelectorAll(sel)].find((e) => !text || e.textContent.trim() === text || e.textContent.includes(text)); if (!b) throw new Error(`no ${sel} "${text ?? ""}"`); b.click(); }, [sel, text]);
   const close = async () => { await page.evaluate(() => window.dadcad.exitMode()); await idle(300); };
@@ -60,114 +62,173 @@ async function run(label, phone) {
     if (bad.length) throw new Error("the part didn't build: " + bad.join("; "));
     await home();
 
-    await step("Measure: two faces, 25 mm apart along X, drawn where it is", async () => {
-      await page.evaluate(() => window.dadcad.enterMeasure()); await idle(600);
-      want(await panel(), /Tap one or two/, "nothing picked yet");
-      await pickTops();
-      const kinds = await page.evaluate(() => window.dadcad.measurePicks.map((p) => p.kind).join(","));
-      if (kinds !== "face,face") throw new Error(`picked ${kinds}`);
+    await step("the menu: three tools, each with a line saying what it's for", async () => {
+      const b = await page.evaluate(() => { const e = [...document.querySelectorAll(".dock button")].find((x) => /Inspect/.test(x.textContent + x.title)); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+      await tapAt(b[0], b[1]); await idle(300);
+      const rows = await page.evaluate(() => [...document.querySelectorAll(".tray button")].filter((e) => e.getClientRects().length).map((e) => e.innerText.replace(/\s+/g, " ").trim()));
+      const at = (re) => rows.findIndex((r) => re.test(r));
+      if (rows.length !== 3 || at(/^Measure.*Sizes, distances, wall thickness, weight/) !== 0 || at(/^Section.*Cut it open and look inside/) !== 1 || at(/^Print check.*What could go wrong, and how to fix it/) !== 2) throw new Error(JSON.stringify(rows));
+      await page.keyboard.press("Escape"); await idle(300);
+    });
+
+    await step("Measure: the whole part, one face, then two faces 25 mm apart, drawn where it is", async () => {
+      await page.evaluate(() => window.dadcad.measure.enter()); await idle(600);
+      const all = await panel();
+      // 24000 − 785.4 + 2000 + 1500 + 48 + 128 (the plate) + 708.8 (the pin) + 9000 (the block) = 36599 mm³, of 1.24 g/cm³
+      want(all, /115 × 40 × 35 mm All 3 bodies together: across, front to back, tall/, "the size of it all");
+      want(all, /45 g in/, "what it weighs in PLA");
+      await press(".panel.open .pc-foot", "More"); await idle(200);
+      want(await panel(), /Volume 36\.6 cm³ .*Center of mass -?[\d.]+, -?[\d.]+, -?[\d.]+ mm/, "under More");
+      await press(".panel.open .pc-foot", "More"); await idle(600);
+      const s = await topSpot("block", 10); await tapAt(s[0], s[1]); await idle();
+      want(await panel(), /30 × 30 mm Flat face Thick here 10 mm/, "one face");
+      if ((await tags()) !== "10 mm") throw new Error(`the thickness isn't drawn: "${await tags()}"`);
+      const q = await topSpot("base", 10); await tapAt(q[0], q[1]); await idle();
       const t = await panel();
-      want(t, /Minimum distance 25 mm/, "the distance");
-      want(t, /Angle between faces 0°/, "the angle");
-      want(t, /ΔX 25 mm ΔY 0 mm ΔZ 0 mm/, "which way it runs (between the closest points, not the taps)");
-      const tag = await page.evaluate(() => [...document.querySelectorAll(".measure-tag")].map((e) => e.innerText).join(","));
-      if (tag !== "25 mm") throw new Error(`tag "${tag}"`);
+      want(t, /25 mm Between the two flat faces, the shortest way/, "the distance");
+      want(t, /Angle Parallel/, "the angle");
+      want(t, /Along X, Y, Z -25, 0, 0 mm/, "which way it runs (between the closest points, not the taps)");
+      if ((await tags()) !== "25 mm") throw new Error(`tag "${await tags()}"`);
       if (!(await page.evaluate(() => !!window.dadcad.vp.spanObj))) throw new Error("no line drawn between the closest points");
+      await page.evaluate(() => window.dadcad.backStep()); await idle();
+      want(await panel(), /All 3 bodies together/, "Back lets the picks go first");
       await close();
       const left = await page.evaluate(() => ({ span: !!window.dadcad.vp.spanObj, tags: document.querySelectorAll(".measure-tag").length, open: !!document.querySelector(".panel.open") }));
       if (left.span || left.tags || left.open) throw new Error("left behind: " + JSON.stringify(left));
     });
 
-    await step("Mass & Size: volume, weight, and a centre of mass with its unit", async () => {
-      await page.evaluate(() => window.dadcad.showProperties()); await idle(500);
-      const t = await page.evaluate(() => (document.querySelector(".modal")?.innerText ?? "").replace(/\s+/g, " "));
-      await page.evaluate(() => window.dadcad.closeModal()); await idle(300);
-      want(t, /Bounding box 115 × 40 × 35 mm/, "the size");
-      // 24000 − 785.4 + 2000 + 1500 + 48 + 128 (the plate) + 708.8 (the pin) + 9000 (the block) = 36599 mm³
-      want(t, /Volume 36\.6 cm³/, "the volume");
-      want(t, /Weight if solid 45\.4 g/, "the weight in PLA");
-      want(t, /Center of mass -?[\d.]+, -?[\d.]+, -?[\d.]+ mm/, "the centre of mass");
-    });
-
-    await step("Overlaps: none here", async () => {
-      await page.evaluate(() => window.dadcad.checkInterference()); await idle(500);
-      const t = await page.evaluate(() => [...document.querySelectorAll(".toast")].map((e) => e.innerText).join(" | "));
-      want(t, /No overlaps/, "the toast");
-    });
-
-    await step("Section: the cut area through the middle, each way; the slider's ends cut nothing", async () => {
-      await page.evaluate(() => window.dadcad.enterSection()); await idle(800);
+    await step("Section: the cut's area through the middle, each way; the slider's ends cut nothing; a hole is cut through its middle", async () => {
+      await page.evaluate(() => window.dadcad.sectionView.enter()); await idle(800);
       // front to back through y = 0: plate 600 − hole 100 + pin 95 + post 200 + cap 150 + block 300
-      await press(".panel.open .seg", "XZ"); await idle(600);
-      want(await panel(), /Position 0 mm .*Cut area 1245 mm²/, "XZ at 0");
-      await press(".panel.open .seg", "XY"); await idle(600);
+      await press(".panel.open .seg", "Front"); await idle(600);
+      want(await panel(), /Where to cut 0 mm .*Area of the cut 12\.45 cm²/, "from the front, at 0");
+      await press(".panel.open .seg", "Top"); await idle(600);
       // level at z = 17.5: the post 100, the fin 6 and the wall 16
-      want(await panel(), /Position 17\.5 mm .*Cut area 122 mm²/, "XY at 17.5");
+      want(await panel(), /Where to cut 17\.5 mm .*Area of the cut 122 mm²/, "from the top, at 17.5");
       for (const end of ["min", "max"]) {
         await page.evaluate((end) => { const s = document.querySelector(".panel.open input[type=range]"); s.value = s[end]; s.dispatchEvent(new Event("input", { bubbles: true })); }, end); await idle(300);
-        want(await panel(), /Cut area 0 mm²/, `the slider at its ${end}`);
+        want(await panel(), /Area of the cut 0 mm²/, `the slider at its ${end}`);
       }
-      await press(".panel.open .toggle-row"); await idle(300);
+      await press(".panel.open .seg", "Side"); await idle(500);
+      await page.evaluate(async () => { const a = window.dadcad, m = a.lastResult.bodies.find((b) => b.id === "base"), i = m.faceTypes.indexOf("CYLINDRE"); await a.sectionView.pick({ kind: "face", body: "base", index: i, faceType: "CYLINDRE", point: [-11, 3, 5] }); }); await idle(400);
+      want(await panel(), /Where to cut -15 mm/, "a tap on the hole's wall cuts through its middle");
+      await press(".panel.open .btn", "Show the other half"); await idle(300);
       await close();
       if (await page.evaluate(() => !!window.dadcad.vp.section)) throw new Error("the part is still cut after closing");
     });
 
-    await step("Print-in-place gaps: the pin's 0.25 mm found at 0.3, passed at 0.2; x-ray put back", async () => {
-      const xray = await page.evaluate(() => window.dadcad.xray);
-      await page.evaluate(() => window.dadcad.enterClearance()); await idle(1500);
-      want(await panel(), /1 place closer than 0\.3 mm .*0\.25 mm apart — needs 0\.3 mm/, "at 0.3");
-      await press(".panel.open .suggestion"); await idle(900);
-      const tag = await page.evaluate(() => [...document.querySelectorAll(".measure-tag")].map((e) => e.innerText).join(","));
-      if (tag !== "0.25 mm") throw new Error(`tag "${tag}"`);
-      await press(".panel.open .seg", "0.2"); await idle(1500);
-      want(await panel(), /Every body is at least 0\.2 mm from the others/, "at 0.2");
-      await press(".panel.open .seg", "0.3"); await idle(1200);
-      await close();
-      if ((await page.evaluate(() => window.dadcad.xray)) !== xray) throw new Error("x-ray left on");
-    });
-
-    await step("Thin walls: the 0.3 mm fin is too thin, the 0.8 mm wall and the pin's gap are fine at 0.4", async () => {
+    await step("Print check: what's wrong, worst first, numbered on the part; what's fine is said too", async () => {
       await home();
-      await page.evaluate(() => { const a = window.dadcad; a.settings.nozzle = "0.4"; a.enterThin(); }); await idle(1500);
-      const a = await page.evaluate(() => window.dadcad.thinState.result.area);
-      // (both sides of the 20 × 8 fin; the 0.8 mm wall read "one line wide" and the gap "will close up" until v0.26.1)
-      if (Math.abs(a.tooThin - 320) > 4 || a.oneLine > 0.05 || a.narrowGap > 0.05) throw new Error(JSON.stringify(a));
-      want(await panel(), /Too thin to print as drawn \(under 0\.4 mm\) 320 mm²/, "the panel");
-      await press(".panel.open .chip", "Show me"); await idle(900);
-      await press(".panel.open .seg", "0.6"); await idle(1500);
-      const b = await page.evaluate(() => window.dadcad.thinState.result.area);
-      if (Math.abs(b.oneLine - 320) > 4 || b.narrowGap < 500) throw new Error("at 0.6: " + JSON.stringify(b));
-      want(await panel(), /Gaps narrower than 0\.3 mm/, "the gap limit at 0.6");
-      await press(".panel.open .seg", "0.4"); await idle(1200);
-      await close();
-    });
-
-    await step("Print Check: 200 mm² of ledge, a footprint that reads X × Y, three orientations offered", async () => {
-      await home();
-      await page.evaluate(() => window.dadcad.enterPrint()); await idle(1500);
+      await page.evaluate(() => { const a = window.dadcad; a.settings.nozzle = "0.4"; a.settings.layer = "0.2"; a.settings.steep = "45"; a.settings.bridge = "10"; a.enterPrint(); }); await settled();
       const t = await panel();
-      want(t, /Overhangs 200 mm²/, "the overhangs");
-      want(t, /Height 35 mm Footprint 115 × 40 mm/, "height and footprint");
-      want(t, /Measured from straight up/, "which way the angle is measured");
-      await press(".panel.open .chip", "Find best orientation"); await idle(900);
-      const n = await page.evaluate(() => document.querySelectorAll(".panel.open .suggestion").length);
-      if (n !== 3) throw new Error(`${n} orientations`);
-      await close();
+      want(t, /2 things to fix first/, "how it stands");
+      want(t, /1 Body 1: Shelf hangs in the air × 2 10 mm out, nothing below it/, "the T's two ledges, one row");
+      want(t, /2 Body 1: Thin wall 0\.3 mm: thinner than the nozzle/, "the fin (the 0.8 mm wall is two lines: fine)");
+      want(t, /3 Bodies will stick together Body 1 and Body 2, 0\.25 mm apart/, "the pin, a hair too close");
+      if (/0\.8 mm/.test(t)) throw new Error("the 0.8 mm wall is in it: " + t);
+      const pins = await page.evaluate(() => [...document.querySelectorAll(".pc-pin")].map((e) => e.textContent).join(","));
+      if (pins !== "1,2,3") throw new Error(`numbers on the part: ${pins}`);
     });
 
-    await step("Avoid supports: a spot is shown from underneath, and Fix all leaves none", async () => {
-      await home();
-      await page.evaluate(() => window.dadcad.enterSupports()); await idle(1500);
-      want(await panel(), /2 spots need support/, "the count");
-      await press(".panel.open .sup-row"); await idle(1200);
-      // (from above, the "spot" on screen was the top of the cap: what needs support faces down)
+    await step("…a row opens its card: why, a picture, what to do; Back goes to the list", async () => {
+      await press(".panel.open .pc-row", "Shelf hangs"); await idle(900);
+      const c = await panel();
+      want(c, /Plastic can't be printed onto air\. This sticks out 10 mm with nothing below it, so it droops\./, "why");
+      if (!(await page.evaluate(() => !!document.querySelector(".panel.open .pc-pic svg")))) throw new Error("no picture");
+      // (what needs holding up faces down: it's looked at from underneath)
       const d = await page.evaluate(() => window.dadcad.vp.viewDir());
       if (!(d[2] < -0.1)) throw new Error(`looking from above: ${d.map((x) => x.toFixed(2))}`);
-      await press(".panel.open .sup-all"); await idle(2500);
-      want(await panel(), /Nothing needs support/, "after the fixes");
+      await press(".panel.open .icon-btn[aria-label='The next one']"); await idle(700);
+      want(await panel(), /thinner than one is left out|A wall thinner than one/, "the next one");
+      await page.evaluate(() => window.dadcad.backStep()); await idle(400);
+      want(await panel(), /2 things to fix first/, "back at the list");
+    });
+
+    await step("…fixed at once: the ledges are filled in, and off the list", async () => {
+      await press(".panel.open .pc-row", "Shelf hangs"); await idle(600);
+      await press(".panel.open .pc-opts .btn", "Fill underneath"); await settled();
+      want(await panel(), /1 thing to fix first/, "one down");
+      if (/Shelf/.test(await panel())) throw new Error("still there: " + (await panel()));
+      await press(".panel.open .pc-row", "Thin wall"); await idle(600);
+      await press(".panel.open .pc-opts .btn", "Thicken it to 0.8 mm"); await settled();
+      want(await panel(), /Prints, with one thing to know/, "only the pin left");
       const errs = await page.evaluate(() => [...window.dadcad.status.entries()].filter(([, s]) => s.error).map(([k, s]) => `${k}: ${s.error}`));
       if (errs.length) throw new Error(errs.join("; "));
+    });
+
+    await step("…what's meant to be is left alone, and can be put back", async () => {
+      await press(".panel.open .pc-row", "stick together"); await idle(600);
+      await press(".panel.open .pc-opts .btn", "It's meant to be"); await idle(500);
+      want(await panel(), /Ready to print/, "nothing left");
+      want(await panel(), /1 left as it is/, "…and it says so");
+      await press(".panel.open .pc-foot", "left as it is"); await idle(300);
+      await press(".panel.open .chip", "Put back"); await settled();
+      want(await panel(), /Bodies will stick together/, "back on the list");
+    });
+
+    await step("…ways up, strength, a finer nozzle", async () => {
+      await press(".panel.open .pc-tile", "Which way up"); await idle(400);
+      await page.waitForFunction(() => document.querySelectorAll(".panel.open .pc-list .pc-row").length > 2, null, { timeout: 60000 });
+      want(await panel(), /As it is now/, "the way it stands is one of them");
+      await page.evaluate(() => window.dadcad.backStep()); await idle(300);
+      await press(".panel.open .pc-tile", "Strength"); await idle(400);
+      want(await panel(), /A print splits most easily between its layers/, "what it's about");
+      await page.evaluate(() => window.dadcad.backStep()); await idle(300);
+      await press(".panel.open .pc-link", "Change"); await idle(400);
+      await page.evaluate(() => { const s = [...document.querySelectorAll(".panel.open .field")].find((f) => /^Nozzle/.test(f.querySelector(".field-label")?.textContent ?? "")); [...s.querySelectorAll("button")].find((x) => x.textContent.trim() === "0.6").click(); }); await idle(500);
+      await press(".panel.open .btn", "Done"); await settled();
+      // (two lines of 0.6: both walls are one now, and the pin needs 0.45)
+      want(await panel(), /0\.6 nozzle/, "the printer line"); want(await panel(), /Thin wall/, "a 0.8 mm wall is one line of 0.6");
+      await page.evaluate(() => { window.dadcad.settings.nozzle = "0.4"; });
       await close();
+      const left = await page.evaluate(() => ({ pins: document.querySelectorAll(".pc-pin").length, open: !!document.querySelector(".panel.open"), xray: window.dadcad.xray }));
+      if (left.pins || left.open || left.xray) throw new Error("left behind: " + JSON.stringify(left));
+    });
+
+    await step("Test print: one hole on its own in four sizes; the one that fits goes into the part", async () => {
+      await home();
+      await page.evaluate(() => window.dadcad.enterPrint()); await settled();
+      await press(".panel.open .pc-tile", "Test print"); await idle(500);
+      want(await panel(), /Tap it on the part: a hole, a peg, a thread or a clip/, "it asks for a spot");
+      await page.evaluate(() => { const a = window.dadcad, m = a.lastResult.bodies.find((b) => b.id === "base"); a.printCheck.trial.onPick({ kind: "face", body: "base", index: m.faceTypes.indexOf("CYLINDRE"), faceType: "CYLINDRE", point: [-10, 0, 5], normal: [-1, 0, 0] }); }); await idle(1500);
+      const t = await panel();
+      want(t, /Hole Ø10/, "what was tapped");
+      const on = await page.evaluate(() => [...document.querySelectorAll(".panel.open .tp-sizes .chip.on")].map((e) => e.textContent.trim()).join(" "));
+      if (on !== "10 10.1 10.2 10.3") throw new Error(`sizes: ${on}`);
+      if (!(await page.evaluate(() => (document.querySelector(".panel.open .tp-pic img")?.naturalWidth ?? 0) > 100))) throw new Error("no picture of it");
+      const [file] = await Promise.all([page.waitForEvent("download", { timeout: 30000 }), press(".panel.open .btn", "Save as 3MF")]);
+      if (!/test .*10.*\.3mf$/i.test(file.suggestedFilename())) throw new Error(`saved as ${file.suggestedFilename()}`);
+      await idle(400);
+      want(await panel(), /Which one fits best\?/, "then it asks");
+      await press(".panel.open .chip", "10.2"); await idle(300);
+      want(await panel(), /10\.2 mm fits/, "the answer");
+      await press(".panel.open .btn.primary"); await settled();
+      const d = await page.evaluate(async () => { const a = window.dadcad, m = a.lastResult.bodies.find((b) => b.id === "base"), f = await a.kernel.faceInfo("base", m.faceTypes.indexOf("CYLINDRE")); return 2 * f.radius; });
+      if (Math.abs(d - 10.2) > 1e-6) throw new Error(`the hole is Ø${d} now`);
+      await close();
+    });
+
+    await step("Calibrate: the hole gauge is made, and the holes it says fit are what exports go by", async () => {
+      await page.evaluate(() => window.dadcad.calibrate.open()); await idle(300);
+      const modal = () => page.evaluate(() => document.querySelector(".modal .cal")?.innerText.replace(/\s+/g, " ") ?? "");
+      want(await modal(), /Holes .*Threads .*Overhangs and bridges/, "the three of them");
+      await press(".modal .pc-row", "Holes"); await page.waitForFunction(() => document.querySelector(".modal .tp-pic img"), null, { timeout: 60000 });
+      const tapChip = (label, say) => page.evaluate(([l, t]) => { const f = [...document.querySelectorAll(".modal .field")].find((x) => x.querySelector(".field-label").textContent === l); [...f.querySelectorAll(".chip")].find((x) => x.textContent === t).click(); }, [label, say]);
+      await tapChip("Holes lying flat", ".2"); await idle(200); await tapChip("Holes on their side", ".3"); await idle(200);
+      want(await modal(), /Holes are made 0\.2 mm wider \(0\.3 mm on their side\)/, "what it does with it");
+      const f = await page.evaluate(() => { const f = window.dadcad.settings.fit; return [f.on, +f.holes, +f.side].join(); });
+      if (f !== "true,0.2,0.3") throw new Error(`kept: ${f}`);
+      await page.evaluate(() => { const a = window.dadcad; a.closeModal?.(); document.querySelector(".modal")?.click?.(); a.settings.fit = { on: false, holes: "0.2", threads: "0" }; a.saveSettings(); }); await page.keyboard.press("Escape"); await idle(300);
+    });
+
+    await step("the old tools are found by their names in the search", async () => {
+      for (const [say, is] of [["thin walls", "Print check"], ["avoid supports", "Print check"], ["mass", "Measure"], ["overlap", "Print check"], ["print in place", "Print check"]]) {
+        await page.evaluate(() => window.dadcad.openSearch()); await idle(150);
+        await page.locator(".pal-input").fill(say); await idle(150);
+        const top = await page.evaluate(() => [...document.querySelectorAll(".pal-row")].slice(0, 3).map((e) => e.textContent));
+        if (!top.some((t) => t.includes(is))) throw new Error(`"${say}" finds ${top.join(" / ") || "nothing"}`);
+        await page.keyboard.press("Escape"); await idle(150);
+      }
     });
 
     await step("a part in inches: lengths in inches, areas in square inches, volumes in cubic inches", async () => {
@@ -179,18 +240,21 @@ async function run(label, phone) {
         prim("sunk", "box", { width: "1", depth: "1", height: "1" }, [0, 0, 0.25]),
       ]); await idle(800);
       await home();
-      await page.evaluate(() => window.dadcad.checkInterference()); await idle(500);
-      // 1 × 1 × 0.25 in of the sunk block is inside the plate (it read 4096.77 mm³ in an inch part until v0.26.1)
-      want(await page.evaluate(() => [...document.querySelectorAll(".toast")].map((e) => e.innerText).join(" | ")), /: 0\.25 in³/, "the overlap");
-      await page.evaluate(() => { const a = window.dadcad; a.setBodyMeta("sunk", { ...(a.doc.bodies.sunk ?? { name: "sunk" }), visible: false }); }); await idle(600);
-      await page.evaluate(() => window.dadcad.enterMeasure()); await idle(600);
-      for (const [id, z] of [["base", 12.7], ["block", 12.7]]) { const s = await topSpot(id, z); await tapAt(s[0], s[1]); await idle(); }
-      const t = await panel();
+      await page.evaluate(() => window.dadcad.enterPrint()); await settled();
+      await press(".panel.open .pc-row", "Bodies overlap"); await idle(500);
+      // 1 × 1 × 0.25 in of the sunk block is inside the plate
+      want(await panel(), /They share 0\.25 in³ of space/, "the overlap");
       await close();
-      want(t, /Minimum distance 1\.5 in/, "the distance");
-      // (areas were the mm² figure over 25.4 with "in²" after it until v0.26.1: this face read 25.4 in²)
-      want(t, /Flat face area 1 in² Angle/, "the block's top: 1 in²");
-      want(t, /ΔX 1\.5 in ΔY 0 in ΔZ 0 in/, "which way it runs");
+      await page.evaluate(() => { const a = window.dadcad; a.setBodyMeta("sunk", { ...(a.doc.bodies.sunk ?? { name: "sunk" }), visible: false }); }); await idle(600);
+      await page.evaluate(() => window.dadcad.measure.enter([])); await idle(600);
+      const s = await topSpot("block", 12.7); await tapAt(s[0], s[1]); await idle();
+      want(await panel(), /1 × 1 in Flat face Thick here 0\.5 in/, "the block's top");
+      await press(".panel.open .pc-foot", "More"); await idle(200);
+      want(await panel(), /Area 1 in²/, "its area: 1 in²");
+      const q = await topSpot("base", 12.7); await tapAt(q[0], q[1]); await idle();
+      const t = await panel(); await close();
+      want(t, /1\.5 in Between the two flat faces/, "the distance");
+      want(t, /Along X, Y, Z -1\.5, 0, 0 in/, "which way it runs");
     });
 
     if (errors.length) { failed++; console.log(`  FAIL ${label}: page errors — ${errors[0]}`); }

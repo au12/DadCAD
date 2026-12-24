@@ -77,7 +77,7 @@ async function run(label, phone) {
       await page.waitForTimeout(400);
       const sceneIn = () => page.evaluate(() => { const v = window.dadcad.vp; return { inView: v.pointsOnScreen(v.scenePoints(), v.shot(), 4).inView, dist: +v.shot().dist.toFixed(1) }; });
       const before = await sceneIn();
-      await page.evaluate(() => window.dadcad.enterMeasure()); await idle(1000);
+      await page.evaluate(() => window.dadcad.measure.enter()); await idle(1000);
       const open = await sceneIn();
       if (!open.inView) throw new Error(`covered by the panel: ${JSON.stringify(open)}`);
       await page.evaluate(() => window.dadcad.exitMode(true)); await idle(1000);
@@ -89,7 +89,7 @@ async function run(label, phone) {
       await page.evaluate(() => { const a = window.dadcad, s = a.vp.shot(); a.vp.goTo({ ...s, dist: s.dist / 6 }, false); });
       await page.waitForTimeout(300);
       const d0 = await page.evaluate(() => window.dadcad.vp.shot().dist);
-      await page.evaluate(() => window.dadcad.enterMeasure()); await idle(1000);
+      await page.evaluate(() => window.dadcad.measure.enter()); await idle(1000);
       const d1 = await page.evaluate(() => window.dadcad.vp.shot().dist);
       await page.evaluate(() => window.dadcad.exitMode(true)); await idle(600);
       if (Math.abs(d1 - d0) > 0.01) throw new Error(`zoom changed ${d0} → ${d1}`);

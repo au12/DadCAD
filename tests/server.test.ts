@@ -68,3 +68,23 @@ const doc = (modified: number, name = "Bracket") => JSON.stringify({ format: "da
     check("server: no password, no parts", (await fetch(`${s.base}/api/projects`)).status === 401);
   } finally { s.stop(); }
 }
+
+{
+  // phones and tablets: each connects with the password once and gets a token of its own
+  const env = { BASIC_AUTH_USER: "adam", BASIC_AUTH_PASS: "p:w" }, s = await serve(env), pw = authHeader(env);
+  const post = (h: Record<string, string>, body = JSON.stringify({ name: "Phone" })) => fetch(`${s.base}/api/devices`, { method: "POST", headers: h, body });
+  try {
+    const none = await post({}); check("server: connecting without the password says one is needed", none.status === 401 && (await none.json()).password === true);
+    check("server: …and the wrong one is refused", (await post({ Authorization: "Basic " + Buffer.from("adam:nope").toString("base64") })).status === 401);
+    const a = await (await post(pw)).json(), b = await (await post(pw, JSON.stringify({ name: "Tab\nlet" }))).json(), as = (t: string) => ({ Authorization: `Bearer ${t}` });
+    check("server: the right one gives a token", typeof a.token === "string" && a.token.length > 40 && a.token !== b.token);
+    check("server: with it the parts can be read and saved", (await fetch(`${s.base}/api/projects/p1`, { method: "PUT", headers: as(a.token), body: doc(1) })).status === 200 && (await fetch(`${s.base}/api/projects`, { headers: as(a.token) })).status === 200);
+    const list = await (await fetch(`${s.base}/api/devices`, { headers: as(a.token) })).json();
+    check("server: what's connected, by name, never its token", list.length === 2 && list.some((d: any) => d.name === "Tab let") && list.find((d: any) => d.name === "Phone").me === true && !JSON.stringify(list).includes(a.token) && !JSON.stringify(list).includes("hash"), JSON.stringify(list));
+    check("server: a phone signed out from the web is out at once", (await fetch(`${s.base}/api/devices/${a.id}`, { method: "DELETE", headers: pw })).status === 200 && (await fetch(`${s.base}/api/projects`, { headers: as(a.token) })).status === 401);
+    check("server: …the other isn't, and can sign itself out", (await fetch(`${s.base}/api/projects`, { headers: as(b.token) })).status === 200 && (await fetch(`${s.base}/api/devices/me`, { method: "DELETE", headers: as(b.token) })).status === 200 && (await fetch(`${s.base}/api/projects`, { headers: as(b.token) })).status === 401);
+    check("server: no made-up name gets at anything", (await fetch(`${s.base}/api/devices/constructor`, { method: "DELETE", headers: pw })).status === 404);
+    for (let k = 0; k < 12; k++) await post({ Authorization: "Basic " + Buffer.from(`adam:${k}`).toString("base64") });
+    check("server: ten wrong passwords and it waits", (await post(pw)).status === 429);
+  } finally { s.stop(); }
+}

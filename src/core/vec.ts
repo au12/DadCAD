@@ -9,6 +9,12 @@ export const len = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
 export const norm = (a: Vec3): Vec3 => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 export const dist = (a: Vec3, b: Vec3) => len(sub(a, b));
 
+/** a point or a direction turned about an axis through the origin (radians) */
+export function turnAbout(p: Vec3, axis: Vec3, a: number): Vec3 {
+  const k = norm(axis), c = Math.cos(a), s = Math.sin(a), x = cross(k, p), d = dot(k, p) * (1 - c);
+  return [p[0] * c + x[0] * s + k[0] * d, p[1] * c + x[1] * s + k[1] * d, p[2] * c + x[2] * s + k[2] * d];
+}
+
 export const yDir = (pl: PlaneDef): Vec3 => norm(cross(pl.normal, pl.xDir));
 
 export function toWorld(pl: PlaneDef, x: number, y: number, z = 0): Vec3 {

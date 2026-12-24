@@ -3,11 +3,14 @@
 // nothing holds it. Browsers drop the lock when the page is hidden, so it's asked for again when it comes back.
 // Where the browser has no wake lock (older Safari, Firefox before 126) this quietly does nothing.
 
+import { host } from "../native/host";
+
 const reasons = new Set<string>();
 let sentinel: { release(): Promise<void>; released?: boolean } | null = null;
 let asking = false;
 
 async function sync() {
+  if (host) { host.awake(reasons.size > 0); return; }
   const wl = (navigator as any).wakeLock;
   if (!wl) return;
   const want = reasons.size > 0 && document.visibilityState === "visible";

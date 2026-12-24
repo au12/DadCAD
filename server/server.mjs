@@ -13,6 +13,7 @@ const DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, "..", "da
 const PROJECTS = path.join(DATA, "projects");
 const TRASH = path.join(DATA, "trash");
 const SHARES = path.join(DATA, "shares.json");
+const DEVICES = path.join(DATA, "devices.json");
 const MAX_BODY = Number(process.env.MAX_UPLOAD_MB || 64) * 1024 * 1024;
 const USER = process.env.BASIC_AUTH_USER || "";
 const PASS = process.env.BASIC_AUTH_PASS || "";
@@ -33,6 +34,23 @@ const TOKEN = /^[\w-]{16,64}$/;
 // share links: token → project. The link always shows the latest saved version; revoking deletes the token.
 async function readShares() { try { return JSON.parse(await fs.readFile(SHARES, "utf8")); } catch { return {}; } }
 async function writeShares(all) { const tmp = `${SHARES}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; await fs.writeFile(tmp, JSON.stringify(all, null, 1)); await fs.rename(tmp, SHARES); }
+
+// The iPhone and Android apps that were connected: each has a token of its own (only its hash is kept here), so a lost phone
+// can be signed out without changing the password for everything else.
+let DEV = null, devSaved = 0;
+const hashed = (t) => crypto.createHash("sha256").update(t).digest("hex");
+async function devices() { if (!DEV) { try { DEV = JSON.parse(await fs.readFile(DEVICES, "utf8")); } catch { DEV = {}; } } return DEV; }
+async function writeDevices() { devSaved = Date.now(); const tmp = `${DEVICES}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`; await fs.writeFile(tmp, JSON.stringify(DEV, null, 1), { mode: 0o600 }); await fs.rename(tmp, DEVICES); }
+/** the device a request comes from, by its token */
+async function deviceOf(req) {
+  const h = req.headers.authorization || ""; if (!h.startsWith("Bearer ")) return null;
+  const x = hashed(h.slice(7).trim()), id = Object.entries(await devices()).find(([, d]) => same(d.hash, x))?.[0]; if (!id) return null;
+  DEV[id].seen = Date.now(); if (Date.now() - devSaved > 3600e3) await writeDevices();
+  return id;
+}
+// (wrong passwords: ten in five minutes, then a pause for whoever is trying)
+const WRONG = [];
+const tooMany = () => { while (WRONG.length && Date.now() - WRONG[0] > 300e3) WRONG.shift(); return WRONG.length >= 10; };
 
 // What the parts list needs from a project file (id, name, version, thumbnail), kept while the file is unchanged: a part
 // with printed versions and imported files can be megabytes, and the list (and every save's version check) read them all.
@@ -79,10 +97,13 @@ function authorized(req) {
   return i >= 0 && same(s.slice(0, i), USER) && same(s.slice(i + 1), PASS);
 }
 
-async function readBody(req) {
+/** by the password, or as a phone or tablet that was connected */
+async function allowed(req) { return authorized(req) || !!(await deviceOf(req)); }
+
+async function readBody(req, most = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on("data", (c) => { size += c.length; if (size > MAX_BODY) { reject(Object.assign(new Error("Project too large"), { code: 413 })); req.destroy(); } else chunks.push(c); });
+    req.on("data", (c) => { size += c.length; if (size > most) { reject(Object.assign(new Error("Project too large"), { code: 413 })); req.destroy(); } else chunks.push(c); });
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -103,7 +124,9 @@ async function api(req, res, url) {
       return send(res, 200, doc, { "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
     } catch { return send(res, 404, { error: "The shared part no longer exists" }); }
   }
-  if (!authorized(req)) return send(res, 401, { error: "Authentication required" }, { "WWW-Authenticate": 'Basic realm="DadCAD"' });
+  if (parts[0] === "devices") return deviceApi(req, res, parts);
+  // (an app shows its own message, not the browser's password box)
+  if (!(await allowed(req))) return send(res, 401, { error: "Authentication required" }, req.headers["x-dadcad-app"] || String(req.headers.authorization || "").startsWith("Bearer ") ? {} : { "WWW-Authenticate": 'Basic realm="DadCAD"' });
   if (parts[0] !== "projects") return send(res, 404, { error: "Not found" });
   const id = parts[1];
   if (!id) {
@@ -181,6 +204,24 @@ async function api(req, res, url) {
     if (changed) await writeShares(all);
     return send(res, 200, { ok: true });
   }
+  return send(res, 405, { error: "Method not allowed" });
+}
+
+/** connecting an app (POST, with the password if there is one), what's connected (GET), signing one out (DELETE; "me" is the one asking) */
+async function deviceApi(req, res, parts) {
+  if (req.method === "POST" && !parts[1]) {
+    if (tooMany()) return send(res, 429, { error: "Too many wrong passwords. Try again in five minutes." });
+    if (!authorized(req)) { if (req.headers.authorization) WRONG.push(Date.now()); return send(res, 401, { error: req.headers.authorization ? "Wrong user name or password" : "This server asks for a password", password: true }); }
+    let name = ""; try { name = String(JSON.parse((await readBody(req, 4096)).toString("utf8")).name ?? ""); } catch { return send(res, 400, { error: "Invalid JSON" }); }
+    const all = await devices(); if (Object.keys(all).length >= 200) return send(res, 409, { error: "Too many devices are connected. Sign some out first." });
+    const id = crypto.randomBytes(6).toString("hex"), token = crypto.randomBytes(32).toString("base64url");
+    all[id] = { name: name.replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 60) || "A phone or tablet", hash: hashed(token), created: Date.now(), seen: Date.now() };
+    await writeDevices(); return send(res, 200, { id, token }, { "Cache-Control": "no-store" });
+  }
+  const me = await deviceOf(req); if (!me && !authorized(req)) return send(res, 401, { error: "Authentication required" });
+  const all = await devices();
+  if (req.method === "GET" && !parts[1]) return send(res, 200, Object.entries(all).map(([id, d]) => ({ id, name: d.name, created: d.created, seen: d.seen, me: id === me })).sort((a, b) => b.seen - a.seen), { "Cache-Control": "no-store" });
+  if (req.method === "DELETE" && parts[1]) { const id = parts[1] === "me" ? me : parts[1]; if (!id || !Object.hasOwn(all, id)) return send(res, 404, { error: "Not found" }); delete all[id]; await writeDevices(); return send(res, 200, { ok: true }); }
   return send(res, 405, { error: "Method not allowed" });
 }
 

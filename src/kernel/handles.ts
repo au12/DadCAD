@@ -726,8 +726,9 @@ export function featureHandles(inp: HandleInput): HandleGeom[] {
     case "pressPull": {
       const ref = f.faces[0]; if (!ref) break;
       const b = before.get(ref.body); if (!b) break;
-      const face = nearestFace(b.shape, ref.p); if (!face || face.geomType !== "PLANE") break;
-      const c = face.center, n = faceNormal(face, c);
+      const face = nearestFace(b.shape, ref.p); if (!face || (face.geomType !== "PLANE" && face.geomType !== "CYLINDRE")) break;
+      // (a round face: from where it was tapped, straight out of it)
+      const c = face.geomType === "PLANE" ? face.center : ref.p, n = faceNormal(face, c);
       const d = E(f.distance), s = Math.sign(d) || 1;
       lin("distance", d, add(c, scale(n, d)), scale(n, s), s, { nonZero: true });
       break;

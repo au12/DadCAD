@@ -13,11 +13,21 @@ import {
   type BodyMeta, type CadDoc, type ConstructFeature, type ConstructGeom, type ConstructKind, type EdgeRef, type FaceRef, type Feature, type FeatureType, type GeoRef, type ImportFeature, type PlaneDef, type PrintLoad, type SketchFeature, type V2, type Vec3,
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
-import { Kernel, type Clearance, type FaceInfo, type PrintIssue } from "./kernel/client";
+import { Kernel, type FaceInfo } from "./kernel/client";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
-import { gapLimit, measureThin, thinColors, type ThinResult } from "./view/thin";
 import { between, deltaOf } from "./core/measure";
-import { acrossLayers, analyze as analyzePrint, layerFit, loadFrame, rotationTo, stressDir, suggest as suggestOrientation, triAt, type LayerFit, type LoadKind, type Suggestion } from "./view/print";
+import { rotationTo } from "./view/print";
+import { verdict, type Finding } from "./print/check";
+import { PRINTERS, printerOf } from "./core/printers";
+import { PrintCheck, type Checked } from "./ui/printcheck";
+import { Calibrate } from "./ui/calibrate";
+import { host } from "./native/host";
+import { devicesCard, serverPage } from "./ui/server";
+import { helpCard } from "./ui/help";
+import { note } from "./record";
+import { adjusts, FRESH, switchPrinter, type Fit, type PrinterSetup } from "./core/calibration";
+import { Measure } from "./ui/measure";
+import { Section } from "./ui/section";
 import { buildSketchDisplay, DEFAULT_SNAP, segsOf, Sketcher, type SketchTool, type SnapConfig } from "./sketcher/sketcher";
 import { byKey, CONSTRAIN, DESK_CONSTRAIN, DESK_MODIFY, DIMENSION, DRAW, familyOf, lastOf, MODIFY, PHOTO, remember, SELECT_HINT, toolInfo, toolName, type SkFamily, type SkTool } from "./ui/sketchtools";
 import { isSystem } from "./core/solver";
@@ -30,7 +40,7 @@ import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
 import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
-import { boxCorners, HOME_VIEW, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
+import { boxCorners, HOME_VIEW, samePick, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { disposeObject } from "./view/dispose";
 import { GizmoLayer } from "./view/gizmo";
@@ -44,7 +54,7 @@ import { makeStepAt, warmMeshImport } from "./mesh2solid/client";
 import { brepImportsToStep } from "./io/brep";
 import type { HandleGeom } from "./kernel/handles";
 
-type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "clearance" | "supports" | "thin" | "import";
+type Mode = "model" | "sketch" | "feature" | "pickPlane" | "measure" | "section" | "print" | "template" | "import";
 
 const DAD_TIPS = [
   "Why did the CAD file go to therapy? Too many unresolved constraints.",
@@ -76,19 +86,21 @@ export class App {
   /** the model and history from just before the sketch was opened (or made) — what Cancel goes back to */
   private sketchEntry: { doc: string; undoLen: number; top: string | null } | null = null;
   private entryPoint() { return { doc: this.snap(), undoLen: this.undoStack.length, top: this.undoStack[this.undoStack.length - 1] ?? null }; }
-  private measurePicks: Pick[] = [];
-  private measureLabels: { remove: () => void }[] = [];
-  private sectionState = { plane: "XZ" as "XY" | "XZ" | "YZ", offset: 0, flip: false };
-  private settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
+  settings = { theme: "auto" as "auto" | "light" | "dark", units: "mm" as Units, ortho: false, snap: { ...DEFAULT_SNAP } as SnapConfig, quickThreads: false, uiSize: "normal" as UiSize, timeline: false,
     /**
-     * export (Automatically Adjust Tolerances for My Printer): widen round holes by `holes` mm on the diameter, and
-     * give every thread `threads` mm more clearance per side, to make up for how the printer prints them
+     * export: round holes made wider and threads looser, to make up for how the printer prints them (core/calibration.ts)
      */
-    fit: { on: false, holes: "0.2", threads: "0" } as { on: boolean; holes: string; threads?: string },
-    /** the nozzle the thin-wall check measures against (mm) */
+    fit: { ...FRESH } as Fit,
+    /** the nozzle (mm): what walls, gaps and pins are measured by in the Print check */
     nozzle: "0.4",
     /** layer height, for where embedded parts' pauses go (mm) */
     layer: "0.2",
+    /** the steepest overhang the printer manages, degrees from upright (the Print check) */
+    steep: "45",
+    /** the longest bridge it gets across without help, mm */
+    bridge: "10",
+    /** what's set for each printer: put away when another one's picked, and back when it is */
+    setups: {} as Record<string, PrinterSetup>,
     /** the printer's build volume, X × Y × Z (mm) — for the export check and Fit to bed */
     bed: "256x256x256",
     /** which printer that bed is ("" works it out from the size; "custom" for a size typed in) */
@@ -106,10 +118,10 @@ export class App {
     /** a trackpad: two fingers slide the view and a pinch zooms (off: a scroll zooms, as a mouse wheel does) */
     trackpad: false,
     /** exports go to a download or the share sheet */
-    exportVia: "download" as "download" | "share" };
+    exportVia: (host ? "share" : "download") as "download" | "share" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
-  private el: Record<string, HTMLElement> = {};
+  el: Record<string, HTMLElement> = {};
   private sketchDisplays: THREE.Object3D[] = [];
   private openTray: string | null = null;
   tutorial!: Tutorial;
@@ -144,7 +156,7 @@ export class App {
       align: (q) => this.alignGizmo(q),
       alignTag: (t, at) => this.showAlignTag(t, at),
     });
-    this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => hd.key === "section.offset" ? this.editSectionOffset(at) : this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : hd.unit === "len" ? "len" : "count", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
+    this.vp.handles.ev.edit = (hd: HandleGeom, at: DOMRect) => hd.key === "section.offset" ? this.sectionView.edit(at) : this.editDraftValue(hd.key, hd.unit === "angle" ? "angle" : hd.unit === "len" ? "len" : "count", at, (t) => this.vp.handles?.setEditing(t == null ? null : hd.key, t ?? ""));
     this.vp.onTap = (p, e) => { if (this.swallowTap) { this.swallowTap = false; return; } this.onTap(p, e); };
     this.vp.onLongPress = (p, e) => this.onLongPress(p, e);
     this.vp.profilePicker = (ray) => this.pickProfile(ray);
@@ -204,6 +216,7 @@ export class App {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void putAway(); else void this.resumed(); });
     window.addEventListener("pagehide", () => void putAway());
 
+    await this.store.restore();
     await this.store.probe();
     const shareToken = new URL(location.href).searchParams.get("share");
     if (shareToken) {
@@ -218,10 +231,11 @@ export class App {
         this.toast(String(e?.message ?? "That link doesn't work any more"), "error");
       }
     } else {
-      const last = await this.store.lastOpen();
+      const last = (await this.store.lastOpen()) ?? (host ? (await this.store.list())[0]?.id : undefined);
       const doc = last ? await this.store.load(last) : null;
       if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
       this.noteKeptCopy();
+      void host?.opened((f) => void this.openFile(f, { asNewPart: true }));
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
     this.el.splash?.classList.add("gone");
@@ -356,10 +370,14 @@ export class App {
   }
   /** opened from a share link: look, measure, download — never save */
   readOnly = false;
-  private viewOnly(): boolean {
+  viewOnly(): boolean {
     if (this.readOnly) this.toast("This is a view-only link — tap “Copy to my parts” to edit your own copy", "info");
     return this.readOnly;
   }
+  /** something kept with the part that isn't a step of it (nothing to undo): saved */
+  keep() { this.doc.modified = Date.now(); this.scheduleSave(); }
+  /** where files go: a download, or the share sheet if that's what was picked and the device has one */
+  exportVia(): "download" | "share" { return canShareFiles() && this.settings.exportVia === "share" ? "share" : "download"; }
   private scheduleSave() {
     if (this.readOnly) return;
     clearTimeout(this.saveTimer);
@@ -496,7 +514,7 @@ export class App {
       this.renderBanner(); this.keepDraftInView(res);
       // the arrows on the model changed: Parameters shows what isn't on it
     }
-    this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : this.sectionHandles());
+    this.vp.handles?.set(this.mode === "feature" && this.draft ? this.usableHandles(res.handles ?? []) : this.sectionView.handles());
     this.vp.setGuides(this.mode === "feature" && this.draft ? this.toolGuides() : []);
     if (!this.vp.gizmo?.dragging) this.vp.gizmo?.set(this.mode === "feature" && this.draft ? res.gizmo ?? null : null);
     if (this.mode === "feature") {
@@ -506,9 +524,7 @@ export class App {
       const auto = (this.draft as any)?.op === "auto" ? this.status.get(this.draft!.id)?.autoOp ?? "" : "";
       if (keys !== this.lastModelKeys || auto !== this.lastAutoOp) { this.lastModelKeys = keys; this.lastAutoOp = auto; this.renderParams(); }
     }
-    if (this.mode === "print") { this.printState.suggestions = null; this.renderPrint(); }
-    if (this.mode === "supports") void this.runSupports();
-    if (this.mode === "thin") void this.runThin();
+    if (this.mode === "print") void this.printCheck.check();
     // refresh the parts-grid thumbnail once the model on screen is the finished one
     if (this.mode === "model" && this.doc.rollback == null) this.scheduleSave();
   }
@@ -837,7 +853,7 @@ export class App {
   private dragExpr: { key: string; text: string } | null = null;
   /** write a dragged value into the panel and preview it */
   private handleChange(hd: HandleGeom, v: number) {
-    if (this.mode === "section" && hd.key === "section.offset") { this.setSectionOffset(v); return; }
+    if (this.mode === "section" && hd.key === "section.offset") { this.sectionView.moveTo(v); return; }
     const f = this.draft; if (!f) return;
     const inch = this.doc.units === "in";
     const toField = (mm: number) => trimNum(inch ? mm / 25.4 : mm, inch ? 4 : 3);
@@ -881,7 +897,7 @@ export class App {
     return fine ? st / 10 : st;
   }
   private handleEnd(hd: HandleGeom, v: number, moved: boolean) {
-    if (this.mode === "section" && hd.key === "section.offset") { if (moved) this.setSectionOffset(v); this.vp.handles?.set(this.sectionHandles()); return; }
+    if (this.mode === "section" && hd.key === "section.offset") { if (moved) this.sectionView.moveTo(v); this.vp.handles?.set(this.sectionView.handles()); return; }
     this.dragStart = null;
     this.dragSet = false;
     if (moved) { this.handleChange(hd, v); this.dragExpr = null; this.draftChanged(true); return; }
@@ -1338,9 +1354,9 @@ export class App {
       return;
     }
     if (this.mode === "feature" && this.draft) { this.onFeaturePick(p, e); return; }
-    if (this.mode === "measure") { this.onMeasurePick(p); return; }
-    if (this.mode === "section") return;
-    if (this.mode === "print") { this.onPrintPick(p); return; }
+    if (this.mode === "measure") { this.measure.pick(p); return; }
+    if (this.mode === "section") { void this.sectionView.pick(p); return; }
+    if (this.mode === "print") { this.printCheck.onPick(p); return; }
     // a double click / double tap on a face or a plane: look at it square-on, close up (it stays selected — Sketch
     // and the rest are in the action bar)
     if (this.mode === "model" && this.isDoubleTap(p, e) && p) {
@@ -1478,7 +1494,7 @@ export class App {
       this.popMenu(this.bodyName(id), at, [
         menuItem(hidden ? "eye" : "eyeOff", hidden ? "Show" : "Hide", run(() => { this.setBodyMeta(id, { visible: hidden }); this.clearSelection(); })),
         seeThrough,
-        menuItem("props", "Mass & Size", run(() => this.showProperties())),
+        menuItem("measure", "Size & weight", run(() => this.measure.enter(this.selection.filter((p) => p.kind === "body")))),
       ], () => this.clearSelection());
       return;
     }
@@ -1495,7 +1511,7 @@ export class App {
       menuItem("chamfer", "Bevel all edges", run(() => { this.selection = []; this.startFeature("chamfer", { bodies: [id] }); })),
       menuItem("printRound", "Round for printing", run(() => { this.selection = []; this.startFeature("printRound", { bodies: [id] }); })),
       menuItem("edit", "Rename", run(() => { this.renameBody(id); this.clearSelection(); })),
-      menuItem("props", "Mass & Size", run(() => this.showProperties())),
+      menuItem("measure", "Size & weight", run(() => this.measure.enter(this.selection.filter((p) => p.kind === "body")))),
       menuItem("trash", "Delete", run(() => this.deleteSelectionBodies()), true),
     ], () => this.clearSelection());
   }
@@ -1532,7 +1548,7 @@ export class App {
   }
   private updateSelectionHighlight() {
     if (this.mode === "feature" && this.draft) { this.vp.setSelection(this.draft?.type === "paint" ? [] : this.draftPicks()); return; } // paint shows itself
-    if (this.mode === "measure") { this.vp.setSelection(this.measurePicks); return; }
+    if (this.mode === "measure") { this.vp.setSelection(this.measure.picks); return; }
     // drop picks for bodies that no longer exist
     const ids = new Set(this.bodyIds());
     this.selection = this.selection.filter((p) => !("body" in p) || ids.has((p as any).body));
@@ -1569,13 +1585,14 @@ export class App {
         if (e.key === "Escape") { (document.activeElement as HTMLElement)?.blur?.(); this.cancelFeature(); } else this.okFeature();
         return;
       }
-      if (this.mode === "print" && (this.printState.picking || this.printState.loadPick)) { if (e.key === "Escape") { e.preventDefault(); this.printState.picking = false; this.printState.loadPick = null; this.vp.filter = "none"; this.renderHint(null); this.renderPrint(); } return; }
+      if (this.mode === "print") { if (!inField || e.key === "Escape") { if (this.printCheck.key(e)) e.preventDefault(); } return; }
       if (this.mode === "import") { if (!inField) { e.preventDefault(); if (e.key === "Escape") this.importView?.cancel(); else this.importView?.confirm(); } return; }
-      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane" || this.mode === "print" || this.mode === "clearance" || this.mode === "supports" || this.mode === "thin") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
+      if (this.mode === "measure" || this.mode === "section" || this.mode === "pickPlane") { if (e.key === "Escape" || !inField) { e.preventDefault(); this.exitMode(); } return; }
       if (this.mode === "sketch") return; // the sketcher handles its own Esc / Enter
       if (this.mode === "model" && e.key === "Escape" && !inField) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return; }
     }
     if (inField) return;
+    if (this.mode === "print" && !document.querySelector(".modal") && this.printCheck.key(e)) { e.preventDefault(); return; }
     const mod = e.ctrlKey || e.metaKey;
     if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
     if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); this.redo(); return; }
@@ -1596,7 +1613,7 @@ export class App {
     if (this.readOnly && !["m", "p", "s", "x", "0", "1", "3", "7"].includes(k)) { if (e.shiftKey && k === "f") this.vp.fit(); return; }
     const map: Record<string, () => void> = {
       s: () => this.openSearch(), x: () => this.setXray(!this.xray), k: () => this.startSketch(), e: () => this.startFeature("extrude"), f: () => this.startFeature("fillet"), c: () => this.startFeature("chamfer"),
-      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.enterMeasure(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
+      h: () => this.startFeature("hole"), t: () => this.startFeature("thread"), m: () => this.measure.enter(), r: () => this.startFeature("revolve"), q: () => this.startFeature("pressPull"), p: () => this.enterPrint(),
       delete: () => this.deleteSelection(), backspace: () => this.deleteSelection(),
       "0": () => this.vp.home(), "1": () => this.vp.setView([0, -1, 0]), "3": () => this.vp.setView([1, 0, 0]), "7": () => this.vp.setView([0, 0, 1], [0, 1, 0]),
     };
@@ -1610,24 +1627,10 @@ export class App {
     const m = this.mode;
     if (m === "sketch") this.finishSketch(false);
     if (m === "feature") { closeKeypad(false); this.draft = null; this.activePick = null; this.closeToolUI(); this.vp.handles?.clear(); this.vp.gizmo?.clear(); this.vp.setGuides([]); this.vp.showPlanes(false); this.vp.filter = "any"; }
-    if (m === "measure") { this.clearMeasure(); }
+    if (m === "measure") this.measure.leave();
     if (m === "import") { const v = this.importView; this.importView = null; v?.cancel(); }
-    if (m === "section") { this.vp.setSection(null); this.vp.handles?.clear(); this.sectionUI = null; }
-    if (m === "thin") { this.thinState.run++; this.vp.setTint(null); }
-    if (m === "supports") {
-      const st = this.supState; st.run++; st.label?.remove(); st.label = null; this.vp.setMarks([]); this.vp.setOverhang(null);
-    }
-    if (m === "clearance") {
-      this.clearState.run++; this.clearState.label?.remove(); this.clearState.label = null; this.vp.setMarks([]);
-      if (this.clearState.xrayed) { this.clearState.xrayed = false; this.setXray(false, true); }
-    }
-    if (m === "print") {
-      this.vp.setOverhang(null); this.printState.picking = false; this.printState.loadPick = null; this.printState.suggestions = null;
-      this.vp.setLayers(null); this.vp.setLoads([]); this.vp.onLayerStep = null;
-      // back to where you were looking before the print check swung the camera underneath
-      const v = this.printState.view;
-      if (v) { this.vp.setView(v.dir, [0, 0, 1], true, v.target, v.dist); this.printState.view = null; }
-    }
+    if (m === "section") this.sectionView.leave();
+    if (m === "print") this.printCheck.leave();
     if (m === "pickPlane") this.vp.showPlanes(false);
     this.mode = "model";
     this.vp.filter = "any";
@@ -1642,10 +1645,10 @@ export class App {
     this.renderContext();
     this.renderDock();
     this.renderTop();
-    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "clearance" && m !== "supports" && m !== "thin" && m !== "import") this.rebuild();
+    if (rebuild && m !== "pickPlane" && m !== "measure" && m !== "section" && m !== "print" && m !== "import") this.rebuild();
     else this.renderSketchDisplays();
   }
-  private setMode(m: Mode) {
+  setMode(m: Mode) {
     this.hideFaceTag();
     if (this.mode !== "model" && this.mode !== m) this.exitMode(false);
     this.mode = m;
@@ -2404,7 +2407,7 @@ export class App {
       const ref: EdgeRef = { body: p.body, p: this.edgeMid(p) };
       const i = (cur as EdgeRef[]).findIndex((r) => r.body === ref.body && Math.hypot(r.p[0] - ref.p[0], r.p[1] - ref.p[1], r.p[2] - ref.p[2]) < 1e-3);
       if (i >= 0) cur.splice(i, 1); else cur.push(ref);
-    } else if ((fld.filter === "face" || fld.filter === "cylFace" || fld.filter === "planarFace") && p.kind === "face") {
+    } else if ((fld.filter === "face" || fld.filter === "cylFace" || fld.filter === "planarFace" || fld.filter === "pushFace") && p.kind === "face") {
       const ref: FaceRef = { body: p.body, p: p.point, n: p.normal };
       if (fld.multi) {
         const exist = (cur as FaceRef[]).findIndex((r) => { const q = this.nearestFacePick(r); return q && q.kind === "face" && q.body === p.body && q.index === p.index; });
@@ -2911,367 +2914,16 @@ export class App {
     return { kind: "profile", sketch: sk.id, seed: [+seed[0].toFixed(4), +seed[1].toFixed(4)], point: hit.point.toArray() as Vec3 };
   }
 
-  // ---------------------------------------------------------------- measure / inspect
-  enterMeasure() {
-    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to measure yet", "info"); return; }
-    this.setMode("measure");
-    this.measurePicks = this.selection.filter((p) => p.kind !== "sketch").slice(0, 2);
-    this.vp.filter = "any";
-    this.el.panel.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets());
-    this.renderMeasure();
-  }
-  private onMeasurePick(p: Pick | null) {
-    if (!p) { this.measurePicks = []; }
-    else {
-      const i = this.measurePicks.findIndex((s) => samePick(s, p));
-      if (i >= 0) this.measurePicks.splice(i, 1);
-      else { this.measurePicks.push(p); if (this.measurePicks.length > 2) this.measurePicks.shift(); }
-    }
-    this.vp.setSelection(this.measurePicks);
-    this.renderMeasure();
-  }
-  private clearMeasure() { for (const l of this.measureLabels) l.remove(); this.measureLabels = []; this.vp.setSpan(null); this.measurePicks = []; this.el.panel.classList.remove("open"); }
-  private measureRun = 0;
-  private async renderMeasure() {
-    const panel = this.el.panel;
-    for (const l of this.measureLabels) l.remove(); this.measureLabels = [];
-    this.vp.setSpan(null);
-    const u = this.doc.units;
-    const rows: [string, string][] = [];
-    // what's picked as this started (a tap while the answers are on their way changes the list — the measurements
-    // asked for then are for a different pair, and the newer run shows its own)
-    const picks = [...this.measurePicks], run = ++this.measureRun;
-    const stale = () => run !== this.measureRun || this.mode !== "measure";
-    const info = await Promise.all(picks.map(async (p) => {
-      if (p.kind === "face") return { p, f: await this.kernel.faceInfo(p.body, p.index) };
-      if (p.kind === "edge") return { p, e: await this.kernel.edgeInfo(p.body, p.index) };
-      return { p };
-    }));
-    if (stale()) return;
-    const sq = u === "in" ? " in²" : " mm²";
-    for (const it of info as any[]) {
-      if (it.f) {
-        const f: FaceInfo = it.f;
-        rows.push([`${f.type === "PLANE" ? "Flat face" : f.type === "CYLINDRE" ? "Round face" : "Face"}`, `area ${u === "in" ? trimNum(f.area / 645.16, 3) : trimNum(f.area, 2)}${sq}`]);
-        if (f.radius) rows.push(["Diameter", fmt(f.radius * 2, u)]);
-      }
-      if (it.e) {
-        rows.push([it.e.type === "CIRCLE" ? "Circular edge" : "Edge", `length ${fmt(it.e.length, u)}`]);
-        if (it.e.radius) rows.push(["Diameter", fmt(it.e.radius * 2, u)]);
-      }
-      if (it.p.kind === "body") {
-        // a whole body: its size, as Mass & Size gives it
-        const bb = this.vp.getBodyMesh(it.p.body)?.bbox;
-        rows.push([this.bodyName(it.p.body), bb ? [0, 1, 2].map((i) => fmtBare(bb[1][i] - bb[0][i], u)).join(" × ") + " " + u : "body"]);
-      }
-    }
-    let note = "";
-    if (picks.length === 2) {
-      const toRef = (p: Pick): any => p.kind === "face" || p.kind === "edge" ? { kind: p.kind, body: p.body, index: p.index } : p.kind === "body" ? { kind: "body", body: p.body } : { kind: "point", p: p.point };
-      const r = await this.kernel.measure(toRef(picks[0]), toRef(picks[1]));
-      if (stale()) return;
-      if (r) rows.unshift(["Minimum distance", fmt(r.distance, u)]);
-      const [a, b] = info as any[];
-      const bt = between(a, b);
-      if (bt.centers) rows.push(["Center to center", fmt(bt.centers.distance, u)]);
-      if (bt.angle) rows.push([`Angle between ${bt.angle.of}`, `${trimNum(bt.angle.deg, 2)}°`]);
-      // which way the distance runs: between the centres of two round things (hole spacing), else between the two
-      // closest points — never between where the taps happened to land, which says nothing about the part
-      const d = bt.centers ? bt.centers.delta : r?.pa && r.pb ? deltaOf(r.pa, r.pb) : null;
-      if (d) {
-        const dg = u === "in" ? 3 : 2;
-        rows.push(["ΔX", fmt(d[0], u, dg)], ["ΔY", fmt(d[1], u, dg)], ["ΔZ", fmt(d[2], u, dg)]);
-        note = bt.centers ? "ΔX, ΔY and ΔZ run from one center to the other." : "ΔX, ΔY and ΔZ run between the two closest points.";
-      }
-      if (r) {
-        // the distance drawn where it is: a line between the closest points, its size in the middle
-        const pa = r.pa ?? picks[0].point, pb = r.pb ?? picks[1].point;
-        if (r.pa && r.pb && r.distance > 1e-6) this.vp.setSpan(r.pa, r.pb);
-        this.measureLabels.push(this.vp.addLabel(h("div", { class: "measure-tag" }, fmt(r.distance, u)), pa.map((v, i) => (v + pb[i]) / 2) as Vec3));
-      }
-    }
-    clear(panel);
-    panel.append(
-      h("header", { class: "panel-head" }, icon("measure", 20), h("h2", null, "Measure"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      picks.length ? h("dl", { class: "readout" }, ...rows.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)])) : h("p", { class: "note" }, "Tap one or two faces, edges or bodies."),
-      note ? h("p", { class: "note sm" }, note) : "",
-      h("div", { class: "panel-actions" },
-        h("button", { class: "chip", onclick: () => this.showProperties() }, icon("props", 18), "Mass & Size"),
-        h("button", { class: "chip", onclick: () => this.enterSection() }, icon("section", 18), "Section view"),
-        h("button", { class: "chip", onclick: () => this.checkInterference() }, icon("interfere", 18), "Check overlaps")),
-    );
-  }
-  async showProperties() {
-    const ids = this.selectedBodies().length ? this.selectedBodies() : this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    if (!ids.length) { this.toast("Nothing to measure yet"); return; }
-    const p = await this.kernel.properties(ids, this.doc.material.density);
-    const u = this.doc.units;
-    const vol = u === "in" ? `${trimNum(p.volume / 16387.064, 3)} in³` : `${trimNum(p.volume / 1000, 2)} cm³`;
-    const size = p.bbox ? [0, 1, 2].map((i) => fmtBare(p.bbox![1][i] - p.bbox![0][i], u)).join(" × ") + " " + u : "—";
-    const mat = h("select", { class: "input", onchange: (e: Event) => { const m = MATERIALS.find((x) => x.name === (e.target as HTMLSelectElement).value)!; this.doc.material = { ...m }; this.commit("Material", false); this.showProperties(); } },
-      ...MATERIALS.map((m) => h("option", { value: m.name, selected: m.name === this.doc.material.name }, `${m.name} (${m.density} g/cm³)`)));
-    this.modal("Mass & Size", h("div", null,
-      h("p", { class: "note" }, ids.length === 1 ? this.bodyName(ids[0]) : `${ids.length} bodies`),
-      h("dl", { class: "readout" },
-        h("dt", null, "Bounding box"), h("dd", null, size),
-        h("dt", null, "Volume"), h("dd", null, vol),
-        h("dt", null, "Surface area"), h("dd", null, u === "in" ? `${trimNum(p.area / 645.16, 2)} in²` : `${trimNum(p.area / 100, 2)} cm²`),
-        h("dt", null, "Weight if solid"), h("dd", null, `${trimNum(p.mass, 1)} g`),
-        h("dt", null, "Center of mass"), h("dd", null, `${p.centerOfMass.map((v) => fmtBare(v, u, u === "in" ? 3 : 2)).join(", ")} ${u}`)),
-      h("label", { class: "field" }, h("div", { class: "field-label" }, "Material"), mat),
-      h("p", { class: "note" }, "Printed weight is usually 30–60% of solid weight, depending on infill and walls.")));
-  }
-  async checkInterference() {
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    if (ids.length < 2) { this.toast("Need at least two bodies to check"); return; }
-    const res = await this.kernel.interference(ids);
-    if (!res.length) this.toast("No overlaps — parts are clear of each other ✓");
-    else this.toast(res.map((r) => `${this.bodyName(r.a)} ∩ ${this.bodyName(r.b)}: ${this.doc.units === "in" ? `${trimNum(r.volume / 16387.064, 4)} in³` : `${trimNum(r.volume, 2)} mm³`}`).join(" · "), "warn");
-  }
-  enterSection() {
-    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to cut through yet", "info"); return; }
-    this.setMode("section");
-    this.el.panel.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets());
-    const box = this.vp.sceneBox();
-    if (!box.isEmpty()) { const c = box.getCenter(new THREE.Vector3()); this.sectionState.offset = this.sectionState.plane === "XY" ? c.z : this.sectionState.plane === "XZ" ? c.y : c.x; }
-    // keep the half that shows its cut face to you (Flip side swaps it)
-    const pl = this.sectionState.plane, n = new THREE.Vector3(pl === "YZ" ? 1 : 0, pl === "XZ" ? 1 : 0, pl === "XY" ? 1 : 0);
-    this.sectionState.flip = n.dot(this.vp.camera.getWorldDirection(new THREE.Vector3())) > 0;
-    this.renderSection();
-  }
-  private sectionUI: { slider: HTMLInputElement; posEl: HTMLElement; areaEl: HTMLElement; lo: number; hi: number } | null = null;
-  /** move the section plane (from its slider, or its tab on the model) */
-  private setSectionOffset(v: number, moveSlider = true) {
-    const s = this.sectionState, ui = this.sectionUI;
-    if (ui) v = Math.max(ui.lo, Math.min(ui.hi, v));
-    s.offset = v;
-    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
-    this.vp.setSection({ normal: s.flip ? [-n[0], -n[1], -n[2]] : n, offset: s.flip ? -v : v });
-    if (ui) { if (moveSlider) ui.slider.value = String(v); ui.posEl.textContent = fmt(v, this.doc.units); this.updateSectionArea(ui.areaEl); }
-  }
-  /** type where the section plane goes (its tag on the model) */
-  private editSectionOffset(anchor: DOMRect) {
-    const s = this.sectionState, was = s.offset, u = this.doc.units;
-    const ctx = { ...this.evalCtx(), units: u };
-    const val = (t: string) => { try { return evaluate(t, ctx); } catch { return NaN; } };
-    this.vp.handles?.setEditing("section.offset", fmtBare(was, u));
-    openKeypad({
-      fields: [{ label: "Section position", value: fmtBare(was, u) }], kind: "len", units: u, vars: this.doc.params.map((p) => p.name), anchor, key: "section.offset",
-      valid: (t) => isFinite(val(t)),
-      onLive: (_i, t) => { this.vp.handles?.setEditing("section.offset", t); const v = val(t); if (isFinite(v)) this.setSectionOffset(v); },
-      onDone: ([t]) => { this.vp.handles?.setEditing(null); const v = val(t); if (isFinite(v)) this.setSectionOffset(v); this.vp.handles?.set(this.sectionHandles()); },
-      onCancel: () => { this.vp.handles?.setEditing(null); this.setSectionOffset(was); this.vp.handles?.set(this.sectionHandles()); },
-    });
-  }
-  /** the section plane as a tab on the model: drag it through the part (its square drawn round the part) */
-  private sectionHandles(): HandleGeom[] {
-    if (this.mode !== "section") return [];
-    const s = this.sectionState, box = this.vp.sceneBox(); if (box.isEmpty()) return [];
-    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
-    const u: Vec3 = s.plane === "YZ" ? [0, 1, 0] : [1, 0, 0], v: Vec3 = s.plane === "XY" ? [0, 1, 0] : [0, 0, 1];
-    const c = box.getCenter(new THREE.Vector3()), sz = box.getSize(new THREE.Vector3());
-    const at: Vec3 = [n[0] ? s.offset : c.x, n[1] ? s.offset : c.y, n[2] ? s.offset : c.z];
-    const ext = (d: Vec3) => Math.abs(d[0]) * sz.x + Math.abs(d[1]) * sz.y + Math.abs(d[2]) * sz.z;
-    const size = Math.max(ext(u), ext(v)) * 1.25 + 4;
-    return [{ key: "section.offset", value: s.offset, unit: "len", at, axis: n, rate: 1, look: { kind: "tab", center: at, normal: n, u, v, size, outline: true } }];
-  }
-  private async renderSection() {
-    const s = this.sectionState;
-    const n: Vec3 = s.plane === "XY" ? [0, 0, 1] : s.plane === "XZ" ? [0, 1, 0] : [1, 0, 0];
-    const nn: Vec3 = s.flip ? [-n[0], -n[1], -n[2]] : n;
-    this.vp.setSection({ normal: nn, offset: s.flip ? -s.offset : s.offset });
-    const box = this.vp.sceneBox();
-    const ax = s.plane === "XY" ? "z" : s.plane === "XZ" ? "y" : "x";
-    const lo = box.isEmpty() ? -50 : (box.min as any)[ax] - 1, hi = box.isEmpty() ? 50 : (box.max as any)[ax] + 1;
-    const u = this.doc.units;
-    const panel = this.el.panel; clear(panel);
-    const areaEl = h("dd", null, "…");
-    const slider = h("input", { type: "range", class: "slider", min: String(lo), max: String(hi), step: String((hi - lo) / 400), value: String(s.offset), "aria-label": "Section position",
-      oninput: (e: Event) => { this.setSectionOffset(+(e.target as HTMLInputElement).value, false); } }) as HTMLInputElement;
-    const posEl = h("span", { class: "unit" }, fmt(s.offset, u));
-    this.sectionUI = { slider, posEl, areaEl, lo, hi };
-    this.vp.handles?.set(this.sectionHandles());
-    panel.append(
-      h("header", { class: "panel-head" }, icon("section", 20), h("h2", null, "Section view"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("div", { class: "segmented" }, ...(["XY", "XZ", "YZ"] as const).map((p) => h("button", { class: "seg" + (s.plane === p ? " on" : ""), onclick: () => { s.plane = p; this.enterSection(); } }, p))),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Position", posEl), slider),
-      h("button", { class: "toggle-row" + (s.flip ? " on" : ""), onclick: () => { s.flip = !s.flip; this.renderSection(); } }, h("span", null, "Flip side"), h("span", { class: "switch" }, h("span", { class: "knob" }))),
-      h("dl", { class: "readout" }, h("dt", null, "Cut area"), areaEl),
-      h("p", { class: "note" }, "Check wall thickness, hidden pockets and thread engagement before you print."));
-    this.updateSectionArea(areaEl);
-  }
-  // ---------------------------------------------------------------- print-in-place clearance
-  private clearState: { gap: number; results: Clearance[] | null; focus: number | null; label: { remove(): void } | null; run: number; xrayed: boolean } = { gap: 0.3, results: null, focus: null, label: null, run: 0, xrayed: false };
-  enterClearance() {
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    if (!ids.length) { this.toast("Make something first — there's nothing to check yet", "info"); return; }
-    this.setMode("clearance");
-    this.vp.filter = "none";
-    this.el.panel.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets());
-    const st = this.clearState;
-    st.results = null; st.focus = null;
-    this.renderClearance();
-    if (ids.length >= 2) void this.runClearance();
-  }
-  private async runClearance() {
-    const st = this.clearState, run = ++st.run;
-    st.results = null; st.focus = null; this.renderClearance();
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    const gap = st.gap; // always in mm, whatever the part's units
-    let res: Clearance[] = [];
-    try { res = await this.kernel.clearance(ids, gap); } catch (e: any) { if (run === st.run) this.toast("Couldn't check clearances: " + (e?.message ?? e), "error"); }
-    if (run !== st.run || this.mode !== "clearance") return;
-    st.results = res;
-    // the too-close faces are usually inside (a pin in its hole): look through the bodies while there are any
-    if (res.length && !this.xray) { st.xrayed = true; this.setXray(true, true); }
-    else if (!res.length && st.xrayed) { st.xrayed = false; this.setXray(false, true); }
-    this.markClearance();
-    this.renderClearance();
-  }
-  /** too-close faces in red on both bodies; the focused pair stronger, with its gap labelled */
-  private markClearance() {
-    const st = this.clearState, res = st.results ?? [];
-    st.label?.remove(); st.label = null;
-    const marks: { pick: Pick; color: string; strong?: boolean }[] = [];
-    res.forEach((r, i) => {
-      const on = st.focus === i;
-      if (st.focus != null && !on) return;
-      const col = r.overlap ? "#c8473f" : "#e0483d";
-      for (const f of r.facesA) marks.push({ pick: { kind: "face", body: r.a, index: f, point: r.pa } as Pick, color: col, strong: on });
-      for (const f of r.facesB) marks.push({ pick: { kind: "face", body: r.b, index: f, point: r.pb } as Pick, color: col, strong: on });
-      if (r.overlap && !r.facesA.length && !r.facesB.length) marks.push({ pick: { kind: "body", body: r.b, point: r.pb } as Pick, color: col });
-    });
-    this.vp.setMarks(marks);
-    const f = st.focus != null ? res[st.focus] : null;
-    if (f) {
-      const mid = f.pa.map((v, i) => (v + f.pb[i]) / 2) as Vec3;
-      st.label = this.vp.addLabel(h("div", { class: "measure-tag warn" }, f.overlap ? "Joined" : fmt(f.distance, this.doc.units)), mid);
-    }
-  }
-  // ---------------------------------------------------------------- thin walls & small details
-  private thinState: { run: number; result: ThinResult | null; busy: boolean } = { run: 0, result: null, busy: false };
-  enterThin() {
-    if (!this.printableIds().length) { this.toast("Make something first — there's nothing to check yet", "info"); return; }
-    this.setMode("thin");
-    this.vp.filter = "none";
-    this.el.panel.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets());
-    void this.runThin();
-  }
-  private nozzle(): number { const n = +(this.settings.nozzle ?? 0.4); return n > 0 ? n : 0.4; }
-  private async runThin() {
-    const st = this.thinState, run = ++st.run;
-    st.busy = true; st.result = null; this.renderThin();
-    await new Promise((r) => setTimeout(r, 30)); // (let the panel show "checking" first)
-    if (run !== st.run || this.mode !== "thin") return;
-    const ids = new Set(this.printableIds());
-    const meshes = (this.lastResult?.bodies ?? []).filter((b) => ids.has(b.id));
-    const noz = this.nozzle();
-    let res: ThinResult;
-    try { res = measureThin(meshes, noz); } catch (e) { console.warn(e); st.busy = false; this.renderThin(); return; }
-    if (run !== st.run || this.mode !== "thin") return;
-    st.result = res; st.busy = false;
-    this.vp.setTint((m, base) => (ids.has(m.id) ? thinColors(m, res, noz, base) : new Float32Array(m.vertices.length).map((_, i) => base[i % 3])));
-    this.renderThin();
-  }
-  /** text on the part that's too small or too shallow to print well (with a fix for the depth) */
-  private textIssues(): { f: Feature; msg: string; fix?: { label: string; run: () => void } }[] {
-    const out: { f: Feature; msg: string; fix?: { label: string; run: () => void } }[] = [];
-    const ctx = { ...this.evalCtx(), units: this.doc.units };
-    for (const f of this.activeFeatures()) {
-      if (f.type !== "text" || f.suppressed) continue;
-      let size = 0, depth = 0;
-      try { size = evaluate(f.size, ctx); depth = Math.abs(evaluate(f.depth, ctx)); } catch { continue; }
-      const set = (mm: number) => () => { f.depth = this.doc.units === "in" ? `${trimNum(mm / 25.4, 3)}` : `${mm}`; this.commit(`Deepen ${f.name}`); };
-      if (f.op === "cut" && depth < 0.5) out.push({ f, msg: `Engraved only ${trimNum(depth, 2)} mm deep — under about 0.5 mm it can vanish into the first layers.`, fix: { label: "Make it 0.6 mm", run: set(0.6) } });
-      if (f.op === "join" && depth < 0.4) out.push({ f, msg: `Raised only ${trimNum(depth, 2)} mm — under about 0.4 mm it's one or two layers.`, fix: { label: "Make it 0.6 mm", run: set(0.6) } });
-      if (size < 3) out.push({ f, msg: `Letters ${trimNum(size, 2)} mm tall — under about 3 mm their strokes get thinner than a ${this.nozzle()} mm nozzle can draw.` });
-    }
-    return out;
-  }
-  private renderThin() {
-    if (this.mode !== "thin") return;
-    const st = this.thinState, panel = this.el.panel, noz = this.nozzle();
-    const nozzles = [0.25, 0.4, 0.6, 0.8];
-    clear(panel);
-    panel.append(
-      h("header", { class: "panel-head" }, icon("thin", 20), h("h2", null, "Thin walls & details"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("p", { class: "note" }, "A printer draws walls in lines about as wide as its nozzle. A wall thinner than one line is left out, or printed fatter than drawn; one line wide prints, but weak. Gaps under about half a line fuse shut."),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Nozzle", h("span", { class: "unit" }, "mm")),
-        h("div", { class: "segmented" }, ...nozzles.map((n) => h("button", { class: "seg" + (Math.abs(noz - n) < 1e-9 ? " on" : ""), onclick: () => { this.settings.nozzle = String(n); this.saveSettings(); void this.runThin(); } }, String(n))))));
-    if (st.busy || !st.result) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Measuring the walls…")); return; }
-    const r = st.result, u = this.doc.units;
-    const area = (a: number) => (u === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`);
-    const look = (p: [number, number, number] | null) => p ? h("button", { class: "chip", onclick: () => this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, p, Math.min(this.vp.distance, 50)) }, icon("eye", 16), "Show me") : null;
-    const row = (cls: string, title: string, sub: string, a: number, p: [number, number, number] | null) =>
-      h("div", { class: "thin-row" }, h("i", { class: "thin-swatch " + cls }), h("div", { class: "thin-text" }, h("strong", null, title), h("span", { class: "sub" }, a > 0 ? `${area(a)} · ${sub}` : "none")), a > 0 ? look(p) : null);
-    const clean = r.area.tooThin + r.area.oneLine + r.area.narrowGap < 0.05, gapMin = gapLimit(noz);
-    panel.append(clean
-      ? h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every wall is at least two lines (${trimNum(noz * 2, 2)} mm) thick, and no gap is under ${trimNum(gapMin, 2)} mm.`))
-      : h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, "Some walls or gaps are too fine for this nozzle — shaded on the part.")));
-    panel.append(
-      row("red", `Too thin to print as drawn (under ${noz} mm)`, "thicken it, or it's left out or printed fatter", r.area.tooThin, r.worst.tooThin),
-      row("orange", `One line wide (${noz}–${trimNum(noz * 2, 2)} mm)`, "prints, but fragile", r.area.oneLine, r.worst.oneLine),
-      row("magenta", `Gaps narrower than ${trimNum(gapMin, 2)} mm`, "they'll fuse shut", r.area.narrowGap, r.worst.narrowGap));
-    const tx = this.textIssues();
-    if (tx.length) {
-      panel.append(h("h3", { class: "browser-sub" }, "Text"));
-      for (const t of tx) panel.append(h("div", { class: "thin-text-issue" }, h("strong", null, t.f.name), h("span", { class: "sub" }, t.msg),
-        t.fix && !this.readOnly ? h("button", { class: "chip", onclick: () => t.fix!.run() }, t.fix.label) : null));
-    }
-    panel.append(h("p", { class: "note sm" }, "Fix a thin wall by thickening it (Push/Pull its face, or a bigger size in its step); open up a narrow gap the same way, or with Fit on Hole."));
-  }
-  private renderClearance() {
-    const st = this.clearState, u = this.doc.units, panel = this.el.panel;
-    const ids = this.bodyIds().filter((id) => this.bodyVisual(id).visible);
-    const gaps = [0.2, 0.3, 0.4, 0.5, 0.6];
-    clear(panel);
-    panel.append(
-      h("header", { class: "panel-head" }, icon("clearance", 20), h("h2", null, "Print-in-place gaps"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("p", { class: "note" }, "Parts that print already assembled (hinges, chains, gears in a case) need a gap between them, or they fuse together on the bed."),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Smallest gap", h("span", { class: "unit" }, "mm")),
-        h("div", { class: "segmented" }, ...gaps.map((g) => h("button", { class: "seg" + (Math.abs(st.gap - g) < 1e-9 ? " on" : ""), onclick: () => { st.gap = g; this.renderClearance(); if (ids.length >= 2) void this.runClearance(); } }, String(g)))),
-        h("p", { class: "note sm" }, "0.3 mm suits most well-tuned printers; use 0.4–0.5 for a 0.6 mm nozzle or a printer that tends to over-extrude.")));
-    if (ids.length < 2) {
-      panel.append(h("p", { class: "verdict warn" }, icon("info", 18), h("span", null, "Each moving part needs to be its own body. Make the parts as separate bodies (New body, not Join), then check again.")));
-      return;
-    }
-    if (!st.results) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Checking every pair of bodies…")); return; }
-    if (!st.results.length) {
-      panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, `Every body is at least ${st.gap} mm from the others — they'll print as separate parts.`)));
-      return;
-    }
-    const n = st.results.length;
-    panel.append(h("p", { class: "verdict warn" }, icon("warning", 18), h("span", null, `${n} place${n === 1 ? "" : "s"} closer than ${st.gap} mm — these would fuse. The red faces need opening up.`)));
-    panel.append(h("div", { class: "suggestions" }, ...st.results.map((r, i) => h("button", {
-      class: "suggestion" + (st.focus === i ? " on" : ""), style: "text-align:left;width:100%",
-      onclick: () => {
-        st.focus = st.focus === i ? null : i; this.markClearance(); this.renderClearance();
-        if (st.focus === i) { const mid = r.pa.map((v, k) => (v + r.pb[k]) / 2) as Vec3; this.vp.setView(this.vp.viewDir(), [0, 0, 1], true, mid, Math.min(this.vp.distance, 60)); }
-      } },
-      h("div", null, h("strong", null, `${this.bodyName(r.a)} ↔ ${this.bodyName(r.b)}`),
-        h("span", { class: "sub" }, r.overlap ? "They overlap — they're one piece once printed" : r.distance < 1e-6 ? "They touch" : `${fmt(r.distance, u)} apart — needs ${fmt(st.gap, "mm")}`)),
-      icon(st.focus === i ? "close" : "chevron", 18)))));
-    panel.append(h("p", { class: "note sm" }, "Tap one to look at it. Fix by pushing the red faces apart (Push/Pull), or by making a hole bigger / a pin smaller with the Fit setting on Hole."));
-  }
-  private updateSectionArea(el: HTMLElement) {
-    const a = this.vp.sectionArea;
-    el.textContent = this.doc.units === "in" ? `${trimNum(a / 645.16, 3)} in²` : `${trimNum(a, 2)} mm²`;
-  }
-
   // ---------------------------------------------------------------- share links
   async shareDialog() {
     if (this.readOnly) return;
-    if (!(await this.store.probe())) { this.toast("Sharing needs your DadCAD server, and it isn't reachable right now", "warn"); return; }
+    if (!(await this.store.probe())) { this.toast(host && !host.server ? "A link needs a DadCAD server for people to open it from: Settings → Server" : "Sharing needs your DadCAD server, and it isn't reachable right now", "warn"); return; }
     await this.saveNow();
     if (!(await this.store.pushNow(this.doc))) { this.toast("Couldn't upload the part to the server — try again in a moment", "error"); return; }
     const id = this.doc.id;
     let token: string | null = null;
     try { token = await this.store.shareToken(id); } catch (e: any) { this.toast("Sharing failed: " + e.message, "error"); return; }
-    const linkFor = (t: string) => { const u = new URL(document.baseURI); u.search = ""; u.hash = ""; u.searchParams.set("share", t); return u.toString(); };
+    const linkFor = (t: string) => { const u = new URL(host?.server?.url ?? document.baseURI); u.search = ""; u.hash = ""; u.searchParams.set("share", t); return u.toString(); };
     const render = () => {
       const body = h("div", { class: "share" });
       if (!token) {
@@ -3283,13 +2935,13 @@ export class App {
       } else {
         const url = linkFor(token);
         const inp = h("input", { class: "input share-url", value: url, readonly: true, "aria-label": "Share link", onfocus: (e: Event) => (e.target as HTMLInputElement).select() }) as HTMLInputElement;
-        const copy = async () => { try { await navigator.clipboard.writeText(url); this.toast("Link copied"); } catch { readyInput(inp); this.toast(touchUI() ? "Press and hold the link to copy it" : "Press Ctrl+C / ⌘C to copy"); } };
+        const copy = async () => { try { await (host ? host.copy(url) : navigator.clipboard.writeText(url)); this.toast("Link copied"); } catch { readyInput(inp); this.toast(touchUI() ? "Press and hold the link to copy it" : "Press Ctrl+C / ⌘C to copy"); } };
         body.append(
           h("p", null, "Anyone with this link can view and download the part. It always shows your latest saved version."),
           inp,
           h("div", { class: "row-actions" },
             h("button", { class: "btn primary", onclick: copy }, icon("copy", 18), "Copy link"),
-            (navigator as any).share ? h("button", { class: "btn ghost", onclick: () => (navigator as any).share({ title: this.doc.name, text: `${this.doc.name} — made in DadCAD`, url }).catch(() => {}) }, icon("share", 18), "Share…") : "",
+            host || (navigator as any).share ? h("button", { class: "btn ghost", onclick: () => host ? void host.shareText(url, this.doc.name) : (navigator as any).share({ title: this.doc.name, text: `${this.doc.name} — made in DadCAD`, url }).catch(() => {}) }, icon("share", 18), "Share…") : "",
             h("span", { class: "grow" }),
             h("button", { class: "btn ghost danger-text", onclick: async () => {
               try { await this.store.stopSharing(id); token = null; this.toast("Link turned off — it won't open any more"); render(); } catch (e: any) { this.toast("Couldn't turn it off: " + e.message, "error"); }
@@ -3325,377 +2977,25 @@ export class App {
   }
 
   // ---------------------------------------------------------------- print check
-  private printState: { maxAngle: number; picking: boolean; suggestions: Suggestion[] | null; view: { dir: Vec3; target: Vec3; dist: number } | null; layers: boolean; loadPick: LoadKind | null } = { maxAngle: 45, picking: false, suggestions: null, view: null, layers: true, loadPick: null };
-  private layerHeight() { const v = +(this.settings.layer ?? 0.2); return v > 0 ? v : 0.2; }
-  /** the loads on bodies that are still there, with where they sit and which way their stress runs right now */
-  private printLoads() {
-    const out: { l: PrintLoad; p: Vec3; n: Vec3; s: Vec3; c: number; fit: LayerFit; size: number }[] = [];
-    for (const l of this.doc.loads ?? []) {
-      const m = this.vp.getBodyMesh(l.body); if (!m || !this.printableIds().includes(l.body)) continue;
-      const fr = loadFrame(m, l); if (!fr) continue;
-      const s = stressDir(m, l.kind, fr.n), c = acrossLayers(s);
-      let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-      for (let i = 0; i < m.vertices.length; i += 3) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], m.vertices[i + k]); hi[k] = Math.max(hi[k], m.vertices[i + k]); }
-      const diag = Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-      out.push({ l, p: fr.p, n: fr.n, s, c, fit: layerFit(c), size: Math.max(6, Math.min(50, diag * 0.25)) });
-    }
-    return out;
-  }
-  private static FIT_COLOR: Record<LayerFit, string> = { along: "#2e8c86", angle: "#e8a33d", across: "#e5484d" };
-  private drawLoads() {
-    this.vp.setLoads(this.mode === "print" ? this.printLoads().map((x) => ({ p: x.p, n: x.n, kind: x.l.kind, color: App.FIT_COLOR[x.fit], size: x.size })) : []);
-  }
-  private loadText(kind: LoadKind, fit: LayerFit): string {
-    const t: Record<LoadKind, Record<LayerFit, string>> = {
-      pull: {
-        along: "Pulls along the layers — the strong way.",
-        angle: "Pulls partly across the layers. Laying it so the pull runs flat in the layers makes it a good deal stronger.",
-        across: "Pulls the layers apart — the weakest way to load a print. It can split along a layer line at a fraction of the plastic's strength.",
-      },
-      bend: {
-        along: "Bends with the layers running along the part — the strong way.",
-        angle: "The layers cross the part at an angle; a bend can crack it along one. Lying it down would be stronger.",
-        across: "The layers run across the part, so a bend snaps it along a layer line — like a hook printed standing up.",
-      },
-      twist: {
-        along: "Twists across the layers — they can't slide over each other. Strong.",
-        angle: "Twists at an angle to the layers — fair. Square to them is stronger.",
-        across: "Twists about the build direction — the layers can shear off one another. Turn it so it twists on its side.",
-      },
-    };
-    return t[kind][fit];
-  }
-  /** the orientation that keeps this body's loads along the layers, with as little support as possible */
-  private turnForLoads(body: string) {
-    const m = this.vp.getBodyMesh(body); if (!m) return;
-    const stresses = this.printLoads().filter((x) => x.l.body === body).map((x) => x.s);
-    const [best] = suggestOrientation([m], this.printState.maxAngle, 1, stresses);
-    if (!best) return;
-    if (rotationTo(best.down).angle < 0.01) { this.toast(best.strength != null && best.strength < 0.35 ? "It's already the strong way round" : "There's no way to lay it that keeps every load along the layers — this is the closest", "info"); return; }
-    if (best.strength != null && best.strength >= 0.35) this.toast("No way keeps every load along the layers — turned it to the closest", "info");
-    this.addOrient([body], best.down, `Print orientation: strong way (${this.bodyName(body)})`);
-  }
-  private startLoadPick(kind: LoadKind | null) {
-    const ps = this.printState;
-    ps.picking = false;
-    ps.loadPick = ps.loadPick === kind ? null : kind;
-    this.vp.filter = ps.loadPick ? "face" : "none";
-    const what: Record<LoadKind, string> = { pull: "Tap the face that gets pulled", bend: "Tap the face that gets pushed sideways", twist: "Tap the face that gets twisted (a knob's top, a shaft's end)" };
-    this.renderHint(ps.loadPick ? what[ps.loadPick] : null, ps.loadPick ? () => this.startLoadPick(null) : undefined);
-    this.renderPrint();
-  }
-  enterPrint() {
-    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet", "info"); return; }
-    this.printState.view = { dir: this.vp.viewDir(), target: this.vp.target.toArray() as Vec3, dist: this.vp.distance };
-    this.setMode("print");
-    this.vp.filter = "none";
-    this.el.panel.classList.add("open");
-    // frame the whole part in the space the panel leaves, from slightly below so overhangs show
-    requestAnimationFrame(() => { this.updateInsets(); this.vp.setView([1, -1.4, -0.35]); setTimeout(() => this.vp.fit(), 420); });
-    this.vp.setOverhang(this.printState.maxAngle);
-    this.renderPrint();
-  }
-  /** bodies the orientation tools act on: the selection, else everything that's shown */
-  private printTargets(): string[] {
-    const sel = this.selectedBodies().filter((id) => this.bodyIds().includes(id) && !this.isReference(id));
-    return sel.length ? sel : this.printableIds();
-  }
-  private printMeshes(ids: string[]) { return ids.map((id) => this.vp.getBodyMesh(id)).filter(Boolean) as BodyMesh[]; }
-  private renderPrint() {
-    if (this.mode !== "print") return;
-    const ps = this.printState, u = this.doc.units;
-    const panel = this.el.panel; clear(panel);
-    const visible = this.printableIds();
-    const stats = analyzePrint(this.printMeshes(visible), [0, 0, -1], ps.maxAngle);
-    const area = (a: number) => (u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`);
-    const pct = stats.totalArea ? (stats.overhangArea / stats.totalArea) * 100 : 0;
-    const verdict = pct < 0.5 ? { cls: "ok", text: "Prints without supports in this orientation" } : { cls: "warn", text: `Needs supports under about ${area(stats.overhangArea)} (${trimNum(pct, 1)} % of the surface)` };
-    const fpArea = stats.footprint[0] * stats.footprint[1];
-    const angleLbl = h("span", { class: "unit" }, `${ps.maxAngle}°`);
-    const slider = h("input", { type: "range", class: "slider", min: "30", max: "75", step: "5", value: String(ps.maxAngle), "aria-label": "Steepest overhang your printer manages",
-      oninput: (e: Event) => { ps.maxAngle = +(e.target as HTMLInputElement).value; angleLbl.textContent = `${ps.maxAngle}°`; this.vp.setOverhang(ps.maxAngle); },
-      onchange: () => { ps.suggestions = null; this.renderPrint(); } });
-    const targets = this.printTargets();
-    const sugg = ps.suggestions;
-    panel.append(
-      h("header", { class: "panel-head" }, icon("printer", 20), h("h2", null, "Print Check"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))),
-      h("p", { class: "verdict " + verdict.cls }, icon(verdict.cls === "ok" ? "check" : "overhang", 18), verdict.text),
-      h("div", { class: "legend" }, h("span", null, h("i", { class: "swatch", style: { background: "#e5484d" } }), "Needs support"), h("span", null, h("i", { class: "swatch", style: { background: "#2e8c86" } }), "On the bed")),
-      h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang your printer handles", angleLbl), slider,
-        h("p", { class: "note sm" }, "Measured from straight up: 0° is an upright wall, 90° a flat ceiling. Most printers manage 45°; good cooling reaches 60° or more.")),
-      h("dl", { class: "readout" },
-        h("dt", null, "Overhangs"), h("dd", null, area(stats.overhangArea)),
-        h("dt", null, "On the bed"), h("dd", null, area(stats.contactArea)),
-        h("dt", null, "Height"), h("dd", null, fmt(stats.height, u)),
-        h("dt", null, "Footprint"), h("dd", null, `${fmtBare(stats.footprint[0], u)} × ${fmtBare(stats.footprint[1], u)} ${u}`)),
-      stats.contactArea < fpArea * 0.08 && stats.height > 0 ? h("p", { class: "note" }, "Small first layer for its size — a brim will help it stay put.") : "",
-      this.printStrength(),
-      h("h3", { class: "browser-sub" }, "Orientation"),
-      h("p", { class: "note sm" }, targets.length === visible.length ? "Applies to everything shown. Select a body first to turn just that one." : `Applies to ${targets.map((id) => this.bodyName(id)).join(", ")}.`),
-      h("div", { class: "row-actions" },
-        h("button", { class: "chip" + (ps.picking ? " on" : ""), onclick: () => this.togglePrintPick() }, icon("orient", 18), ps.picking ? "Tap a flat face…" : "Lay flat on a face"),
-        h("button", { class: "chip primary", onclick: () => { ps.suggestions = suggestOrientation(this.printMeshes(targets), ps.maxAngle, 3, this.printLoads().filter((x) => targets.includes(x.l.body)).map((x) => x.s)); this.renderPrint(); } }, icon("bolt", 18), "Find best orientation")),
-      sugg ? h("div", { class: "suggestions" }, ...sugg.map((sg, i) => {
-        const rot = rotationTo(sg.down);
-        const same = rot.angle < 0.01;
-        const st = sg.stats;
-        const over = st.totalArea && st.overhangArea / st.totalArea > 0.005 ? `${area(st.overhangArea)} overhang` : "no supports";
-        const strong = sg.strength == null ? "" : { along: " · strong way", angle: " · loads at an angle to the layers", across: " · loads across the layers" }[layerFit(sg.strength)];
-        return h("div", { class: "suggestion" },
-          h("div", null, h("strong", null, `${i + 1}. ${same ? "Current orientation" : sg.label}`), h("span", { class: "sub" }, `${over} · ${fmt(st.height, u)} tall · ${area(st.contactArea)} on the bed${strong}`)),
-          same ? h("span", { class: "sub" }, "already") : h("button", { class: "chip", onclick: () => this.addOrient(targets, sg.down, `Print orientation: ${sg.label}`) }, "Use"));
-      })) : "",
-      h("p", { class: "note" }, "Orientation changes go into the timeline as a Print orientation step — undo or edit them any time."),
-      this.readOnly ? "" : h("button", { class: "chip", onclick: () => this.enterSupports() }, icon("supports", 18), "Avoid supports…"),
-    );
-  }
-  /** layer lines on the model, and the loads marked on it checked against them */
-  private printStrength(): HTMLElement {
-    const ps = this.printState, lh = this.layerHeight();
-    this.vp.setLayers(ps.layers ? lh : null);
-    const every = h("span", { class: "sub" });
-    const say = (st: number) => { every.textContent = !ps.layers ? "" : st > 1 ? `every ${st === 2 ? "2nd" : `${st}th`} layer shown — zoom in for each one` : `${lh} mm layers`; };
-    this.vp.onLayerStep = say; say(this.vp.layerStep || 1);
-    const loads = this.printLoads();
-    this.drawLoads();
-    const kinds: [LoadKind, string][] = [["pull", "Pull"], ["bend", "Bend"], ["twist", "Twist"]];
-    const box = h("div", { class: "strength" },
-      h("h3", { class: "browser-sub" }, "Strength"),
-      h("div", { class: "row-actions" },
-        h("button", { class: "chip" + (ps.layers ? " on" : ""), "aria-pressed": String(ps.layers), onclick: () => { ps.layers = !ps.layers; this.renderPrint(); } }, icon("layers", 18), "Layer lines"),
-        every),
-      h("p", { class: "note sm" }, "Prints are weakest between layers. Mark how the part gets used, and DadCAD checks it against them."),
-      this.readOnly ? "" : h("div", { class: "row-actions" }, ...kinds.map(([k, label]) =>
-        h("button", { class: "chip" + (ps.loadPick === k ? " on" : ""), onclick: () => this.startLoadPick(k) }, icon(`load-${k}`, 18), ps.loadPick === k ? "Tap a face…" : label))));
-    for (const x of loads) {
-      const name = { pull: "Pull", bend: "Bend", twist: "Twist" }[x.l.kind];
-      box.append(h("div", { class: "load-item " + x.fit },
-        h("i", { class: "swatch", style: { background: App.FIT_COLOR[x.fit] } }),
-        h("div", { class: "load-text" }, h("strong", null, `${name} on ${this.bodyName(x.l.body)}`), h("span", { class: "sub" }, this.loadText(x.l.kind, x.fit))),
-        x.fit !== "along" && !this.readOnly ? h("button", { class: "chip primary", onclick: () => this.turnForLoads(x.l.body) }, "Turn it") : "",
-        this.readOnly ? "" : h("button", { class: "icon-btn", "aria-label": "Remove load", onclick: () => {
-          this.doc.loads = (this.doc.loads ?? []).filter((l) => l.id !== x.l.id);
-          this.commit("Remove load", false); this.renderPrint();
-        } }, icon("close", 18))));
-    }
-    return box;
-  }
-  private togglePrintPick() {
-    const ps = this.printState;
-    ps.loadPick = null;
-    ps.picking = !ps.picking;
-    this.vp.filter = ps.picking ? "planarFace" : "none";
-    this.renderHint(ps.picking ? "Tap the flat face that should sit on the bed" : null, ps.picking ? () => this.togglePrintPick() : undefined);
-    this.renderPrint();
-  }
-  private onPrintPick(p: Pick | null) {
-    const ps = this.printState;
-    if (ps.loadPick && p) {
-      if (p.kind !== "face") { this.toast("Tap a face of the part", "info"); return; }
-      const m = this.vp.getBodyMesh(p.body); if (!m) return;
-      const kind = ps.loadPick;
-      (this.doc.loads ??= []).push({ id: uid("l"), body: p.body, face: p.index, tri: triAt(m, p.index, p.point), kind });
-      ps.loadPick = null; this.vp.filter = "none"; this.renderHint(null);
-      this.commit(`Add ${kind} load`, false);
-      this.renderPrint();
-      return;
-    }
-    if (!this.printState.picking || !p) return;
-    if (p.kind !== "face" || p.faceType !== "PLANE") { this.toast("Pick a flat face", "info"); return; }
-    this.printState.picking = false; this.vp.filter = "none"; this.renderHint(null);
-    this.addOrient([p.body], p.normal, `Lay flat (${this.bodyName(p.body)})`);
-  }
-  private addOrient(bodies: string[], down: Vec3, name: string) {
+  /** what could go wrong when this is printed, and what to do about it (ui/printcheck.ts) */
+  printCheck = new PrintCheck(this);
+  calibrate = new Calibrate(this);
+  measure = new Measure(this);
+  sectionView = new Section(this);
+  enterPrint() { this.printCheck.enter(); }
+  /** the printer, from Settings: nozzle and layer height (mm), and the steepest overhang it manages (degrees from upright) */
+  nozzle(): number { const n = +(this.settings.nozzle ?? 0.4); return n > 0 ? n : 0.4; }
+  layerHeight(): number { const v = +(this.settings.layer ?? 0.2); return v > 0 ? v : 0.2; }
+  bridge(): number { const v = +(this.settings.bridge ?? 10); return v >= 5 && v <= 100 ? v : 10; }
+  steepest(): number { const v = +(this.settings.steep ?? 45); return v >= 20 && v <= 80 ? v : 45; }
+  /** turned so that `down` sits on the bed: a Print orientation step on the timeline */
+  addOrient(bodies: string[], down: Vec3, name: string) {
     const rot = rotationTo(down);
     const f: Feature = { id: uid("f"), name, type: "orient", bodies, axis: rot.axis.map((v) => +v.toFixed(9)) as Vec3, angle: trimNum(rot.angle, 4), drop: true, center: false };
-    const at = this.doc.rollback ?? this.doc.features.length;
-    this.doc.features.splice(at, 0, f);
+    this.doc.features.splice(this.doc.rollback ?? this.doc.features.length, 0, f);
     if (this.doc.rollback != null) this.doc.rollback++;
-    this.printState.suggestions = null;
     this.commit(name);
-    this.toast(rot.angle > 0.01 ? `Turned ${trimNum(rot.angle, 1)}° and set on the bed — undo if you change your mind` : "Set on the bed");
-  }
-
-  // ---------------------------------------------------------------- avoid supports
-  // Each spot that would need support, with the fix that suits it — applied one at a time or all at once, each as
-  // an ordinary step in the timeline (so undo, edit or delete it like any other).
-  private supState: { issues: PrintIssue[] | null; focus: number | null; label: { remove(): void } | null; run: number; pending: string[]; restore?: Map<string, Feature> } = { issues: null, focus: null, label: null, run: 0, pending: [] };
-  enterSupports() {
-    if (this.viewOnly()) return;
-    if (!this.bodyIds().length) { this.toast("Make something first — there's nothing to print yet"); return; }
-    this.setMode("supports");
-    this.vp.filter = "none";
-    this.el.panel.classList.add("open");
-    requestAnimationFrame(() => this.updateInsets());
-    this.vp.setOverhang(this.printState.maxAngle);
-    const st = this.supState; st.focus = null; st.pending = [];
-    void this.runSupports();
-  }
-  private async runSupports() {
-    const st = this.supState, run = ++st.run;
-    // fixes just added that didn't work: take them back out (or put a changed step back as it was) and say so
-    if (st.pending.length) {
-      const bad = st.pending.filter((id) => this.status.get(id)?.error);
-      st.pending = [];
-      if (bad.length) {
-        this.doc.features = this.doc.features.flatMap((f) => !bad.includes(f.id) ? [f] : st.restore?.has(f.id) ? [st.restore.get(f.id)!] : []);
-        st.restore = undefined;
-        this.toast(bad.length === 1 ? "That fix didn't work on this shape — left it out" : `${bad.length} fixes didn't work on this shape — left them out`, "warn");
-        this.commit("Undo failed fixes");
-        return;
-      }
-    }
-    st.issues = null; this.renderSupports();
-    const ids = this.printableIds();
-    let res: PrintIssue[] = [];
-    try { res = await this.kernel.printIssues(ids, this.printState.maxAngle); } catch (e: any) { if (run === st.run) this.toast("Couldn't check the part: " + (e?.message ?? e), "error"); }
-    if (run !== st.run || this.mode !== "supports") return;
-    // biggest first (the panel groups them into fixable here and turn the part)
-    st.issues = res.sort((a, b) => b.area - a.area);
-    if (st.focus != null && st.focus >= res.length) st.focus = null;
-    this.markSupports();
-    this.renderSupports();
-  }
-  /**
-   * The way to look at something that faces down: from where the view is now, dropped to a little under level (as
-   * Print Check looks). What needs support is always underneath — from above, the spot shown was the top of the part.
-   */
-  private fromBelow(): Vec3 {
-    const d = this.vp.viewDir(), flat = Math.hypot(d[0], d[1]);
-    if (flat < 1e-3) return [1, -1.4, -0.35];
-    return d[2] < -0.2 * flat ? d : [d[0], d[1], -0.3 * flat];
-  }
-  private markSupports() {
-    const st = this.supState;
-    st.label?.remove(); st.label = null;
-    const it = st.focus != null ? st.issues?.[st.focus] : null;
-    this.vp.setMarks(it ? it.faces.map((i) => ({ pick: { kind: "face", body: it.body, index: i, point: it.point } as Pick, color: "#2d8ee0", strong: true })) : []);
-  }
-  /** what each spot is called, why it needs support, and what its fix does */
-  private supportText(it: PrintIssue): { title: string; text: string; action?: string; icon: string } {
-    const u = this.doc.units;
-    const fillets = this.filletsOn(it.body).length > 0;
-    switch (it.kind) {
-      case "hole": return { icon: "teardrop", title: `Sideways hole Ø${fmt(it.size, u)}`, text: "Its round top sags with nothing inside to hold it up. A teardrop gives it a pointed 45° roof that prints on its own.", action: "Teardrop" };
-      case "ledge": return { icon: "chamfer", title: `Ledge ${fmt(it.size, u)} out`, text: "Nothing under it to build on. Filling the corner underneath at 45° lets it grow out of the wall below.", action: "Fill 45°" };
-      case "bridge": {
-        const n = it.fix?.kind === "pillar" ? it.fix.at.length : 0;
-        return { icon: "supports", title: `Bridge ${fmt(it.size, u)} long`, text: n ? `Printers bridge about 10 mm cleanly; longer droops. ${n === 1 ? "A pillar under the middle splits it" : `${n} pillars under it split it`} into short spans that print across.` : "Printers bridge about 10 mm cleanly; longer droops. Narrow the gap, or turn the part.", action: n ? (n === 1 ? "Add pillar" : `Add ${n} pillars`) : undefined };
-      }
-      case "ceiling": return { icon: "overhang", title: "Flat overhang", text: it.fix?.kind === "slope" ? "A flat face over thin air, with no wall to grow from. A 45° slope under it builds up from below (with a post if it's high up)." : "A flat face over thin air. Turn the part so it faces up or sits on the bed.", action: it.fix?.kind === "slope" ? "Slope 45°" : "Turn…" };
-      case "curved": return fillets
-        ? { icon: "fillet", title: "Rounds underneath", text: "Rounded edges that face down droop. Chamfering just those — the same size, at 45° — prints clean; the rest stay round.", action: "Chamfer" }
-        : { icon: "orient", title: "Curved underside", text: "Round faces underneath droop where they face down. Turn the part so they face up or sideways.", action: "Turn…" };
-      case "roundEdge": return { icon: "fillet", title: "Rounded bottom edges", text: fillets ? "The lower half of a round near the bed flares out over nothing. Chamfering the rounds that face down — same size, at 45° — prints clean." : "The lower half of a round near the bed flares out over nothing. Lay it on a flat side, or cut a flat along the bottom.", action: fillets ? "Chamfer" : undefined };
-      case "foot": return { icon: "chamfer", title: "First-layer flare", text: `The first layers squash out a little ("elephant's foot"). A ${fmt(it.size, u)} chamfer round the bottom keeps the edge true and helps it lift off the bed.`, action: "Chamfer bottom" };
-    }
-  }
-  /** the fillet steps that shaped a body (before the end of the timeline) */
-  private filletsOn(body: string): Feature[] {
-    const end = this.doc.rollback ?? this.doc.features.length;
-    return this.doc.features.slice(0, end).filter((f) => f.type === "fillet" && !f.suppressed && !(f as any).variable && (this.status.get(f.id)?.bodies?.includes(body) || (f as any).bodies?.includes(body) || (f as any).edges?.some((e: EdgeRef) => e.body === body) || (f as any).faces?.some((e: FaceRef) => e.body === body)));
-  }
-  /** which way is down when printed, as seen by a step: undoing the print orientations (and turns) after it */
-  downAt(f: Feature): Vec3 {
-    const end = this.doc.rollback ?? this.doc.features.length, i = this.doc.features.findIndex((g) => g.id === f.id);
-    const later = (i < 0 ? [] : this.doc.features.slice(i + 1, end)).filter((g) => !g.suppressed && (g.type === "orient" || (g.type === "move" && !g.copy)));
-    const rot = (v: Vec3, ax: Vec3, deg: number): Vec3 => {
-      const a = (deg * Math.PI) / 180, l = Math.hypot(...ax) || 1, k: Vec3 = [ax[0] / l, ax[1] / l, ax[2] / l], c = Math.cos(a), sn = Math.sin(a);
-      const kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2], cr: Vec3 = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
-      return [v[0] * c + cr[0] * sn + k[0] * kv * (1 - c), v[1] * c + cr[1] * sn + k[1] * kv * (1 - c), v[2] * c + cr[2] * sn + k[2] * kv * (1 - c)];
-    };
-    let d: Vec3 = [0, 0, -1];
-    const bodies = new Set<string>(this.status.get(f.id)?.bodies ?? []);
-    for (const g of later.reverse()) {
-      const gb = (g as any).bodies as string[];
-      if (bodies.size && !gb.some((b) => bodies.has(b))) continue;
-      let ang = 0;
-      try { ang = evaluate(g.type === "orient" ? g.angle : (g as any).angle || "0", { units: "mm" }); } catch { /* */ }
-      if (Math.abs(ang) < 1e-9) continue;
-      const ax: Vec3 = g.type === "orient" ? g.axis : ((g as any).axis === "X" ? [1, 0, 0] : (g as any).axis === "Y" ? [0, 1, 0] : [0, 0, 1]);
-      d = rot(d, ax, -ang);
-    }
-    return d.map((x) => +x.toFixed(9)) as Vec3;
-  }
-  /** the step a fix adds to the timeline (null for one that changes steps already there) */
-  private supportFix(it: PrintIssue): Feature | null {
-    const fx = it.fix; if (!fx) return null;
-    const n = (t: string) => `${t} ${this.doc.features.filter((x) => x.name.startsWith(t)).length + 1}`;
-    if (fx.kind === "teardrop") return { id: uid("f"), name: n("Teardrop"), type: "teardrop", faces: [fx.face], up: [0, 0, 1], angle: "45" } as Feature;
-    if (fx.kind === "fill") return { id: uid("f"), name: "Fill under ledge", type: "chamfer", edges: fx.edges, faces: [], bodies: [], pickMode: "edges", distance: `${fx.distance}mm` } as Feature;
-    if (fx.kind === "foot") return { id: uid("f"), name: "Elephant's foot chamfer", type: "chamfer", edges: [], faces: [fx.face], bodies: [], pickMode: "faces", distance: `${fx.distance}mm` } as Feature;
-    if (fx.kind === "pillar") return { id: uid("f"), name: n(fx.at.length > 1 ? "Pillars" : "Pillar"), type: "printAid", kind: "pillar", face: fx.face, size: `${fx.size}mm`, at: fx.at } as Feature;
-    if (fx.kind === "slope") return { id: uid("f"), name: n("Slope"), type: "printAid", kind: "slope", face: fx.face, size: "4mm" } as Feature;
-    return null;
-  }
-  /** has a fix that can be done here (not just "turn the part") */
-  private fixable(it: PrintIssue) {
-    const k = it.fix?.kind;
-    if (!k || k === "orient") return it.kind === "curved" && this.filletsOn(it.body).length > 0;
-    if (k === "chamferRounds") return this.filletsOn(it.body).length > 0;
-    return true;
-  }
-  private applySupportFixes(list: PrintIssue[]) {
-    const fs = list.map((it) => this.supportFix(it)).filter(Boolean) as Feature[];
-    // teardrops for several holes go in as one step
-    const tds = fs.filter((f) => f.type === "teardrop") as any[];
-    const steps = tds.length > 1 ? [{ ...tds[0], faces: tds.flatMap((t) => t.faces) }, ...fs.filter((f) => f.type !== "teardrop")] : fs;
-    // rounds facing down: the fillet steps that made them chamfer those edges instead
-    const changed: Feature[] = [];
-    const st = this.supState;
-    st.restore = new Map();
-    for (const it of list) {
-      if (!(it.kind === "roundEdge" || it.kind === "curved") || !this.fixable(it)) continue;
-      for (const f of this.filletsOn(it.body)) {
-        if ((f as any).chamferBelow || changed.includes(f)) continue;
-        st.restore.set(f.id, JSON.parse(JSON.stringify(f)));
-        (f as any).chamferBelow = this.downAt(f);
-        changed.push(f);
-      }
-    }
-    if (!steps.length && !changed.length) return;
-    let at = this.doc.rollback ?? this.doc.features.length;
-    for (const f of steps) { this.doc.features.splice(at++, 0, f); if (this.doc.rollback != null) this.doc.rollback++; }
-    st.pending = [...steps, ...changed].map((f) => f.id);
-    st.focus = null;
-    const count = steps.length + changed.length;
-    this.commit(count === 1 ? (steps[0]?.name ?? "Chamfer rounds underneath") : `${count} print fixes`);
-    this.toast(count === 1 ? (steps[0] ? `Added ${steps[0].name} to the timeline` : `${changed[0].name} now chamfers its edges underneath`) : `${count} fixes made — undo takes them all back`);
-  }
-  private renderSupports() {
-    if (this.mode !== "supports") return;
-    const st = this.supState, panel = this.el.panel, u = this.doc.units;
-    clear(panel);
-    panel.append(h("header", { class: "panel-head" }, icon("supports", 20), h("h2", null, "Avoid supports"), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode() }, icon("close", 20))));
-    if (!st.issues) { panel.append(h("p", { class: "note" }, h("span", { class: "busy on", style: "display:inline-block;vertical-align:-3px;margin-right:8px" }), "Checking the part…")); return; }
-    const all = st.issues.map((it, i) => ({ it, i }));
-    const spots = all.filter((x) => x.it.kind !== "foot"), extras = all.filter((x) => x.it.kind === "foot");
-    const here = spots.filter((x) => this.fixable(x.it)), turn = spots.filter((x) => !this.fixable(x.it));
-    const many = new Set(st.issues.map((x) => x.body)).size > 1;
-    const row = ({ it, i }: { it: PrintIssue; i: number }, fix: boolean) => {
-      const t = this.supportText(it), on = st.focus === i;
-      const act = fix && t.action ? h("button", { class: "chip primary", onclick: (e: Event) => { e.stopPropagation(); this.applySupportFixes([it]); } }, t.action) : null;
-      return h("div", { class: "sup-row" + (on ? " on" : ""), role: "button", tabindex: "0", "aria-expanded": String(on),
-        onclick: () => { st.focus = on ? null : i; this.markSupports(); this.renderSupports(); if (!on) this.vp.setView(this.fromBelow(), [0, 0, 1], true, it.point, Math.min(this.vp.distance, 90)); } },
-        h("span", { class: "sup-icon" }, icon(t.icon, 18)),
-        h("div", { class: "sup-text" }, h("strong", null, t.title), many ? h("span", { class: "sub" }, this.bodyName(it.body)) : null, on ? h("p", { class: "sup-why" }, t.text) : null),
-        act);
-    };
-    if (!spots.length) panel.append(h("p", { class: "verdict ok" }, icon("check", 18), h("span", null, "Nothing needs support — it prints as it sits.")));
-    else {
-      const fixes = here.map((x) => x.it);
-      const what = new Map<string, number>();
-      for (const it of fixes) { const a = this.supportText(it).action ?? "Fix"; const k = a.replace(/^Add \d+ pillars$/, "Add pillar"); what.set(k, (what.get(k) ?? 0) + 1); }
-      panel.append(h("div", { class: "sup-summary" },
-        h("div", { class: "sup-count" }, h("b", null, String(spots.length)), h("span", null, spots.length === 1 ? "spot needs support" : "spots need support"), h("small", null, `as it sits now · steeper than ${this.printState.maxAngle}°`)),
-        fixes.length ? h("button", { class: "btn primary sup-all", onclick: () => this.applySupportFixes(fixes) }, icon("magic", 18), fixes.length === spots.length ? (fixes.length === 1 ? "Fix it" : `Fix all ${fixes.length}`) : `Fix ${fixes.length} of them`) : null));
-      if (here.length) panel.append(h("h3", { class: "browser-sub" }, "Fix here"), h("div", { class: "sup-list" }, ...here.map((x) => row(x, true))));
-      if (turn.length) panel.append(
-        h("div", { class: "sup-head" }, h("h3", { class: "browser-sub" }, "Turn the part for these"), h("button", { class: "chip", onclick: () => this.enterPrint() }, icon("orient", 16), "Print Check")),
-        h("div", { class: "sup-list" }, ...turn.map((x) => row(x, false))));
-    }
-    if (extras.length) panel.append(h("h3", { class: "browser-sub" }, "Nice to have"), h("div", { class: "sup-list" }, ...extras.map((x) => row(x, true))));
-    if (all.length) panel.append(h("p", { class: "note sm" }, `Tap a spot to see it and why. Each fix is a step on the timeline — undo it, or tap it there to change it. Bridges up to 10 ${u === "in" ? "mm (0.4 in)" : "mm"} print fine and aren't listed.`));
+    this.toast(rot.angle > 0.01 ? `Turned ${trimNum(rot.angle, 1)}° and set on the bed. Undo if you change your mind` : "Set on the bed");
   }
 
   // ---------------------------------------------------------------- body actions
@@ -3899,14 +3199,14 @@ export class App {
     // (where it goes: a download, or — where the device can hand files to other apps — the share sheet: the slicer
     // app, AirDrop, Files)
     const canShare = canShareFiles();
-    let via: "download" | "share" = canShare && this.settings.exportVia === "share" ? "share" : "download";
+    let via = this.exportVia();
     const go = async (fmtName: "stl" | "3mf" | "step" | "dadcad", checked = false) => {
       const list = [...chosen];
       this.lastExportIds = list;
       // a short checklist first (print formats): straight through when it all passes
       if (!checked && (fmtName === "stl" || fmtName === "3mf") && this.settings.preflight !== false) {
-        const items = await this.preflight(list);
-        if (items.some((i) => !i.ok)) { this.preflightDialog(items, () => go(fmtName, true), render); return; }
+        const c = await this.printCheck.look(list).catch((e) => { console.warn(e); return null; });
+        if (c?.open.some((f) => f.level === "fix")) { this.preflightDialog(c, () => go(fmtName, true), render); return; }
       }
       const base = safeName(this.doc.name);
       try {
@@ -3914,7 +3214,7 @@ export class App {
           await this.bumpStamp();
           // threads and knurls the view only drew are built for real now (it can take a while, more on a phone)
           if (this.lastResult?.bodies.some((b) => b.cosmetic?.length)) this.toast("Building the threads and knurling in full for export — this can take a little while…");
-          const tc = fmtName === "stl" || fmtName === "3mf" ? this.threadAdjust() : 0;
+          const tc = fmtName === "stl" || fmtName === "3mf" ? adjusts(this.settings.fit).threads : 0;
           const prep = await this.kernel.prepareExport(tc);
           if (prep.problems.length) {
             const names = prep.problems.map((p) => this.feature(p.id)?.name ?? "A step").join(", ");
@@ -3929,15 +3229,12 @@ export class App {
           sending = await this.deliver(buf, `${base}.step`, "model/step", via);
         } else {
           this.toast("Meshing for export…");
-          const fit = this.settings.fit;
-          let comp = 0;
-          if (fit?.on) { try { comp = evaluate(fit.holes, { units: "mm" }); } catch { comp = 0; } }
-          const tc = this.threadAdjust();
-          const meshes = await this.kernel.exportMesh(list, quality, comp > 0 ? comp : 0, tc);
-          if (fit?.on && (comp > 0 || tc > 0)) {
+          const { holes: comp, side, threads: tc } = adjusts(this.settings.fit);
+          const meshes = await this.kernel.exportMesh(list, quality, comp, tc, side);
+          if (comp > 0 || side > 0 || tc > 0) {
             const n = meshes.reduce((k, m) => k + (m.widened ?? 0), 0);
             const tn = tc > 0 ? this.threadCount() : 0;
-            const parts = [n ? `${n} round hole${n === 1 ? "" : "s"} by ${trimNum(comp, 3)} mm` : "", tn ? `${tn} thread${tn === 1 ? "" : "s"} by ${trimNum(tc, 3)} mm a side` : ""].filter(Boolean);
+            const parts = [n ? `${n} round hole${n === 1 ? "" : "s"}${side === comp ? ` by ${trimNum(comp, 3)} mm` : ""}` : "", tn ? `${tn} thread${tn === 1 ? "" : "s"} by ${trimNum(tc, 3)} mm a side` : ""].filter(Boolean);
             this.toast(parts.length ? `Adjusted for your printer: ${parts.join(", ")} (the design keeps its true sizes)` : "Nothing to adjust for your printer — no round holes or threads");
           }
           let thumbUrl: string | undefined;
@@ -3975,8 +3272,8 @@ export class App {
           h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))),
           refs.length ? h("p", { class: "note" }, `Reference bodies aren't exported: ${refs.map((id) => this.bodyName(id)).join(", ")}.`) : null),
         canShare ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Send it"),
-          h("div", { class: "segmented" }, ...([["download", "Download"], ["share", "Share…"]] as const).map(([k, label]) => h("button", { class: "seg" + (via === k ? " on" : ""), onclick: () => { via = k; this.settings.exportVia = k; this.saveSettings(); render(); } }, label))),
-          h("p", { class: "note" }, via === "share" ? "Opens your device's share sheet: send it straight to your slicer app, AirDrop it, or save it to Files." : "Saved to your downloads.")) : null,
+          h("div", { class: "segmented" }, ...([["download", host ? "Save it" : "Download"], ["share", "Share…"]] as const).map(([k, label]) => h("button", { class: "seg" + (via === k ? " on" : ""), onclick: () => { via = k; this.settings.exportVia = k; this.saveSettings(); render(); } }, label))),
+          h("p", { class: "note" }, via === "share" ? "Opens your device's share sheet: send it straight to your slicer app, AirDrop it, or save it to Files." : host ? "Pick a folder to save it in." : "Saved to your downloads.")) : null,
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
         this.fitField(render),
@@ -3994,6 +3291,7 @@ export class App {
    */
   async deliver(data: BlobPart, name: string, type: string, via: "download" | "share"): Promise<boolean> {
     const file = new File([data instanceof Blob ? data : new Blob([data], { type })], name, { type });
+    if (host) { await host.send(file, via === "share" ? "share" : "save"); return false; }
     // (some types the share sheet won't take — asked about this very file, not just any 3MF)
     let shareable = false;
     try { shareable = via === "share" && canShareFiles() && navigator.canShare({ files: [file] }); } catch { shareable = false; }
@@ -4052,102 +3350,22 @@ export class App {
     const v = String(this.settings.bed ?? "").split(/[x×*, ]+/).map(Number).filter((n) => n > 0);
     return v.length === 3 ? (v as [number, number, number]) : [256, 256, 256];
   }
-  /**
-   * Export preflight: the few things that most often spoil a first print, checked on the bodies being exported. Each
-   * comes back passed or not; a failed one has a line saying what's wrong and, where there's one, a Fix.
-   */
-  private async preflight(ids: string[]): Promise<PreflightItem[]> {
-    const out: PreflightItem[] = [];
-    const u = this.doc.units;
-    const meshes = (this.lastResult?.bodies ?? []).filter((b) => ids.includes(b.id));
-    const names = (l: string[]) => l.map((id) => this.bodyName(id)).join(", ");
-    const fixAndClose = (run: () => void) => () => { this.closeModal(); run(); };
-    // 1. closed, valid solids
-    try {
-      const r = await this.kernel.solidCheck(ids);
-      const bad = r.filter((x) => x.open || x.invalid).map((x) => x.id);
-      out.push(bad.length
-        ? { key: "solid", ok: false, title: "Not a closed solid", text: `${names(bad)} ${bad.length === 1 ? "has" : "have"} gaps or faults in ${bad.length === 1 ? "its" : "their"} surface — a slicer can't always tell inside from out, and may skip parts of it.`, fix: { label: "Show me", run: fixAndClose(() => { this.selection = bad.map((id) => ({ kind: "body", body: id, point: [0, 0, 0] }) as any); this.updateSelectionHighlight(); this.renderContext(); }) } }
-        : { key: "solid", ok: true, title: "Closed solid" + (ids.length > 1 ? "s" : "") });
-      // joined along a line only: there's nothing there to print
-      const slim = r.filter((x) => x.touching.length);
-      if (slim.length) {
-        const at = slim.flatMap((x) => x.touching), n = at.length;
-        out.push({ key: "touching", ok: false, title: "Only just touching", text: `${names(slim.map((x) => x.id))} ${n === 1 ? "is joined along a line in one place" : `is joined along lines in ${n} places`}, with no thickness there — it will come apart in the print. Move the two sides into each other by 0.2 mm or more, or leave a gap.`,
-          fix: { label: "Show me", run: fixAndClose(() => {
-            const near = new THREE.Box3().setFromPoints(at.map((p) => new THREE.Vector3(...p))).expandByScalar(4);
-            this.selection = slim.map((x) => ({ kind: "body", body: x.id, point: at[0] }) as any); this.updateSelectionHighlight(); this.renderContext();
-            this.vp.frameBox(near, { fill: 0.5 });
-          }) } });
-      }
-    } catch { /* skip the check */ }
-    // 2. bodies overlapping each other
-    if (ids.length > 1) {
-      try {
-        const r = (await this.kernel.interference(ids)).filter((x) => x.volume > 0.01);
-        if (r.length) {
-          const p = r[0];
-          out.push({ key: "overlap", ok: false, title: "Bodies overlap", text: `${this.bodyName(p.a)} and ${this.bodyName(p.b)} share ${fmtVolume(p.volume, u)}${r.length > 1 ? ` (and ${r.length - 1} more pair${r.length > 2 ? "s" : ""})` : ""}. Slicers print overlapping bodies over each other — join them into one.`,
-            fix: { label: "Join them", run: fixAndClose(() => this.insertFeatures([{ id: uid("f"), name: `Join ${this.bodyName(p.b)}`, type: "combine", target: p.a, tools: [p.b], op: "join", keepTools: false } as Feature], "Join")) } });
-        } else out.push({ key: "overlap", ok: true, title: "No overlapping bodies" });
-      } catch { /* */ }
-    }
-    // 3. size: a part a few millimetres across was probably drawn in inches
-    const box = meshes.length ? meshes.map((m) => m.bbox).reduce((a, b) => [[Math.min(a[0][0], b[0][0]), Math.min(a[0][1], b[0][1]), Math.min(a[0][2], b[0][2])], [Math.max(a[1][0], b[1][0]), Math.max(a[1][1], b[1][1]), Math.max(a[1][2], b[1][2])]] as [Vec3, Vec3]) : null;
-    if (box) {
-      const dims = [0, 1, 2].map((k) => box[1][k] - box[0][k]);
-      const big = Math.max(...dims);
-      if (big < 6) out.push({ key: "size", ok: false, title: "Very small", text: `The whole thing is only ${fmt(big, u)} across. If it was drawn in inches, it's 25.4 times too small.`,
-        fix: { label: "Scale ×25.4", run: fixAndClose(() => this.insertFeatures([{ id: uid("f"), name: "Scale to mm", type: "scale", bodies: ids, factor: "25.4", about: "base" } as Feature], "Scale")) } });
-      else out.push({ key: "size", ok: true, title: `Size ${dims.map((d) => fmtBare(d, u)).join(" × ")} ${u}` });
-      // 4. fits the bed (any way round on the plate)
-      const [bx, by, bz] = this.bedSize();
-      const fits = (m: { bbox: [Vec3, Vec3] }) => { const w = m.bbox[1][0] - m.bbox[0][0], d = m.bbox[1][1] - m.bbox[0][1], hh = m.bbox[1][2] - m.bbox[0][2]; return hh <= bz + 1e-6 && ((w <= bx + 1e-6 && d <= by + 1e-6) || (w <= by + 1e-6 && d <= bx + 1e-6)); };
-      const tooBig = meshes.filter((m) => !fits(m)).map((m) => m.id);
-      out.push(tooBig.length
-        ? { key: "bed", ok: false, title: "Bigger than the bed", text: `${names(tooBig)} won't fit a ${bx} × ${by} × ${bz} mm bed (set yours below). Cut it into pieces that do.`, fix: { label: "Fit to bed", run: fixAndClose(() => this.startFeature("split", { body: tooBig[0], fitBed: true } as any)) } }
-        : { key: "bed", ok: true, title: `Fits a ${bx} × ${by} × ${bz} mm bed` });
-    }
-    // 5. walls too thin for the nozzle
-    try {
-      const noz = this.nozzle();
-      const r = measureThin(meshes, noz);
-      out.push(r.area.tooThin > 0.5
-        ? { key: "thin", ok: false, title: "Walls thinner than the nozzle", text: `About ${fmtArea(r.area.tooThin, u)} of wall is under ${noz} mm — too thin to print. Thicken it, or check with a smaller nozzle.`, fix: { label: "Show me", run: fixAndClose(() => this.enterThin()) } }
-        : { key: "thin", ok: true, title: "Walls thick enough for a " + noz + " mm nozzle" });
-    } catch { /* */ }
-    // 6. needs supports where it sits
-    try {
-      const st = analyzePrint(meshes, [0, 0, -1], this.printState.maxAngle);
-      const pct = st.totalArea ? (st.overhangArea / st.totalArea) * 100 : 0;
-      out.push(pct >= 0.5
-        ? { key: "supports", ok: false, title: "Needs supports", text: `About ${fmtArea(st.overhangArea, u)} overhangs as it sits. Fine if you'll use supports; or fix the spots, or turn it over.`, fix: { label: "Avoid supports…", run: fixAndClose(() => this.enterSupports()) } }
-        : { key: "supports", ok: true, title: "Prints without supports" });
-    } catch { /* */ }
-    // 7. text too small to print
-    const ti = this.textIssues();
-    if (this.activeFeatures().some((f) => f.type === "text" && !f.suppressed)) {
-      out.push(ti.length
-        ? { key: "text", ok: false, title: "Small text", text: `${ti[0].f.name}: ${ti[0].msg}${ti.length > 1 ? ` (and ${ti.length - 1} more)` : ""}`, fix: ti[0].fix ? { label: ti[0].fix.label, run: fixAndClose(ti[0].fix.run) } : { label: "Edit it", run: fixAndClose(() => this.editFeature(ti[0].f)) } }
-        : { key: "text", ok: true, title: "Text big enough to print" });
-    }
-    return out;
-  }
-  private preflightDialog(items: PreflightItem[], exportAnyway: () => void, back: () => void) {
-    const bad = items.filter((i) => !i.ok), good = items.filter((i) => i.ok);
+  /** Before an STL or 3MF goes out: the Print check, on the bodies being exported. It stops only for what won't come out
+   *  as drawn; what's merely worth knowing is listed with it, or said in passing. */
+  private preflightDialog(c: Checked, exportAnyway: () => void, back: () => void) {
+    const show = c.open.filter((f) => f.level !== "nice"), see = (f: Finding) => { this.closeModal(); this.printCheck.enter("list", f); };
     const body = h("div", { class: "preflight" },
-      h("ul", { class: "pf-list" },
-        ...bad.map((i) => h("li", { class: "pf-item bad" }, icon("warning", 18), h("div", null, h("strong", null, i.title), h("span", null, i.text ?? "")),
-          i.fix ? h("button", { class: "chip primary", onclick: i.fix.run }, i.fix.label) : null)),
-        ...good.map((i) => h("li", { class: "pf-item ok" }, icon("check", 18), h("div", null, h("strong", null, i.title))))),
-      h("div", { class: "group pf-bed" }, this.bedPicker(async () => this.preflightDialog(await this.preflight(this.lastExportIds), exportAnyway, back))),
+      h("div", { class: "pc-list" }, ...show.map((f, i) => h("div", { class: "pc-row" }, h("span", { class: `pc-n ${f.level}` }, String(i + 1)),
+        h("span", { class: "pc-txt" }, h("strong", null, f.title), h("span", { class: "sub" }, f.line)), h("button", { class: "chip", onclick: () => see(f) }, "Show me")))),
+      c.passed.length ? h("p", { class: "pf-passed" }, icon("check", 18), h("span", null, h("b", null, `${c.passed.length} check${c.passed.length === 1 ? "" : "s"} passed`), ` ${c.passed.map((p) => p.title).join(" · ")}`)) : null,
+      show.some((f) => f.kind === "bed") ? h("div", { class: "group pf-bed" }, this.bedPicker(async () => { const n = await this.printCheck.look(this.lastExportIds); if (n) this.preflightDialog(n, exportAnyway, back); })) : null,
       h("button", { class: "toggle-row" + (this.settings.preflight !== false ? " on" : ""), role: "switch", "aria-checked": String(this.settings.preflight !== false),
         onclick: (e: Event) => { this.settings.preflight = this.settings.preflight === false; this.saveSettings(); const b = e.currentTarget as HTMLElement; b.classList.toggle("on", this.settings.preflight); b.setAttribute("aria-checked", String(this.settings.preflight)); } },
         h("span", { class: "toggle-text" }, h("span", null, "Check before every export"), h("small", null, "Turn off to export straight away")), h("span", { class: "switch" }, h("span", { class: "knob" }))),
       h("div", { class: "row-actions end" },
         h("button", { class: "btn ghost", onclick: back }, "Back"),
         h("button", { class: "btn primary", onclick: exportAnyway }, "Export anyway")));
-    this.modal(bad.length === 1 ? "One thing to check" : `${bad.length} things to check`, body);
+    this.modal(verdict(c.open), body);
   }
   /**
    * A part with a version stamp: exporting it after it's changed moves it to the next revision, dated today (the
@@ -4199,37 +3417,30 @@ export class App {
         p.covered ? null : h("span", { class: "warn-text" }, "Nothing is printed over this pocket yet, so it won't be sealed in.")))),
       h("p", { class: "note" }, "3MF: written into the file for PrusaSlicer — open it as a project and the pauses come with it. Bambu Studio and OrcaSlicer only read pauses from their own project files: add one at each height above (right-click the layer slider). STL files can't carry pauses."));
   }
-  /**
-   * Export: make up for the printer printing holes small. Off, a single switch; on, what it does and how much —
-   * every round hole in the STL / 3MF is widened by that much on its diameter (the design keeps its true sizes).
-   */
-  /** extra clearance per side for every thread in an adjusted export (0 when the adjustment is off) */
-  private threadAdjust(): number {
-    const fit = this.settings.fit;
-    if (!fit?.on) return 0;
-    try { const v = evaluate(fit.threads || "0", { units: "mm" }); return v > 0 ? v : 0; } catch { return 0; }
-  }
   /** threads built in the part: Thread steps and tapped holes, up to the end of the timeline */
   private threadCount(): number {
     const end = this.doc.rollback ?? this.doc.features.length;
     return this.doc.features.slice(0, end).filter((f) => !f.suppressed && (f.type === "thread" || (f.type === "hole" && f.tapped))).length;
   }
+  /**
+   * Export: make up for how the printer prints. Off, a single switch; on, how much — holes are widened on their diameter,
+   * threads loosened on each side, in the STL and 3MF only (the design keeps its sizes)
+   */
   private fitField(redraw: () => void): HTMLElement {
-    const fit = (this.settings.fit ??= { on: false, holes: "0.2", threads: "0" });
-    fit.threads ??= "0";
+    const fit = (this.settings.fit ??= { ...FRESH }), n = this.threadCount(), at = fit.at ?? {};
     const sw = h("button", { class: "toggle-row" + (fit.on ? " on" : ""), role: "switch", "aria-checked": String(fit.on), onclick: () => { fit.on = !fit.on; this.saveSettings(); redraw(); } },
-      h("span", { class: "toggle-text" }, "Automatically Adjust Tolerances for My Printer", h("small", null, "STL and 3MF")), h("span", { class: "switch" }, h("span", { class: "knob" })));
+      h("span", { class: "toggle-text" }, "Adjust for my printer", h("small", null, "Printed holes and threads come out tight. The file makes up for it, the design keeps its sizes")), h("span", { class: "switch" }, h("span", { class: "knob" })));
     if (!fit.on) return h("div", { class: "field fit-field" }, sw);
-    const valid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= 2; } catch { return false; } };
-    const holes = numBox({ value: fit.holes, label: "Tolerance Adjustment", kind: "len", units: "mm", valid, onDone: (s) => { if (valid(s)) { fit.holes = s; this.saveSettings(); } else holes.set(fit.holes); } });
-    const tvalid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= 1; } catch { return false; } };
-    const threads = numBox({ value: fit.threads, label: "Thread Tolerance Adjustment", kind: "len", units: "mm", valid: tvalid, onDone: (s) => { if (tvalid(s)) { fit.threads = s; this.saveSettings(); } else threads.set(fit.threads ?? "0"); } });
-    const n = this.threadCount();
+    const row = (label: string, small: string, get: () => string, set: (v: string) => void, most: number) => {
+      const valid = (s: string) => { try { const v = evaluate(s, { units: "mm" }); return v >= 0 && v <= most; } catch { return false; } };
+      const box = numBox({ value: get(), label, kind: "len", units: "mm", valid, onDone: (s) => { if (valid(s)) { set(s); this.saveSettings(); } else box.set(get()); } });
+      return h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, label, h("small", null, small)), box, h("span", { class: "unit" }, "mm"));
+    };
     return h("div", { class: "field fit-field" }, sw,
-      h("p", { class: "note" }, "Printed holes and threads come out a little tight. The exported file is adjusted to make up for it — your design keeps its true sizes, and STEP files are left exact."),
-      h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, "Tolerance Adjustment", h("small", null, "round holes, added to the diameter")), holes, h("span", { class: "unit" }, "mm")),
-      h("label", { class: "fit-row" }, h("span", { class: "fit-label" }, "Thread Tolerance Adjustment", h("small", null, n ? `per side, added to the clearance of ${n === 1 ? "the part's thread" : `all ${n} threads`}` : "per side, added to each thread's clearance (none in this part)")), threads, h("span", { class: "unit" }, "mm")),
-      h("p", { class: "note sm" }, "Print a test hole and a test bolt and nut, measure, and put the difference here: 0.1–0.3 mm on holes and 0.05–0.1 mm a side on threads is typical. Threads already carry their own clearance from the Thread tool; this adds to it for this printer."));
+      row("Holes", "wider, across", () => fit.holes, (v) => { fit.holes = v; }, 2),
+      row("Holes on their side", "wider, across", () => fit.side || fit.holes, (v) => { fit.side = v; }, 2),
+      row("Threads", n ? `looser, on each side (${n} in this part)` : "looser, on each side (none in this part)", () => fit.threads || "0", (v) => { fit.threads = v; }, 1),
+      h("button", { class: "pc-link", onclick: () => this.calibrate.open() }, at.fit || at.thread ? "Calibrate again" : "Find these out with a small print"));
   }
   /**
    * An OpenSCAD file: run here first (so a file that uses what DadCAD can't make is turned away with the reasons,
@@ -4468,7 +3679,7 @@ export class App {
     this.modal("Your parts", h("div", null,
       h("div", { class: "row-actions" },
         h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / OBJ / STEP / SCAD…"),
-        h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
+        h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : host && !host.server ? "Saved on this device" : "Saved on this device (server not reachable)")),
       grid), true);
   }
   private async openProject(id: string) {
@@ -4703,6 +3914,7 @@ export class App {
   settingsDialog() {
     const s = this.settings, c = s.snap;
     const TABS: [string, string, string][] = [["printer", "Printer", "printer"], ["display", "Display", "sun"], ["snap", "Snapping", "snap"], ["part", "This part", "box"], ["about", "About", "info"]];
+    if (host) TABS.splice(4, 0, ["server", "Server", "cloud"]);
     if (!TABS.some(([k]) => k === s.settingsTab)) s.settingsTab = "printer";
     const body = h("div", { class: "settings" });
     // re-render in place so toggling something halfway down doesn't jump the dialog back to the top
@@ -4723,15 +3935,9 @@ export class App {
       switch (s.settingsTab) {
         case "printer":
           page.append(
-            card("Printer & bed", this.bedPicker(() => render()),
-              note("The export check and Fit to bed use the bed's size. Not listed? Pick Custom and type it in.")),
-            card("Nozzle & layers",
-              field("Nozzle", "mm", seg([["0.25", "0.25"], ["0.4", "0.4"], ["0.6", "0.6"], ["0.8", "0.8"]], String(s.nozzle), (v) => { s.nozzle = v; this.saveSettings(); })),
-              note("What the thin-walls check measures against."),
-              field("Layer height", "mm", seg([["0.12", "0.12"], ["0.16", "0.16"], ["0.2", "0.2"], ["0.28", "0.28"]], String(s.layer), (v) => { s.layer = v; this.saveSettings(); })),
-              note("Used for layer lines on the model, and where pauses for embedded parts go.")),
+            ...this.printerFields(() => render()),
             card("Exporting",
-              toggle(s.preflight !== false, "Check before exporting", "Closed solid, overlaps, size, bed, thin walls, supports and small text — straight through when all's well", () => { s.preflight = s.preflight === false; this.saveSettings(); })));
+              toggle(s.preflight !== false, "Check before exporting", "Runs the Print check on an STL or 3MF first, and stops only for what won't come out right", () => { s.preflight = s.preflight === false; this.saveSettings(); })));
           break;
         case "display":
           page.append(
@@ -4798,18 +4004,21 @@ export class App {
               h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
                 this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")));
           break;
+        case "server":
+          page.append(...serverPage(this, render));
+          break;
         case "about":
           page.append(
             card(null, h("div", { class: "set-about" }, logo(56), h("div", null, h("strong", null, "DadCAD"), h("span", null, "v" + __APP_VERSION__))),
               note("Parametric CAD for 3D printing, on any screen — SMLib geometry kernel (WASMLib), DadCAD's own sketch solver, STEP reader and mesh-to-solid rebuilder."),
               this.updateWaiting ? h("button", { class: "chip primary", onclick: () => void this.updateWaiting?.() }, icon("download", 18), "A new version is ready — reload") : null),
-            card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
-              note("Settings are remembered on this device.")));
+            card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : host && !host.server ? "Your parts are kept on this device." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
+              note("Settings are remembered on this device.")), devicesCard(this) ?? "", helpCard(this, render));
           break;
       }
       clear(body);
       body.append(
-        h("div", { class: "settings-tabs", role: "tablist" }, ...TABS.map(([k, l, ic]) => h("button", { class: "set-tab" + (s.settingsTab === k ? " on" : ""), role: "tab", "aria-selected": String(s.settingsTab === k),
+        h("div", { class: "settings-tabs" + (TABS.length > 5 ? " six" : ""), role: "tablist" }, ...TABS.map(([k, l, ic]) => h("button", { class: "set-tab" + (s.settingsTab === k ? " on" : ""), role: "tab", "aria-selected": String(s.settingsTab === k),
           onclick: () => { if (s.settingsTab === k) return; s.settingsTab = k; this.saveSettings(); render(); const mc = body.closest(".modal-card"); if (mc) mc.scrollTop = 0; } }, icon(ic, 22), h("span", null, l)))),
         page);
       if (card0) card0.scrollTop = keep;
@@ -4821,21 +4030,40 @@ export class App {
    * The printer & bed picker: a list of common printers (by maker), a few plain sizes, or Custom — the bed's width,
    * depth and height typed in. Choosing a printer fills the sizes; typing a size makes it Custom.
    */
-  private bedPicker(changed: () => void): HTMLElement {
+  /** the printer and how it's set up: Settings → Printer, and Change in the Print check (`close`: no cards round them) */
+  printerFields(changed: () => void, close = false): HTMLElement[] {
+    const s = this.settings, seg = (label: string, opts: string[], cur: number, set: (v: string) => void, note: string) => h("div", { class: "field" }, h("div", { class: "field-label" }, label, h("span", { class: "unit" }, "mm")),
+      h("div", { class: "segmented" }, ...opts.map((v) => h("button", { class: "seg" + (Math.abs(+v - cur) < 1e-6 ? " on" : ""), onclick: () => { set(v); this.saveSettings(); changed(); } }, v))), h("p", { class: "note sm" }, note));
+    const deg = h("span", { class: "unit" }, `${this.steepest()}°`);
+    const steep = h("div", { class: "field" }, h("div", { class: "field-label" }, "Steepest overhang", deg),
+      h("input", { type: "range", class: "slider", min: "30", max: "75", step: "5", value: String(this.steepest()), "aria-label": "Steepest overhang your printer manages",
+        oninput: (e: Event) => { s.steep = (e.target as HTMLInputElement).value; deg.textContent = `${s.steep}°`; if (this.mode === "print") this.vp.setOverhang(this.steepest()); },
+        onchange: () => { this.saveSettings(); changed(); } }),
+      h("p", { class: "note sm" }, "0° is an upright wall, 90° a flat ceiling. Most printers manage 45°, with good cooling 60°."));
+    const nozzle = seg("Nozzle", ["0.2", "0.4", "0.6", "0.8"], this.nozzle(), (v) => { s.nozzle = v; }, "How wide a line it draws: the thinnest wall is one line, a sound one two.");
+    const layer = seg("Layer height", ["0.12", "0.16", "0.2", "0.28"], this.layerHeight(), (v) => { s.layer = v; }, "Thin floors, layer lines and pauses for embedded parts go by it.");
+    const tuned = Object.keys(s.fit?.at ?? {}).length, calibrate = h("button", { class: "pc-row cal-row", onclick: () => this.calibrate.open() }, h("span", { class: "cal-ic" }, icon("tune", 24)),
+      h("span", { class: "pc-txt" }, h("strong", null, "Calibrate"), h("span", { class: "sub" }, tuned ? `${tuned} of 3 gauges tried` : "Print a small gauge, so holes and threads fit")), icon("chevron", 18));
+    if (close) return [this.bedPicker(changed), calibrate, nozzle, layer, steep];
+    const card = (title: string, ...kids: HTMLElement[]) => h("section", { class: "set-card" }, h("h3", { class: "set-card-title" }, title), ...kids);
+    return [card("Printer & bed", this.bedPicker(changed), h("p", { class: "note" }, "Not listed? Pick Custom and type its size in."), calibrate), card("Nozzle & layers", nozzle, layer, steep)];
+  }
+  bedPicker(changed: () => void): HTMLElement {
     const s = this.settings;
     const cur = this.bedSize();
     const key = (b: number[]) => b.join("x");
-    // (the printer chosen, if it's still that size; otherwise a plain size that matches — never a guess at a printer)
-    const match = PRINTERS.find((p) => p.id === s.printer && key(p.bed) === key(cur)) ?? (s.printer === "custom" ? undefined : PRINTERS.find((p) => p.brand === "Just a size" && key(p.bed) === key(cur)));
+    const match = printerOf(s.printer, cur);
     const chosen = match?.id ?? "custom";
     const groups = [...new Set(PRINTERS.map((p) => p.brand))];
     const sel = h("select", { class: "input bed-select", "aria-label": "Printer",
       onchange: (e: Event) => {
         const v = (e.target as HTMLSelectElement).value;
         if (v === s.printer) return;
-        if (v === "custom") { s.printer = "custom"; this.saveSettings(); setTimeout(changed); return; }
+        // (what was measured on one printer isn't true of another)
+        switchPrinter(s, v);
+        if (v === "custom") { this.saveSettings(); setTimeout(changed); return; }
         const p = PRINTERS.find((x) => x.id === v)!;
-        s.printer = p.id; s.bed = key(p.bed); this.saveSettings(); setTimeout(changed);
+        s.bed = key(p.bed); this.saveSettings(); setTimeout(changed);
       } },
       ...groups.map((g) => h("optgroup", { label: g }, ...PRINTERS.filter((p) => p.brand === g).map((p) => h("option", { value: p.id, selected: p.id === chosen }, `${p.name} — ${p.bed[0]} × ${p.bed[1]} × ${p.bed[2]}`)))),
       h("option", { value: "custom", selected: chosen === "custom" }, "Custom size…")) as HTMLSelectElement;
@@ -4897,7 +4125,7 @@ export class App {
   setOrbitMode(m: "object" | "classic") {
     this.settings.orbit = m; this.vp.orbitMode = m; this.saveSettings();
   }
-  private saveSettings() { this.store.setSetting("settings", this.settings); this.vp?.setBed(this.bedSize()); this.labelVolBtn(); }
+  saveSettings() { this.store.setSetting("settings", this.settings); this.vp?.setBed(this.bedSize()); this.labelVolBtn(); }
   /**
    * A point tapped on a flat face (a hole, a shape, text), snapped like a sketch point: to a hole's or arc's centre,
    * a corner, an edge's middle or the face's centre near it on screen — else to the grid. In the plane's own mm.
@@ -5029,6 +4257,7 @@ export class App {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1f2933" : "#f2f4f1");
+    host?.bars(dark, dark ? "#1f2933" : "#f2f4f1");
     this.vp?.setDark(dark);
     if (this.mode === "sketch") this.sketcher.render();
     this.renderSketchDisplays?.();
@@ -5074,7 +4303,9 @@ export class App {
           // a panel that ends well above the button (a short one at the top, on a desktop) is no bother
           if (b.bottom < sr.bottom - w - 24) continue;
           // along the bottom (a phone's sheet, a bar): above it; down the side (a tall panel): beside it
-          const alongBottom = b.bottom >= sr.bottom - 4 && (b.height <= sr.height * 0.6 || b.width >= sr.width * 0.8);
+          // (the bar of what can be done with what's picked floats a little off the edge: taken for a panel down the side, a wide one
+          // left the button nowhere to go, and it was gone, v0.28 and before)
+          const alongBottom = b.bottom >= sr.bottom - 24 && (b.height <= sr.height * 0.6 || b.width >= sr.width * 0.8);
           if (alongBottom) tLift = Math.max(tLift, sr.bottom - b.top);
           else shift = Math.max(shift, sr.right - b.left);
         }
@@ -5086,7 +4317,11 @@ export class App {
       tb.style.setProperty("--tl-r", zpx(Math.round(off ? 0 : shift)));
     };
     const both = () => { go(); this.placeEmpty(); };
-    both(); clearTimeout(this.histTimer); this.histTimer = window.setTimeout(both, 260);
+    // Again once things have slid into place, and until they've stopped: on a slow phone they're still moving after 260 ms, and a
+    // button that was in the way of a sheet on its way out stayed hidden (v0.28 and before)
+    const at = () => { const hb = this.el.histBtns as HTMLElement | undefined, tb = this.el.tlBtn as HTMLElement | undefined; return (hb?.style.cssText ?? "") + (tb ? tb.style.cssText + tb.className : ""); };
+    const again = (left: number) => { this.histTimer = window.setTimeout(() => { const was = at(); both(); if (left > 0 && (at() !== was || (this.el.tlBtn as HTMLElement | undefined)?.classList.contains("no-room"))) again(left - 1); }, 260); };
+    both(); clearTimeout(this.histTimer); again(6);
   }
   /**
    * The start screen's "What are we making?" sits a little above the middle of the view — unless that puts it over the
@@ -5155,7 +4390,7 @@ export class App {
     let right = desktop && el ? (el.offsetWidth + 24) * z : 0;
     // on a phone, with a tool open: the column of view buttons down the right is a panel too — the tool's handles and
     // tags are framed clear of it (they landed under it, where a tap hits the buttons instead)
-    if (!desktop && this.mode === "feature") {
+    if (!desktop && (this.mode === "feature" || this.mode === "print")) {
       const st = this.el.stage.getBoundingClientRect();
       const lefts = [this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
       if (lefts.length) right = Math.max(right, st.right - Math.min(...lefts) + 8);
@@ -5200,7 +4435,7 @@ export class App {
   private lookPts(): THREE.Vector3[] {
     if (this.mode === "feature") return this.focusPending ? [] : this.workFocus(this.lastResult)?.pts ?? [];
     if (this.mode === "sketch") return this.editingSketch ? sketchPoints(this.editingSketch) : [];
-    if (this.mode === "model" || this.mode === "measure" || this.mode === "section") return this.vp.scenePoints();
+    if (this.mode === "model" || this.mode === "measure" || this.mode === "section" || (this.mode === "print" && this.printCheck.page !== "card")) return this.vp.scenePoints();
     return [];
   }
   private lookInView(size: [number, number]): boolean {
@@ -5367,6 +4602,8 @@ export class App {
       case "model":
         if (this.selection.length) { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); return true; }
         return false;
+      case "print": if (!this.printCheck.stepBack()) this.exitMode(); return true;
+      case "measure": if (!this.measure.stepBack()) this.exitMode(); return true;
       default: this.exitMode(); return true;
     }
   }
@@ -5391,6 +4628,8 @@ export class App {
   }
   private renderSyncStatus(s: SyncStatus) {
     const el = this.el.sync; clear(el);
+    // (the app by itself: there's no server to be in step with, and nothing to say)
+    el.style.display = host && !host.server ? "none" : ""; if (host && !host.server) return;
     // "on this device only" whenever the server hasn't the latest of this part: offline, or not pushed yet
     const local = !s.syncing && (!s.online || !this.store.onServer(this.doc.id)) && !!s.localOnly;
     el.append(icon(s.online ? "cloud" : "cloudOff", 22));
@@ -5405,29 +4644,24 @@ export class App {
     await this.saveNow();
     this.toast(this.store.serverOk ? "Saved to your DadCAD server" : "Saved on this device — the server isn't reachable right now");
   }
-  private renderHint(text: string | null, onCancel?: () => void) {
+  renderHint(text: string | null, onCancel?: () => void) {
     if (this.mode === "feature" && this.draft) { this.renderBanner(); return; }
     this.setBanner(text, "info", onCancel ? [{ label: "Cancel", run: onCancel }] : undefined);
   }
   /** `big`: a short menu shown in the large, touch-friendly style (tall rows on desktop, one row of tiles on phones) */
   private dockGroups(): { id: string; label: string; icon: string; tools: DockTool[]; big?: boolean }[] {
-    const inspect = (full: boolean) => ({ id: "inspect", label: "Inspect", icon: "inspect", big: true, tools: [
-      { label: "Measure", icon: "measure", key: "M", run: () => this.enterMeasure() },
-      { label: "Section", icon: "section", run: () => this.enterSection() },
-      { label: "Mass & Size", icon: "props", run: () => this.showProperties() },
-      ...(full ? [{ label: "Overlaps", icon: "interfere", run: () => this.checkInterference() }] : []),
-      { label: "Print-in-place gaps", icon: "clearance", run: () => this.enterClearance() },
-      ...(full ? [{ label: "Avoid supports", icon: "supports", run: () => this.enterSupports() }] : []),
-      { label: "Thin walls & details", icon: "thin", run: () => this.enterThin() },
-      { label: "Print Check", icon: "printer", key: "P", run: () => this.enterPrint() },
-    ] });
+    const inspect = { id: "inspect", label: "Inspect", icon: "inspect", big: true, tools: [
+      { label: "Measure", icon: "measure", key: "M", says: "Sizes, distances, wall thickness, weight", run: () => this.measure.enter() },
+      { label: "Section", icon: "section", says: "Cut it open and look inside", run: () => this.sectionView.enter() },
+      { label: "Print check", icon: "printer", key: "P", says: "What could go wrong, and how to fix it", run: () => this.enterPrint() },
+    ] };
     const settings = { id: "settings", label: "Settings", icon: "settings", tools: [] };
     if (this.readOnly) return [
       { id: "file", label: "File", icon: "file", big: true, tools: [
         { label: "Download", icon: "download", run: () => this.exportDialog() },
         { label: "Copy to my parts", icon: "copy", run: () => this.copySharedToMine() },
       ] },
-      inspect(false),
+      inspect,
       settings,
     ];
     return [
@@ -5499,7 +4733,7 @@ export class App {
         label: g, icon: g === "Planes" ? "cPlaneOffset" : g === "Axes" ? "cAxis" : "cPoint",
         sub: CONSTRUCT_TOOLS.filter((t) => t.group === g).map((t) => ({ label: t.label, icon: t.icon, run: () => this.startFeature("construct", t.kind) })),
       })) },
-      inspect(true),
+      inspect,
       settings,
     ];
   }
@@ -5512,13 +4746,13 @@ export class App {
       Hole: "drill bore counterbore countersink insert heat set nut trap fit", Thread: "screw bolt tap nut", "Push/Pull": "offset face move face",
       Combine: "union join subtract boolean merge intersect", "Move / Copy": "translate rotate duplicate position", Pattern: "array repeat copies grid circular",
       Mirror: "flip symmetric", Text: "label engrave emboss letters words wrap", Knurl: "grip texture", "Split Body": "cut slice divide",
-      "Print Check": "overhang support printability orientation", Measure: "distance angle size", Section: "cut away slice inside",
-      "Mass & Size": "weight volume area properties", Overlaps: "interference collide intersect", "Print-in-place gaps": "clearance gap tolerance hinge moving parts fuse print in place", "Avoid supports": "overhang support teardrop elephant foot printable bridge ledge make printable", Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
+      "Print check": "overhang supports avoid support bridge ledge droop printability printable which way up orientation thin walls details thickness nozzle line width small text engraving gap clearance print in place gaps hinge moving parts fuse check overlaps overlap interference collide strength loads layers elephant foot teardrop",
+      Measure: "distance angle size mass weight volume area properties mass & size how big thick wall thickness dimensions", Section: "section view cut away slice inside cross section look",
+      Teardrop: "horizontal hole sideways overhang roof printable", Export: "stl 3mf step save download print",
       Import: "open stl 3mf step file", "Version stamp": "revision rev date label engrave name version number print",
       "Socket head screw": "library bolt screw cap reference hardware", "Hex nut": "library nut reference hardware", Washer: "library reference hardware",
       "Heat-set insert": "library brass threaded insert reference", "Disc magnet": "library neodymium magnet reference", "Ball bearing": "library bearing 608 625 reference",
       "Boards (Pi, Arduino…)": "library raspberry pi pico arduino uno nano esp32 wemos d1 buck converter pcb board standoffs mounting holes reference",
-      "Thin walls & details": "wall thickness thin fragile perimeter nozzle line width gap fuse small text engraving too fine detail",
       "Round for printing": "print friendly fillet chamfer bottom overhang vertical edges elephant foot bed soften", "Share link": "send link view", Gear: "spur helical herringbone", Hinge: "print in place", "Snap-fit": "clip hook latch",
       Draft: "taper angle mold", Loft: "blend transition", Sweep: "path follow pipe", Revolve: "lathe turn spin",
       Paint: "colour color multi colour multicolor filament ams mmu paint face", Scale: "resize size bigger smaller inches mm convert factor",
@@ -5587,6 +4821,8 @@ export class App {
     set("Keyboard shortcuts", "keyboard", "shortcuts keys keyboard help hotkeys gestures ? f1", () => this.shortcutsDialog());
     const sel1 = this.selectedBodies();
     if (sel1.length === 1 && !this.readOnly) out.push({ label: `Rename ${this.bodyName(sel1[0])}`, path: "Body", icon: "edit", words: "rename name body call", run: () => this.renameBody(sel1[0]) });
+    if (this.bodyIds().length && this.mode !== "sketch") out.push({ label: "Test print", path: "Inspect › Print check", icon: "testPrint", words: "test piece fit tolerance try sample coupon hole peg clip cut out section print one spot", run: () => this.printCheck.enter("trial"), disabled: busy });
+    set("Calibrate printer", "tune", "calibration tolerance hole compensation xy horizontal expansion clearance gauge fit overhang bridge test threads", () => this.calibrate.open());
     set("Settings", "settings", "preferences options snapping grid units theme size bigger larger text zoom ui scale", () => this.settingsDialog());
     if (!this.readOnly) set("Variables", "params", "parameters named sizes", () => this.variablesDialog());
     set(document.documentElement.dataset.theme === "dark" ? "Light theme" : "Dark theme", "sun", "dark mode light mode appearance", () => { this.settings.theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; this.applyTheme(); this.saveSettings(); });
@@ -5650,6 +4886,7 @@ export class App {
     const cats = !cat && (!!g.big || tools.some((t) => t.sub));
     tray.classList.toggle("two", desktop && tools.length > 9);
     tray.classList.toggle("cats", cats);
+    tray.classList.toggle("rows", tools.some((t) => t.says));
     // (as even as rows of up to five go: six categories are two rows of three, not five and one left over — a name
     // squeezed into a fifth of a phone broke mid-word, "Generator-s")
     const rows = Math.ceil(tools.length / 5);
@@ -5693,7 +4930,7 @@ export class App {
   }
   private trayItem(t: DockTool, size: number, desktop: boolean, open: () => void) {
     return h("button", { class: "tray-btn" + (t.sub ? " tray-cat" : ""), role: "menuitem", "aria-haspopup": t.sub ? "menu" : null, "aria-expanded": t.sub ? "false" : null, title: t.label + (t.key ? ` (${t.key})` : ""), onclick: open },
-      icon(t.icon, size), h("span", null, titleCase(t.label)), t.key && desktop ? h("kbd", null, t.key) : null,
+      icon(t.icon, size), t.says ? h("span", { class: "tray-says" }, h("b", null, t.label), h("small", null, t.says)) : h("span", null, titleCase(t.label)), t.key && desktop ? h("kbd", null, t.key) : null,
       t.sub && desktop ? icon("chevron", 18) : null);
   }
   private flyoutCat: number | null = null;
@@ -5877,7 +5114,7 @@ export class App {
       if (sel.length === 1 && faces[0]?.faceType === "PLANE") acts.push({ label: "Sketch", icon: "sketch", primary: true, run: () => this.startSketch() }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Hole", icon: "hole", run: () => this.startFeature("hole") }, { label: "Text", icon: "text", run: () => this.startFeature("text") }, { label: "Add shape", icon: "box", run: () => this.startFeature("primitive", "box") },
         { label: "DXF / SVG", icon: "export", run: () => void this.exportFaceOutline(faces[0]) });
       else if (faces.length > 1 && faces.every((f) => f.faceType === "PLANE") && !edges.length) acts.push({ label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") });
-      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []),
+      if (faces.some((f) => f.faceType === "CYLINDRE")) acts.push({ label: "Thread", icon: "thread", primary: !acts.length, run: () => this.startFeature("thread") }, { label: "Push/Pull", icon: "pressPull", run: () => this.startFeature("pressPull") }, { label: "Knurl", icon: "knurl", run: () => this.startFeature("knurl") }, ...(sel.length === 1 ? [{ label: "Text", icon: "text", run: () => this.startFeature("text") }] : []),
         ...(faces.every((f) => f.faceType === "CYLINDRE") ? [{ label: "Teardrop", icon: "teardrop", run: () => this.startFeature("teardrop") }] : []));
       if (edges.length) acts.push({ label: "Fillet", icon: "fillet", primary: true, run: () => this.startFeature("fillet") }, { label: "Chamfer", icon: "chamfer", run: () => this.startFeature("chamfer") });
       if (faces.length && !edges.length) acts.push({ label: "Shell", icon: "shell", run: () => this.startFeature("shell") }, { label: "Draft", icon: "draft", run: () => this.startFeature("draft") }, { label: "Paint", icon: "paint", run: () => this.startFeature("paint") },
@@ -5885,7 +5122,8 @@ export class App {
       // body actions live in the body context menu (bodiesMenu), never in this bar
       if (bodies.length) return void el.classList.remove("on");
       if (this.readOnly) acts.length = 0;
-      if (sel.length === 2 && !shapes.length) acts.push({ label: "Measure", icon: "measure", run: () => this.enterMeasure() });
+      if (sel.length === 1 && faces[0]?.faceType === "CYLINDRE" && !this.readOnly) acts.push({ label: "Test print", icon: "testPrint", run: () => this.printCheck.enter("trial", undefined, faces[0]) });
+      if (sel.length === 2 && !shapes.length) acts.push({ label: "Measure", icon: "measure", run: () => this.measure.enter() });
       if (sel.length) acts.push({ label: "Clear", icon: "close", run: () => { this.selection = []; this.updateSelectionHighlight(); this.renderContext(); } });
       title = sel.length ? describeSelection(sel) : undefined;
     }
@@ -6250,6 +5488,7 @@ export class App {
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
   /** `stay`: until it's taken away */
   toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[], stay = false): HTMLElement {
+    if (kind !== "info") note("app", `said (${kind}): ${msg}`);
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
       ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
     this.el.toasts.append(t); if (stay) return t;
@@ -6272,7 +5511,6 @@ function fileKind(f: File): "model" | "picture" | "drawing" | "other" {
   if (f.type.startsWith("image/") || ["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif"].includes(ext)) return "picture";
   return "other";
 }
-interface PreflightItem { key: string; ok: boolean; title: string; text?: string; fix?: { label: string; run: () => void } }
 function fmtArea(a: number, u: Units) { return u === "in" ? `${trimNum(a / 645.16, 2)} in²` : `${trimNum(a, a < 10 ? 1 : 0)} mm²`; }
 function fmtVolume(v: number, u: Units) { return u === "in" ? `${trimNum(v / 16387.064, 3)} in³` : `${trimNum(v, v < 10 ? 2 : 0)} mm³`; }
 /** a short fingerprint of some text (FNV-1a) */
@@ -6290,7 +5528,7 @@ function inTriangle(p: [number, number], a: [number, number], b: [number, number
   return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
 }
 /** a rail menu entry: an action, or a category that opens its own list */
-type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[]; /** shown greyed, with "Coming soon" */ soon?: boolean };
+type DockTool = { label: string; icon: string; run?: () => void; key?: string; heading?: string; sub?: DockTool[]; /** a line under its name: the menu is then a few rows, not tiles */ says?: string; /** shown greyed, with "Coming soon" */ soon?: boolean };
 /** the guided tutorials are paused for now: their buttons are greyed with a "Coming soon" note (the tutorial code stays) */
 const TUTORIALS_PAUSED = true;
 /**
@@ -6326,17 +5564,6 @@ function comingSoon<T extends HTMLElement>(b: T): T {
   b.addEventListener("click", (e) => { e.preventDefault(); e.stopImmediatePropagation(); show(); timer = window.setTimeout(hide, 1600); }, true);
   return b;
 }
-function samePick(a: Pick, b: Pick) {
-  if (a.kind !== b.kind) return false;
-  if (a.kind === "profile") return a.sketch === (b as any).sketch && Math.hypot(a.seed[0] - (b as any).seed[0], a.seed[1] - (b as any).seed[1]) < 1e-6;
-  if (a.kind === "face" || a.kind === "edge") return a.body === (b as any).body && a.index === (b as any).index;
-  if (a.kind === "body") return a.body === (b as any).body;
-  if (a.kind === "stdPlane") return a.name === (b as any).name;
-  if (a.kind === "sketch") return a.sketch === (b as any).sketch;
-  if (a.kind === "construct") return a.id === (b as any).id;
-  if (a.kind === "vertex") return a.body === (b as any).body && Math.hypot(a.point[0] - (b as any).point[0], a.point[1] - (b as any).point[1], a.point[2] - (b as any).point[2]) < 1e-6;
-  return false;
-}
 function describeSelection(sel: Pick[]) {
   const c = { face: 0, edge: 0, body: 0 } as Record<string, number>;
   for (const p of sel) c[p.kind] = (c[p.kind] ?? 0) + 1;
@@ -6361,6 +5588,7 @@ function menuItem(ic: string, label: string, run: () => void, danger = false) {
 }
 /** can this browser hand a file to the system's share sheet? (phones and tablets, mostly) */
 function canShareFiles(): boolean {
+  if (host) return true;
   try { return typeof navigator !== "undefined" && !!navigator.canShare && navigator.canShare({ files: [new File(["x"], "x.3mf", { type: "model/3mf" })] }); } catch { return false; }
 }
 function exportCard(title: string, desc: string, run: () => void) {
@@ -6375,29 +5603,6 @@ function projectCard(p: ProjectInfo, open: () => void, del: () => void) {
       h("span", { class: "project-meta" }, d.toLocaleDateString(undefined, { month: "short", day: "numeric" }), " ", p.location === "local" ? "· this device" : p.location === "server" ? "· server" : "")),
     h("button", { class: "icon-btn sm project-del", "aria-label": `Delete ${p.name}`, onclick: del }, icon("trash", 16)));
 }
-/** printers for the bed picker: build volume X × Y × Z in mm, from the makers' specs */
-const PRINTERS: { id: string; brand: string; name: string; bed: [number, number, number] }[] = [
-  { id: "bambu-a1mini", brand: "Bambu Lab", name: "A1 mini", bed: [180, 180, 180] },
-  { id: "bambu-a1", brand: "Bambu Lab", name: "A1", bed: [256, 256, 256] },
-  { id: "bambu-p1", brand: "Bambu Lab", name: "P1S / P1P", bed: [256, 256, 256] },
-  { id: "bambu-x1", brand: "Bambu Lab", name: "X1 Carbon / X1E", bed: [256, 256, 256] },
-  { id: "bambu-h2d", brand: "Bambu Lab", name: "H2D (one nozzle)", bed: [325, 320, 325] },
-  { id: "prusa-mini", brand: "Prusa", name: "MINI+", bed: [180, 180, 180] },
-  { id: "prusa-mk4", brand: "Prusa", name: "MK4 / MK4S", bed: [250, 210, 220] },
-  { id: "prusa-core1", brand: "Prusa", name: "Core One", bed: [250, 220, 270] },
-  { id: "prusa-xl", brand: "Prusa", name: "XL", bed: [360, 360, 360] },
-  { id: "cr-ender3v3", brand: "Creality", name: "Ender-3 V3 / V3 SE", bed: [220, 220, 250] },
-  { id: "cr-k1", brand: "Creality", name: "K1 / K1C", bed: [220, 220, 250] },
-  { id: "cr-k1max", brand: "Creality", name: "K1 Max", bed: [300, 300, 300] },
-  { id: "cr-k2plus", brand: "Creality", name: "K2 Plus", bed: [350, 350, 350] },
-  { id: "el-neptune4pro", brand: "Elegoo", name: "Neptune 4 Pro", bed: [225, 225, 265] },
-  { id: "el-centauri", brand: "Elegoo", name: "Centauri Carbon", bed: [256, 256, 256] },
-  { id: "gen-180", brand: "Just a size", name: "Small", bed: [180, 180, 180] },
-  { id: "gen-220", brand: "Just a size", name: "Ender-size", bed: [220, 220, 250] },
-  { id: "gen-256", brand: "Just a size", name: "Bambu-size", bed: [256, 256, 256] },
-  { id: "gen-300", brand: "Just a size", name: "Large", bed: [300, 300, 300] },
-  { id: "gen-350", brand: "Just a size", name: "Extra large", bed: [350, 350, 350] },
-];
 /** the DadCAD mark, "Sketch to Solid": half a constrained sketch, half the finished part (below 96 px, the simpler
  *  version — heavier lines, only the outer points) */
 export function logo(size = 64): SVGSVGElement {

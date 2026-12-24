@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.29.0 — 2026-12-24
+
+Inspect is three tools now, not eight: Measure, Section and the Print check. The Print check tells you what to put right before you print, in plain words, with a picture and a button that fixes it where DadCAD can. Two new things save plastic: print just one hole or clip to see whether it fits, and three small prints that teach DadCAD how your printer behaves.
+
+### Added
+- **Test print.** Tap a hole, a peg, a thread or a clip and DadCAD cuts out just that piece, standing the way it stands in the part, in up to seven sizes with the size on each. Four sizes of a Ø8 post are about 3 g. Tell it which one fits, and that size goes into the design, or into everything you export for this printer.
+- **Calibrate your printer** (Settings → Printer). Three small prints: a peg and two rows of holes, a bolt and a row of nuts, and arms and bridges. Tap what came out right. DadCAD then makes holes wider and threads looser in what you export, by one amount for upright holes and another for sideways ones, and the Print check goes by the slope and the bridge your printer really manages. Each printer you pick keeps its own.
+- **Wall thickness.** Tap a wall in Measure and it says how thick it is there.
+
+### Changed
+- **Print check** takes in what were Print Check, Avoid supports, Thin walls, Print-in-place gaps and Overlaps. It says how many things there are to fix first, lists them worst first, and pins the same numbers on the part. Tap one for what goes wrong, why, and what to do. *It's meant to be* takes one off the list for good.
+- **Which way up.** When the part prints better another way, the check says so and what that clears, and turns it for you.
+- **New things it looks for:** pins, holes and floors too thin to print, a part standing on too small a foot or too tall for it, a body that starts in mid-air, corners likely to lift, and a part drawn in inches by mistake.
+- **More ways to fix:** thin walls to snap off under a long bridge, a wall made thicker, two parts joined, a part cut to fit the bed.
+- **Measure** starts with the part's size and what it weighs in your plastic, and says what you tapped: *Round hole Ø5.2 mm, 12 deep*. Mass & Size is part of it.
+- **Section** has *Front*, *Side* and *Top*, and cuts where you tap; a hole is cut through its middle.
+- **The check before an export is the same check.** The two could say different things before.
+- The old names still find the right tool in the search (`S`).
+
+### Fixed
+- **Two tools that disagreed.** An 8 mm tunnel was red in Print Check and fine in Avoid supports. A 0.6 mm sheet lying on the bed was called "one line wide": lying down it's three layers, and prints well.
+- **Overhangs read short.** They were measured on the drawn triangles: a 10 mm ledge read 9.9, and a 33 mm shelf with rounded corners 26.8. They're measured on the faces now.
+- **The timeline button went missing** on a desktop while something was picked, when the bar along the bottom was a wide one.
+- **Nothing was said** about a Ø1 pin, a Ø1 hole, a tower 5 mm wide and 100 tall, or a bar longer than the bed.
+
+### Where the limits come from
+- Every limit, what it's for and its source is in [What the Print check goes by](docs/printing.md): Prusa's guide to modelling for printing, Hydra Research's design rules, MIT's tests of a Bambu P1S, and Hubs' FDM guideline. A few are DadCAD's own, and the page says which.
+
+### Checked
+- The numbers are held to answers worked out by hand, what's found to made-up parts with known faults (270 checks), and all of it is tapped through in a browser on a desktop and a phone. The test prints and gauges haven't been printed on a real printer yet: if one doesn't come out as it should, please say so.
+
 ## v0.28.0 — 2026-12-24
 
 Every modeling tool has been held to plain geometry: some 70,000 random cuts, joins, sketches, revolves, rounds and files, each measured against an answer worked out by hand or by counting, not by another CAD program. v0.27 got about one cut or join in thirty wrong, most of them without a word. What was wrong is fixed in DadCAD's own kernel, some sixty faults of it. Every result is now looked at before you get it, and what can't be made is refused with a reason, never handed over wrong. Importing gained too: of 74 real downloads, one still comes in as a bare mesh (twelve did).
