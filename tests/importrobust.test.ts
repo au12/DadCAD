@@ -80,8 +80,9 @@ check("garbled coordinates (corners 10¹² apart) are refused as a damaged file,
   const tris: P[][] = cubeTris.filter((_, i) => i !== 2 && i !== 3);
   tris.push([cubeV[4], m, cubeV[7]], [m, cubeV[5], cubeV[6]], [m, cubeV[6], cubeV[7]]);
   const p = prepare(binary(tris), "x.stl");
-  // (the front face's top triangle split in two at the corner: 14 triangles, no patch)
-  check("a T-junction closes with no gap filled, the part its own size", p.gapsFilled === 0 && near(p.meshVolume, 1000, 1e-9) && p.topo.nf === 14, `${p.gapsFilled} gaps, ${p.meshVolume}, ${p.topo.nf} triangles`);
+  // (the front face's top triangle split in two at the corner, no patch; then the corner itself goes, being in the middle of a straight edge between
+  // two flat faces: twelve triangles, a plain cube's)
+  check("a T-junction closes with no gap filled, the part its own size", p.gapsFilled === 0 && near(p.meshVolume, 1000, 1e-9) && p.topo.nf === 12, `${p.gapsFilled} gaps, ${p.meshVolume}, ${p.topo.nf} triangles`);
   // (and on a mesh too big to push its triangles in one call — a stack overflow until fuzzing found it)
   const big = new Int32Array(3 * 200_000).map((_, i) => i % 3 === 0 ? 0 : i % 3 === 1 ? 1 : 2);
   let ok = true; try { fixTJunctions({ V: new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0, 0]), F: Int32Array.from([...Array.from(big.subarray(0, 600_000)), 0, 3, 2]) }, 1); } catch { ok = false; }

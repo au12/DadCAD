@@ -6,6 +6,7 @@ import type { ThreadModel } from "./fit";
 import { type V3, addScaled, cross, dot, eigh3, eighN, fitCircle2d, percentile, perpBasis, scatter, sub, unit, hyp } from "./la";
 import type { Topo } from "./mesh";
 import { matchThread } from "../core/threads";
+import { windsRound } from "./segment";
 
 export interface FoundThread { tris: number[]; model: ThreadModel }
 
@@ -183,7 +184,7 @@ function threadIn(topo: Topo, tris: number[], tol: number): FoundThread | null {
     if (c.length > piece.length) piece = c;
   }
   D("thread piece", piece.length, "of", tris.length, "band", rBot, rTop);
-  if (piece.length < 150) return null;
+  if (piece.length < 150 || !windsRound(topo, piece, aa, pitch0)) return null;
   const bv = topo.verts(piece);
   let zmin = Infinity, zmax = -Infinity;
   for (const id of bv) { const z = dot(sub(topo.vertex(id), oo), aa); zmin = Math.min(zmin, z); zmax = Math.max(zmax, z); }

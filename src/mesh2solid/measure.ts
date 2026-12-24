@@ -8,7 +8,7 @@
 import type { Shape } from "../kernel/geom";
 
 export interface Measured {
-  /** the triangles (corners welded per face, as the kernel gives them), and which run of them is each face */
+  /** the triangles (corners welded per face, as the kernel gives them), and which run of corners in `F` is each face */
   V: ArrayLike<number>; F: ArrayLike<number>; groups: { start: number; count: number }[];
   volume: number; area: number;
   /** the tolerance it was meshed to */

@@ -128,11 +128,13 @@ export function splineAt(bs: Bez[], t: number): V2 {
 }
 /** the spline between t0 and t1 as Bézier pieces */
 export function splineSub(bs: Bez[], t0: number, t1: number): Bez[] {
-  const n = bs.length, out: Bez[] = [];
-  const x0 = Math.max(0, t0 * n), x1 = Math.min(n, t1 * n);
-  for (let i = Math.floor(x0); i < Math.ceil(x1 - 1e-12) && i < n; i++) {
+  // (an end a hair past a point the spline runs through is at it: the scrap of the next span that came along was too short to
+  // have a direction, and what a line through that point cut off wasn't found, until v0.28)
+  const n = bs.length, out: Bez[] = [], whole = (x: number) => (Math.abs(x - Math.round(x)) < 1e-7 ? Math.round(x) : x);
+  const x0 = Math.max(0, whole(t0 * n)), x1 = Math.min(n, whole(t1 * n));
+  for (let i = Math.floor(x0); i < x1 && i < n; i++) {
     const u0 = Math.max(0, x0 - i), u1 = Math.min(1, x1 - i);
-    if (u1 - u0 > 1e-12) out.push(bezSub(bs[i], u0, u1));
+    if (u1 > u0) out.push(bezSub(bs[i], u0, u1));
   }
   return out;
 }

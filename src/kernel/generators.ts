@@ -14,11 +14,6 @@ function polyDrawing(pts: P2[]): Profile {
 // ---------------------------------------------------------------- knurling
 export interface KnurlOpts { r: number; length: number; pitch: number; depth: number; angle: number; pattern: "diamond" | "straight" }
 
-/**
- * The knurled band as a solid ring from `rin` out to the crests (radius r), Z from 0 to length.
- * Diamond knurls are built facet by facet (pyramids on a rhombus lattice) — exact and robust in the kernel,
- * where intersecting twisted sweeps is not. Straight knurls are a plain extruded saw-tooth.
- */
 /** the knurl ring's inner boundary is this polygon (same vertices), so a band cut with it glues exactly */
 export function knurlInner(o: KnurlOpts, rin: number): Profile {
   const nA = Math.max(8, Math.round((2 * Math.PI * o.r) / o.pitch));
@@ -27,14 +22,28 @@ export function knurlInner(o: KnurlOpts, rin: number): Profile {
   return polyDrawing(pts);
 }
 
-export function knurlRing(o: KnurlOpts, rin: number): Shape {
-  const { r, length: L, depth } = o;
+/**
+ * The knurled band as a solid ring from `rin` out to the crests (radius r), Z from 0 to length.
+ * Diamond knurls are built facet by facet (pyramids on a rhombus lattice) — exact and robust in the kernel,
+ * where intersecting twisted sweeps is not. Straight knurls are a plain extruded saw-tooth.
+ */
+export const knurlRing = (o: KnurlOpts, rin: number): Shape => knurlWall(o, rin);
+
+/** what knurling takes away: everything between the knurled surface and a polygon round `rout` */
+export function knurlCut(o: KnurlOpts, rout: number): Shape {
+  const nA = Math.max(8, Math.round((2 * Math.PI * o.r) / o.pitch));
+  return knurlWall(o, Math.max(rout, (o.r + 0.01) / Math.cos(Math.PI / (2 * nA))));
+}
+
+/** a ring with the knurl on one side and a polygon of radius `rb` on the other: inside it or outside */
+function knurlWall(o: KnurlOpts, rb: number): Shape {
+  const { r, length: L, depth } = o, outer = rb > r;
   const nA = Math.max(8, Math.round((2 * Math.PI * r) / o.pitch));
   const pA = (2 * Math.PI) / nA;
   if (o.pattern === "straight") {
     const pts: P2[] = [];
     for (let k = 0; k < 2 * nA; k++) { const a = (k * pA) / 2; const rr = k % 2 ? r - depth : r; pts.push([rr * Math.cos(a), rr * Math.sin(a)]); }
-    return polyDrawing(pts).cut(knurlInner(o, rin)).extrude(XY, L) as Shape;
+    return (outer ? knurlInner(o, rb).cut(polyDrawing(pts)) : polyDrawing(pts).cut(knurlInner(o, rb))).extrude(XY, L) as Shape;
   }
   const alpha = (Math.max(10, Math.min(60, o.angle)) * Math.PI) / 180;
   const nZ = Math.max(1, Math.round(L / ((pA * r) / Math.tan(alpha))));
@@ -51,14 +60,15 @@ export function knurlRing(o: KnurlOpts, rin: number): Shape {
   }
   for (const j of [0, J]) for (let i = 0; i < I; i++) {
     const k = i + 1;
-    polys.push([at(i, j, rad(i, j)), at(k, j, rad(k, j)), at(k, j, rin), at(i, j, rin)]);
+    polys.push([at(i, j, rad(i, j)), at(k, j, rad(k, j)), at(k, j, rb), at(i, j, rb)]);
   }
-  for (let i = 0; i < I; i++) { const k = i + 1; polys.push([at(i, 0, rin), at(i, J, rin), at(k, J, rin), at(k, 0, rin)]); }
-  // which way is out: down / up at the ends, in at the bore, away from the axis on the facets
+  for (let i = 0; i < I; i++) { const k = i + 1; polys.push([at(i, 0, rb), at(i, J, rb), at(k, J, rb), at(k, 0, rb)]); }
+  // which way is out: down / up at the ends, in at the bore, away from the axis on the facets (the other way round when
+  // it's what's round the knurl)
   const out = (p: P3[]): P3 => {
     if (p.every((q) => Math.abs(q[2] - p[0][2]) < 1e-9)) return [0, 0, p[0][2] < L / 2 ? -1 : 1];
     const cx = p.reduce((a, q) => a + q[0], 0) / p.length, cy = p.reduce((a, q) => a + q[1], 0) / p.length;
-    return p.every((q) => Math.abs(Math.hypot(q[0], q[1]) - rin) < 1e-6) ? [-cx, -cy, 0] : [cx, cy, 0];
+    return p.every((q) => Math.abs(Math.hypot(q[0], q[1]) - rb) < 1e-6) === outer ? [cx, cy, 0] : [-cx, -cy, 0];
   };
   try { return polyhedron(polys, out); } catch { return K.solidFromFaces(polys.map((p) => K.polygon(p))) as Shape; }
 }

@@ -3,7 +3,7 @@
 // diameter made nothing (v0.16–v0.17.1). The shape is cut at the axis: all the way round (or half a turn and more
 // for a shape the same on both sides) the far side folds onto the near one and is swept once; part of the way round,
 // each side is swept on its own and joined.
-import { K, build, check } from "./lib";
+import { K, box, build, check } from "./lib";
 import { STD_PLANES } from "../src/core/types";
 
 const wasmlib = K.name === "wasmlib";
@@ -78,4 +78,30 @@ for (const [cx, cy] of [[0, 0], [3, 0], [0, 3]] as [number, number][]) for (cons
   const t = await build([sk, { ...turn("X", 360, [0, 5]), profile: { sketch: "s", seeds: [[0, 5], [0, 12]] } }]);
   const want = 2 * Math.PI * 5 * Math.PI * 4 + 2 * Math.PI * 12 * Math.PI * 2.25;
   check("two rings turned round an axis beside them stay two rings", !t.problems.length && Math.abs(vol(t, "r") / want - 1) < 1e-3, `${t.problems.join("; ")} ${t.problems.length ? "" : vol(t, "r")} vs ${want}`);
+}
+
+// ---- a sketch a hair off its axis (v0.28): a solver leaves a point some billionths of a millimetre from the line it's held
+// to. SMLib made a pinhole of it, or a solid of no volume, and the next cut stopped the kernel. What's as good as on the
+// axis is on it: the same part, with the same faces, and it can be cut
+{
+  const P = (id: string, x: number, y: number) => ({ id, x, y }), L = (id: string, p1: string, p2: string) => ({ id, kind: "line", p1, p2 });
+  const sketch = (points: any[], entities: any[]) => ({ id: "s", name: "s", type: "sketch", plane: STD_PLANES.XY, points, entities, constraints: [] });
+  const shapes: Record<string, [(e: number, f: number) => any, [number, number], number, string]> = {
+    "a stepped knob": [(e, f) => sketch([P("a", e, 0), P("b", 10, 0), P("c", 10, 4), P("d", 4, 4), P("g", 4, 10), P("h", f, 10)], [L("1", "a", "b"), L("2", "b", "c"), L("3", "c", "d"), L("4", "d", "g"), L("5", "g", "h"), L("6", "h", "a")]), [2, 2], Math.PI * (100 * 4 + 16 * 6), "CYLINDRE,CYLINDRE,PLANE,PLANE,PLANE"],
+    "a cone": [(e, f) => sketch([P("a", e, 0), P("b", 10, 0), P("c", f, 12)], [L("1", "a", "b"), L("2", "b", "c"), L("3", "c", "a")]), [2, 2], Math.PI * 100 * 4, "CONE,PLANE"],
+    "a ball": [(e, f) => sketch([P("c", 0, 0), P("a", e, -10), P("b", f, 10)], [{ id: "1", kind: "arc", c: "c", s: "a", e: "b", r: 10 }, L("2", "b", "a")]), [5, 0], ball, "SPHERE"],
+    "a dome": [(e, f) => sketch([P("c", 0, 0), P("a", e, 0), P("b", 10, 0), P("d", f, 10)], [L("1", "a", "b"), { id: "2", kind: "arc", c: "c", s: "b", e: "d", r: 10 }, L("3", "d", "a")]), [3, 3], ball / 2, "PLANE,SPHERE"],
+  };
+  for (const [name, [make, seed, want, faces]] of Object.entries(shapes)) {
+    const wrong: string[] = [];
+    for (const [e, f] of [[0, 0], [1.6e-9, 0], [-1.6e-9, 3e-9], [1e-7, 1e-7], [4e-6, -2e-6]]) for (const angle of [360, 120]) {
+      const t = await build([make(e, f), turn("Y", angle, seed), box("bar", 2, 2, 60, { op: "cut", targets: ["r"], at: [1, 1, -30] })]);
+      if (t.problems.length) { wrong.push(`${e}/${f} ${angle}°: ${t.problems.join("; ")}`); continue; }
+      const whole = await build([make(e, f), turn("Y", angle, seed)]), s = whole.shape("r")!, v = vol(whole, "r"), w = want * angle / 360, kinds = s.faces.map((x) => x.geomType).sort().join(",");
+      if (!s.isValid() || Math.abs(v / w - 1) > 1e-3) wrong.push(`${e}/${f} ${angle}°: ${v} for ${w}`);
+      else if (angle === 360 && kinds !== faces) wrong.push(`${e}/${f}: ${kinds}`);
+      else if (!t.shape("r")!.isValid() || !(t.volume("r") < v)) wrong.push(`${e}/${f} ${angle}°, cut: ${t.volume("r")}`);
+    }
+    check(`${name} drawn a hair off its axis turns as if it were on it, and can be cut`, !wrong.length || K.name !== "wasmlib", wrong.join(" · "));
+  }
 }

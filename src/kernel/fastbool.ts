@@ -23,6 +23,8 @@ export function initFast(wasm?: string): Promise<void> {
   return loading;
 }
 export const fastReady = () => !!M;
+/** Manifold itself, once loaded */
+export const fastModule = (): unknown => M;
 
 // the part as a Manifold, kept while the same mesh is being cut again and again (the whole drag). Manifold objects
 // live in WebAssembly memory, so the few kept are freed as they drop out.

@@ -2,7 +2,8 @@
 // WASMLib in the app; OpenCascade for imports and comparisons) and produces meshes + metadata. Pure module – runs in
 // a Web Worker in the app and in Node for tests.
 import { holePositions } from "../core/holepattern";
-import { K, XY, XZ, type Edge, type Face, type Frame, type OffsetMode, type Profile, type Shape, type Surface, type Topo, type Vertex, type Wire } from "./geom";
+import { K, within, XY, XZ, type Edge, type Face, type Frame, type Profile, type Shape, type Surface, type Topo, type Vertex, type Wire } from "./geom";
+import { hasty, withPatience } from "./geom/patience";
 import { arcThrough, type VPrim } from "../io/vector";
 import { evaluate, evaluateRaw, paramCtx, type EvalCtx } from "../core/expr";
 import { findRegions, regionsForSeeds, type Loop, type Region } from "../core/regions";
@@ -15,7 +16,8 @@ import { activeFeatures, fillStamp, isConstructId } from "../core/types";
 import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
 import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { curveBeziers } from "../core/spline";
-import { gearSolid, hingeLeaves, knurlInner, knurlRing, snapHook } from "./generators";
+import { around, sector } from "./around";
+import { gearSolid, hingeLeaves, knurlCut, knurlInner, knurlRing, snapHook } from "./generators";
 import { capRatio, textSolid, wrappedTextSolids } from "./text";
 import { BLOCK_MAGNETS, INSERTS, NUTS, fitAdd } from "../core/fasteners";
 import { featureGizmo, featureHandles, type GizmoGeom, type HandleGeom } from "./handles";
@@ -24,6 +26,12 @@ import { librarySolid } from "./library";
 import { scadSolid } from "./scadbuild";
 import { runScad, scadParams } from "../core/scad";
 import { fastCombine, fastReady, moveMesh, shiftMat, turnMat, type FaceMesh, type FastOp, type Mat34 } from "./fastbool";
+import { hollow } from "./hollow";
+import { pushedAlong } from "./push";
+import { taper } from "./taper";
+import { weigh } from "./verify";
+import { again, blend, blendMany, careful, edgesGone, mostFor, notSmooth, roundedOnly, type BlendKind } from "./blend";
+import { stripBeside } from "./narrow";
 
 /**
  * `imprints`: lines a Split Face cut into this body's faces (as edges, where they lie in the model). Merging faces
@@ -63,6 +71,10 @@ export interface FeatureStatus {
   normals?: Vec3[];
   /** an extrusion left to work out new / join / cut for itself: what it did */
   autoOp?: "new" | "join" | "cut";
+  /** it had nothing to do (a round on an edge an earlier round took in): the part is as it was, and the warning says so */
+  idle?: boolean;
+  /** a round or bevel made a hair (under 1%) smaller than asked, where the exact size would come to a point */
+  shy?: boolean;
 }
 export interface BodyMesh {
   id: string;
@@ -75,6 +87,8 @@ export interface BodyMesh {
   bbox: [Vec3, Vec3];
   /** quick-look thread / knurl lines (segment pairs), drawn on the body */
   cosmetic?: Float32Array;
+  /** faces whose triangles aren't right, however they were asked for */
+  wrong?: number;
   /** export with printer compensation: how many round holes were widened */
   widened?: number;
   /** painted colour per face (null: the body's own colour) */
@@ -247,6 +261,25 @@ function isEmpty(s: Shape | null | undefined) {
   if (!s) return true;
   try { return s.isNull || s.faces.length === 0; } catch { return true; }
 }
+const sizeText = (mm: number, units?: string) => (units === "in" ? `${+(mm / 25.4).toFixed(3)} in` : `${+mm.toFixed(2)} mm`);
+/** two sizes a hair apart, with as many digits as it takes to tell them apart */
+function twoSizes(a: number, b: number, units?: string): [string, string] {
+  const k = units === "in" ? 1 / 25.4 : 1, from = units === "in" ? 3 : 2;
+  for (let d = from; d < 6; d++) {
+    const x = (a * k).toFixed(d), y = (b * k).toFixed(d);
+    if (x !== y) return [`${+x} ${units === "in" ? "in" : "mm"}`, `${+y} ${units === "in" ? "in" : "mm"}`];
+  }
+  return [sizeText(a, units), sizeText(b, units)];
+}
+/** why a fillet or chamfer didn't come off: `most` is the biggest size that does (0: none, -1: not known) */
+function tooBig(type: "fillet" | "chamfer", most: number, several: boolean, units?: string, size = 0): string {
+  const what = type === "fillet" ? "fillet" : "chamfer", those = several ? "those edges" : "that edge";
+  // (next to nothing, for an edge that has room: it's what lies beside it, not the size)
+  if (most > 0 && most < 0.25 && most < 0.15 * size) return `Couldn't ${what} ${those}: ${sizeText(most, units)} is the most ${several ? "they" : "it"} would take — try this step before the one that made the edges beside ${several ? "them" : "it"}`;
+  if (most > 0) return `Too big for ${those}: ${sizeText(most, units)} is about the most ${several ? "they" : "it"} can take`;
+  if (most === 0) return several ? `Couldn't ${what} those edges together — try fewer at a time, or put this step before the one that made the edges beside them` : `Couldn't ${what} that edge — try this step before the one that made the edges beside it`;
+  return `${type === "fillet" ? "Fillet" : "Chamfer"} failed — try a smaller size`;
+}
 /** solid material in it: the kernel's quick answer where it has one, else a positive volume */
 function hasMaterial(s: Shape): boolean {
   try { return s.hasMaterial ? s.hasMaterial() : s.volume() > 0; } catch { return false; }
@@ -405,9 +438,13 @@ export interface ShapeStore {
   get(key: string): Promise<Snapshot | null>;
   put(key: string, snap: Snapshot): Promise<void>;
 }
+/** how much work a step gets before what the kernel refuses is no longer asked another way, in faces gone over: some twenty
+ *  seconds' worth on a desktop, and nothing an ordinary part comes near */
+const WORTH = 40_000;
 /** features that took longer than this to build are kept between sessions */
 const STORE_MS = 120;
-/** recent results kept in memory, so undo / redo and flipping a value back are instant */
+/** recent results kept in memory, so undo / redo and flipping a value back are instant: so many at most, and no more than
+ *  `recentFaces` faces between them (a face is some 5 KB in the kernel: 150 results of a knurled knob were 800 MB) */
 const RECENT = 150;
 
 function hashStr(s: string, h = 2166136261): string {
@@ -430,30 +467,66 @@ export function rememberImport(data: string, shape: Shape) {
   imported.set(data, { shape: shape.clone(), kernel: K.name });
   while (imported.size > 4) { const [k, v] = imported.entries().next().value!; v.shape.delete(); imported.delete(k); }
 }
+/** the shapes of the files read lately */
+export function* importsHeld(): Generator<Shape> { for (const v of imported.values()) yield v.shape; }
 /** drop every file read lately: the next evaluate reads each import from its data, as a project opened afresh does */
 export function forgetImports() {
   for (const v of imported.values()) v.shape.delete();
   imported.clear();
 }
 
+/** the kernel stopped working while a part was being built (see `fell` in geom/wasmlib): it has to be started afresh,
+ *  and the part built again on it */
+export class KernelStopped extends Error {}
+/** steps that stopped the kernel, or that never came to an end and were stopped by hand, by their keys (which cover
+ *  everything before them), and what's said of them: left out, not tried again as they are — any change to one, or to what's
+ *  before it, is a different step */
+const stops = new Map<string, string>();
+const STOPS = "This step made the shape engine stop, so it's left out. Try a slightly different size or place.";
+const TOO_LONG = "This step was taking too long, so you stopped it and it's left out. Try a slightly different size or place.";
+
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
+  /** …and no more than so many faces between them */
+  static recentFaces = 20_000;
   /** draw the bodies (their meshes for the view) at the end of each evaluate — off for an engine that only checks */
   meshes = true;
+  /** told which step is being built, or drawn, as each begins: if it never ends, that's the one to leave out */
+  onStep: ((id: string) => void) | null = null;
+  /** steps not worth trying hard: the first no is taken for an answer (mesh import, for a round it's seen refused before) */
+  hurry: ((f: Feature) => boolean) | null = null;
   private recent = new Map<string, CacheEntry>();
   /** each body's mesh as last handed out, and what it was made from (see the end of evaluate) */
   private shown = new Map<string, { m: BodyMesh; cosmetic: BodyState["cosmetic"]; paint: BodyState["paint"]; out: BodyMesh }>();
   /** results built this time that are worth keeping between sessions (saved after the reply, by flushSaves) */
-  private toSave: { key: string; snap: () => Snapshot }[] = [];
+  private toSave: { key: string; states: State[]; snap: () => Snapshot }[] = [];
+  /** …and those being written out now */
+  private saving: { states: State[] }[] = [];
   private remember(e: CacheEntry) {
     this.recent.set(e.key, e);
     while (this.recent.size > RECENT) this.recent.delete(this.recent.keys().next().value!);
   }
+  /** let go of the oldest results once those kept come to more than a phone should have to carry (what's in the part as
+   *  it stands is kept whatever it weighs, and isn't counted) */
+  private lighten() {
+    const seen = new Set<Shape>(), kept = [...this.recent.values()]; let faces = 0;
+    for (const e of this.chain) for (const b of e.state.values()) seen.add(b.shape);
+    for (let i = kept.length - 1; i >= 0; i--) {
+      for (const b of kept[i].state.values()) if (!seen.has(b.shape)) { seen.add(b.shape); faces += b.shape.faces.length; }
+      if (faces > Engine.recentFaces) { for (const e of kept.slice(0, i + 1)) this.recent.delete(e.key); return; }
+    }
+  }
+  /** every shape still wanted here: the part as it stands, the results kept, and those waiting to be saved */
+  *holds(): Generator<Shape> {
+    const states = new Set<State>([this.state, ...[...this.chain, ...this.recent.values()].map((e) => e.state), ...[...this.toSave, ...this.saving].flatMap((j) => j.states)]);
+    for (const s of states) for (const b of s.values()) { yield b.shape; yield* b.imprints ?? []; yield* b.cosmetic ?? []; }
+  }
   /** write out the slow results of the last evaluation (call when idle) */
   async flushSaves() {
-    const jobs = this.toSave; this.toSave = [];
+    const jobs = this.toSave; this.toSave = []; this.saving.push(...jobs);
     for (const j of jobs) {
       try { await this.store?.put(j.key, j.snap()); } catch (e) { console.warn("couldn't keep a result", e); }
+      this.saving.splice(this.saving.indexOf(j), 1);
     }
   }
   /** the last evaluation drew some detail as quick-look lines (so an export has to build it for real) */
@@ -487,7 +560,7 @@ export class Engine {
    * meshes in Manifold instead of building it exactly (only when it's the last step built, as while editing). The
    * result is for the view only: it isn't kept, and the caller asks for the exact build when the drag ends.
    */
-  async evaluate(doc: CadDoc, opts: { fast?: boolean } = {}): Promise<EvalResult> {
+  async evaluate(doc: CadDoc, opts: { fast?: boolean; /** a step that was stopped by hand: leave it out as it is */ leaveOut?: string } = {}): Promise<EvalResult> {
     const t0 = performance.now();
     this.doc = doc;
     const ctx = (this.ctx = ctxOf(doc));
@@ -549,10 +622,12 @@ export class Engine {
       }
       const prev = state;
       const ts = performance.now();
+      this.onStep?.(f.id); if (opts.leaveOut === f.id) stops.set(long, TOO_LONG);
       const st: FeatureStatus = { id: f.id, ms: 0 };
       let sketchCopy: SketchFeature | undefined;
       let consGeom: ConstructGeom | undefined;
       if (f.suppressed) { /* skip */ }
+      else if (stops.has(long)) st.error = stops.get(long);
       else if (f.type === "construct") {
         try { consGeom = resolveConstruct(f, state, constructs, ctx); constructs.set(f.id, consGeom); }
         catch (e) { st.error = errMsg(e); }
@@ -618,18 +693,19 @@ export class Engine {
             ff = { ...f, plane: { ...g.plane, label: (f as any).plane.label, construct: pc } } as Feature;
           }
           this.fastId = i === fastAt ? f.id : null; this.fastBodies = null;
-          state = ff.type === "import" ? await this.importFeature(ff, new Map(state)) : this.apply(ff, new Map(state), sketches, ctx);
+          state = ff.type === "import" ? await this.importFeature(ff, new Map(state)) : this.hurry?.(f) ? hasty(() => this.apply(ff, new Map(state), sketches, ctx)) : withPatience(WORTH, () => this.apply(ff, new Map(state), sketches, ctx));
         } catch (e: any) {
-          if (e instanceof Warning) { state = e.state; st.warning = e.message; }
-          else {
-            // a fillet or chamfer that won't go on next to an earlier one (a side edge after the top edges were
-            // rounded): build it as if it came first, then the earlier rounding over it — as you'd reorder by hand
+          // a fillet or chamfer that won't go on next to an earlier one (a side edge after the top edges were
+          // rounded), or only a hair smaller than asked: build it as if it came first, then the earlier rounding over it
+          // — as you'd reorder by hand
+          if ((f.type === "fillet" || f.type === "chamfer") && (e instanceof Shy || !(e instanceof Warning)) && !this.hurry?.(f)) {
             const saved = { box: this.toolBox, normals: this.toolNormals, last: this.lastTool };
-            const rescued = (f.type === "fillet" || f.type === "chamfer") ? this.roundFirst(f, i, feats, newChain, sketches, ctx) : null;
+            const rescued = this.roundFirst(f, i, feats, newChain, sketches, ctx);
             this.toolBox = saved.box; this.toolNormals = saved.normals; this.lastTool = saved.last;
-            if (rescued) { state = rescued.state; if (rescued.warning) st.warning = rescued.warning; }
-            else st.error = errMsg(e);
+            if (rescued) { state = rescued.state; if (rescued.warning) st.warning = rescued.warning; e = null; }
           }
+          if (e instanceof Warning) { state = e.state; st.warning = e.message; if (e instanceof Idle) st.idle = true; if (e instanceof Shy) st.shy = true; }
+          else if (e) st.error = e instanceof TooBig ? withPatience(WORTH, () => e.say()) : errMsg(e);
         }
         this.fastId = null;
         if (this.fastBodies) { anyFast = true; st.bodies = this.fastBodies.filter((id) => state.has(id)); }
@@ -646,6 +722,7 @@ export class Engine {
           }
         }
       }
+      if (K.fell?.()) { stops.set(long, STOPS); throw new KernelStopped(K.fell()!); }
       st.ms = Math.round(performance.now() - ts);
       if (this.toolBox && !st.error) st.box = this.toolBox.map((p) => p.map((x) => +x.toFixed(4))) as [Vec3, Vec3];
       if (this.toolNormals.length) st.normals = this.toolNormals.map((n) => n.map((x) => +x.toFixed(4)) as Vec3);
@@ -665,11 +742,12 @@ export class Engine {
       // slow to build: keep it for next time (written after the reply, so it never holds anything up)
       if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
         const after = state, box = this.localBox.get(f.id);
-        this.toSave.push({ key: long, snap: () => makeSnapshot(prev, after, st, box) });
+        this.toSave.push({ key: long, states: [prev, after], snap: () => makeSnapshot(prev, after, st, box) });
       }
     }
     this.chain = newChain;
     this.state = state;
+    this.lighten();
     let handles: HandleGeom[] | undefined;
     let gizmo: GizmoGeom | null = null;
     const fi = doc.focus ? feats.findIndex((x) => x.id === doc.focus) : -1;
@@ -678,18 +756,21 @@ export class Engine {
       try { handles = featureHandles(inp); } catch (e) { console.warn("handles", e); }
       try { gizmo = featureGizmo(inp); } catch (e) { console.warn("gizmo", e); }
     }
-    const bodies: BodyMesh[] = [];
+    const bodies: BodyMesh[] = [], drawn = (id: string, why: string) => { const by = [...status].reverse().find((s) => s.bodies?.includes(id)); if (by && !by.warning && !by.error) by.warning = why; };
     if (this.meshes) for (const [id, b] of state) {
       try {
         let m = b.preview ?? meshCache.get(b.shape);
-        if (!m) { m = meshBody(id, b); meshCache.set(b.shape, m); }
+        if (!m) { const by = this.onStep && [...status].reverse().find((s) => s.bodies?.includes(id)); if (by) this.onStep!(by.id); m = meshBody(id, b); meshCache.set(b.shape, m); }
         // a body nothing touched comes back as the very same object, so the worker and the view can skip it
         const was = this.shown.get(id);
         if (was && was.m === m && was.cosmetic === b.cosmetic && was.paint === b.paint) { bodies.push(was.out); continue; }
         const out: BodyMesh = { ...m, id, cosmetic: cosmeticLines(b.cosmetic), faceColors: b.paint?.length ? paintFaces(m, b.paint) : undefined };
         this.shown.set(id, { m, cosmetic: b.cosmetic, paint: b.paint, out });
         bodies.push(out);
-      } catch (e) { /* skip broken mesh */ }
+        if (m.wrong) drawn(id, "One face of this body won't turn into triangles properly, so it looks wrong here. The part itself is right: a STEP file of it will be too.");
+      } catch (e) { console.warn("mesh", e); drawn(id, "This body can't be drawn: its surface won't turn into triangles. The part itself is still there."); }
+      // (drawing it stopped the kernel: the step that made it as it is gets left out)
+      if (K.fell?.()) { for (let k = status.length - 1; k >= 0; k--) if (status[k].bodies?.includes(id)) { stops.set(newChain[k].key, STOPS); break; } throw new KernelStopped(K.fell()!); }
     }
     for (const id of this.shown.keys()) if (!state.has(id)) this.shown.delete(id);
     return { bodies, status, sketchUpdates, ms: Math.round(performance.now() - t0), handles, gizmo, constructs: [...constructs].map(([id, geom]) => ({ id, geom })), pauses, ...(anyFast ? { fast: true } : {}) };
@@ -703,6 +784,24 @@ export class Engine {
    * and faces are exactly there on the earlier part (not edges the earlier rounding made). Null: no luck.
    */
   private roundFirst(f: Feature, i: number, feats: Feature[], chain: CacheEntry[], sketches: Map<string, SketchFeature>, ctx: EvalCtx): { state: State; warning?: string } | null {
+    this.advise = false;
+    try { return hasty(() => this.roundedFirst(f, i, feats, chain, sketches, ctx)) ?? this.roundedWith(f, i, feats, chain, sketches, ctx); } finally { this.advise = true; }
+  }
+  /**
+   * …or together with the step before it, where that's a round (or bevel) of the same size: what goes in where two of them meet (round a rib's foot
+   * and up its side) is one corner, and neither can be made after the other.
+   */
+  private roundedWith(f: Feature, i: number, feats: Feature[], chain: CacheEntry[], sketches: Map<string, SketchFeature>, ctx: EvalCtx): { state: State; warning?: string } | null {
+    let j = i - 1; while (j >= 0 && (feats[j].type === "sketch" || feats[j].type === "construct" || feats[j].suppressed)) j--;
+    const g = feats[j]; if (!g || g.type !== f.type || (f.type !== "fillet" && f.type !== "chamfer") || (g.type !== "fillet" && g.type !== "chamfer") || chain[j].status.error || chain[j].status.warning) return null;
+    const plain = (h: typeof f): h is typeof f => (h.type === "fillet" || h.type === "chamfer") && !!h.edges?.length && !h.faces?.length && !h.bodies?.length && !(h.type === "fillet" ? h.variable || h.chamferBelow : h.unequal); if (!plain(f) || !plain(g)) return null;
+    const size = (h: Feature) => evaluate(h.type === "fillet" ? h.radius : (h as { distance: string }).distance, ctx); if (Math.abs(size(f) - size(g)) > 1e-9 || new Set([...f.edges, ...(g as typeof f).edges].map((r) => r.body)).size !== 1) return null;
+    const pre = j > 0 ? chain[j - 1].state : new Map() as State, was = i > 0 ? chain[i - 1].state : pre;
+    try { const st = this.apply({ ...f, edges: [...(g as typeof f).edges, ...f.edges] } as Feature, new Map(pre) as State, sketches, ctx); for (const [id, b] of st) if (pre.get(id)?.shape !== b.shape && !b.threaded) { let s = smoothFaces(b.shape); if (b.imprints?.length) s = reimprint(s, b.imprints); st.set(id, { ...b, shape: s }); } return this.onlyRounded(f, was, st, ctx) ? { state: st } : null; } catch { return null; }
+  }
+  /** work out the biggest size that fits when one doesn't (not while trying things out: nobody reads it) */
+  private advise = true;
+  private roundedFirst(f: Feature, i: number, feats: Feature[], chain: CacheEntry[], sketches: Map<string, SketchFeature>, ctx: EvalCtx): { state: State; warning?: string } | null {
     const ff = f as Feature & { edges: EdgeRef[]; faces?: FaceRef[]; bodies?: string[] };
     const mine = new Set([...(ff.edges ?? []).map((r) => r.body), ...(ff.faces ?? []).map((r) => r.body), ...(ff.bodies ?? [])]);
     const round = (h: Feature) => h.type === "fillet" || h.type === "chamfer";
@@ -711,8 +810,9 @@ export class Engine {
       for (const r of ff.faces ?? []) { const b = st.get(r.body); if (!b) return false; const v = K.vertex(r.p); if (!b.shape.faces.some((x) => { try { return K.distance(v, x) < 1e-3; } catch { return false; } })) return false; }
       return true;
     };
-    const t0 = performance.now();
-    for (let j = i - 1; j >= 0 && performance.now() - t0 < 4000; j--) {
+    // (how far it's taken is counted, not timed: a phone finds the same way round as a desktop)
+    let left = careful.worth;
+    for (let j = i - 1; j >= 0 && left > 0; j--) {
       const g = feats[j];
       if (!round(g) || g.suppressed || chain[j]?.status.error) continue;
       if (!(chain[j].status.bodies ?? []).some((b) => mine.has(b))) continue;
@@ -725,20 +825,34 @@ export class Engine {
         let st = new Map(pre) as State, warning: string | undefined, failed: Feature | null = null;
         for (const h of [...front, ...rest]) {
           const before = st;
+          for (const b of mine) left -= st.get(b)?.shape.faces.length ?? 0;
           try { st = this.apply(h, new Map(st), sketches, ctx); }
           catch (e) {
-            if (e instanceof Warning) { st = e.state; if (h === f) warning = e.message; }
+            // (another step that now leaves something out it didn't before isn't the step it was)
+            if (e instanceof Warning && !(e instanceof Shy) && (h === f || chain[feats.indexOf(h)]?.status.warning === e.message)) { st = e.state; if (h === f) warning = e.message; }
             else { failed = h; break; }
           }
           for (const [id, b] of st) if (before.get(id)?.shape !== b.shape && !b.threaded) { let s = smoothFaces(b.shape); if (b.imprints?.length) s = reimprint(s, b.imprints); st.set(id, { ...b, shape: s }); }
         }
-        if (!failed) return { state: st, warning };
+        // (done in another order, a round can run on to edges nobody picked: only if this one's edges are all that changed)
+        if (!failed && this.onlyRounded(f, i > 0 ? chain[i - 1].state : new Map(), st, ctx)) return { state: st, warning };
+        if (!failed) break;
         // a later rounding that now meets this one: it goes up front too
         if (failed === f || !round(failed) || front.includes(failed)) break;
         front.push(failed); rest = rest.filter((h) => h !== failed);
       }
     }
     return null;
+  }
+
+  private onlyRounded(f: Feature, before: State, after: State, ctx: EvalCtx): boolean {
+    if (f.type !== "fillet" && f.type !== "chamfer") return false; const size = evaluate(f.type === "fillet" ? f.radius : f.distance, ctx);
+    for (const id of new Set([...f.edges, ...(f.faces ?? [])].map((r) => r.body).concat(f.bodies ?? []))) {
+      const was = before.get(id)?.shape, now = after.get(id)?.shape; if (!was || !now) return false;
+      const es = [...f.edges.filter((r) => r.body === id).map((r) => nearestEdge(was, r.p)), ...(f.faces ?? []).filter((r) => r.body === id).flatMap((r) => nearestFace(was, r.p)?.edges ?? []), ...((f.bodies ?? []).includes(id) ? was.edges : [])].filter((e): e is Edge => !!e && !isSeam(was, e));
+      if (!roundedOnly(was, now, es, f.type, size)) return false;
+    }
+    return true;
   }
 
   // ------------------------------------------------------------ boolean helpers
@@ -903,11 +1017,13 @@ export class Engine {
         const sk = sketches.get(f.profile.sketch);
         if (!sk) throw new Error("Sketch missing");
         const drawing = profileDrawing(sk, f.profile.seeds);
-        let d1 = E(f.distance), d2 = f.mode === "two" ? E(f.distance2) : 0;
-        if (f.flip) d1 = -d1;
-        let start = 0, total = d1;
+        const d1 = E(f.distance), d2 = f.mode === "two" ? E(f.distance2) : 0;
+        // (flipped both ways round, the two sides change places. Only this side used to turn, onto the other: 8 mm out and
+        // 3 mm in, flipped while it was one-sided, came to a 5 mm slab beside the sketch until v0.28)
+        const side = f.flip ? -1 : 1;
+        let start = 0, total = side * d1;
         if (f.mode === "symmetric") { start = -Math.abs(d1) / 2; total = Math.abs(d1); }
-        else if (f.mode === "two") { start = -Math.abs(d2); total = d1 + Math.abs(d2); }
+        else if (f.mode === "two") { start = -side * Math.abs(d2); total = side * (d1 + Math.abs(d2)); }
         if (Math.abs(total) < 1e-6) throw new Error("Distance can't be zero");
         if (total < 0) { start += total; total = -total; }
         const pl = { ...sk.plane, origin: add(sk.plane.origin, scale(norm(sk.plane.normal), start)) };
@@ -1024,25 +1140,25 @@ export class Engine {
         const ids = new Set([...byBody.keys(), ...wide.keys(), ...whole]);
         if (!ids.size) throw new Error("Pick edges, a face or a whole body");
         relaxedHits = 0;
-        let skipped = 0;
+        let skipped = 0, idle = 0;
         // variable fillets and two-distance chamfers: per edge, which way round
         const size2 = f.type === "fillet" ? (f.variable && f.radius2 ? E(f.radius2) : null) : (f.unequal && f.distance2 ? E(f.distance2) : null);
         if (size2 != null && !(size2 > 0)) throw new Error("Both sizes must be positive");
         const near = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
         const below = f.type === "fillet" && f.chamferBelow ? norm(f.chamferBelow) : null;
+        const kind: BlendKind = f.type;
+        /** one size: as asked, looked at before it's believed (blend.ts) */
+        const plain = (s0: Shape, list: Edge[]): Shape | null => {
+          if (!below) { const r = blend(s0, list, kind, size); if (r && r.size < size) shy = r.size; return r?.shape ?? null; }
+          // edges facing down (their two faces lean the bed's way) get a chamfer: it prints, a round's underside doesn't
+          const down = list.filter((e) => edgeFacing(s0, e, below) > 0.35), rest = list.filter((e) => !down.includes(e));
+          const s1 = down.length ? blend(s0, down, "chamfer", size)?.shape : s0; if (!s1) return null;
+          const left = s1 === s0 ? rest : rest.flatMap((e) => again(s1, e));
+          return left.length ? blend(s1, left, "fillet", size)?.shape ?? null : s1;
+        };
+        let shy = 0;
+        // sizes that differ from edge to edge or along one
         const op = (s0: Shape, list: Edge[]) => {
-          if (below && size2 == null) {
-            // edges facing down (their two faces lean the bed's way) get a chamfer: it prints, a round's underside doesn't
-            const down = list.filter((e) => edgeFacing(s0, e, below) > 0.35);
-            if (down.length) {
-              const rest = list.filter((e) => !down.includes(e)).map((e) => e.pointAt(0.5));
-              let s1 = s0.chamfer(down, size);
-              const again = rest.map((p) => nearestEdge(s1, p)).filter(Boolean) as Edge[];
-              if (again.length) s1 = s1.fillet(again, size);
-              return s1;
-            }
-          }
-          if (size2 == null) return f.type === "fillet" ? s0.fillet(list, size) : s0.chamfer(list, size);
           if (f.type === "fillet") {
             const from = f.from;
             return s0.fillet(list, (e: Edge) => {
@@ -1064,7 +1180,7 @@ export class Engine {
           });
         };
         // (a radius that changes along the edge can come out broken, not just fail: checked properly)
-        const ok = (s0: Shape, list: Edge[]) => { try { const r = op(s0, list); return isEmpty(r) || !hasMaterial(r) || (size2 != null && !validSolid(r)) ? null : r; } catch { return null; } };
+        const ok = (s0: Shape, list: Edge[]) => { if (size2 == null) return plain(s0, list); try { const r = op(s0, list); return validSolid(r) && edgesGone(s0, r, list, kind, Math.min(size, size2), Math.max(size, size2)) ? r : null; } catch { return null; } };
         for (const bid of ids) {
           const b = this.body(state, bid);
           const picked = (byBody.get(bid) ?? []).map((r) => nearestEdge(b.shape, r.p)).filter(Boolean) as Edge[];
@@ -1073,24 +1189,35 @@ export class Engine {
           const all: Edge[] = [];
           for (const e of [...picked, ...extra]) if (!all.some((x) => x.isSame(e)) && !isSeam(b.shape, e)) all.push(e);
           if (!all.length) throw new Error(picked.length || (byBody.get(bid) ?? []).length ? "The picked edges aren't there any more — the part changed; tap them again" : "There are no sharp edges there to round");
-          let res = ok(b.shape, all);
+          // an edge gone with an earlier round (it ran on round to it) is found again as the smooth line that round left
+          const sharp = notSmooth(b.shape, all); if (sharp.length < all.length) all.splice(0, all.length, ...sharp);
+          if (!all.length) { idle++; continue; }
+          const many = extra.length > 0 && size2 == null && !below;
+          let res = many ? null : ok(b.shape, all);
           if (!res && extra.length) {
-            // too much at once: keep the edges you picked one by one, then add the rest in small batches, dropping
-            // any edge that won't round (too short, or the size is bigger than the faces it joins)
-            const keep: Edge[] = [...picked];
-            if (keep.length && !ok(b.shape, keep)) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed on the edges you picked — try a smaller size`);
-            const rest = all.filter((e) => !keep.some((k) => k.isSame(e)));
-            const usable = rest.filter((e) => ok(b.shape, [e]));
-            skipped += rest.length - usable.length;
-            for (let i = 0; i < usable.length; i += 6) {
-              const chunk = usable.slice(i, i + 6);
-              if (ok(b.shape, [...keep, ...chunk])) { keep.push(...chunk); continue; }
-              for (const e of chunk) { if (ok(b.shape, [...keep, e])) keep.push(e); else skipped++; }
+            // too much at once: the edges you picked one by one stay, and as many of the rest as will go with them
+            const rest = all.filter((e) => !picked.some((k) => k.isSame(e)));
+            if (many) { const r = blendMany(b.shape, picked, rest, kind, size); if (r) { res = r.shape; skipped += r.skipped; if (r.size < size) shy = r.size; } }
+            else {
+              const keep: Edge[] = [...picked], usable = rest.filter((e) => ok(b.shape, [e])); skipped += rest.length - usable.length;
+              for (let i = 0; i < usable.length; i += 6) {
+                const chunk = usable.slice(i, i + 6);
+                if (ok(b.shape, [...keep, ...chunk])) { keep.push(...chunk); continue; }
+                for (const e of chunk) { if (ok(b.shape, [...keep, e])) keep.push(e); else skipped++; }
+              }
+              res = keep.length ? ok(b.shape, keep) : null;
             }
-            res = keep.length ? ok(b.shape, keep) : null;
           }
-          if (!res) throw new Error(`${f.type === "fillet" ? "Fillet" : "Chamfer"} failed — try a smaller size`);
+          if (!res) throw new TooBig(() => {
+            const several = (picked.length || all.length) > 1, strip = several && size2 == null ? stripBeside(b.shape, picked.length ? picked : all, kind, size) : 0;
+            return strip ? `One of those edges runs along a strip only ${sizeText(strip, ctx.units)} wide, too narrow for this size: leave that edge out` : tooBig(f.type, size2 == null && !below && this.advise && this.meshes ? mostFor(b.shape, picked.length ? picked : all, kind, size) : -1, several, ctx.units, size);
+          });
           state.set(bid, { ...b, shape: res });
+        }
+        if (idle === ids.size) throw new Idle(`Nothing to ${f.type === "fillet" ? "round" : "bevel"} there: the faces already run on smoothly (an earlier step may have taken ${f.edges.length > 1 ? "those edges" : "that edge"} in)`, state);
+        if (shy) {
+          const [made, asked] = twoSizes(shy, size, ctx.units);
+          throw new Shy(`Made ${made}: exactly ${asked} would come to a point where it goes round a corner that size`, state);
         }
         if (skipped) throw new Warning(`Skipped ${skipped} edge${skipped > 1 ? "s" : ""} that couldn't take a ${f.type === "fillet" ? "fillet" : "chamfer"} this size`, state);
         if (relaxedHits) throw new Warning(`${relaxedHits} edge${relaxedHits > 1 ? "s" : ""} moved after an earlier change — check the selection`, state);
@@ -1106,18 +1233,20 @@ export class Engine {
         if (faces.length < mine.length) throw new Error(faces.length ? "One of the open faces isn't there any more — the part changed; tap it again" : "The open face isn't there any more — the part changed; tap it again");
         const allFaces = b.shape.faces;
         if (allFaces.every((fc) => faces.some((x) => x.isSame(fc)))) throw new Error("Leave at least one face closed — that's every face of it");
-        const [lo, hi] = bboxOf(b.shape);
-        if (2 * th >= Math.min(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) throw new Error("The wall is as thick as the part — try a thinner one");
-        // a real hollow: still a sound solid, and lighter than it was (OpenCascade sometimes hands back the part as
-        // it was, or a broken one — a filleted box, say)
-        const v0 = b.shape.volume();
-        const hollow = (r: Shape | null) => { if (!r || isEmpty(r)) return null; try { return r.volume() < v0 * 0.999 && validSolid(r) ? r : null; } catch { return null; } };
-        let res: Shape | null = null;
-        try { res = hollow(b.shape.shell(faces, th)); } catch { res = null; }
-        // OpenCascade's shell gives up on some everyday shapes (a box with a boss on the open face): hollow it the
-        // long way instead — take away an inside copy a wall's thickness smaller, then open the faces picked
-        if (!res) { try { res = hollow(shellByOffset(b.shape, faces, th)); } catch { res = null; } }
-        if (!res) throw new Error("Couldn't hollow that shape — try a thinner wall, or open a different face");
+        // (a part that's several bodies in one, as an import can be: only those with a face opened are hollowed. All were
+        // until v0.28, the others sealed)
+        const lumps = b.shape.solids() as Shape[];
+        let res: Shape | null;
+        if (lumps.length > 1) {
+          const of = mine.map((r) => { const v = K.vertex(r.p), d = lumps.map((l) => K.distance(v, l)); v.delete(); return d.indexOf(Math.min(...d)); });
+          const done = lumps.map((l, i) => (of.includes(i) ? hollow(l, mine.filter((_, k) => of[k] === i).map((r) => nearestFace(l, r.p)).filter(Boolean) as Face[], th) : l));
+          res = done.every(Boolean) ? (K.compound(done as Shape[]) as Shape) : null;
+        } else res = hollow(b.shape, faces, th);
+        if (!res) {
+          const [lo, hi] = bboxOf(b.shape);
+          if (2 * th >= Math.min(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) throw new Error("The wall is as thick as the part — try a thinner one");
+          throw new Error("Couldn't hollow that shape — try a thinner wall, or open a different face");
+        }
         state.set(f.body, { ...b, shape: res });
         return state;
       }
@@ -1225,15 +1354,21 @@ export class Engine {
           if (!(ang >= 30 && ang <= 150)) throw new Error("The countersink angle has to be between 30° and 150° — most screws are 90° (82° for inch screws)");
           if (cd > d) {
             const ch = (cd - d) / 2 / Math.tan(((ang / 2) * Math.PI) / 180);
-            const cone = K.pen([0, 0.01]).hLine(cd / 2).lineTo([d / 2, -ch]).hLineTo(0).close().revolve(XZ, [0, 0, 1]) as Shape;
+            // (as wide as asked at the face itself, not a hundredth above it)
+            const cone = K.pen([0, 0.01]).hLine(cd / 2 + 0.01 * Math.tan(((ang / 2) * Math.PI) / 180)).lineTo([d / 2, -ch]).hLineTo(0).close().revolve(XZ, [0, 0, 1]) as Shape;
             proto = proto.fuse(cone) as Shape;
           }
         }
         const tools: Shape[] = [];
         const where = holePositions(f, E, N);
+        // from inside a ring or a bowl the face stands above the hole's own plane all round it: open the hole's mouth up
+        // through it (a thin lip was left there until v0.28)
+        const bowl = hollowUnder(state, f.plane, f.targets);
         for (const [x, y] of where) {
           if (tDims && quick) helices.push(placeOnPlane(threadHelix(tDims.pitch, tl, helixR, true, !!f.thread.leftHand).translate([x, y, -tl]) as Shape, f.plane));
-          tools.push(placeOnPlane((where.length > 1 ? proto.clone() : proto).translate([x, y, 0]) as Shape, f.plane));
+          const rise = bowl ? riseOver(bowl, f.plane, [x, y], proto) : 0;
+          const one = rise > 1e-4 ? withMouth(proto, rise, tDims ? threadRadii(tDims, Math.max(0, evaluate(f.thread.clearance || "0", { ...ctx, units: "mm" }))).major + 0.05 : 0) : where.length > 1 ? proto.clone() : proto;
+          tools.push(placeOnPlane(one.translate([x, y, 0]) as Shape, f.plane));
         }
         if (!tools.length) throw new Error("Place at least one hole");
         if (f.embed) {
@@ -1304,19 +1439,43 @@ export class Engine {
         const clr = evaluate(f.spec.clearance || "0", { ...ctx, units: "mm" });
         // start from the far end (zmax) towards zmin – "top" of the face
         const z0 = zmax - off - len;
-        const frame = (s: Shape) => {
-          // local Z axis → dir, origin at loc + z0
-          const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
-          return placeOnPlane(s, pl);
-        };
+        // local Z axis → dir, origin at loc + z0
+        const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
+        const frame = (s: Shape) => placeOnPlane(s, pl);
+        const here = around(b.shape, face, pl, len, !internal), whole = here.whole && !here.under.length;
+        // (a round edge or corner is a quarter of a cylinder: no nut goes on it)
+        if (here.turn < (internal || here.under.length ? 1.9 : 0.8)) throw new Error(internal ? "That's a rounded corner, not a hole — a thread needs a round wall that goes at least a third of the way round" : "That's a rounded edge, not a rod — a thread needs a round face that goes at least a third of the way round");
         // (against the size the thread is cut to with its clearance: a shaft made smaller by the clearance is right)
         const cut = threadRadii(dims, internal ? Math.max(0, clr) : -Math.max(0, clr));
         const expectD = 2 * (internal ? cut.minor : cut.major);
         const sizeNote = Math.min(Math.abs(radius * 2 - (internal ? dims.minor : dims.major)), Math.abs(radius * 2 - expectD));
+        const label = f.spec.label || "thread", wrongSize = `Face is Ø${(radius * 2).toFixed(2)} but ${label} expects Ø${(internal ? dims.minor : dims.major).toFixed(2)}`;
+        if (!whole) {
+          // A rod with a flat, a keyway or a cross hole, half a hole at an edge, an end cut at a slant: the thread is cut out of
+          // what's there and nothing is put in, as a die or a tap would. (Until v0.28 a whole threaded rod went in: its teeth
+          // stood across the flat.) Where the part carries on outward — a plate the rod lies on, a rib — it stops.
+          const crest = internal ? cut.minor : cut.major, root = internal ? cut.major : cut.minor;
+          if (internal ? root < radius + 0.05 : root > radius - 0.05) throw new Error(internal ? `This hole is Ø${(radius * 2).toFixed(2)}: too wide to cut ${label} into (it needs Ø${dims.minor.toFixed(2)})` : `This rod is Ø${(radius * 2).toFixed(2)}: too thin to cut ${label} into (it needs Ø${dims.major.toFixed(2)})`);
+          // (crests that would all but lie in the face itself are taken a hair past it)
+          const hair = Math.abs(crest - radius) < 0.02 ? radius + (internal ? 0.02 : -0.02) - crest : 0;
+          const clearOf = (tool: Shape) => frame(here.under.reduce((t: Shape, u) => t.cut(sector(u, XY, radius + 2)), tool));
+          let res = b.shape, helix: Shape | null = null;
+          if (this.detail === "preview") {
+            if (internal ? crest > radius + 1e-3 : crest < radius - 1e-3) res = res.cut(internal ? frame(K.cylinder(crest, len)) : clearOf(K.cylinder(radius + here.clear, len).cut(K.cylinder(crest, len))));
+            helix = helixWhere(dims.pitch, len, internal ? Math.max(crest, radius) : Math.min(crest, radius), internal, !!f.spec.leftHand, here.on);
+          } else {
+            const solid = threadedSolid(dims, len, (internal ? 1 : -1) * Math.max(0, clr) + hair, f.spec.leftHand);
+            res = res.cut(internal ? frame(solid) : clearOf(K.cylinder(radius + here.clear, len).cut(solid)));
+          }
+          if (isEmpty(res)) throw new Error("Thread failed");
+          state.set(f.face.body, { ...b, shape: res, ...(this.detail === "preview" ? { cosmetic: [...(b.cosmetic ?? []), ...(helix ? [frame(helix)] : [])] } : { threaded: true }) });
+          if (sizeNote > 0.6) throw new Warning(wrongSize, state);
+          return state;
+        }
         // a hollow shaft (a tube): the bore inside the thread stays open — what wasn't there before isn't filled in
         const bore = (): Shape | null => {
           if (internal) return null;
-          try { const v = frame(K.cylinder(Math.max(0.05, dims.minor / 2 + 0.01), len) as Shape).cut(b.shape) as Shape; return !isEmpty(v) && v.volume() > 1e-6 ? v : null; } catch { return null; }
+          try { const v = frame(K.cylinder(Math.max(0.05, Math.min(dims.minor / 2 + 0.01, radius - 0.01)), len) as Shape).cut(b.shape) as Shape; return !isEmpty(v) && v.volume() > 1e-6 ? v : null; } catch { return null; }
         };
         const hollow = bore();
         let res: Shape;
@@ -1327,7 +1486,7 @@ export class Engine {
           if (!internal) {
             if (Math.abs(radius - r.major) < 1e-3) res = b.shape;
             else {
-              const ring = frame(K.circle2(radius + 2).cut(K.circle2(Math.max(0.05, r.minor - 0.5))).extrude(XY, len) as Shape);
+              const ring = frame(K.circle2(radius + here.clear).cut(K.circle2(Math.max(0.05, r.minor - 0.5))).extrude(XY, len) as Shape);
               res = b.shape.cut(ring).fuse(frame(K.cylinder(r.major, len) as Shape)) as Shape;
             }
           } else {
@@ -1337,7 +1496,7 @@ export class Engine {
           if (isEmpty(res)) throw new Error("Thread failed");
           const helix = threadHelix(dims.pitch, len, internal ? r.minor : r.major, internal, !!f.spec.leftHand);
           state.set(f.face.body, { ...b, shape: res, cosmetic: [...(b.cosmetic ?? []), frame(helix)] });
-          if (sizeNote > 0.6) throw new Warning(`Face is Ø${(radius * 2).toFixed(2)} but ${f.spec.label || "thread"} expects Ø${(internal ? dims.minor : dims.major).toFixed(2)}`, state);
+          if (sizeNote > 0.6) throw new Warning(wrongSize, state);
           return state;
         }
         if (!internal) {
@@ -1348,9 +1507,9 @@ export class Engine {
           const core = frame(K.cylinder(coreR, len) as Shape);
           let solidCore = false;
           try { const vc = Math.PI * coreR * coreR * len; solidCore = Math.abs(b.shape.intersect(core).volume() - vc) < vc * 1e-4; } catch { /* the slower way */ }
-          if (solidCore) res = b.shape.cut(frame(K.cylinder(radius + 2, len) as Shape)).fuse(thr, { glue: true });
+          if (solidCore) res = b.shape.cut(frame(K.cylinder(radius + here.clear, len) as Shape)).fuse(thr, { glue: true });
           else {
-            const ring = frame(K.circle2(radius + 2).cut(K.circle2(coreR)).extrude(XY, len) as Shape);
+            const ring = frame(K.circle2(radius + here.clear).cut(K.circle2(coreR)).extrude(XY, len) as Shape);
             res = b.shape.cut(ring).fuse(thr) as Shape;
           }
           if (hollow) res = res.cut(hollow) as Shape;
@@ -1361,7 +1520,7 @@ export class Engine {
         }
         if (isEmpty(res)) throw new Error("Thread failed");
         state.set(f.face.body, { ...b, shape: res, threaded: true });
-        if (sizeNote > 0.6) throw new Warning(`Face is Ø${(radius * 2).toFixed(2)} but ${f.spec.label || "thread"} expects Ø${(internal ? dims.minor : dims.major).toFixed(2)}`, state);
+        if (sizeNote > 0.6) throw new Warning(wrongSize, state);
         return state;
       }
       case "move": {
@@ -1741,8 +1900,7 @@ export class Engine {
             if (!face) throw new Error("A selected face was not found (geometry changed?)");
             if (face.geomType !== "PLANE") throw new Error("Push/Pull works on flat faces");
             const n = faceNormal(face);
-            const tool = face.extrude((scale(n, d))) as Shape;
-            const res = (d > 0 ? b.shape.fuse(tool) : b.shape.cut(tool)) as Shape;
+            const res = (d < 0 && f.along ? pushedAlong(b.shape, face, n, -d) : null) ?? (d > 0 ? b.shape.fuse(face.extrude(scale(n, d))) : b.shape.cut(face.extrude(scale(n, d)))) as Shape;
             if (isEmpty(res)) throw new Error("That pushes all the way through the body");
             b = { ...b, shape: res };
           }
@@ -1770,14 +1928,9 @@ export class Engine {
           const origin = scale(dir, level);
           const faces = refs.map((r) => nearestFace(b.shape, r.p)).filter(Boolean) as Face[];
           if (!faces.length) throw new Error("Selected faces were not found (geometry changed?)");
-          for (const face of faces) {
-            if (!["PLANE", "CYLINDRE", "CONE"].includes(face.geomType)) throw new Error("Only flat, round or conical faces can be drafted");
-            if (face.geomType === "PLANE" && Math.abs(dot(faceNormal(face), dir)) > 0.999) throw new Error("That face is square to the pull direction — pick the side walls");
-          }
-          const d = K.draft(b.shape, faces, dir, ang, origin);
-          if (d.rejected) throw new Error("A face can't be tapered that way (is it parallel to the pull direction?)");
-          const res = d.shape;
-          if (!res || isEmpty(res)) throw new Error("Draft failed — try a smaller angle");
+          if (faces.some((face) => face.geomType === "PLANE" && Math.abs(dot(faceNormal(face), dir)) > 0.999)) throw new Error("That face is square to the pull direction — pick the side walls");
+          const res = within(() => taper(b.shape, faces, dir, ang, origin), (r) => [r]);
+          if (isEmpty(res)) throw new Error("Draft failed — try a smaller angle");
           state.set(bid, { ...b, shape: res });
         }
         return state;
@@ -1943,15 +2096,23 @@ export class Engine {
         const z0 = zmax - off - len;
         const pl: PlaneDef = { origin: add(loc, scale(dir, z0)), normal: dir, xDir: anyPerp(dir) };
         const ko = { r: radius, length: len, pitch, depth, angle: A(f.angle || "30"), pattern: f.pattern };
+        const here = around(b.shape, face, pl, len, true), whole = here.whole && !here.under.length;
         if (this.detail === "preview") {
           // quick look: the surface stays as it is, with the knurl's ridges drawn on it (built for real on export)
-          state.set(f.face.body, { ...b, cosmetic: [...(b.cosmetic ?? []), placeOnPlane(knurlLines(ko), pl)] });
+          const lines = knurlLines(ko, whole ? null : here.on);
+          state.set(f.face.body, { ...b, cosmetic: [...(b.cosmetic ?? []), ...(lines ? [placeOnPlane(lines, pl)] : [])] });
           return state;
         }
-        const ring = placeOnPlane(knurlRing(ko, rin), pl);
-        // the band's inner wall uses the ring's own polygon, so the two meet face-to-face and glue quickly
-        const band = placeOnPlane(K.circle2(radius + 2).cut(knurlInner(ko, rin)).extrude(XY, len) as Shape, pl);
-        const res = b.shape.cut(band).fuse(ring, { glue: true });
+        let res: Shape;
+        if (whole) {
+          const ring = placeOnPlane(knurlRing(ko, rin), pl);
+          // the band's inner wall uses the ring's own polygon, so the two meet face-to-face and glue quickly
+          const band = placeOnPlane(K.circle2(radius + here.clear).cut(knurlInner(ko, rin)).extrude(XY, len) as Shape, pl);
+          res = b.shape.cut(band).fuse(ring, { glue: true });
+        } else {
+          // (a knob with a flat, a rounded corner of a box: the grooves are cut into what's there, as for a thread)
+          res = b.shape.cut(placeOnPlane(here.under.reduce((t: Shape, u) => t.cut(sector(u, XY, radius + 2)), knurlCut(ko, radius + here.clear)), pl));
+        }
         if (isEmpty(res)) throw new Error("Knurl failed");
         state.set(f.face.body, { ...b, shape: res });
         return state;
@@ -1990,6 +2151,8 @@ export class Engine {
         if (isEmpty(solid)) throw new Error("Loft failed — check the section order");
         return this.applyOp(state, f.id, solid, f.op, f.targets);
       }
+      // (a part from a newer DadCAD than this one: said on the step, with everything else built as usual)
+      default: throw new Error("This step comes from a newer DadCAD than this one: update to use it");
     }
   }
 
@@ -1999,11 +2162,28 @@ export class Engine {
     if (known && known.kernel === K.name) shape = known.shape.clone();
     else {
       const bin = Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0));
-      shape = f.format === "step" ? await K.importStep(bin, f.tol ? { tol: f.tol } : undefined) : f.format === "brep" ? await K.readBrep(bin) : await stlSolid(bin);
+      if (f.format === "stl") { const m = await stlSolid(bin); shape = m.shape; if (m.note) meshNotes.set(f.data, m.note); }
+      else shape = f.format === "step" ? await K.importStep(bin, f.tol ? { tol: f.tol } : undefined) : await K.readBrep(bin);
       if (isEmpty(shape)) throw new Error("File contained no solid geometry");
       rememberImport(f.data, shape);
     }
-    state.set(f.id, { shape, source: f.id });
+    const body: BodyState = { shape, source: f.id };
+    state.set(f.id, body);
+    // a file from another program is taken at its word, face by face: does what comes of it close? (Looked at in the
+    // triangles the view needs anyway. A mesh import's own solid has been through closer checks than this.)
+    if (this.meshes && !f.tol && f.format !== "stl") {
+      let open = looseImports.get(f.data);
+      if (open === undefined) {
+        open = false;
+        try {
+          const closes = (s: Shape) => { const m = meshCache.get(s) ?? meshBody(f.id, { ...body, shape: s }); meshCache.set(s, m); return watertight(m.vertices, m.triangles); }, all = shape.solids();
+          open = all.length > 1 ? !all.every(closes) : all.length === 1 && !closes(shape);
+        } catch { /* nothing to say, then */ }
+        looseImports.set(f.data, open);
+      }
+      if (open) throw new Warning("Some faces in this file don't quite meet, so it may have gaps. Try saving it again from the program it came from", state);
+    }
+    const note = meshNotes.get(f.data); if (note) throw new Warning(note, state);
     return state;
   }
 
@@ -2082,11 +2262,11 @@ export class Engine {
     for (const id of ids) {
       const b = this.state.get(id); if (!b) continue;
       // (a broken body is left out rather than spoiling the sums for the rest)
-      let v: number, c: Vec3;
-      try { v = b.shape.volume(); c = b.shape.centerOfMass(); } catch { continue; }
-      if (!Number.isFinite(v) || !c.every(Number.isFinite)) continue;
-      vol += v; for (let i = 0; i < 3; i++) com[i] += c[i] * v;
-      try { area += b.shape.area(); } catch { /* */ }
+      let w: ReturnType<typeof weigh>;
+      try { w = weigh(b.shape); } catch { continue; }
+      if (!Number.isFinite(w.volume) || !w.center.every(Number.isFinite)) continue;
+      vol += w.volume; for (let i = 0; i < 3; i++) com[i] += w.center[i] * w.volume;
+      if (Number.isFinite(w.area)) area += w.area;
       const bx = bboxOf(b.shape);
       bb = bb ? [[Math.min(bb[0][0], bx[0][0]), Math.min(bb[0][1], bx[0][1]), Math.min(bb[0][2], bx[0][2])], [Math.max(bb[1][0], bx[1][0]), Math.max(bb[1][1], bx[1][1]), Math.max(bb[1][2], bx[1][2])]] : bx;
     }
@@ -2119,7 +2299,7 @@ export class Engine {
       if (!A || !B || !bboxOverlap(bboxOf(A.shape), bboxOf(B.shape))) continue;
       try {
         const x = A.shape.intersect(B.shape) as Shape;
-        if (!isEmpty(x)) { const v = x.volume(); if (v > 1e-6) out.push({ a: ids[i], b: ids[j], volume: v }); }
+        if (!isEmpty(x)) { const v = weigh(x).volume; if (v > 1e-6) out.push({ a: ids[i], b: ids[j], volume: v }); }
       } catch { /* */ }
     }
     return out;
@@ -2158,8 +2338,9 @@ export class Engine {
    * Is each body a closed, valid solid — something a slicer can tell the inside of? `open`: its surface has gaps
    * (free edges, or no solid at all); `invalid`: the kernel finds it faulty (self-crossing faces and the like).
    */
-  solidCheck(ids: string[]): { id: string; open: boolean; invalid: boolean }[] {
-    const out: { id: string; open: boolean; invalid: boolean }[] = [];
+  /** `touching`: where a body has no thickness at all, only joined along a line (a hole that just reaches a wall's far side) */
+  solidCheck(ids: string[]): { id: string; open: boolean; invalid: boolean; touching: Vec3[] }[] {
+    const out: { id: string; open: boolean; invalid: boolean; touching: Vec3[] }[] = [];
     for (const id of ids) {
       const b = this.state.get(id); if (!b) continue;
       let open = false, invalid = false;
@@ -2169,7 +2350,8 @@ export class Engine {
         if (b.shape.hasOpenShell()) open = true;
       } catch { /* */ }
       try { invalid = !b.shape.isValid(); } catch { /* */ }
-      out.push({ id, open, invalid });
+      let touching: Vec3[] = []; try { touching = (b.shape.touching?.() ?? []).map((e) => e.pointAt(0.5)); } catch { /* */ }
+      out.push({ id, open, invalid, touching });
     }
     return out;
   }
@@ -2428,7 +2610,8 @@ export class Engine {
   exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) {
     return ids.filter((id) => this.state.has(id)).map((id) => {
       const b = this.state.get(id)!;
-      const painted = (m: BodyMesh): BodyMesh => (b.paint?.length ? { ...m, faceColors: paintFaces(m, b.paint) } : m);
+      // (a file with a fold or a hole in it isn't given out as if nothing was the matter)
+      const painted = (m: BodyMesh): BodyMesh => { if (m.wrong) throw new Error("One face of this body won't turn into triangles properly, so the file would come out wrong. Try another quality, or save it as STEP."); return b.paint?.length ? { ...m, faceColors: paintFaces(m, b.paint) } : m; };
       if (!(holeComp > 0)) return painted(meshBody(id, b, quality, false));
       const w = widenHoles(b.shape, holeComp);
       return { ...painted(meshBody(id, { ...b, shape: w.shape }, quality, false)), widened: w.count };
@@ -2465,6 +2648,12 @@ export type MeasureRef =
 export class Warning extends Error {
   constructor(msg: string, public state: State) { super(msg); }
 }
+/** a round or bevel that can't be made: what to say about it (the biggest that would fit takes a dozen tries) is worked out only once nothing else has helped */
+class TooBig extends Error { constructor(readonly say: () => string) { super("Too big for that edge"); } }
+/** a step with nothing left to do */
+class Idle extends Warning {}
+/** a round or bevel made a hair smaller than asked */
+class Shy extends Warning {}
 
 /** Axis-aligned plane whose normal points along +X/+Y/+Z, shifted by offset along it. */
 /** one boolean between a body and many tool solids (OCC handles the tool list in a single pass) */
@@ -2705,25 +2894,9 @@ export function classifyPrintEdges(shape: Shape): EdgeClass[] {
   }
   return out;
 }
-/**
- * Fillet or chamfer a list of edges as fully as it'll go: all at once if it can, else one by one and then in small
- * batches, leaving out (and counting) any edge that won't take the size.
- */
-function roundEdges(shape: Shape, list: Edge[], kind: "fillet" | "chamfer", size: number): { shape: Shape; skipped: number } {
-  const op = (s0: Shape, l: Edge[]) => (kind === "fillet" ? s0.fillet(l, size) : s0.chamfer(l, size));
-  const ok = (s0: Shape, l: Edge[]) => { try { const r = op(s0, l); return isEmpty(r) || !hasMaterial(r) ? null : r; } catch { return null; } };
-  const all = ok(shape, list);
-  if (all) return { shape: all, skipped: 0 };
-  const usable = list.filter((e) => ok(shape, [e]));
-  const keep: Edge[] = [];
-  let skipped = list.length - usable.length;
-  for (let i = 0; i < usable.length; i += 6) {
-    const chunk = usable.slice(i, i + 6);
-    if (ok(shape, [...keep, ...chunk])) { keep.push(...chunk); continue; }
-    for (const e of chunk) { if (ok(shape, [...keep, e])) keep.push(e); else skipped++; }
-  }
-  const res = keep.length ? ok(shape, keep) : null;
-  return res ? { shape: res, skipped } : { shape, skipped: list.length };
+/** Fillet or chamfer a list of edges as fully as it'll go, leaving out (and counting) any edge that won't take the size. */
+function roundEdges(shape: Shape, list: Edge[], kind: BlendKind, size: number): { shape: Shape; skipped: number } {
+  return blendMany(shape, [], list, kind, size) ?? { shape, skipped: list.length };
 }
 /**
  * Widen the round holes of a solid by `delta` on the diameter: each inward-facing cylinder that goes (nearly) all
@@ -2989,6 +3162,10 @@ const LIB_MSGS: [RegExp, string][] = [
   [/build the wire|disconnected wire|empty wire/i, "Those sizes don't make a closed outline — try different values"],
   [/previous curve/i, "That's too small to draw — try a bigger size"],
   [/normal should be non null|null vector|zero.?length/i, "A direction here has no length — check the plane or axis it uses"],
+  [/^SmApiBooleanUnion failed/, "These two won't join where they meet — make one a little bigger or smaller, or move it a little"],
+  [/^SmApiBooleanDifference failed/, "This won't cut cleanly where it is — make it a little bigger or smaller, or move it a little"],
+  [/^SmApiBooleanIntersection failed/, "What these two share won't come out — make one a little bigger or smaller, or move it a little"],
+  [/^Sm\w+(::\w+)? failed|^SM_ERR/, "The modeler couldn't work this one out — try a slightly different size or place"],
 ];
 export function errMsg(e: any): string {
   // a slip in our own code shouldn't reach the user as JavaScript
@@ -3182,6 +3359,8 @@ function drawnAs(shape: Shape, groups: Int32Array, size: number): Int32Array | n
   return up;
 }
 
+/** the files read so far, and whether what came of each has gaps */
+const looseImports = new Map<string, boolean>();
 /** every edge of the triangles (corners welded where they're the same point) used once each way */
 export function watertight(V: ArrayLike<number>, T: ArrayLike<number>): boolean {
   const id = new Map<string, number>(), w = new Int32Array(V.length / 3);
@@ -3196,20 +3375,20 @@ export function watertight(V: ArrayLike<number>, T: ArrayLike<number>): boolean 
   return true;
 }
 
+/** what was done to a mesh to bring it in, by its file */
+const meshNotes = new Map<string, string>();
 /**
- * An STL brought in as it is (a mesh import, its facets as faces). A file of shapes stacked, never merged — a stem
- * pushed into a cup — isn't one closed solid as it stands: its pieces are joined first, as the mesh import joins them
- * (mesh2solid/join.ts), and that is.
+ * An STL brought in as it is (a mesh import, its facets as faces): turned outward, shapes stacked and never merged
+ * joined, cracks and small gaps mended, as the mesh import does before it looks for faces; and when it's too big, thinned,
+ * by no more than it takes.
  */
-async function stlSolid(bin: Uint8Array): Promise<Shape> {
-  try { return K.importStl(bin); } catch (e) {
-    const { readTriangles, weld } = await import("../mesh2solid/mesh");
-    const { joinPieces } = await import("../mesh2solid/join");
-    const j = await joinPieces(weld(readTriangles(bin, "x.stl"))).catch(() => null);
-    const s = j ? K.meshSolid(j.mesh.V, j.mesh.F) : null;
-    if (!s) throw e;
-    return s;
-  }
+async function stlSolid(bin: Uint8Array): Promise<{ shape: Shape; note?: string }> {
+  const { MESH_MOST } = await import("../mesh2solid/mesh"), { wholeMesh } = await import("../mesh2solid/convert"), { loadManifold } = await import("../mesh2solid/join");
+  K.meshes?.(await loadManifold().catch(() => null));
+  const m = await wholeMesh(bin, "x.stl", MESH_MOST), shape = m && K.meshSolid(m.V, m.F);
+  if (!m || !shape) throw new Error("This mesh doesn't close up, even with its gaps mended, so there's no telling its inside from its outside");
+  const off = m.off < 0.1 ? 3 : 2;
+  return { shape, ...(m.off > 0 ? { note: `${m.from.toLocaleString("en-US")} triangles are too many to work on, so it came in with ${(m.F.length / 3).toLocaleString("en-US")}. No part of its surface moved more than ${+m.off.toFixed(off)} mm` } : {}) };
 }
 
 export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" | "fine" = "draft", withEdges = true): BodyMesh {
@@ -3233,7 +3412,7 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
     const em = b.shape.displayEdges({ tolerance: tol, angularTolerance: ang });
     // seams and smooth joins aren't edges you'd see on the real part: leave them out (their groups stay, empty, so
     // edge numbers still line up with the shape's)
-    const quiet = b.threaded ? em.seams ?? [] : quietEdges(b.shape);
+    const quiet = em.quiet ?? (b.threaded ? em.seams ?? [] : quietEdges(b.shape));
     const keep: number[] = [];
     edgeGroups = new Int32Array(em.edgeGroups.length * 2);
     em.edgeGroups.forEach((g, i) => {
@@ -3248,7 +3427,7 @@ export function meshBody(id: string, b: BodyState, quality: "draft" | "normal" |
   const edgeJoin = withEdges ? drawnAs(b.shape, edgeGroups, diag(bb)) : undefined;
   return {
     id, vertices: new Float32Array(m.vertices), normals: new Float32Array(m.normals), triangles: new Uint32Array(m.triangles),
-    faceGroups, edges, edgeGroups, faceTypes, bbox: bb, ...(edgeJoin ? { edgeJoin } : {}),
+    faceGroups, edges, edgeGroups, faceTypes, bbox: bb, ...(edgeJoin ? { edgeJoin } : {}), ...(m.wrong ? { wrong: m.wrong } : {}),
   };
 }
 
@@ -3274,6 +3453,33 @@ function applySnapshot(before: State, snap: Snapshot): State {
   return out;
 }
 
+// ---------------------------------------------------------------- holes from inside a round wall
+/** the curved face a hole's plane lies against, if it's on one: the plane only touches it there */
+function hollowUnder(state: State, pl: PlaneDef, targets: string[]): Face | null {
+  const v = K.vertex(pl.origin);
+  for (const [id, b] of state) {
+    if (targets.length && !targets.includes(id)) continue;
+    const face = nearestFace(b.shape, pl.origin);
+    if (face && face.geomType !== "PLANE" && K.distance(v, face) < 1e-3) return face;
+  }
+  return null;
+}
+/** how far that face stands above the plane over a hole's mouth (0 where it falls away from it, as on the outside of a rod) */
+function riseOver(face: Face, pl: PlaneDef, [x, y]: [number, number], proto: Shape): number {
+  const bb = bboxOf(proto), r = Math.max(-bb[0][0], bb[1][0], -bb[0][1], bb[1][1]), n = norm(pl.normal);
+  const over = (dx: number, dy: number, up: number): number | null => { const p = toWorld(pl, x + dx, y + dy), c = K.closest(K.line(p, add(p, scale(n, up))), face); return c && c.d < 1e-5 ? dot(sub(c.p1, p), n) : null; };
+  // (over its middle first, where a hole away from the spot the plane touches is under the face)
+  let mid: number | null = null; for (let up = r; mid === null && up < 40 * r; up *= 2) mid = over(0, 0, up);
+  let most = mid ?? 0; for (let k = 0; k < 16; k++) { const a = (k * Math.PI) / 8; most = Math.max(most, over(r * Math.cos(a), r * Math.sin(a), most + 1.001 * r) ?? 0); }
+  return most;
+}
+/** a hole's tool with its mouth carried on up by `rise`: as it is at the face, or a round of radius `thread` for a tapped one */
+function withMouth(proto: Shape, rise: number, thread: number): Shape {
+  if (thread) return proto.fuse(K.cylinder(thread, rise + 0.02)) as Shape;
+  const below = proto.split(XY).neg!; // (every tool runs a hair past the face)
+  return below.faces.filter((x) => x.geomType === "PLANE" && Math.abs(x.center[2]) < 1e-6).reduce((s: Shape, x) => s.fuse(x.extrude([0, 0, rise + 0.02])) as Shape, below);
+}
+
 // ---------------------------------------------------------------- quick-look threads and knurls
 /** the crest and root radii of a thread (radialOffset as in threadedSolid) */
 function threadRadii(d: ThreadDims, radialOffset: number) {
@@ -3284,49 +3490,47 @@ function threadHelix(pitch: number, len: number, r: number, internal: boolean, l
   const rr = internal ? r - Math.max(0.01, r * 0.004) : r + Math.max(0.01, r * 0.004);
   return K.helix(pitch, len, rr, [0, 0, 0], [0, 0, 1], leftHand);
 }
+/** the stretches of 0 to `len` where `there` holds, to about a thousandth of the length looked at each time */
+function stretches(len: number, step: number, there: (z: number) => boolean): [number, number][] {
+  const n = Math.max(1, Math.ceil(len / step)), at = (i: number) => (len * (i + 0.5)) / n, out: [number, number][] = [];
+  const edge = (a: number, b: number) => { const was = there(a); for (let k = 0; k < 10; k++) { const m = (a + b) / 2; if (there(m) === was) a = m; else b = m; } return (a + b) / 2; };
+  let from = there(at(0)) ? 0 : -1;
+  for (let i = 1; i < n; i++) { const now = there(at(i)); if (now === from >= 0) continue; const z = edge(at(i - 1), at(i)); if (now) from = z; else { out.push([from, z]); from = -1; } }
+  if (from >= 0) out.push([from, len]);
+  return out;
+}
+/** a thread's helix only where the face it's drawn on is (`on`: its angle and height), for a rod with a flat */
+function helixWhere(pitch: number, len: number, r: number, internal: boolean, leftHand: boolean, on: (angle: number, z: number) => boolean): Shape | null {
+  const way = leftHand ? -1 : 1, turn = (z: number) => (way * 2 * Math.PI * z) / pitch, off = Math.max(0.01, r * 0.004), rr = internal ? r - off : r + off;
+  const parts = stretches(len, pitch / 60, (z) => on(turn(z), z)).filter(([a, b]) => b - a > pitch / 100)
+    .map(([a, b]) => K.helix(pitch, b - a, rr, [0, 0, 0], [0, 0, 1], leftHand).rotate((turn(a) * 180) / Math.PI, [0, 0, 0], [0, 0, 1]).translate([0, 0, a]));
+  return parts.length ? K.compound(parts) : null;
+}
 /** a knurl's ridges along +Z (as knurlRing builds them): straight lines, or both ways of helix for a diamond knurl */
-function knurlLines(o: { r: number; length: number; pitch: number; angle: number; pattern: string }): Shape {
+/** (`on`: only where the face is, at this angle and height; null for all of it) */
+function knurlLines(o: { r: number; length: number; pitch: number; angle: number; pattern: string }, on: ((angle: number, z: number) => boolean) | null): Shape | null {
   const nA = Math.max(8, Math.round((2 * Math.PI * o.r) / o.pitch));
   const pA = (2 * Math.PI) / nA;
   const r = o.r + Math.max(0.01, o.r * 0.004), L = o.length;
   const wires: Topo[] = [];
   if (o.pattern === "straight") {
-    for (let k = 0; k < nA; k++) { const a = k * pA; wires.push(K.line([r * Math.cos(a), r * Math.sin(a), 0], [r * Math.cos(a), r * Math.sin(a), L])); }
+    for (let k = 0; k < nA; k++) { const a = k * pA; for (const [p, q] of on ? stretches(L, 0.5, (z) => on(a, z)) : [[0, L]]) if (q - p > 1e-3) wires.push(K.line([r * Math.cos(a), r * Math.sin(a), p], [r * Math.cos(a), r * Math.sin(a), q])); }
   } else {
     const alpha = (Math.max(10, Math.min(60, o.angle)) * Math.PI) / 180;
     const nZ = Math.max(1, Math.round(L / ((pA * o.r) / Math.tan(alpha))));
     const lead = (L / nZ) * nA; // a ridge climbs one lattice cell per cell across: this far per turn
     for (const left of [false, true]) {
+      if (on) {
+        const turn = (z: number) => ((left ? -1 : 1) * 2 * Math.PI * z) / lead;
+        for (let k = 0; k < nA; k++) for (const [p, q] of stretches(L, 0.5, (z) => on(k * pA + turn(z), z))) if (q - p > 1e-3) wires.push(K.helix(lead, q - p, r, [0, 0, 0], [0, 0, 1], left).rotate(((k * pA + turn(p)) * 180) / Math.PI, [0, 0, 0], [0, 0, 1]).translate([0, 0, p]));
+        continue;
+      }
       const base = K.helix(lead, L, r, [0, 0, 0], [0, 0, 1], left);
       for (let k = 0; k < nA; k++) wires.push(k ? base.clone().rotate((k * 360) / nA, [0, 0, 0], [0, 0, 1]) : base);
     }
   }
-  return K.compound(wires);
+  return wires.length ? K.compound(wires) : null;
 }
-// ---------------------------------------------------------------- shell, the long way
-function shellByOffset(shape: Shape, open: Face[], th: number): Shape {
-  const v0 = shape.volume();
-  // the inside: the part offset inwards by the wall. Rounded edges smaller than the wall can't be offset as they
-  // are, so a few ways are tried, the first that gives a sound solid smaller than the part wins
-  // (a wall exactly as thick as a rounding's radius squeezes it to nothing: a hair thinner then)
-  const modes: OffsetMode[] = ["arc", "intersection", "simple"];
-  for (const t of [th, th * 0.99]) for (const mode of modes) {
-    try {
-      const inner = K.offsetSolid(shape, -t, mode);
-      if (!inner) continue;
-      const vi = inner.volume();
-      if (!(vi > 0 && vi < v0) || !validSolid(inner)) continue;
-      let res = shape.cut(inner);
-      for (const f of open) {
-        const n = faceNormal(f);
-        res = res.cut(f.extrude(scale(n, -(th * 1.02 + 0.01))));
-      }
-      if (!isEmpty(res) && validSolid(res)) return res;
-    } catch { /* the next way */ }
-  }
-  throw new Error("Couldn't hollow that shape — try a thinner wall, or open a different face");
-}
-
 // ---------------------------------------------------------------- printer tolerances
 /**
  * A copy of the document with `extra` mm more clearance per side on every thread (Thread steps and tapped holes)

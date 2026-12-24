@@ -75,7 +75,7 @@ export function parseStep(text: string): Map<number, Ent> {
 
 import {
   type Curve, type Surface, type FaceSpec, type Frame, add, sub, mul, dot, cross, len, unit, anyPerp, arc, reverse, isClamped,
-  homogeneous, cartesian, clamp, turned, revolve, seamAngle, turnFrame, tubeAngle, widestGap, room, surfaceAt, fitSurface,
+  homogeneous, cartesian, clamp, turned, revolve, seamAngle, turnFrame, tubeAngle, widestGap, room, surfaceAt, fitSurface, sphereSurface, torusSurface, planeSurface, lineCurve,
 } from "../nurbs";
 export type { Curve, Surface, FaceSpec };
 /** a point's angle round frame f's z axis, from f.x */
@@ -98,8 +98,31 @@ const ofFrame = (f: Frame): Xf => ({ R: [[f.x[0], f.y[0], f.z[0]], [f.x[1], f.y[
 const inverse = (m: Xf): Xf => { const R: [V3, V3, V3] = [[m.R[0][0], m.R[1][0], m.R[2][0]], [m.R[0][1], m.R[1][1], m.R[2][1]], [m.R[0][2], m.R[1][2], m.R[2][2]]]; return { R, t: mul([dot(R[0], m.t), dot(R[1], m.t), dot(R[2], m.t)], -1) }; };
 
 // ---------------------------------------------------------------- reading geometry
+/** splines written without their knots: a Bézier's pieces, evenly spaced from end to end, or evenly spaced right through */
+const SPACING = ["BEZIER", "QUASI_UNIFORM", "UNIFORM"];
+function spaced(kind: string, p: number, n: number): number[] {
+  if (kind === "UNIFORM") return Array.from({ length: n + p + 1 }, (_, i) => i - p);
+  const ends = (k: number) => Array(p + 1).fill(k), pieces = kind === "BEZIER" ? (n - 1) / p : n - p;
+  const inner = Array.from({ length: Math.round(pieces) - 1 }, (_, i) => Array(kind === "BEZIER" ? p : 1).fill(i + 1)).flat();
+  return [...ends(0), ...inner, ...ends(Math.round(pieces))];
+}
+/** a stretch of a hyperbola (radii r1, r2; how far along by its own angle) or a parabola (r2 = 0, focal length r1), as a
+ *  rational quadratic, in pieces short enough to be even along */
+function conic(f: Frame, r1: number, r2: number, u0: number, u1: number): Curve {
+  const n = r2 ? Math.max(1, Math.ceil((u1 - u0) / 1.5)) : 1, d = (u1 - u0) / n, w = r2 ? Math.cosh(d / 2) : 1;
+  const at = (x: number, y: number): V3 => add(f.o, add(mul(f.x, x), mul(f.y, y)));
+  const on = (u: number) => (r2 ? at(r1 * Math.cosh(u), r2 * Math.sinh(u)) : at(r1 * u * u, 2 * r1 * u));
+  const P: number[] = [...on(u0)], W = [1], U = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const a = u0 + i * d, b = a + d, m = a + d / 2;
+    P.push(...(r2 ? at((r1 * Math.cosh(m)) / w, (r2 * Math.sinh(m)) / w) : at(r1 * a * b, r1 * (a + b))), ...on(b)); W.push(w, 1);
+    if (i < n - 1) U.push(i + 1, i + 1);
+  }
+  return { p: 2, U: [...U, n, n, n], P, W: r2 ? W : null };
+}
 class Reader {
   scale = 1;   // file length unit → mm
+  turn = 1;    // file angle unit → radians (Creo writes degrees)
   /** where the part being read sits (an assembly places each part) */
   xf: Xf = ID;
   constructor(readonly ents: Map<number, Ent>) {}
@@ -142,12 +165,20 @@ class Reader {
     return this.point(e.args[1]);
   }
 
-  /** the curve under an edge: SURFACE_CURVE / SEAM_CURVE carry it as their first item */
-  baseCurve(a: Arg): Ent {
-    let e = this.ent(a);
-    while (e.type === "SURFACE_CURVE" || e.type === "SEAM_CURVE" || e.type === "INTERSECTION_CURVE") e = this.ent(e.args[1]);
-    return e;
+  /** the curve under an edge: SURFACE_CURVE / SEAM_CURVE carry it as their first item, a TRIMMED_CURVE is a stretch of
+   *  another, run the other way when `back` */
+  curveOf(a: Arg): { e: Ent; back: boolean } {
+    let e = this.ent(a), back = false;
+    for (let k = 0; k < 20; k++) {
+      if (e.type === "SURFACE_CURVE" || e.type === "SEAM_CURVE" || e.type === "INTERSECTION_CURVE") e = this.ent(e.args[1]);
+      else if (e.type === "TRIMMED_CURVE") { if (e.args[4] === false) back = !back; e = this.ent(e.args[1]); }
+      else break;
+    }
+    return { e, back };
   }
+  baseCurve(a: Arg): Ent { return this.curveOf(a).e; }
+  /** a line's point and direction */
+  line(e: Ent): { o: V3; d: V3 } { return { o: this.point(e.args[1]), d: this.dir(this.ent(e.args[2]).args[1]) }; }
   /** a B-spline curve's NURBS: control points, weights (rational), every knot */
   bsplineCurve(e: Ent): Curve {
     const main = this.part(e, "B_SPLINE_CURVE");
@@ -155,7 +186,13 @@ class Reader {
     let p: number, cps: Arg[], mults: number[], knots: number[];
     if (e.type === "B_SPLINE_CURVE_WITH_KNOTS") { p = e.args[1] as number; cps = e.args[2] as Arg[]; mults = e.args[6] as number[]; knots = e.args[7] as number[]; }
     else if (main && wk) { p = main[0] as number; cps = main[1] as Arg[]; mults = wk[0] as number[]; knots = wk[1] as number[]; }
-    else return refuse(`the curve ${e.type}`);
+    else {
+      // (its knots go without saying: a Bézier's, or evenly spaced)
+      const kind = SPACING.find((k) => this.part(e, `${k}_CURVE`));
+      if (!kind) return refuse(`the curve ${e.type}`);
+      [p, cps] = main ? [main[0] as number, main[1] as Arg[]] : [e.args[1] as number, e.args[2] as Arg[]];
+      knots = spaced(kind, p, cps.length); mults = knots.map(() => 1);
+    }
     const P: number[] = [];
     for (const c of cps) P.push(...this.point(c));
     const U: number[] = [];
@@ -170,8 +207,24 @@ class Reader {
   /** the NURBS of an edge's curve between its two vertices, running from `a` to `b` (which way round the curve
    *  goes: `along` its own direction or not) */
   edgeCurve(curve: Arg, a: V3, b: V3, along: boolean, closed: boolean): Curve {
-    const e = this.baseCurve(curve);
+    const { e, back } = this.curveOf(curve);
+    if (back) along = !along;
     switch (e.type) {
+      case "HYPERBOLA": case "PARABOLA": {
+        // (a cone or a cylinder cut along its axis: a stretch of the curve is exactly a rational quadratic)
+        const f = this.frame(e.args[1]), hyper = e.type === "HYPERBOLA";
+        const r1 = (e.args[2] as number) * this.scale, r2 = hyper ? (e.args[3] as number) * this.scale : 0;
+        const at = (q: V3) => { const y = dot(sub(q, f.o), f.y); return hyper ? Math.asinh(y / r2) : y / (2 * r1); };
+        const u0 = at(along ? a : b), u1 = at(along ? b : a);
+        if (!(u1 > u0)) return { p: 1, U: [0, 0, 1, 1], P: [...a, ...b], W: null };
+        const c = conic(f, r1, r2, u0, u1);
+        return along ? c : reverse(c);
+      }
+      case "POLYLINE": {
+        const ps = (e.args[1] as Arg[]).map((q) => this.point(q)), U = [0];
+        for (let i = 1; i < ps.length; i++) U.push(U[i - 1] + Math.max(1e-12, len(sub(ps[i], ps[i - 1]))));
+        return { p: 1, U: [0, ...U, U[U.length - 1]], P: ps.flat(), W: null, from: a, to: b, along };
+      }
       case "LINE": return { p: 1, U: [0, 0, 1, 1], P: [...a, ...b], W: null };
       case "CIRCLE": case "ELLIPSE": {
         const f = this.frame(e.args[1]);
@@ -185,7 +238,7 @@ class Reader {
         return along ? c : reverse(c);
       }
       case "B_SPLINE_CURVE_WITH_KNOTS": default: {
-        if (e.type !== "B_SPLINE_CURVE_WITH_KNOTS" && !e.parts?.some((x) => x.type === "B_SPLINE_CURVE")) return refuse(`the curve ${e.type}`);
+        if (e.type !== "B_SPLINE_CURVE_WITH_KNOTS" && !e.parts?.some((x) => x.type === "B_SPLINE_CURVE") && !SPACING.some((k) => e.type === `${k}_CURVE`)) return refuse(`the curve ${e.type}`);
         const c = this.bsplineCurve(e);
         // (a straight B-spline is a line, from vertex to vertex, as a LINE is: WASMLib writes every line this way)
         if (c.p === 1 && c.P.length === 6 && !closed) return { p: 1, U: [0, 0, 1, 1], P: [...a, ...b], W: null };
@@ -204,23 +257,21 @@ class Reader {
   /** `off`: the surface moved that far along its normal (an offset surface) */
   surfaceOf(e: Ent, pts: V3[], seams: V3[][], off: number): Surface {
     if (e.type === "OFFSET_SURFACE") return this.surfaceOf(this.ent(e.args[1]), pts, seams, off + (e.args[2] as number) * this.scale);
+    // (part of a surface: the face's own edges say which)
+    if (e.type === "RECTANGULAR_TRIMMED_SURFACE") { if ((e.args[6] !== false) !== (e.args[7] !== false)) refuse("a surface trimmed inside out"); return this.surfaceOf(this.ent(e.args[1]), pts, seams, off); }
     if (off && !["PLANE", "CYLINDRICAL_SURFACE", "CONICAL_SURFACE", "SPHERICAL_SURFACE", "TOROIDAL_SURFACE"].includes(e.type)) return offsetFit(this.surfaceOf(e, pts, seams, 0), off);
     // a seam running along the axis (a meridian: its points at one angle round it), or round it (at one height)
     const along = (f: Frame) => seams.find((q) => q.length > 1 && q.every((x) => Math.abs(ang(f, x) - ang(f, q[0])) < 1e-6 || Math.hypot(dot(sub(x, f.o), f.x), dot(sub(x, f.o), f.y)) < 1e-9))?.find((x) => Math.hypot(dot(sub(x, f.o), f.x), dot(sub(x, f.o), f.y)) > 1e-9);
     const roundAxis = (f: Frame) => turnFrame(f, seamAngle(f, pts, along(f)));
     switch (e.type) {
       case "PLANE": {
-        const f0 = this.frame(e.args[1]), f = { ...f0, o: add(f0.o, mul(f0.z, off)) };
-        let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
-        for (const q of pts) { const d = sub(q, f.o); const u = dot(d, f.x), v = dot(d, f.y); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
-        [u0, u1] = room(u0, u1); [v0, v1] = room(v0, v1);
-        const at = (u: number, v: number) => add(f.o, add(mul(f.x, u), mul(f.y, v)));
-        return { p: 1, q: 1, U: [0, 0, 1, 1], V: [0, 0, 1, 1], nu: 2, nv: 2, P: [...at(u0, v0), ...at(u0, v1), ...at(u1, v0), ...at(u1, v1)], W: null };
+        const f0 = this.frame(e.args[1]);
+        return this.flat({ ...f0, o: add(f0.o, mul(f0.z, off)) }, pts);
       }
       case "CYLINDRICAL_SURFACE": case "CONICAL_SURFACE": {
         const f = roundAxis(this.frame(e.args[1]));
         // (moved along its normal, a cone keeps its angle: its radius grows by off / cos of it)
-        const half = e.type === "CONICAL_SURFACE" ? (e.args[3] as number) : 0;
+        const half = e.type === "CONICAL_SURFACE" ? this.angle(e.args[3] as number) : 0;
         const r = (e.args[2] as number) * this.scale + off / Math.cos(half), tan = Math.tan(half);
         let [v0, v1] = [Infinity, -Infinity];
         for (const q of pts) { const v = dot(sub(q, f.o), f.z); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
@@ -239,27 +290,29 @@ class Reader {
         // frame, and goes on with the file's)
         const f = this.frame(e.args[1]);
         const r = (e.args[2] as number) * this.scale + off;
-        const h = arc({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, -Math.PI / 2, Math.PI / 2);
-        const prof: [number, number][] = [];
-        for (let i = 0; i < h.W!.length; i++) prof.push([h.P[3 * i], h.P[3 * i + 1]]);
-        return turned(f, prof, h.W!, 2, h.U);
+        return sphereSurface(f, r);
       }
-      case "TOROIDAL_SURFACE": {
+      case "DEGENERATE_TOROIDAL_SURFACE": case "TOROIDAL_SURFACE": {
         const f = roundAxis(this.frame(e.args[1]));
         const R = (e.args[2] as number) * this.scale, r = (e.args[3] as number) * this.scale + off;
+        // (a tube wider than its ring is round: only the outside of it, as far as the axis)
+        if (r > R + 1e-9) { if (e.type === "DEGENERATE_TOROIDAL_SURFACE" && e.args[4] === false) refuse("the inside of a ring that crosses itself"); const w = Math.acos(-R / r); return torusSurface(f, R, r, -w, w); }
         // and the seam round the tube: at the face's own (a circle round the axis), or where the face doesn't reach
         const round = seams.find((q) => q.length > 1 && q.every((x) => Math.abs(tubeAngle(f, R, x) - tubeAngle(f, R, q[0])) < 1e-6));
         const phi = round ? tubeAngle(f, R, round[0]) : widestGap(pts.map((q) => tubeAngle(f, R, q)));
-        const c = arc({ o: [R, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, phi, phi + 2 * Math.PI);
-        const prof: [number, number][] = [];
-        for (let i = 0; i < c.W!.length; i++) prof.push([c.P[3 * i], c.P[3 * i + 1]]);
-        return turned(f, prof, c.W!, 2, c.U);
+        return torusSurface(f, R, r, phi, phi + 2 * Math.PI);
       }
       case "SURFACE_OF_REVOLUTION": {
-        const c = this.fullCurve(e.args[1]);
         const ax = this.ent(e.args[2]);
         if (ax.type !== "AXIS1_PLACEMENT") refuse(`a revolution axis given as ${ax.type}`);
         const o = this.point(ax.args[1]), z = ax.args[2] ? this.dir(ax.args[2]) : [0, 0, 1] as V3;
+        const base = this.curveOf(e.args[1]);
+        if (base.e.type === "LINE" && Math.abs(dot(this.line(base.e).d, z)) < 1e-9) {
+          // (a line square to the axis: a flat face, facing the way turning it makes it)
+          const { o: p, d } = this.line(base.e), r = sub(sub(p, o), mul(z, dot(sub(p, o), z))), out = len(r) > 1e-9 ? dot(d, r) : 1, n = mul(z, (out > 0) === base.back ? 1 : -1);
+          return this.flat({ o: p, x: anyPerp(n), y: cross(n, anyPerp(n)), z: n }, pts);
+        }
+        const c = base.e.type === "LINE" ? this.lineAlong(base.e, base.back, o, z, pts) : this.fullCurve(e.args[1]);
         // angles round the axis measured from where the curve is (its first point off the axis)
         let x: V3 | null = null;
         for (let i = 0; i < c.P.length / 3 && !x; i++) { const d = sub([c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]], o), rr = sub(d, mul(z, dot(d, z))); if (len(rr) > 1e-9) x = unit(rr); }
@@ -267,10 +320,11 @@ class Reader {
         return revolve(c, o, z, seamAngle(f, pts, along(f)));
       }
       case "SURFACE_OF_LINEAR_EXTRUSION": {
-        const c = this.fullCurve(e.args[1]);
         const ve = this.ent(e.args[2]);
         if (ve.type !== "VECTOR") refuse(`an extrusion given as ${ve.type}`);
-        const d = this.dir(ve.args[1]);
+        const d = this.dir(ve.args[1]), base = this.curveOf(e.args[1]);
+        if (base.e.type === "LINE") { const { o, d: l } = this.line(base.e), n = unit(cross(base.back ? mul(l, -1) : l, d)); return this.flat({ o, x: l, y: cross(n, l), z: n }, pts); }
+        const c = this.fullCurve(e.args[1]);
         // how far along the extrusion the face reaches: its points' heights, give or take the curve's own spread
         let [v0, v1] = [Infinity, -Infinity], spread = 0;
         const c0: V3 = [c.P[0], c.P[1], c.P[2]];
@@ -283,14 +337,37 @@ class Reader {
         return { p: c.p, q: 1, U: c.U, V: [0, 0, 1, 1], nu: n, nv: 2, P, W: c.W ? c.W.flatMap((w) => [w, w]) : null };
       }
       default: {
-        if (e.type !== "B_SPLINE_SURFACE_WITH_KNOTS" && !e.parts?.some((x) => x.type === "B_SPLINE_SURFACE")) return refuse(`the surface ${e.type}`);
+        if (e.type !== "B_SPLINE_SURFACE_WITH_KNOTS" && !e.parts?.some((x) => x.type === "B_SPLINE_SURFACE") && !SPACING.some((k) => e.type === `${k}_SURFACE`)) return refuse(`the surface ${e.type}`);
         return this.bsplineSurface(e);
       }
     }
   }
+  /** an angle in the file's units, in radians (one that can't be a cone's half in radians was meant in degrees) */
+  angle(a: number): number { const t = a * this.turn; return Math.abs(t) < Math.PI / 2 ? t : (a * Math.PI) / 180; }
+  /** a flat surface reaching a little past the points */
+  flat(f: Frame, pts: V3[]): Surface {
+    let [u0, u1, v0, v1] = [Infinity, -Infinity, Infinity, -Infinity];
+    for (const q of pts) { const d = sub(q, f.o); const u = dot(d, f.x), v = dot(d, f.y); u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    [u0, u1] = room(u0, u1); [v0, v1] = room(v0, v1);
+    return planeSurface(f, u0, u1, v0, v1);
+  }
+  /** as much of an endless line as a face turned from it needs: past the points' heights, short of where it meets the axis */
+  lineAlong(e: Ent, back: boolean, o: V3, z: V3, pts: V3[]): Curve {
+    const { o: p, d } = this.line(e), k = dot(d, z), h0 = dot(sub(p, o), z);
+    let [t0, t1] = [Infinity, -Infinity];
+    for (const q of pts) { const t = (dot(sub(q, o), z) - h0) / k; t0 = Math.min(t0, t); t1 = Math.max(t1, t); }
+    const lo = t0, hi = t1; [t0, t1] = room(t0, t1);
+    const r0 = sub(sub(p, o), mul(z, h0)), rd = sub(d, mul(z, k)), rr = dot(rd, rd);
+    if (rr > 1e-18) { const m = -dot(r0, rd) / rr; if (len(add(r0, mul(rd, m))) < 1e-7) { if (m >= hi - 1e-7) t1 = Math.min(t1, m); else if (m <= lo + 1e-7) t0 = Math.max(t0, m); } }
+    const a = add(p, mul(d, t0)), b = add(p, mul(d, t1));
+    return back ? lineCurve(b, a) : lineCurve(a, b);
+  }
   /** a whole curve (for surfaces swept from one) as NURBS */
   fullCurve(a: Arg): Curve {
-    const e = this.baseCurve(a);
+    const w = this.curveOf(a), c = this.wholeCurve(w.e);
+    return w.back ? reverse(c) : c;
+  }
+  wholeCurve(e: Ent): Curve {
     if (e.type === "CIRCLE" || e.type === "ELLIPSE") {
       const f = this.frame(e.args[1]);
       const rx = (e.args[2] as number) * this.scale;
@@ -309,7 +386,12 @@ class Reader {
     } else if (main && wk) {
       [p, q] = [main[0] as number, main[1] as number]; rows = main[2] as Arg[][];
       [mu, mv, ku, kv] = [wk[0] as number[], wk[1] as number[], wk[2] as number[], wk[3] as number[]];
-    } else return refuse(`the surface ${e.type}`);
+    } else {
+      const kind = SPACING.find((k) => this.part(e, `${k}_SURFACE`));
+      if (!kind) return refuse(`the surface ${e.type}`);
+      [p, q, rows] = main ? [main[0] as number, main[1] as number, main[2] as Arg[][]] : [e.args[1] as number, e.args[2] as number, e.args[3] as Arg[][]];
+      ku = spaced(kind, p, rows.length); kv = spaced(kind, q, rows[0].length); mu = ku.map(() => 1); mv = kv.map(() => 1);
+    }
     const P: number[] = [];
     for (const row of rows) for (const c of row) P.push(...this.point(c));
     const U: number[] = [], V: number[] = [];
@@ -394,6 +476,23 @@ function lengthScale(ents: Map<number, Ent>): number {
     }
   }
   return firstLengthUnit(ents);
+}
+/** the file's angle unit in radians: 1, or a degree */
+function angleScale(ents: Map<number, Ent>): number {
+  for (const e of ents.values()) {
+    const g = e.parts?.find((p) => p.type === "GLOBAL_UNIT_ASSIGNED_CONTEXT");
+    for (const u of (g?.args[0] as Arg[]) ?? []) {
+      const ue = u instanceof Ref ? ents.get(u.id) : undefined;
+      if (!ue?.parts?.some((p) => p.type === "PLANE_ANGLE_UNIT")) continue;
+      const conv = ue.parts.find((p) => p.type === "CONVERSION_BASED_UNIT");
+      if (!conv) return 1;
+      const m = conv.args[1] instanceof Ref ? ents.get(conv.args[1].id) : undefined, v = m?.args?.[0] ?? m?.parts?.find((p) => p.type === "MEASURE_WITH_UNIT")?.args[0];
+      const k = v instanceof Typed ? Number(v.args[0]) : typeof v === "number" ? v : NaN;
+      if (Number.isFinite(k) && k > 0) return k;
+      return String(conv.args[0]).toUpperCase().startsWith("DEG") ? Math.PI / 180 : 1;
+    }
+  }
+  return 1;
 }
 /** (a file without a unit context: the first length unit in it) */
 function firstLengthUnit(ents: Map<number, Ent>): number {
@@ -535,6 +634,7 @@ function readSolids(text: string): { faces: FaceSpec[]; solid: boolean; voids: F
   const ents = parseStep(text);
   const R = new Reader(ents);
   R.scale = lengthScale(ents);
+  R.turn = angleScale(ents);
   const shells: { group: Arg[]; solid: boolean; xf: Xf }[] = [];
   for (const { item: e, xf } of placedItems(ents, R)) {
     if (e.type === "MANIFOLD_SOLID_BREP") shells.push({ group: [e.args[1]], solid: true, xf });
@@ -573,7 +673,7 @@ function face(R: Reader, a: Arg): FaceSpec {
   if (e.type !== "ADVANCED_FACE" && e.type !== "FACE_SURFACE") refuse(`the face ${e.type}`);
   const bounds = e.args[1] as Arg[];
   const same = e.args[3] !== false;
-  const loops: { curves: Curve[]; senses: number[]; pts: V3[]; outer: boolean }[] = [];
+  const loops: { curves: Curve[]; senses: number[]; ids: number[]; pts: V3[]; outer: boolean }[] = [];
   // a closed surface's seam: an edge the face uses twice (once each way). Its points say where the seam goes.
   const uses = new Map<number, number>(), seamPts = new Map<number, V3[]>();
   for (const b of bounds) {
@@ -585,7 +685,7 @@ function face(R: Reader, a: Arg): FaceSpec {
     const outer = be.type === "FACE_OUTER_BOUND";
     const loop = R.ent(be.args[1]);
     const sense = be.args[2] !== false;
-    if (loop.type === "VERTEX_LOOP") { loops.push({ curves: [], senses: [], pts: [R.vertex(loop.args[1])], outer }); continue; }
+    if (loop.type === "VERTEX_LOOP") { loops.push({ curves: [], senses: [], ids: [], pts: [R.vertex(loop.args[1])], outer }); continue; }
     if (loop.type !== "EDGE_LOOP") refuse(`the loop ${loop.type}`);
     let items = (loop.args[1] as Arg[]).map((oe) => {
       const o = R.ent(oe);
@@ -596,19 +696,19 @@ function face(R: Reader, a: Arg): FaceSpec {
       if (o.args[3] instanceof Ref && (uses.get(o.args[3].id) ?? 0) > 1) seamPts.set(o.args[3].id, [v0, v1]);
       const fwd = o.args[4] !== false;              // this use runs start → end of the edge
       const sameSense = ec.args[4] !== false;       // the edge runs along its curve
-      return { from: fwd ? v0 : v1, to: fwd ? v1 : v0, curve: ec.args[3], along: sameSense === fwd, closed: ec.args[1] instanceof Ref && ec.args[2] instanceof Ref && (ec.args[1] as Ref).id === (ec.args[2] as Ref).id };
+      return { id: o.args[3] instanceof Ref ? o.args[3].id : -1, from: fwd ? v0 : v1, to: fwd ? v1 : v0, curve: ec.args[3], along: sameSense === fwd, closed: ec.args[1] instanceof Ref && ec.args[2] instanceof Ref && (ec.args[1] as Ref).id === (ec.args[2] as Ref).id };
     });
     if (!sense) items = items.reverse().map((it) => ({ ...it, from: it.to, to: it.from, along: !it.along }));
-    const curves: Curve[] = [], pts: V3[] = [];
+    const curves: Curve[] = [], pts: V3[] = [], ids: number[] = [];
     for (const it of items) {
       // a point-sized edge (a cone's tip, a sphere's pole) adds nothing to the loop
       if (!it.closed && len(sub(it.from, it.to)) < 1e-9) { const be2 = R.baseCurve(it.curve); if (be2.type === "LINE" || be2.type === "CIRCLE") continue; }
       const c = R.edgeCurve(it.curve, it.from, it.to, it.along, it.closed);
-      curves.push(c);
+      curves.push(c); ids.push(it.id);
       for (let i = 0; i < c.P.length / 3; i++) pts.push([c.P[3 * i], c.P[3 * i + 1], c.P[3 * i + 2]]);
       pts.push(it.from, it.to);
     }
-    loops.push({ curves, senses: curves.map(() => 1), pts, outer });
+    loops.push({ curves, senses: curves.map(() => 1), ids, pts, outer });
   }
   const allPts = loops.flatMap((l) => l.pts);
   const surface = R.surface(e.args[2], allPts, [...seamPts.values()]);
@@ -625,5 +725,5 @@ function face(R: Reader, a: Arg): FaceSpec {
     });
   }
   const ordered = outerIdx > 0 ? [loops[outerIdx], ...loops.filter((_, i) => i !== outerIdx)] : loops;
-  return { surface, reversed: !same, loops: ordered.filter((l) => l.curves.length).map((l) => ({ curves: l.curves, senses: l.senses })) };
+  return { surface, reversed: !same, loops: ordered.filter((l) => l.curves.length).map((l) => ({ curves: l.curves, senses: l.senses, ids: l.ids })) };
 }

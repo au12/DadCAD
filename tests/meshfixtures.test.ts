@@ -58,7 +58,9 @@ const holeCount = (r: any) => (r.steps ?? []).filter((s: any) => s.type === "hol
   check("real file: bracket comes back as sketches and extrusions", r.kind === "solid" && r.report.tree?.sketches >= 2 && r.report.kept === 0, `${r.kind} ${JSON.stringify(r.report?.tree)} kept ${r.report?.kept}`);
   const holes = (r.steps ?? []).filter((s: any) => s.type === "hole");
   check("real file: …its eight counterbored holes as two Hole steps, each a 2 × 2 grid", holes.length === 2 && holes.every((h: any) => h.kind === "counterbore" && h.pattern === "grid" && holePositions(h, Number).length === 4), JSON.stringify(holes.map((h: any) => [h.name, h.kind, h.pattern, h.points.length])));
-  check("real file: …and its rounds as fillet steps", edges(r, "fillet") >= 40, JSON.stringify(r.steps?.map((s: any) => [s.type, s.radius, s.edges?.length])));
+  // (its four upright corners, one edge between the plates, and the thirteen edges round its rib, all of one size: each once. Until v0.28 35 edges in six
+  // steps, the same few over and over, one of the rib's rounds 1.05 mm for 1.1)
+  check("real file: …and its rounds as fillet steps", JSON.stringify(r.steps.filter((s: any) => s.type === "fillet").map((s: any) => [s.radius, s.edges.length])) === '[["6.15",4],["3",1],["1.1",13]]', JSON.stringify(r.steps?.map((s: any) => [s.type, s.radius, s.edges?.length])));
   const t = await rebuilt(r);
   check("real file: …and built from those steps it's the same part", !t.problems.length && near(t.volume("imp"), vol, 2e-3), `${t.problems.join("; ")} ${t.volume("imp")} vs ${vol}`);
 }
@@ -103,7 +105,8 @@ for (const name of ["bracket1.5.stl", "bracket2.stl"]) {
 {
   const bytes = file("moonswatch-pusher.stl"), vol = (await prepareJoined(bytes, "x.stl")).meshVolume;
   const r: any = await meshToSolid(bytes, "moonswatch-pusher.stl", { units: "mm" });
-  check("real file: pusher's two stacked shapes are joined into one first", r.report.warnings.some((w: string) => /joined into one/.test(w)) && near(vol, 26.314, 1e-3), `${r.report.warnings.join(" | ")} ${vol}`);
+  // (26.314 mm³ as it's cut; 26.482 with what its rounds' 32 flat sides cut off made up for)
+  check("real file: pusher's two stacked shapes are joined into one first", r.report.warnings.some((w: string) => /joined into one/.test(w)) && near(vol, 26.482, 1e-3), `${r.report.warnings.join(" | ")} ${vol}`);
   check("real file: …Auto keeps to the tolerance its 32-sided rounds were cut to, not the 0.001 mm its size would ask", near(r.report.autoTol, 0.01, 1e-6) && r.report.tol === r.report.autoTol, `${r.report.tol} / ${r.report.autoTol}`);
   check("real file: …and it comes back as one profile sketch spun round, fully defined", r.kind === "solid" && r.report.tree?.kind === "revolve" && r.report.tree?.defined === 1, `${r.kind} ${JSON.stringify(r.report?.tree)}`);
   const sk = (r.tree ?? []).find((s: any) => s.type === "sketch");

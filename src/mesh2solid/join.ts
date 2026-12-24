@@ -13,7 +13,9 @@ let manifold: Promise<M> | null = null;
 /** where Manifold's .wasm is, when the bundler moved it (the worker says) */
 let wasmUrl: string | undefined;
 export function setJoinWasm(url: string) { wasmUrl = url; }
-function loadManifold(): Promise<M> {
+/** the one that's loaded already, when something else has */
+export function shareManifold(m: unknown) { manifold = Promise.resolve(m); }
+export function loadManifold(): Promise<M> {
   return (manifold ??= (async () => {
     const Module = (await import("manifold-3d")).default as any;
     const w = await Module(wasmUrl ? { locateFile: () => wasmUrl } : undefined);

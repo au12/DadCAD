@@ -3,6 +3,12 @@ import { TripleMap, UF, type V3, hyp } from "./la";
 
 export class MeshError extends Error {}
 
+/**
+ * The most triangles a mesh kept as a mesh is worked on with, or thereabouts: each can be a face to the kernel, some 4 kB of
+ * it in every step (a second to bring 20,000 in, half a second for a hole). A bigger mesh is thinned to as many. Until v0.28
+ * one of more than 4,000 wasn't taken at all.
+ */
+export const MESH_MOST = 20_000;
 /** triangle soup (9 floats per triangle) from STL (binary or ASCII) or OBJ. `skipped`: triangles left out because a
  *  corner wasn't a number (NaN, infinite, garbled) or, in an OBJ, named a vertex the file hasn't got */
 export type Soup = Float64Array & { skipped?: number };
@@ -318,7 +324,7 @@ export function volume(V: Float64Array, F: Int32Array, tris?: ArrayLike<number>)
   return s / 6;
 }
 
-/** ordered loops of boundary half-edges (a→b with no b→a) */
+/** ordered loops of boundary half-edges (a→b with no b→a), no corner twice in one: gaps that touch at a corner are two */
 export function boundaryLoops(F: Int32Array): number[][] {
   const n = F.length / 3;
   const key = (a: number, b: number) => a * 0x200000 + b;
@@ -336,16 +342,22 @@ export function boundaryLoops(F: Int32Array): number[][] {
   const loops: number[][] = [];
   for (const [a, b] of bnd) {
     if (used.has(key(a, b))) continue;
-    const loop = [a];
+    const loop = [a], at = new Map([[a, 0]]);
     let cur: [number, number] = [a, b];
     while (!used.has(key(cur[0], cur[1]))) {
-      used.add(key(cur[0], cur[1]));
-      loop.push(cur[1]);
-      const cand = (nxt.get(cur[1]) ?? []).filter((c) => !used.has(key(cur[1], c)));
+      const v = cur[1], back = at.get(v);
+      used.add(key(cur[0], v));
+      if (back === undefined) { at.set(v, loop.length); loop.push(v); }
+      else {
+        // (back at a corner of this loop: what came since is a loop of its own. Filled as one, a figure of eight's middle
+        // was joined to the corner twice over)
+        const own = loop.splice(back + 1); for (const x of own) at.delete(x);
+        if (own.length >= 2) loops.push([v, ...own]);
+      }
+      const cand = (nxt.get(v) ?? []).filter((c) => !used.has(key(v, c)));
       if (!cand.length) break;
-      cur = [cur[1], cand[0]];
+      cur = [v, cand[0]];
     }
-    if (loop[loop.length - 1] === loop[0]) loop.pop();
     if (loop.length >= 3) loops.push(loop);
   }
   return loops;

@@ -1,3 +1,4 @@
+// @wasmlib
 // Make this a step (v0.22): a round, hole or pocket still part of an imported solid, tapped, tried on its own — the
 // solid without it and the step that puts it back, checked against the solid, everything else left as it was.
 import { build, box, check, near, withWasmlib } from "./lib";

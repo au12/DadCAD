@@ -25,17 +25,26 @@ class Ctx {
   bigArea = Infinity;
   constructor(public topo: Topo, public tol: number, public types: fit.Analytic[], public smooth: number, public maxAngle: number,
     public threads: boolean, public budget: number) {
-    // coplanar groups
-    const nf = topo.nf, uf = new UF(nf);
-    for (let i = 0; i < topo.adjA.length; i++) if (topo.adjAngle[i] < COPLANAR) uf.union(topo.adjA[i], topo.adjB[i]);
-    const byRoot = new Map<number, number[]>();
-    for (let t = 0; t < nf; t++) { const r = uf.find(t); const l = byRoot.get(r); if (l) l.push(t); else byRoot.set(r, [t]); }
-    for (const g of byRoot.values()) {
-      if (g.length > 2) {
-        const V = topo.pts(topo.verts(g));
-        if (fit.maxDist(fit.fitPlane(V), V) > tol) { for (const t of g) this.groups.push([t]); continue; }
+    // coplanar groups: triangles that meet at under half a degree, as long as they lie on one plane. On a very finely cut mesh
+    // the bends of a round are gentler than that and it runs into the flat faces beside it: what doesn't lie on a plane is
+    // parted again at a fifth of the angle, and at a fifth of that
+    const nf = topo.nf;
+    let left: Int32Array | null = null;
+    for (const angle of [COPLANAR, COPLANAR / 5, COPLANAR / 25]) {
+      const uf = new UF(nf), byRoot = new Map<number, number[]>(), again: number[][] = [];
+      for (let i = 0; i < topo.adjA.length; i++) { const a = topo.adjA[i], b = topo.adjB[i]; if (topo.adjAngle[i] < angle && (!left || (left[a] && left[a] === left[b]))) uf.union(a, b); }
+      for (let t = 0; t < nf; t++) { if (left && !left[t]) continue; const r = uf.find(t); const l = byRoot.get(r); if (l) l.push(t); else byRoot.set(r, [t]); }
+      for (const g of byRoot.values()) {
+        if (g.length > 2) {
+          const V = topo.pts(topo.verts(g));
+          if (fit.maxDist(fit.fitPlane(V), V) > tol) { again.push(g); continue; }
+        }
+        this.groups.push(g);
       }
-      this.groups.push(g);
+      left = new Int32Array(nf);
+      again.forEach((g, i) => { for (const t of g) left![t] = i + 1; });
+      if (!again.length) break;
+      if (angle < COPLANAR / 24) for (const g of again) for (const t of g) this.groups.push([t]);
     }
     this.gid = new Int32Array(nf);
     this.groups.forEach((g, i) => { for (const t of g) this.gid[t] = i; });
@@ -127,11 +136,12 @@ function seedRegion(ctx: Ctx, seed: number, allowed: Set<number>, taken: Map<num
   }
   let best: [number[], Model] = [order.slice(0, 1), fit.clean(fit.fitPlane(ctx.topo.pts(ctx.topo.verts(ctx.groups[seed]))))];
   if (!ctx.stripLike(seed)) return best;
-  let k = 2;
+  // (a ring, or a cone, takes a dozen corners to know: with four or eight facets of it nothing fits, and with sixteen it does. Stopped at the
+  // first miss, a rod's rounded end came back as eight hundred facets, up to v0.27)
+  let k = 2, missed = 0;
   while (k <= order.length) {
     const m = ctx.fit(ctx.trisOf(order.slice(0, k)), null, k);
-    if (!m) break;
-    best = [order.slice(0, k), m];
+    if (m) { best = [order.slice(0, k), m]; missed = 0; } else if (++missed > 2) break;
     if (k === order.length) break;
     k = Math.min(k * 2, order.length);
   }
@@ -161,7 +171,9 @@ function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
     // (a finely cut CAD part — FreeCAD at its finest, say — fits its fillets a little loosely too: not organic)
     const organic = !ctx.cadLike && recent.length === 20 && [...recent].sort((a, b) => a - b)[10] > 0.25;
     // (how hard it tries is counted in triangles fitted, not seconds: a phone gets the same faces as a desktop)
-    if (tinyRun > 80 || organic || ctx.work > ctx.budget) {
+    // (nothing but scraps, seed after seed, is a sculpture; on a part with flat faces it may be the strips of its rounds, all as big as one another,
+    // their ends caught up in the corner beside them: 180 of them came before the first ball corner)
+    if (tinyRun > (ctx.cadLike ? 400 : 80) || organic || ctx.work > ctx.budget) {
       if ((globalThis as any).DBG) console.log("STOP growing:", { tinyRun, organic, ms: now() - t0, recent: recent.map((x) => +x.toFixed(2)), left: gs.filter((g) => !regionOf.has(g)).length, at: qi, of: queue.length });
       out.push([gs.filter((g) => !regionOf.has(g)), null]);
       break;
@@ -172,9 +184,11 @@ function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
     if ((globalThis as any).DBG) console.log("seed", seed, "groups", ctx.groups[seed].length, "strip", ctx.stripLike(seed), "->", rg.length, model.type, (model as any).radius ?? "");
     rg = rg.slice();
     for (const g of rg) regionOf.set(g, rid);
-    let tris = ctx.trisOf(rg);
+    const tris = ctx.trisOf(rg);
     const bigPlane = !ctx.stripLike(seed) && model.type === "plane";
     let nfit = tris.length, fails = 0;
+    // (a facet or two at a time say nothing by themselves about how wide the face is cut: as wide as what's been found of it will do)
+    const reach = () => Math.max(fit.centroidCap(ctx.tol), model.type === "plane" ? 0 : 1.1 * fit.maxDist(model, ctx.topo.regionData(tris).C)); let cap = reach();
     const rejected = new Set<number>();
     const heap = new Heap();
     for (const g0 of rg) for (const [n, a] of ctx.gadj[g0]) if (a < ctx.smooth && gsSet.has(n) && !regionOf.has(n)) heap.push(a, n);
@@ -183,19 +197,21 @@ function grow(ctx: Ctx, gs: number[]): [number[], Model | null][] {
       if (regionOf.has(g) || rejected.has(g)) continue;
       const gt = ctx.groups[g];
       const { V, C, N } = ctx.topo.regionData(gt);
-      let ok = fit.check(model, V, C, N, ctx.tol, ctx.maxAngle);
+      let ok = fit.check(model, V, C, N, ctx.tol, ctx.maxAngle, cap), refitted = false;
       if (!ok && !(bigPlane && rg.length === 1) && fails < 10) {
         const tys = model.type !== "plane" ? curved : ctx.types;
         const m2 = ctx.fit(tris.concat(gt), tys, rg.length + 1);
         if (m2) {
-          model = m2; ok = true; nfit = tris.length + gt.length;
+          model = m2; ok = true; nfit = tris.length + gt.length; refitted = true;
           for (const r of rejected) if (!regionOf.has(r)) heap.push(0, r);
           rejected.clear();
         } else fails++;
       }
       if (!ok) { rejected.add(g); continue; }
       rg.push(g); regionOf.set(g, rid);
-      tris = tris.concat(gt);
+      // (added to, not copied: a face of 200,000 triangles took a minute in copies of it)
+      for (const t of gt) tris.push(t);
+      if (refitted) cap = reach();
       for (const [n, a] of ctx.gadj[g]) if (!regionOf.has(n) && a < ctx.smooth && gsSet.has(n)) heap.push(a, n);
       if (tris.length > nfit * 1.3 && model.type !== "plane") {
         const d = ctx.topo.regionData(tris);
@@ -320,6 +336,9 @@ export function estimateSag(topo: Topo, smoothDeg = 40, skip?: Uint8Array): numb
     if (skip && (skip[topo.adjA[i]] || skip[topo.adjB[i]])) continue;
     const a = topo.adjE0[i], b = topo.adjE1[i];
     const h = Math.min(height(topo.adjA[i], a, b), height(topo.adjB[i], a, b));
+    // (two needles end to end, where one rounded edge runs into the next: they turn there, and it says nothing about how finely either is cut. A
+    // block with rounded edges looked as if it was cut to a millimetre, up to v0.27, and its flat faces went into its rounds)
+    const p = topo.vertex(a), q = topo.vertex(b); if (hyp(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 0.02 * h) continue;
     est.push((h * d) / 8);
   }
   if (est.length < 8) return 0.3;
@@ -379,7 +398,17 @@ function segmentIn(topo: Topo, o: SegmentOptions): Region[] {
   regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle); T("refine");
   regions = mergeSame(topo, regions, o.tol, ctx.maxAngle); T("mergeSame");
   regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle); T("absorb");
-  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle); T("refine2");
+  regions = refineBoundaries(topo, regions, o.tol, ctx.maxAngle);
+  // (a strip of a round that got cut off from the rest of it goes back, and then the one behind it can: a finely cut round's
+  // first strips lie flat enough to have gone with the face beside it)
+  for (let k = 0; k < 4; k++) {
+    const n = regions.length;
+    regions = absorbFragments(topo, regions, o.tol, ctx.maxAngle);
+    if (regions.length === n) break;
+    regions = mergeSame(topo, refineBoundaries(topo, regions, o.tol, ctx.maxAngle), o.tol, ctx.maxAngle);
+  }
+  regions = mergeSame(topo, claimOwn(topo, regions, o.tol, ctx.maxAngle), o.tol, ctx.maxAngle);
+  T("refine2");
   // leftovers that one primitive explains after all (growth gave up on them early)
   for (const r of regions) if (!r.model && r.tris.length >= 6) {
     const d = topo.regionData(r.tris);
@@ -391,6 +420,7 @@ function segmentIn(topo: Topo, o: SegmentOptions): Region[] {
   regions = absorbIntoThreads(topo, regions);
   regions = absorbSlivers(topo, regions, o.tol);
   regions = stripFillets(topo, regions, o.tol, ctx.maxAngle);
+  regions = claimLone(topo, regions, o.tol);
   T("threads");
   return renumber(regions);
 }
@@ -402,6 +432,27 @@ export function triLabels(topo: Topo, regions: Region[]): Int32Array {
   const L = new Int32Array(topo.nf).fill(-1);
   for (const r of regions) for (const t of r.tris) L[t] = r.id;
   return L;
+}
+
+/** places on a triangle, each with its weight, that give a smooth thing's mean over it: exact for anything up to the fifth power */
+const SEVEN: [number, number, number][] = [[0.225, 1 / 3, 1 / 3], ...[[0.1323941527885062, 0.0597158717897698], [0.1259391805448271, 0.7974269853530873]].flatMap(([w, a]) => { const b = (1 - a) / 2; return [[w, a, b], [w, b, a], [w, b, b]] as [number, number, number][]; })];
+/**
+ * How much more the part holds than its mesh does: a mesh's facets cut inside its round outsides, and into the round of its holes. Known, face by
+ * face, where the surface is: how far a facet lies off it on average is worked out from seven places on it (Gauss's; the middles of its sides alone were
+ * 8% short on a steep cone's, which run from a wide end to a narrow one). On
+ * a small ball cut to a tenth of a millimetre that's over a hundredth of it, which made a right part look wrong and hid a wrong one.
+ */
+export function sagVolume(topo: Topo, regions: Region[]): number {
+  let sum = 0; const F = topo.F, V = topo.V, TC = topo.TC, TN = topo.TN;
+  for (const r of regions) {
+    const m = r.model; if (!m || !isCurved(m.type)) continue;
+    for (const t of r.tris) {
+      let d = 0; const a = 3 * F[3 * t], b = 3 * F[3 * t + 1], c = 3 * F[3 * t + 2]; for (const [w, u, v] of SEVEN) { const z = 1 - u - v; d += w * fit.distance1(m, u * V[a] + v * V[b] + z * V[c], u * V[a + 1] + v * V[b + 1] + z * V[c + 1], u * V[a + 2] + v * V[b + 2] + z * V[c + 2]); }
+      const n = fit.normalAt(m, [TC[3 * t], TC[3 * t + 1], TC[3 * t + 2]]), out = n[0] * TN[3 * t] + n[1] * TN[3 * t + 1] + n[2] * TN[3 * t + 2];
+      sum -= Math.sign(out) * d * topo.TA[t];
+    }
+  }
+  return sum;
 }
 
 /** rid → {neighbour rid: [max dihedral angle, shared edge count]} */
@@ -518,9 +569,10 @@ function mergeSame(topo: Topo, regions: Region[], tol: number, maxAngle: number)
         const tris = r.tris.concat(o.tris);
         const { V, C, N } = topo.regionData(tris);
         let m: Model | null = fit.refine(r.model, V);
-        if (!fit.check(m, V, C, N, tol, maxAngle)) {
+        const cap = Math.max(fit.centroidCap(tol), bendOf(topo, r), bendOf(topo, o)), wide = (m: Model | null) => !!m && fit.check(m, V, C, N, tol, maxAngle, squarelyOn(m, V, tol) ? cap : undefined);
+        if (!wide(m)) {
           m = r.model;
-          if (!fit.check(m, V, C, N, tol, maxAngle)) {
+          if (!wide(m)) {
             if (r.model.type === "thread") { failed.add(key); continue; }
             m = isSpindle(r.model) ? fit.allowSpindle(() => fit.bestFit(V, C, N, tol, maxAngle, [r.model!.type as fit.Analytic])) : fit.bestFit(V, C, N, tol, maxAngle, [r.model.type]);
             if (!m) { failed.add(key); continue; }
@@ -631,7 +683,8 @@ function mergeClusters(topo: Topo, regions: Region[], tol: number, maxAngle: num
       if (topo.adjAngle[i] >= smooth) continue;
       for (const [x, y] of [[a, b], [b, a]]) { let m = shared.get(x); if (!m) shared.set(x, (m = new Map())); m.set(y, (m.get(y) ?? 0) + l); }
     }
-    const eligible = (r: Region | undefined) => !!r && r.kind !== "plane" && r.kind !== "thread";
+    // (one facet of a rod cut wide passes for a flat face: with enough of the others beside it, it's a rod's side again)
+    const eligible = (r: Region | undefined) => !!r && r.kind !== "thread" && (r.kind !== "plane" || r.tris.length <= 2);
     const consumed = new Set<number>();
     const merged: Region[] = [];
     const seeds = regions.filter((r) => eligible(r) && r.tris.length <= 400).sort((a, b) => a.tris.length - b.tris.length);
@@ -677,6 +730,23 @@ function mergeClusters(topo: Topo, regions: Region[], tol: number, maxAngle: num
   return regions;
 }
 
+/**
+ * How far a round face's own facets bend through: the most any of their sides is off it in the middle. An exporter that keeps to so many degrees
+ * a facet cuts a big round coarser than a small one, and where triangles run askew (round a hole in a rod's side) their creases say next to
+ * nothing: a plain rod with a hole across it came back as fifty faces until v0.28, every corner on the rod to a millionth, the middles
+ * a little further off than the small hole's facets are.
+ */
+const bends = new WeakMap<number[], number>();
+function bendOf(topo: Topo, r: Region): number {
+  let most = bends.get(r.tris); if (most !== undefined) return most; most = 0;
+  if (r.model && isCurved(r.kind) && r.tris.length >= 12) for (const t of r.tris) for (let k = 0; k < 3; k++) {
+    const a = topo.vertex(topo.F[3 * t + k]), b = topo.vertex(topo.F[3 * t + ((k + 1) % 3)]); most = Math.max(most, Math.abs(fit.distanceP(r.model, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2])));
+  }
+  bends.set(r.tris, (most = Math.min(0.3, 1.05 * most))); return most;
+}
+/** are these corners on a surface as near as makes no odds? (then their triangles may bend through as far as its own do) */
+const squarelyOn = (m: Model, V: ArrayLike<number>, tol: number) => { for (let i = 0; i < V.length; i += 3) if (Math.abs(fit.distanceP(m, [V[i], V[i + 1], V[i + 2]])) > tol / 8) return false; return true; };
+
 /** small curved fragments left at the edge of a big surface are folded back in when it still holds */
 function absorbFragments(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
   for (let pass = 0; pass < 10; pass++) {
@@ -693,7 +763,7 @@ function absorbFragments(topo: Topo, regions: Region[], tol: number, maxAngle: n
         const f = topo.regionData(r.tris);
         let m: Model = host.model!;
         const tris = host.tris.concat(r.tris);
-        if (!fit.check(m, f.V, f.C, f.N, tol, maxAngle)) {
+        if (!fit.check(m, f.V, f.C, f.N, tol, maxAngle) && !(squarelyOn(m, f.V, tol) && fit.check(m, f.V, f.C, f.N, tol, maxAngle, Math.max(fit.centroidCap(tol), bendOf(topo, host))))) {
           const d = topo.regionData(tris);
           m = fit.refine(m, d.V);
           if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) continue;
@@ -731,7 +801,7 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
     if (m.type === "plane" && !fit.check(m, new Float64Array(0), Float64Array.from(c), topo.TN.subarray(3 * t, 3 * t + 3), tol, maxAngle)) return Infinity;
     // a curved surface can pass through all three corners of a flat facet that isn't on it (the floor under a big
     // round's tangent line, say): its middle has to be on it too
-    if (m.type !== "plane" && Math.abs(fit.distance1(m, c[0], c[1], c[2])) > fit.centroidCap(tol)) return Infinity;
+    if (m.type !== "plane" && Math.abs(fit.distance1(m, c[0], c[1], c[2])) > (d <= tol / 8 ? Math.max(fit.centroidCap(tol), bendOf(topo, r)) : fit.centroidCap(tol))) return Infinity;
     return d;
   };
   const touched = new Set<number>();
@@ -755,7 +825,10 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
     }
     if (!moved) break;
   }
-  if (!touched.size) return regions;
+  return touched.size ? regrouped(topo, regions, L, touched, tol, maxAngle) : regions;
+}
+/** the regions as the labels have them now: what's in pieces split, and what changed fitted again */
+function regrouped(topo: Topo, regions: Region[], L: Int32Array, touched: Set<number>, tol: number, maxAngle: number): Region[] {
   const members = new Map<number, number[]>();
   for (let t = 0; t < topo.nf; t++) { const l = members.get(L[t]); if (l) l.push(t); else members.set(L[t], [t]); }
   const out: Region[] = [];
@@ -771,9 +844,9 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
       const d = topo.regionData(c);
       let m: Model | null = r.model;
       if (m && m.type !== "thread") {
-        const m2 = fit.refine(m, d.V);
-        if (fit.check(m2, d.V, d.C, d.N, tol, maxAngle)) m = fit.clean(m2);
-        else if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle)) m = isSpindle(m) ? fit.allowSpindle(() => fit.bestFit(d.V, d.C, d.N, tol, maxAngle)) : fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
+        const m2 = fit.refine(m, d.V), cap = Math.max(fit.centroidCap(tol), 2 * bendOf(topo, r)), holds = (x: Model | null) => !!x && fit.check(x, d.V, d.C, d.N, tol, maxAngle, squarelyOn(x, d.V, tol) ? cap : undefined);
+        if (holds(m2)) m = fit.clean(m2);
+        else if (!holds(m)) m = isSpindle(m) ? fit.allowSpindle(() => fit.bestFit(d.V, d.C, d.N, tol, maxAngle)) : fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
       } else if (!m && c.length >= 6) m = fit.bestFit(d.V, d.C, d.N, tol, maxAngle);
       const reg: Region = { id: i === 0 ? r.id : nextId++, tris: c, model: m, kind: m ? m.type : "freeform", groups: i === 0 ? r.groups : 1 };
       if (r.kind === "freeform" && i > 0 && m === null) reg.groups = 1;
@@ -781,6 +854,55 @@ export function refineBoundaries(topo: Topo, regions: Region[], tol: number, max
     }
   }
   return out;
+}
+
+/**
+ * What lies on a round face and is still apart from it: each triangle beside it, one after another, with all three corners on its surface as near as
+ * makes no odds, its middle at most twice as far off as the face's own facets bend through, and facing about its way. (Triangles that run askew, as they do
+ * round a hole in a rod's side, look like a bit of some other cylinder, or of nothing, by themselves.) A flat cut on a rod has its corners on the
+ * rod too, and its middle a good deal further off. What another round face of some size holds as well is left to it, and so is a flat face's that has
+ * corners elsewhere (where it runs on into a ring, three corners in a row of the circle they share are on both).
+ */
+function claimOwn(topo: Topo, regions: Region[], tol: number, maxAngle: number): Region[] {
+  const L = triLabels(topo, regions), byId = new Map(regions.map((r) => [r.id, r])), touched = new Set<number>(), F = topo.F, V = topo.V, ca = Math.cos(maxAngle);
+  const big = (r: Region | undefined) => !!r && !!r.model && isCurved(r.kind) && r.tris.length >= 12, on = (m: Model, t: number) => { for (let k = 0; k < 3; k++) { const v = 3 * F[3 * t + k]; if (Math.abs(fit.distance1(m, V[v], V[v + 1], V[v + 2])) > tol / 8) return false; } return true; };
+  for (const host of regions.filter(big).sort((a, b) => topo.area(b.tris) - topo.area(a.tris))) {
+    const m = host.model!, cap = Math.max(fit.centroidCap(tol), 2 * bendOf(topo, host)), todo = host.tris.filter((t) => L[t] === host.id);
+    const took: [number, number][] = [], elsewhere = new Map<Region, boolean>();
+    const itsOwn = (r: Region) => { let e = elsewhere.get(r); if (e === undefined) elsewhere.set(r, (e = r.kind === "plane" && !r.tris.every((t) => on(m, t)))); return e; };
+    while (todo.length) {
+      const t = todo.pop()!;
+      for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) {
+        const u = topo.nbrList[k], own = byId.get(L[u]); if (!own || own === host || own.kind === "thread" || !on(m, u) || (big(own) && on(own.model!, u)) || itsOwn(own)) continue;
+        const c = [topo.TC[3 * u], topo.TC[3 * u + 1], topo.TC[3 * u + 2]], n = fit.normalAt(m, c); if (Math.abs(n[0] * topo.TN[3 * u] + n[1] * topo.TN[3 * u + 1] + n[2] * topo.TN[3 * u + 2]) < ca || Math.abs(fit.distance1(m, c[0], c[1], c[2])) > cap) continue;
+        took.push([u, L[u]]); L[u] = host.id; todo.push(u);
+      }
+    }
+    if (!took.length) continue;
+    // (never at the cost of the face itself)
+    const d = topo.regionData(host.tris.concat(took.map(([u]) => u))), wide = squarelyOn(m, d.V, tol) ? cap : undefined;
+    if (!fit.check(m, d.V, d.C, d.N, tol, maxAngle, wide) && !fit.check(fit.refine(m, d.V), d.V, d.C, d.N, tol, maxAngle, wide)) { for (const [u, l] of took) L[u] = l; continue; }
+    touched.add(host.id); for (const [, l] of took) touched.add(l);
+  }
+  return touched.size ? regrouped(topo, regions, L, touched, tol, maxAngle) : regions;
+}
+
+/**
+ * A facet or two in the middle of a round face, standing on edge there (a mesher closes a crack with one, where a side has a corner that the side
+ * against it hasn't): which way it looks says nothing, but its corners are all on the face and there's nothing else round it. Part of the face.
+ */
+function claimLone(topo: Topo, regions: Region[], tol: number): Region[] {
+  const L = triLabels(topo, regions), byId = new Map(regions.map((r) => [r.id, r])), gone = new Set<number>();
+  for (const r of regions) {
+    if (r.tris.length > 2 || r.kind === "thread") continue;
+    let host = -1, alone = true;
+    for (const t of r.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) { const o = L[topo.nbrList[k]]; if (o === r.id) continue; if (host < 0) host = o; else if (o !== host) alone = false; }
+    const h = byId.get(host); if (!alone || !h?.model || !isCurved(h.kind) || h.tris.length < 12 || !squarelyOn(h.model, topo.pts(topo.verts(r.tris)), tol)) continue;
+    const cap = Math.max(fit.centroidCap(tol), 2 * bendOf(topo, h)), C = topo.TC;
+    if (!r.tris.every((t) => Math.abs(fit.distance1(h.model!, C[3 * t], C[3 * t + 1], C[3 * t + 2])) <= cap)) continue;
+    h.tris = h.tris.concat(r.tris); gone.add(r.id);
+  }
+  return gone.size ? regions.filter((r) => !gone.has(r.id)) : regions;
 }
 
 function triComponents(topo: Topo, tris: number[]): number[][] {
@@ -801,6 +923,17 @@ function triComponents(topo: Topo, tris: number[]): number[][] {
 export const ISO_THREADS: [number, number][] = [[1.6, 0.35], [2, 0.4], [2.5, 0.45], [3, 0.5], [3.5, 0.6], [4, 0.7], [5, 0.8], [6, 1], [8, 1.25], [10, 1.5],
   [12, 1.75], [14, 2], [16, 2], [18, 2.5], [20, 2.5], [24, 3]];
 
+/** do these facets go round and round, as a thread's do, none much longer than its pitch along its axis? (Three rounded edges that meet at a
+ *  block's corner, seen down the corner, pass for a screw 54 mm across by their few corners alone; their facets are as long as the block. Until
+ *  v0.28 that one came in 3.5% too heavy, its rounds a thread) */
+export function windsRound(topo: Topo, tris: number[], axis: V3, pitch: number): boolean {
+  let long = 0, all = 0; const F = topo.F, V = topo.V;
+  for (const t of tris) {
+    let lo = Infinity, hi = -Infinity; for (let k = 0; k < 3; k++) { const v = 3 * F[3 * t + k], z = V[v] * axis[0] + V[v + 1] * axis[1] + V[v + 2] * axis[2]; lo = Math.min(lo, z); hi = Math.max(hi, z); }
+    all += topo.TA[t]; if (hi - lo > 1.5 * pitch) long += topo.TA[t];
+  }
+  return long < 0.1 * all;
+}
 /** a thread model if the triangles look like a helical thread */
 export function threadParams(topo: Topo, tris: number[], tol: number): ThreadModel | null {
   const vids = topo.verts(tris);
@@ -858,6 +991,7 @@ export function threadParams(topo: Topo, tris: number[], tol: number): ThreadMod
   }
   if (!best || best[0] > 0.3) return null;
   const [, pitch, hand] = best;
+  if (!windsRound(topo, tris, a, pitch)) return null;
   // internal threads: normals point toward the axis
   let inward = 0;
   for (const t of tris) {
@@ -889,7 +1023,11 @@ function absorbIntoThreads(topo: Topo, regions: Region[]): Region[] {
       const lo = m.minor / 2 - 0.15 * band, hi = m.major / 2 + 0.15 * band;
       for (const n of (adj.get(th.id) ?? new Map()).keys()) {
         const r = byId.get(n);
-        if (!r || gone.has(n) || r.kind === "thread" || r.tris.length > Math.max(60, 0.02 * th.tris.length)) continue;
+        const many = !!r && r.tris.length > Math.max(60, 0.02 * th.tris.length);
+        // (a bevel at its mouth that its grooves are wider than, so that they come out on the end face beside it: there's no round edge left between the
+        // two, and the mouth is the thread's)
+        const mouth = !!r && r.model?.type === "cone" && [...(adj.get(n)?.keys() ?? [])].some((q) => { const p = byId.get(q)?.model; return p?.type === "plane" && Math.abs(dot(p.normal, m.axis)) > 0.999 && !!adj.get(q)?.has(th.id); });
+        if (!r || gone.has(n) || r.kind === "thread" || (many && r.model?.type !== "cylinder" && !mouth)) continue;
         // a real face beside the thread (the chamfer it starts at, the shoulder it ends at) is round its axis or
         // square to it; the bits where the thread runs out are neither
         const rm = r.model as any;
@@ -899,11 +1037,14 @@ function absorbIntoThreads(topo: Topo, regions: Region[]): Region[] {
           // (a sliver of the thread's own crest, or a short relief groove where it ends, is part of the thread)
           let hlo = Infinity, hhi = -Infinity;
           for (const v of topo.verts(r.tris)) { const z = dot(sub(topo.vertex(v), m.origin), m.axis); hlo = Math.min(hlo, z); hhi = Math.max(hhi, z); }
-          const crest = m.internal ? m.minor / 2 : m.major / 2;
-          const ownCrest = rm.type === "cylinder" && Math.abs(rm.radius - crest) < 0.02 * crest;
+          // (or of the flat at the bottom of its grooves: a strip that winds the length of it)
+          const crest = m.internal ? m.minor / 2 : m.major / 2, root = m.internal ? m.major / 2 : m.minor / 2;
+          const ownCrest = rm.type === "cylinder" && (Math.abs(rm.radius - crest) < 0.02 * crest || (Math.abs(rm.radius - root) < 0.02 * root && topo.area(r.tris) < 0.5 * 2 * Math.PI * root * (hhi - hlo)));
           const relief = rm.type === "cylinder" && hhi - hlo < m.pitch;
-          if (hyp(...addScaled(d, m.axis, -dot(d, m.axis))) < 0.01 * m.major && !ownCrest && !relief) continue;
+          if (many && !ownCrest && !mouth) continue;
+          if (hyp(...addScaled(d, m.axis, -dot(d, m.axis))) < 0.01 * m.major && !ownCrest && !relief && !mouth) continue;
         }
+        else if (many) continue;
         const ok = topo.verts(r.tris).every((v) => {
           const d = sub(topo.vertex(v), m.origin), z = dot(d, m.axis);
           const rr = hyp(...addScaled(d, m.axis, -z));
@@ -967,6 +1108,9 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
   const area = new Map(regions.map((r) => [r.id, topo.area(r.tris)]));
   const L0 = triLabels(topo, regions);
   const byId0 = new Map(regions.map((r) => [r.id, r]));
+  const allow = Math.max(10 * tol, 0.05);
+  // (its corners alone don't say it lies there: every corner of the wall of a hole through a rod's side is on the rod, and the wall isn't)
+  const between = (h: Region, r: Region) => { const cap = Math.max(allow, bendOf(topo, h)), C = topo.TC; return r.tris.every((t) => Math.abs(fit.distance1(h.model!, C[3 * t], C[3 * t + 1], C[3 * t + 2])) <= cap); };
   const speck = (r: Region) => {
     if (r.kind === "thread" || r.tris.length < 2) return false;
     const a = area.get(r.id)!;
@@ -977,7 +1121,7 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
       if (o === r.id || seen.has(o)) continue;
       seen.add(o);
       const h = byId0.get(o);
-      if (h?.model && h.kind !== "thread" && area.get(o)! > 100 * a && fit.maxDist(h.model, V) <= tol) return true;
+      if (h?.model && h.kind !== "thread" && area.get(o)! > 100 * a && fit.maxDist(h.model, V) <= tol && between(h, r)) return true;
     }
     return false;
   };
@@ -992,7 +1136,6 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
   // (a sliver goes to a neighbour whose surface its corners lie on — within what the solid's builder lets a corner move
   // to meet its surfaces — and of those the one it lies on best, then the one it shares most with. One that no
   // neighbour explains is a little face of its own: a strip of floor between a round's end, a wall and a chamfer)
-  const allow = Math.max(10 * tol, 0.05);
   for (const r of slivers.sort((a, b) => topo.area(a.tris) - topo.area(b.tris))) {
     const share = new Map<number, number>();
     for (const t of r.tris) for (let k = topo.nbrStart[t]; k < topo.nbrStart[t + 1]; k++) { const o = L[topo.nbrList[k]]; if (o !== r.id && !sl.has(o)) share.set(o, (share.get(o) ?? 0) + 1); }
@@ -1002,7 +1145,7 @@ function absorbSlivers(topo: Topo, regions: Region[], tol: number): Region[] {
       const h = byId.get(o);
       if (!h?.model || h.kind === "thread") continue;
       const d = fit.maxDist(h.model, V);
-      if (d > allow) continue;
+      if (d > allow || !between(h, r)) continue;
       // (lying on it within the tolerance is as good as lying on it exactly: then the most shared)
       const dq = Math.max(d, tol);
       if (dq < bd || (dq === bd && n > best)) { bd = dq; best = n; host = o; }

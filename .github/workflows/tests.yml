@@ -100,6 +100,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:inspect
 
+      - name: "Something that never ends: said, stopped, left out"
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:stop
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v4

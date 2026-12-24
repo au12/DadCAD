@@ -6,24 +6,43 @@ import type { BodyMesh, EvalResult, MeasureRef, PrintIssue } from "./engine";
 export type { PrintIssue } from "./engine";
 
 type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
+interface Job { doc: CadDoc; detail: "full" | "preview"; fast: boolean; /** a step that was stopped by hand */ leaveOut?: string; resolve: (r: EvalResult | null) => void }
+
+/** what was asked was stopped by hand (see `Kernel.stop`) */
+export class Stopped extends Error { constructor() { super("Stopped"); } }
+/** a step may take this long before it's said to, and can be stopped (ms) */
+const SLOW = 10_000;
 
 export interface FaceInfo { type: string; center: Vec3; normal: Vec3 | null; origin: Vec3 | null; radius: number | null; axis: Vec3 | null; xDir: Vec3 | null; area: number; internal: boolean | null }
 export interface EdgeInfo { type: string; mid: Vec3; start: Vec3; end: Vec3; length: number; radius: number | null; center: Vec3 | null }
 export interface Props { volume: number; area: number; centerOfMass: Vec3; bbox: [Vec3, Vec3] | null; mass: number }
 
 export class Kernel {
-  private worker: Worker;
+  private worker!: Worker;
   private seq = 0;
   private pending = new Map<number, Pending>();
   private evalRunning = false;
-  private evalNext: { doc: CadDoc; detail: "full" | "preview"; fast: boolean; resolve: (r: EvalResult | null) => void } | null = null;
+  private evalNext: Job | null = null;
+  /** what the worker was last given to build */
+  private last: Job | null = null;
+  /** the step it's on, and when it last got anywhere */
+  private at: string | null = null;
+  private since = 0;
+  private watch: ReturnType<typeof setTimeout> | null = null;
+  private slow = false;
+  /** the same thing has been going for ten seconds (`at`: the step being built, when that's what it is); null: it's done */
+  onSlow: (w: { at: string | null } | null) => void = () => {};
   busy = 0;
   onBusy: (busy: boolean) => void = () => {};
   ready: Promise<void>;
 
-  constructor() {
+  constructor() { this.ready = this.start(); }
+
+  private start(): Promise<void> {
     this.worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (ev) => {
+      this.moved();
+      if (ev.data.at) { this.at = ev.data.at; return; }
       const { id, ok, result, error } = ev.data;
       const p = this.pending.get(id); if (!p) return;
       this.pending.delete(id);
@@ -31,10 +50,44 @@ export class Kernel {
       ok ? p.resolve(result) : p.reject(new Error(error));
     };
     this.worker.onerror = (e) => console.error("kernel worker error", e);
-    this.ready = this.call("init", {});
+    return this.call("init", {});
   }
 
-  private setBusy(d: number) { this.busy += d; this.onBusy(this.busy > 0); }
+  private setBusy(d: number) {
+    this.busy += d; this.onBusy(this.busy > 0);
+    if (d > 0 && this.busy === d) this.moved();
+    if (!this.busy && this.watch) { clearTimeout(this.watch); this.watch = null; }
+    if (!this.busy && this.slow) { this.slow = false; this.onSlow(null); }
+  }
+  /** it's got somewhere: the ten seconds start again */
+  private moved() {
+    this.since = performance.now(); this.at = null;
+    if (this.slow) { this.slow = false; this.onSlow(null); }
+    if (!this.watch) this.look(SLOW);
+  }
+  private look(ms: number) {
+    this.watch = setTimeout(() => {
+      this.watch = null; if (!this.busy) return;
+      const left = SLOW - (performance.now() - this.since);
+      if (left > 20) { this.look(left); return; }
+      this.slow = true; this.onSlow({ at: this.at });
+    }, ms);
+  }
+  /**
+   * Stop what's going on. A call deep in the kernel can't be broken off, so the worker goes, whatever it's in the middle
+   * of, and a new one builds the part again: without the step it was on, if it was building one.
+   */
+  stop() {
+    const was = this.at; this.worker.terminate();
+    const left = [...this.pending.values()]; this.pending.clear();
+    this.meshes.clear(); this.stopped = was;
+    this.ready = this.start();
+    // (the new one has to know the part before it's asked anything about it)
+    if (!this.evalRunning && this.last) { const { doc, detail } = this.last; void this.evaluate(doc, detail); }
+    for (const p of left) { this.setBusy(-1); p.reject(new Stopped()); }
+  }
+  /** the step the worker was on when it was stopped */
+  private stopped: string | null = null;
 
   call<T = any>(cmd: string, args: any): Promise<T> {
     const id = ++this.seq;
@@ -62,16 +115,24 @@ export class Kernel {
   private async pump() {
     if (this.evalRunning || !this.evalNext) return;
     const job = this.evalNext; this.evalNext = null;
-    this.evalRunning = true;
+    this.evalRunning = true; this.last = job;
     try {
-      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fast: job.fast });
+      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fast: job.fast, leaveOut: job.leaveOut });
       // (a stub for a mesh this side doesn't have shouldn't happen: if it does, ask for everything again)
       if (r.bodies.some((b) => (b as any).same && !this.meshes.has(b.id))) r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fresh: true });
       const bodies = r.bodies.map((b) => ((b as any).same ? this.meshes.get(b.id)! : b));
       this.meshes = new Map(bodies.map((b) => [b.id, b]));
       job.resolve({ ...r, bodies });
     }
-    catch (e) { console.error(e); job.resolve(null); }
+    catch (e) {
+      if (e instanceof Stopped) {
+        // (built again without the step it was on — unless something else has been asked for since: then that, without the
+        // step only if it's still as it was, on the same part)
+        const next: Job = this.evalNext ?? job, id = this.stopped, upTo = (d: CadDoc) => JSON.stringify([d.units, d.params, d.features.slice(0, d.features.findIndex((f) => f.id === id) + 1)]);
+        if (next !== job) job.resolve(null);
+        this.evalNext = { ...next, fast: false, ...(id && upTo(next.doc) === upTo(job.doc) ? { leaveOut: id } : {}) };
+      } else { console.error(e); job.resolve(null); }
+    }
     finally { this.evalRunning = false; this.pump(); }
   }
 
@@ -82,7 +143,7 @@ export class Kernel {
   measure(a: MeasureRef, b: MeasureRef | null) { return this.call<{ distance: number; pa?: Vec3; pb?: Vec3 } | null>("measure", { a, b }); }
   interference(ids: string[]) { return this.call<{ a: string; b: string; volume: number }[]>("interference", { ids }); }
   faceOutline(body: string, index: number) { return this.call<VPrim[] | null>("faceOutline", { body, index }); }
-  solidCheck(ids: string[]) { return this.call<{ id: string; open: boolean; invalid: boolean }[]>("solidCheck", { ids }); }
+  solidCheck(ids: string[]) { return this.call<{ id: string; open: boolean; invalid: boolean; touching: Vec3[] }[]>("solidCheck", { ids }); }
   printIssues(ids: string[], maxAngle: number) { return this.call<PrintIssue[]>("printIssues", { ids, maxAngle }); }
   clearance(ids: string[], gap: number) { return this.call<Clearance[]>("clearance", { ids, gap }); }
   /** build threads and knurls for real before an export, if the view only drew them (returns steps that then failed) */

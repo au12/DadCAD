@@ -187,6 +187,9 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
   const g2 = goal * goal * n;
   for (let it = 0; it < iters; it++) {
     normalEquations(code, x, P, A, g);
+    // (how long the axis's three numbers are means nothing to the residuals: left free, it took steps of half its length, which bent the turn that
+    // came with them, and a fit of thirty corners crept: a bevel's cone 0.013 mm off after 25 steps, up to v0.27. Held, five steps are exact)
+    if (code !== SPHERE) { const K = A[3 * m + 3] + A[4 * m + 4] + A[5 * m + 5] + 1e-12, l2 = x[3] * x[3] + x[4] * x[4] + x[5] * x[5] || 1; for (let p = 3; p < 6; p++) for (let q = 3; q < 6; q++) A[p * m + q] += (K * x[p] * x[q]) / l2; }
     let improved = false, done = false;
     const before = cost;
     for (let inner = 0; inner < 10; inner++) {
@@ -201,10 +204,12 @@ function lm(code: number, x0: number[], P: Pts, iters = 25): number[] {
         // (settled: the step bought next to nothing — a fit that won't pass stops here too, instead of creeping on)
         done = cost - cn < 1e-8 * cost + 1e-16;
         x = xn.slice(); const t = r; r = rn; rn = t; cost = cn;
+        if (code !== SPHERE) { const l = hyp(x[3], x[4], x[5]) || 1; x[3] /= l; x[4] /= l; x[5] /= l; }
         lam = Math.max(lam / 5, 1e-12); improved = true; break;
       }
       lam *= 10;
     }
+    if ((globalThis as any).LMDBG) console.log("  it", it, "cost", cost.toExponential(3), "lam", lam.toExponential(1), improved, done);
     if (!improved || done) break;
     // (hopeless: still far off on average after a few steps, and hardly moving)
     if ((globalThis as any).NOGOAL !== 1 && g2 > 0 && it >= 4 && ((cost > 25 * g2 && before - cost < 0.1 * before) || (it >= 8 && cost > 4 * g2 && before - cost < 0.02 * before))) break;
@@ -419,10 +424,15 @@ export function setFlatAngle(deg: number) { flatAngle = (deg * Math.PI) / 180; }
 export function setSagCap(v: number) { sagCap = v; }
 export const centroidCap = (tol: number) => Math.max(2 * tol, sagCap);
 
+/** how far off a rod's, cone's or ball's surface the middle of a facet 25° wide is, 0.3 mm at the most: past that they're flat sides */
+function wideCap(m: Model, C: Pts, i: number): number {
+  const r = m.type === "cylinder" || m.type === "sphere" ? m.radius : m.type === "cone" ? (() => { const v = sub([C[i], C[i + 1], C[i + 2]], m.apex); return len(addScaled(v, m.axis, -dot(v, m.axis))); })() : 0;
+  return Math.min(0.3, 0.0237 * r);
+}
 /** does `m` explain a region's vertices V and triangle centroids / normals C, N? */
-export function check(m: Model | null, V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number): boolean {
+export function check(m: Model | null, V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number, /** how far off a triangle's middle may be */ cap = centroidCap(tol)): boolean {
   if (!m) return false;
-  for (let i = 0; i < V.length; i += 3) if (Math.abs(distance1(m, V[i], V[i + 1], V[i + 2])) > tol) return false;
+  let out = 0; for (let i = 0; i < V.length; i += 3) { const d = Math.abs(distance1(m, V[i], V[i + 1], V[i + 2])); if (d > tol) return false; if (d > out) out = d; }
   if (m.type === "plane" && C.length) {
     // a flat face's facets all face exactly its way; a gently bending strip next to it (the start of a fillet, say)
     // can stay within the distance tolerance, but never within this
@@ -437,7 +447,19 @@ export function check(m: Model | null, V: Pts, C: Pts, N: Pts, tol: number, maxA
     }
     // triangle interiors must stay near the surface too: a curved model can pass through every vertex of a few long
     // flat facets, while real CAD tessellations keep their chord sag far below this
-    if (m.type !== "plane") { const cap = centroidCap(tol); for (let i = 0; i < C.length; i += 3) if (Math.abs(distance1(m, C[i], C[i + 1], C[i + 2])) > cap) return false; }
+    if (m.type !== "plane") {
+      let most = 0, at = 0, wide = false; const off = new Float64Array(C.length / 3);
+      for (let i = 0; i < C.length; i += 3) { const d = (off[i / 3] = Math.abs(distance1(m, C[i], C[i + 1], C[i + 2]))); if (d > cap) { if (out > tol / 4 || d > wideCap(m, C, i)) return false; wide = true; } if (d > most) { most = d; at = i; } }
+      const turned = (i: number, j: number, c: number) => Math.abs(N[i] * N[j] + N[i + 1] * N[j + 1] + N[i + 2] * N[j + 2]) < c;
+      // (one wide flat face with a narrow strip either side, the first of the rounds along its edges, always fits inside some huge round: a round
+      // face's widest facets don't all face one way)
+      if (most > 4 * tol && C.length >= 9) {
+        let some = false, any = false; for (let i = 0; i < C.length && !some; i += 3) if (turned(i, at, 0.99998)) { any = true; some = off[i / 3] > most / 3; }
+        if (any && !some) return false;
+      }
+      // (a rod's side cut wide beside a rounded end cut fine: further off than most of the mesh, but four facets or more of it are, each facing its own way)
+      if (wide) { const ways = [at]; for (let i = 0; i < C.length && ways.length < 4; i += 3) if (off[i / 3] > most / 3 && ways.every((j) => turned(i, j, 0.9986))) ways.push(i); if (ways.length < 4) return false; }
+    }
   }
   return true;
 }
@@ -483,9 +505,23 @@ function bestFitIn(V: Pts, C: Pts, N: Pts, tol: number, maxAngle: number, types:
   return null;
 }
 
+/** a cone whose tip is one of the corners: that says where it is, and the others' directions from it lie in a plane square to its axis.
+ *  (Close to the tip a corner's distance from the cone has a kink in it, which the usual fit gets stuck on, 0.005 mm short.) */
+function fromTip(m: Extract<Model, { type: "cone" }>, P: Pts): Model | null {
+  const off = (i: number) => hyp(P[i] - m.apex[0], P[i + 1] - m.apex[1], P[i + 2] - m.apex[2]); let at = -1, near = Infinity, far = 0;
+  for (let i = 0; i < P.length; i += 3) { const d = off(i); if (d < near) { near = d; at = i; } far = Math.max(far, d); }
+  if (!(near < 0.02 * far)) return null;
+  const o: V3 = [P[at], P[at + 1], P[at + 2]], D: number[] = [];
+  for (let i = 0; i < P.length; i += 3) { const v = sub([P[i], P[i + 1], P[i + 2]], o), l = len(v); if (l > 0.02 * far) D.push(v[0] / l, v[1] / l, v[2] / l); }
+  if (D.length < 12) return null;
+  let a = (fitPlane(Float64Array.from(D)) as Extract<Model, { type: "plane" }>).normal, k = 0; for (let i = 0; i < D.length; i += 3) k += dot([D[i], D[i + 1], D[i + 2]], a); k /= D.length / 3;
+  if (k < 0) { a = scale(a, -1); k = -k; }
+  const al = Math.acos(Math.min(1, k)); return 0.5 * DEG < al && al < 89.5 * DEG ? { type: "cone", apex: o, axis: a, angle: al } : null;
+}
 /** least-squares refine an existing model on surface points P */
 export function refine(m: Model, P0: Pts): Model {
-  if (P0.length / 3 < 12) return m;
+  // (a quarter of a cone cut into eight facets has ten corners, its tip one of them: enough for its six numbers and four to spare)
+  if (P0.length / 3 < (m.type === "cone" ? 9 : 12)) return m;
   const P = subsample(P0);
   try {
     if (m.type === "cylinder") {
@@ -494,9 +530,9 @@ export function refine(m: Model, P0: Pts): Model {
       return { type: "cylinder", origin: addScaled(o, ax, meanAlong(P, o, ax)), axis: ax, radius: Math.abs(x[6]) };
     }
     if (m.type === "cone") {
-      const x = lm(CONE, [...m.apex, ...m.axis, m.angle], P);
-      if (!(0.5 * DEG < x[6] && x[6] < 89.5 * DEG)) return m;
-      return { type: "cone", apex: [x[0], x[1], x[2]], axis: unit([x[3], x[4], x[5]]), angle: x[6] };
+      const tip = fromTip(m, P0), x = lm(CONE, [...m.apex, ...m.axis, m.angle], P);
+      const c: Model = 0.5 * DEG < x[6] && x[6] < 89.5 * DEG ? { type: "cone", apex: [x[0], x[1], x[2]], axis: unit([x[3], x[4], x[5]]), angle: x[6] } : m;
+      return tip && maxDist(tip, P0) <= maxDist(c, P0) ? tip : c;
     }
     if (m.type === "torus") {
       const x = lm(TORUS, [...m.center, ...m.axis, m.major, m.minor], P);
@@ -580,6 +616,24 @@ export function projectMulti(models: Model[], p0: ArrayLike<number>, iters = 30)
     if (Math.max(Math.abs(dP[0]), Math.abs(dP[1]), Math.abs(dP[2])) < 1e-10) break;
   }
   return p;
+}
+
+/** do two surfaces run into one another smoothly at `p`? */
+export const smoothAt = (a: Model, b: Model, p: ArrayLike<number>) => Math.abs(dot(normalAt(a, p), normalAt(b, p))) > TANGENT_COS;
+/**
+ * The place near `p0` that's on all the surfaces, where those that run into one another smoothly touch (a wall and the
+ * round it goes over into: sideways of the line they touch along, a point can be on neither and still look near enough).
+ * null when there's no such place, or none of them run into one another.
+ */
+export function touchPoint(models: Model[], p0: ArrayLike<number>): V3 | null {
+  const pairs: [Model, Model][] = []; models.forEach((a, i) => models.slice(0, i).forEach((b) => { if (smoothAt(a, b, p0)) pairs.push([a, b]); })); if (!pairs.length) return null;
+  const F = (p: V3) => [...models.map((m) => distanceP(m, p)), ...pairs.flatMap(([a, b]) => cross(normalAt(a, p), normalAt(b, p)))]; let p: V3 = [p0[0], p0[1], p0[2]], f = F(p);
+  for (let it = 0; it < 40; it++) {
+    const h = 1e-6, J = [0, 1, 2].map((k) => { const a: V3 = [...p], b: V3 = [...p]; a[k] += h; b[k] -= h; const x = F(a), y = F(b); return x.map((v, i) => (v - y[i]) / (2 * h)); });
+    const M = new Array(9), g = J.map((c) => c.reduce((s, v, i) => s + v * f[i], 0)); let tr = 0; for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { M[3 * i + j] = J[i].reduce((s, v, q) => s + v * J[j][q], 0); if (i === j) tr += M[3 * i + j]; } for (let i = 0; i < 3; i++) M[4 * i] += 1e-12 * tr + 1e-30;
+    const d = solve(M, g, 3); if (!d) return null; p = [p[0] - d[0], p[1] - d[1], p[2] - d[2]]; if (!p.every(Number.isFinite)) return null; f = F(p); if (Math.max(Math.abs(d[0]), Math.abs(d[1]), Math.abs(d[2])) < 1e-12) break;
+  }
+  return f.every((v, i) => Math.abs(v) < (i < models.length ? 1e-8 : 1e-6)) ? p : null;
 }
 
 export { cross };

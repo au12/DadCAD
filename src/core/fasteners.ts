@@ -9,7 +9,7 @@
  */
 export const INSERTS: { label: string; hole: number; length: number; outer: number }[] = [
   { label: "M2", hole: 3.2, length: 4.0, outer: 3.6 },
-  { label: "M2.5", hole: 3.6, length: 4.0, outer: 4.0 },
+  { label: "M2.5", hole: 4.0, length: 5.7, outer: 4.6 },
   { label: "M3", hole: 4.0, length: 5.7, outer: 4.6 },
   { label: "M4", hole: 5.6, length: 8.1, outer: 6.3 },
   { label: "M5", hole: 6.4, length: 9.5, outer: 7.1 },

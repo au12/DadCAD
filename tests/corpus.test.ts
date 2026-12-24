@@ -11,11 +11,16 @@ import { meshToSolid as convert } from "../src/mesh2solid/pipeline";
 import { prepareJoined } from "../src/mesh2solid/convert";
 import { readTriangles } from "../src/mesh2solid/mesh";
 import { meshAsRead } from "../src/io/meshunits";
+import { meshVolume } from "../src/kernel/verify";
+import { rebuilt } from "./rebuilt";
 
 const meshToSolid = (...a: Parameters<typeof convert>) => withWasmlib(() => convert(...a));
 const { files } = JSON.parse(readFileSync(new URL("./corpus/manifest.json", import.meta.url), "utf8")) as { files: { id: string; file: string; role: string }[] };
 const pathOf = (id: string) => { const f = files.find((x) => x.id === id)!; return new URL(`./corpus/files/${f.id}_${f.file}`, import.meta.url); };
-const have = (id: string) => existsSync(pathOf(id));
+// (the imports, and the steps they come in as, are for the app's own kernel: the suite run on another has nothing to
+// learn from them)
+const skip = K.name !== "wasmlib";
+const have = (id: string) => !skip && existsSync(pathOf(id));
 const bytesOf = (id: string) => {
   const b = new Uint8Array(readFileSync(pathOf(id)));
   if (/\.3mf$/i.test(pathOf(id).pathname)) return read3MF(b)[0].stl;
@@ -24,18 +29,8 @@ const bytesOf = (id: string) => {
   return a.bytes(a.choices[a.pick].scale);
 };
 const missing = files.filter((f) => !have(f.id)).map((f) => f.id);
-if (missing.length) console.log(`  (corpus: ${missing.length} of ${files.length} files not fetched — node scripts/corpus.mjs — skipped: ${missing.join(" ")})`);
-
-/** the import as the app puts it in the timeline, read from its STEP as the app reads it, and built */
-async function rebuilt(r: any) {
-  const { build } = await import("./lib");
-  (await import("../src/kernel/engine")).forgetImports();
-  const ids = new Map<string, string>([...(r.tree ?? []), ...r.steps].filter((s: any) => s.id !== "__mesh_import__").map((s: any, i: number) => [s.id, "x" + i]));
-  const fix = (o: any): any => Array.isArray(o) ? o.map(fix) : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, fix(v)])) : o === "__mesh_import__" ? "imp" : typeof o === "string" && ids.has(o) ? ids.get(o) : o;
-  const fresh = (s: any) => ({ ...fix(s), id: s.id === "__mesh_import__" ? "imp" : ids.get(s.id) });
-  const base = r.tree ? r.tree.map(fresh) : [{ id: "imp", name: "imp", type: "import", format: "step", fileName: "x", data: Buffer.from(r.step).toString("base64"), ...(r.stepTol ? { tol: r.stepTol } : {}) }];
-  return build([...base, ...r.steps.map(fresh)]);
-}
+if (skip) console.log("  (corpus: runs on the app's own kernel only)");
+else if (missing.length) console.log(`  (corpus: ${missing.length} of ${files.length} files not fetched — node scripts/corpus.mjs — skipped: ${missing.join(" ")})`);
 
 // what each comes back as (before v0.26 in brackets): `faces` at most, a sketch `tree`, at least `steps` things made
 // by steps (rounded or bevelled edges, holes, pockets, threads), and
@@ -45,60 +40,64 @@ const expect: Record<string, { faces?: number; tree?: boolean; sketches?: number
   "DC-005": { faces: 18, was: "the same (its walls have a 1.1° draft: no sketch yet)" },
   "DC-009": { faces: 14, tree: true, was: "the same" },
   "DC-011": { faces: 7, tree: true, was: "472 faces — its stepped round side came back as facets — and no sketches" },
-  "DC-017": { faces: 60, steps: 12, was: "185 faces, no steps, and a solid that didn't read back: 1 of 185 faces couldn't be made" },
+  "DC-017": { faces: 60, steps: 11, was: "185 faces, no steps, and a solid that didn't read back: 1 of 185 faces couldn't be made" },
   "DC-023": { faces: 100, tree: true, steps: 10, was: "386 faces, its top a second copy laid over itself, 11 s" },
-  "DC-034": { faces: 34, tree: true, steps: 2, was: "the same" },
+  "DC-034": { faces: 18, tree: true, steps: 1, was: "34 faces, three sketches cut out of it and 2 bevels until v0.28" },
   "DC-038": { faces: 70, steps: 2, was: "the same" },
   "DC-055": { faces: 300, was: "a solid that didn't read back: 22 of 255 faces couldn't be made" },
-  "DC-057": { mesh: true, was: "a solid of 1,690 faces that didn't read back" },
+  "DC-057": { faces: 1800, steps: 1, was: "a mesh (v0.26: a solid of 1,690 faces that didn't read back)" },
   "DC-064": { faces: 100, was: "the same" },
   "DC-065": { faces: 40, steps: 3, vol: 0.012, was: "the same" },
   // the second twelve (v0.26.2; what they were before it in `was`). The Autodesk FDM test part (DC-046) isn't here: it
-  // takes three minutes to come back as the mesh (node bench/meshimport.mjs has it)
+  // takes three quarters of a minute (node bench/meshimport.mjs has it; a mesh after three and a half until v0.28)
   "DC-021": { faces: 60, tree: true, steps: 10, was: "the same" },
   "DC-024": { faces: 45, steps: 4, was: "a mesh: its bodies share walls, which the join didn't follow, and the solid was a fifth of the part" },
-  "DC-032": { mesh: true, was: "a mesh (a strip of floor merged into a round it isn't on; now a shell left open where the fins meet)" },
+  "DC-032": { faces: 90, steps: 9, was: "a mesh: a shell left open where the fins meet, until v0.28" },
   "DC-053": { faces: 48, steps: 2, was: "the same" },
   "DC-058": { faces: 200, tree: true, sketches: 2, was: "49 sketches and 48 cuts, one for each slot" },
   "DC-060": { mesh: true, was: "the same" },
   "DC-062": { faces: 190, steps: 15, was: "the same" },
   "DC-066": { faces: 170, was: "200 faces" },
-  "DC-068": { faces: 100, steps: 5, was: "the same" },
-  "DC-069": { faces: 13, steps: 10, vol: 0.002, was: "the same" },
-  "DC-097": { mesh: true, was: "the same, its 98 stray facets left in" },
+  "DC-068": { faces: 90, steps: 2, was: "98 faces and 5 bevels as steps until v0.28" },
+  "DC-069": { faces: 13, tree: true, steps: 10, vol: 0.002, was: "no sketches until v0.28" },
+  "DC-097": { faces: 1400, vol: 0.007, was: "a mesh, until v0.28" },
   // thirty-one of the fifty of v0.27 (printer, robot and keyboard parts; what they were before it in `was`): the ones
   // that come back in under about twelve seconds. node bench/meshimport.mjs has the rest
   "DC-110": { faces: 790, was: "674 faces, no sketches, 9 edges and holes as steps" },
-  "DC-111": { faces: 18, steps: 2, was: "the same" },
+  "DC-111": { faces: 18, tree: true, steps: 2, was: "no sketches until v0.28" },
   "DC-114": { faces: 16, tree: true, steps: 20, was: "68 faces, no sketches, 0 edges and holes as steps" },
-  "DC-116": { faces: 125, was: "the same" },
-  "DC-117": { faces: 255, was: "the same" },
+  "DC-116": { faces: 125, steps: 10, was: "no edges as steps until v0.28" },
+  "DC-117": { faces: 255, steps: 2, was: "no steps until v0.28" },
   "DC-118": { faces: 245, steps: 3, was: "a mesh" },
   "DC-120": { faces: 50, steps: 2, was: "42 faces, no sketches, 3 edges and holes as steps" },
   "DC-121": { faces: 40, steps: 6, was: "the same" },
   "DC-123": { faces: 335, was: "the same" },
   "DC-124": { faces: 65, steps: 4, was: "the same" },
   "DC-125": { faces: 350, steps: 1, was: "the same" },
-  "DC-129": { faces: 35, steps: 10, was: "41 faces, no sketches, 8 edges and holes as steps" },
-  "DC-130": { faces: 215, was: "the same" },
+  "DC-126": { faces: 125, steps: 4, was: "no edges as steps until v0.28" },
+  "DC-129": { faces: 42, steps: 10, was: "41 faces, no sketches, 8 edges and holes as steps" },
+  "DC-130": { faces: 125, was: "183 faces until v0.28" },
   "DC-131": { faces: 205, steps: 14, was: "the same" },
+  "DC-132": { faces: 320, steps: 7, was: "a mesh until v0.28" },
   "DC-133": { faces: 555, steps: 6, was: "the same" },
-  "DC-134": { faces: 20, tree: true, steps: 4, was: "the same" },
+  "DC-134": { faces: 24, tree: true, steps: 7, was: "18 faces; one of its holes was a step, now it's a sketch cut out" },
   // (the jam nut: its M42x3 thread was dropped with its hole, and the nut came in with a plain hole, 17% too heavy)
   "DC-135": { faces: 11, tree: true, steps: 10, vol: 0.006, was: "39 faces, sketches, no steps, and its thread gone" },
   "DC-136": { faces: 14, tree: true, steps: 1, was: "the same" },
   // (740 and 1,120 triangles: the true round faces hold 0.5% and 1.2% less than their coarse facets)
   "DC-137": { faces: 15, vol: 0.006, was: "the same" },
   "DC-138": { faces: 22, tree: true, was: "the same" },
-  "DC-143": { faces: 205, was: "the same" },
-  "DC-144": { faces: 110, steps: 7, was: "the same" },
-  "DC-145": { mesh: true, was: "the same" },
-  "DC-149": { faces: 440, was: "the same" },
+  // (its arcs cut coarse: the true rounds hold half a percent more)
+  "DC-139": { faces: 290, steps: 2, vol: 0.007, was: "a mesh until v0.28" },
+  "DC-143": { faces: 155, steps: 34, was: "175 faces and no steps until v0.28" },
+  "DC-144": { faces: 75, steps: 14, was: "94 faces, only its holes as steps, until v0.28" },
+  "DC-149": { faces: 380, steps: 20, was: "no steps until v0.28" },
   "DC-151": { faces: 35, tree: true, steps: 15, was: "the same" },
   "DC-152": { faces: 80, steps: 1, was: "71 faces, no sketches, 0 edges and holes as steps" },
-  "DC-153": { mesh: true, was: "the same" },
+  "DC-150": { faces: 1500, steps: 2, was: "a mesh until v0.28" },
+  "DC-153": { faces: 360, steps: 2, was: "a mesh until v0.28" },
   "DC-154": { faces: 85, steps: 3, was: "the same" },
-  "DC-155": { faces: 70, tree: true, steps: 13, was: "the same" },
+  "DC-155": { faces: 14, tree: true, steps: 3, was: "eight sketches, 21 rounds and bevels, and 0.1% too big, until v0.28" },
   "DC-156": { faces: 35, tree: true, was: "the same" },
   "DC-157": { faces: 6, tree: true, vol: 0.015, was: "the same" },
 };
@@ -127,17 +126,18 @@ for (const [id, e] of Object.entries(expect)) {
 
 // the STEP twins: the same parts as their CAD programs wrote them — every face made, and the part's own size (the
 // feature block is in inches: before v0.26 it came in 39 times too big, its metre read as its unit)
-const twins: Record<string, { faces: number; mesh?: string; ratio?: number }> = {
+const twins: Record<string, { faces: number; mesh?: string; ratio?: number; joined?: boolean }> = {
   "DC-002": { faces: 16, mesh: "DC-001" }, "DC-006": { faces: 18, mesh: "DC-005" }, "DC-010": { faces: 14 },
   "DC-012": { faces: 7, mesh: "DC-011", ratio: 2e-3 }, "DC-018": { faces: 59, mesh: "DC-017", ratio: 0.01 }, "DC-022": { faces: 96, mesh: "DC-023", ratio: 3e-3 },
-  // (the camera mount is three bodies that overlap where they meet, the mesh the part they make; the hotend mount's
-  // mesh cuts its rounds' corners)
-  "DC-025": { faces: 24, mesh: "DC-024", ratio: 0.012 }, "DC-033": { faces: 102, mesh: "DC-032", ratio: 0.01 },
+  // (the camera mount is three bodies that overlap where they meet, the mesh the part they make: joined first. Its domes come
+  // without a seam: until v0.28 they were read inside out, and it came 17% light. The hotend mount's mesh cuts its rounds'
+  // corners)
+  "DC-025": { faces: 24, mesh: "DC-024", ratio: 1e-3, joined: true }, "DC-033": { faces: 102, mesh: "DC-032", ratio: 0.01 },
 };
 for (const [id, e] of Object.entries(twins)) {
   if (!have(id)) continue;
   const s = await withWasmlib(async () => K.importStep(new Uint8Array(readFileSync(pathOf(id)))));
-  const v = s.volume();
+  const v = e.joined ? await withWasmlib(async () => { const [a, ...rest] = s.solids(); return meshVolume(rest.reduce((x: any, y: any) => x.fuse(y), a).mesh({ tolerance: 0.01, angularTolerance: 0.1 })); }) : s.volume();
   const mv = e.mesh && have(e.mesh) ? (await prepareJoined(bytesOf(e.mesh), "x.stl")).meshVolume : null;
   check(`corpus ${id}: STEP twin reads as ${e.faces} faces${mv ? ", the mesh's size" : ""}`, s.faces.length === e.faces && (mv == null || near(v, mv, e.ratio ?? 1e-3)), `${s.faces.length} faces, ${v.toFixed(2)} vs mesh ${mv?.toFixed(2)}`);
 }

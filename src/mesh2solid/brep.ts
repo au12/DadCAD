@@ -3,14 +3,16 @@
 // regions become smooth patches (a surface fitted to the region, held to its edges) or, failing that, flat facets
 // sharing their edges, so every body closes into a solid. Each face is NURBS data (../kernel/geom/nurbs.ts); WASMLib
 // makes the faces and stitches them into shells (facesToBody), and the shells into solids.
+import { trueUp, type Beside, type Extent } from "./trueup";
 import * as fit from "./fit";
 import type { Model } from "./fit";
-import { type V3, add, dist, dot, fitCircle2d, perpBasis, scale, sub, unit } from "./la";
+import { type V3, add, cross, dist, dot, fitCircle2d, perpBasis, scale, sub, unit } from "./la";
 import {
   type Curve, type FaceSpec, type Frame, arc3, coneSurface, curveAt, fitSurface, frameOf, interpolate, lineCurve, planeSurface,
   reverse, room, seamAngle, sphereSurface, surfaceAt, torusSurface, tubeAngle, turnFrame, widestGap,
 } from "../kernel/geom/nurbs";
 import type { Shape } from "../kernel/geom";
+import { piecesMeet } from "./deviation";
 import { facesToBody, wasmlib, wasmlibModule } from "../kernel/geom/wasmlib";
 
 export interface BuildInput {
@@ -42,6 +44,8 @@ export interface BuildInput {
   patchWork?: number;
   /** regions known not to make a face: facets from the start */
   discarded?: Iterable<number>;
+  /** freeform regions that get no smooth patch (one was left open beside its neighbours): facets */
+  noPatch?: Set<number>;
 }
 export interface BuildResult {
   /** the rebuilt body (WASMLib's) */
@@ -80,20 +84,22 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
   // run along: built as faces of their own they'd be next to nothing, and the solid wouldn't close round them
   L = mergeSlivers(inp.F, inp.V, L, inp.tol);
   // neighbouring freeform regions are one surface: start from the biggest pieces and cut them only where needed
-  if (inp.patches !== false) { L = mergeFreeform(inp.F, L, models); }
+  // (a freeform region known not to make a face stays by itself, as the mesh has it)
+  const noPatch = new Set<number>([...(inp.noPatch ?? []), ...[...discarded].filter((r) => !models.get(r))]);
+  if (inp.patches !== false) { L = mergeFreeform(inp.F, L, models, noPatch); }
   const cache = new Map<string, any>();
   // smooth patches get a budget of work; past it, what's left comes back as facets
   (cache as any).left = inp.patchWork ?? 400_000;
-  let splits = 0;
+  let splits = 0, mends = 0;
   const curveFree = new Set<number>();
   if (inp.patches !== false) {
     const n = new Map<number, number>();
-    for (let t = 0; t < L.length; t++) if (!models.get(L[t])) n.set(L[t], (n.get(L[t]) ?? 0) + 1);
+    for (let t = 0; t < L.length; t++) if (!models.get(L[t]) && !noPatch.has(L[t])) n.set(L[t], (n.get(L[t]) ?? 0) + 1);
     for (const [r, k] of n) if (k >= 12) curveFree.add(r);
   }
   for (let attempt = 0; attempt < 14; attempt++) {
     const tA = Date.now();
-    res = buildOnce({ ...inp, L, models, curveFree }, discarded, cache, splits < 7);
+    res = buildOnce({ ...inp, L, models, curveFree, noPatch }, discarded, cache, splits < 7);
     if ((globalThis as any).BREPDBG) console.log("  brep: attempt", attempt, Date.now() - tA, "ms; failed", res.failed.size, "split", res.split.length, "curveFailed", res.curveFailed.length, "patched", res.patched, "facets", res.facets);
     if ((res as any).tooMany) return { shape: null, solids: 0, open: 0, discarded, valid: false, patched: 0 };
     const fresh = [...res.failed].filter((r) => !discarded.has(r));
@@ -122,6 +128,20 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
       progress?.(Math.min(0.9, 0.2 * (attempt + 1)));
       continue;
     }
+    // every face made, and the part still open: the faces either side of the gaps as the mesh has them
+    if (res.openAt?.length && mends < MENDS) {
+      const facets = (r: number) => (models.get(r) ? discarded.has(r) : noPatch.has(r) || inp.patches === false);
+      const beside = besideGaps(inp.F, inp.V, L, res.openAt, (r) => models.get(r)?.type === "plane", facets);
+      const count = new Map<number, number>(); for (let t = 0; t < L.length; t++) count.set(L[t], (count.get(L[t]) ?? 0) + 1);
+      if ((globalThis as any).BREPDBG) console.log("  brep: open at", res.openAt.length, "points: facets for", beside.map((r) => `${r}:${models.get(r)?.type ?? "patch"}(${count.get(r)})`).join(" "));
+      if (beside.length && (inp.maxFacets === undefined || res.facets + beside.reduce((n, r) => n + (count.get(r) ?? 0), 0) <= inp.maxFacets)) {
+        mends++;
+        for (const r of beside) (models.get(r) ? discarded : noPatch).add(r);
+        res.shape?.delete();
+        progress?.(Math.min(0.9, 0.2 * (attempt + 1)));
+        continue;
+      }
+    }
     break;
   }
   // smooth patches that won't close into a solid with the faces round them (a freeform area cut into dozens of
@@ -139,6 +159,35 @@ export function build(inp: BuildInput, progress?: (f: number) => void): BuildRes
 }
 /** how far apart two faces' edges may be and be stitched into one, for a build to tolerance `tol` */
 export const stitchTol = (tol: number) => Math.max(tol * 2, 1e-3);
+/** how far apart they can be at all and still be sewn (WASMLib joins what has one name within this, and looks as far
+ *  again for what's left): two faces whose shared edge is further off than this never meet */
+const sewingReach = (tol: number) => Math.max(10 * stitchTol(tol), 0.05);
+/** how often a build is tried again with the faces beside a gap as the mesh has them */
+const MENDS = 3;
+
+/**
+ * The regions either side of a gap: `at`, points along the edges that were left with a face on one side only. The mesh
+ * has no gap there, and its own triangles share every edge: those regions come back as facets. Round faces and patches
+ * first; a flat face fits whatever is beside it, and only goes when nothing else is left to blame.
+ */
+function besideGaps(F: Int32Array, V: Float64Array, L: Int32Array, at: V3[], isPlane: (r: number) => boolean, isFacets: (r: number) => boolean): number[] {
+  const P = (v: number): V3 => [V[3 * v], V[3 * v + 1], V[3 * v + 2]], first = new Map<number, number>(), sides: { a: V3; b: V3; r: [number, number] }[] = [];
+  for (let i = 0; i < F.length; i++) {
+    const t = Math.floor(i / 3), u = F[i], w = F[i % 3 === 2 ? i - 2 : i + 1], key = u < w ? u * K21 + w : w * K21 + u, o = first.get(key);
+    if (o === undefined) first.set(key, t); else if (L[o] !== L[t]) sides.push({ a: P(u), b: P(w), r: [L[o], L[t]] });
+  }
+  const found = new Set<number>();
+  for (const p of at) {
+    let best: [number, number] | null = null, near = Infinity;
+    for (const s of sides) {
+      const d = sub(s.b, s.a), l = dot(d, d), t = l > 0 ? Math.max(0, Math.min(1, dot(sub(p, s.a), d) / l)) : 0, g = dist(p, add(s.a, scale(d, t)));
+      if (g < near) { near = g; best = s.r; }
+    }
+    best?.forEach((r) => { if (!isFacets(r)) found.add(r); });
+  }
+  const all = [...found], round = all.filter((r) => !isPlane(r));
+  return round.length ? round : all;
+}
 
 function hashStr(s: string): string {
   let h1 = 0x811c9dc5, h2 = 0x01000193;
@@ -218,10 +267,10 @@ function mergeSlivers(F: Int32Array, V: Float64Array, L0: Int32Array, tol: numbe
   return L;
 }
 
-/** join every run of touching freeform (unfitted) regions into one label */
-function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model | null>): Int32Array {
+/** join every run of touching freeform (unfitted) regions into one label (`apart`: but these) */
+function mergeFreeform(F: Int32Array, L0: Int32Array, models: Map<number, Model | null>, apart: Set<number>): Int32Array {
   const L = Int32Array.from(L0), nt = L.length;
-  const free = (l: number) => !models.get(l);
+  const free = (l: number) => !models.get(l) && !apart.has(l);
   const parent = new Map<number, number>();
   const find = (x: number): number => { let r = x; while ((parent.get(r) ?? r) !== r) r = parent.get(r)!; parent.set(x, r); return r; };
   const edge = new Map<number, number>();
@@ -296,7 +345,20 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     const keys = new Set(es.map((e) => bedges.get(e)));
     if (es.length !== 2 || keys.size > 1 || vlabs.get(v)!.size >= 3) corners.add(v);
   }
-
+  // ---- the faces, moved by what little it takes for those that share a corner to meet in it
+  if (!(globalThis as any).NOTRUE) {
+    const sizes = new Map<number, Extent>(), mine = new Map<number, Set<number>>();
+    for (let t = 0; t < nt; t++) {
+      if (!isAn(L[t]) || inp.models.get(L[t])?.type === "thread") continue; const [a, b, c] = [0, 1, 2].map((k) => vtx(F[3 * t + k])), w = cross(sub(b, a), sub(c, a)), area = Math.hypot(w[0], w[1], w[2]) / 2;
+      const q = sizes.get(L[t]) ?? { c: [0, 0, 0] as V3, area: 0, across: 0 }, vs = mine.get(L[t]) ?? mine.set(L[t], new Set()).get(L[t])!; sizes.set(L[t], q); q.area += area; for (let k = 0; k < 3; k++) { q.c[k] += (area * (a[k] + b[k] + c[k])) / 3; vs.add(F[3 * t + k]); }
+    }
+    for (const [r, q] of sizes) { q.c = scale(q.c, 1 / (q.area || 1)); for (const v of mine.get(r)!) q.across = Math.max(q.across, dist(q.c, vtx(v))); }
+    // (and where each pair of them meets: how long that is, and three places along it, away from its ends)
+    const by = new Map<string, number[]>(); for (const [e, k] of bedges) (by.get(k) ?? by.set(k, []).get(k)!).push(e);
+    const besides: Beside[] = [...by].map(([k, es]) => { const mids = es.map((e) => { const a = vtx(Math.floor(e / K21)), b = vtx(e % K21); return { p: scale(add(a, b), 0.5), l: dist(a, b), v: a }; }), o = mids[0].p, end = mids.reduce((x, y) => (dist(x.p, o) > dist(y.p, o) ? x : y)).p, far = mids.reduce((x, y) => (dist(x.p, end) > dist(y.p, end) ? x : y)).p; mids.sort((x, y) => dist(x.p, end) - dist(x.p, far) - dist(y.p, end) + dist(y.p, far)); const n = mids.length; return { faces: keyOf.get(k)!, long: mids.reduce((s, m) => s + m.l, 0), at: [...new Set([Math.floor(n * 0.15), n >> 1, Math.min(n - 1, Math.floor(n * 0.85))])].map((i) => (n > 2 ? mids[i].v : mids[i].p)) }; });
+    const off = (m: Model, r: number) => { let d = 0; for (const v of mine.get(r)!) d = Math.max(d, Math.abs(fit.distanceP(m, vtx(v)))); return d; };
+    for (const [r, m] of trueUp(analytic, [...corners].map((v) => ({ at: vtx(v), faces: [...vlabs.get(v)!].filter(isAn) })), besides, sizes, tol, (r, m) => off(m, r) <= Math.max(1.2 * tol, off(analytic.get(r)!, r) + 0.5 * tol))) analytic.set(r, m);
+  }
   // ---- oriented boundary loops per region
   const nxt = new Map<number, number[]>();
   for (let i = 0; i < 3 * nt; i++) if (isB(i)) { const k = heLab[i] * K21 + heA[i]; (nxt.get(k) ?? nxt.set(k, []).get(k)!).push(i); }
@@ -316,7 +378,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     (loops.get(r) ?? loops.set(r, []).get(r)!).push(loop);
   }
   // ---- seams: a cylinder or cone that goes all the way round with a rim that isn't level (a boss with a notch in it,
-  // a disc stepped on top) can't be a band made from its parameters (bandFace): it's made from its edges, with a seam
+  // a disc stepped on top), or with a hole through its side, can't be a band made from its parameters (bandFace): it's made from its edges, with a seam
   // of its own — a straight line down it from rim to rim, between two mesh corners on one line along it
   const seams = seamCorners(analytic, loops, heA, corners, vtx, tol);
   for (const sm of seams.values()) for (const v of [sm.a, sm.b, ...sm.extra]) corners.add(v);
@@ -341,19 +403,14 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     }
     return { seq, key: keyOf.get(ks)! };
   };
-  for (const c of corners) for (const e of vinc.get(c)!) if (!visited.has(e)) { const w = walk(c, e); chains.push({ verts: w.seq, key: w.key, pts: [], edge: null, collapsed: false, poly: false }); }
-  for (const e of bedges.keys()) {
-    if (visited.has(e)) continue;
-    // a closed loop without corners: split it in two halves
-    const w = walk(Math.floor(e / K21), e);
-    const seq = w.seq;
-    if (seq[seq.length - 1] === seq[0] && seq.length > 3) {
-      const h = Math.floor(seq.length / 2);
-      corners.add(seq[0]); corners.add(seq[h]);
-      chains.push({ verts: seq.slice(0, h + 1), key: w.key, pts: [], edge: null, collapsed: false, poly: false });
-      chains.push({ verts: seq.slice(h), key: w.key, pts: [], edge: null, collapsed: false, poly: false });
-    } else chains.push({ verts: seq, key: w.key, pts: [], edge: null, collapsed: false, poly: false });
-  }
+  // (one that ends where it starts is two: a loop with no corners, or with one, where a post's rim just touches the edge of what it stands on)
+  const addChain = ({ seq, key }: { seq: number[]; key: [number, number] }) => {
+    const h = seq[seq.length - 1] === seq[0] && seq.length > 3 ? Math.floor(seq.length / 2) : 0;
+    if (h) { corners.add(seq[0]); corners.add(seq[h]); }
+    for (const verts of h ? [seq.slice(0, h + 1), seq.slice(h)] : [seq]) chains.push({ verts, key, pts: [], edge: null, collapsed: false, poly: false });
+  };
+  for (const c of [...corners]) for (const e of vinc.get(c)!) if (!visited.has(e)) addChain(walk(c, e));
+  for (const e of bedges.keys()) if (!visited.has(e)) addChain(walk(Math.floor(e / K21), e));
   chains.forEach((ch, ci) => { for (let i = 0; i + 1 < ch.verts.length; i++) edgeChain.set(ukey(ch.verts[i], ch.verts[i + 1]), [ci, i]); });
 
   TT("chains");
@@ -370,14 +427,22 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   // them runs straight down the surface)
   const seamPlane = new Map<number, Model>();
   for (const sm of seams.values()) { seamPlane.set(sm.a, sm.plane); seamPlane.set(sm.b, sm.plane); }
+  // a thread whose grooves run out onto a round face below its crest (its core, going on past the thread) can't be put
+  // back as its crest: the two never meet, and what lies halfway is on neither. It stays as the mesh has it
+  const besideItsCrest = (labs: Iterable<number>, ms: Model[], q: V3): boolean => {
+    let thread = -1; for (const r of labs) if (analytic.has(r) && inp.models.get(r)?.type === "thread") thread = r;
+    if (thread < 0 || ms.length < 2 || !q.every(Number.isFinite) || ms.every((m) => Math.abs(fit.distanceP(m, q)) <= sewingReach(tol))) return false;
+    failed.add(thread); return true;
+  };
   for (const v of corners) {
     const labs = vlabs.get(v)!;
     const ms = [...labs].filter(isAn).map((r) => analytic.get(r)!);
     const p0 = vtx(v);
     const sp = seamPlane.get(v);
-    let q = fit.projectMulti(sp ? [...ms, sp] : ms, p0);
-    const mm = allowed(labs);
-    if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
+    const mm = allowed(labs), touch = ms.length > 1 ? fit.touchPoint(sp ? [...ms, sp] : ms, p0) : null;
+    let q = touch && dist(touch, p0) <= mm ? touch : fit.projectMulti(sp ? [...ms, sp] : ms, p0);
+    if (besideItsCrest(labs, ms, q)) q = p0;
+    else if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
       q = ms.length ? fit.project(ms[0], p0) : p0;
       if (dist(q, p0) > mm) q = p0;
       for (const r of labs) if (isAn(r) && Math.abs(fit.distanceP(analytic.get(r)!, q)) > tol * 2) failed.add(r);
@@ -389,9 +454,10 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
     const ms = ch.key.filter(isAn).map((r) => analytic.get(r)!);
     const mm = allowed(ch.key);
     for (let i = 1; i < ch.verts.length - 1; i++) {
-      const v = ch.verts[i], p0 = vtx(v);
-      let q = fit.projectMulti(ms, p0);
-      if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
+      const v = ch.verts[i], p0 = vtx(v), touch = ms.length > 1 ? fit.touchPoint(ms, p0) : null;
+      let q = touch && dist(touch, p0) <= mm ? touch : fit.projectMulti(ms, p0);
+      if (besideItsCrest(ch.key, ms, q)) q = p0;
+      else if (!q.every(Number.isFinite) || dist(q, p0) > mm) {
         if (((globalThis as any).DBG || (globalThis as any).BREPDBG) && !(globalThis as any).__pf?.has(ch.key.join())) { ((globalThis as any).__pf ??= new Set()).add(ch.key.join()); console.log("   chain off its surfaces", ch.key.join("/"), ch.key.map((r) => inp.models.get(r)?.type ?? "free").join("/"), "by", dist(q, p0), "allowed", mm, "pts", ch.verts.length); }
         for (const r of ch.key) if (isAn(r)) failed.add(r); q = p0;
       }
@@ -449,16 +515,47 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   };
   const edgeForward = (a: number, b: number) => root(a) < root(b);
   const tolE = Math.max(tol * 0.25, 1e-4);
+  const regionTris = new Map<number, number[]>();
+  for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
+  // An edge between two mesh corners is drawn straight, so a round face beside it has to hold that line. A mesher cuts a
+  // curved edge as finely as it cuts its round faces: one straight edge further off the surface than those faces' own
+  // facets says the surface is a guess (a smooth run of points and one more always lie on some ball: the corpus's DC-065 had
+  // one 3.5 m across for four triangles, its edge 0.16 mm off it, and the kernel weighed the part 1,300 mm³ wrong). The
+  // facets are what's known then.
+  { const round = (r: number) => { const m = analytic.get(r); return m && m.type !== "plane" && m.type !== "thread" ? m : null; };
+    let sag = 0;
+    for (const [r, ts] of regionTris) {
+      const m = round(r); if (!m || ts.length < 8) continue;
+      const ds = ts.map((t) => Math.abs(fit.distanceP(m, scale(add(add(vtx(F[3 * t]), vtx(F[3 * t + 1])), vtx(F[3 * t + 2])), 1 / 3)))).sort((a, b) => a - b);
+      sag = Math.max(sag, ds[Math.floor(0.9 * (ds.length - 1))]);
+    }
+    const most = Math.max(1.25 * sag + 2 * tol, baseMove);
+    for (const ch of chains) {
+      if (ch.collapsed || ch.pts.length !== 2) continue; const mid = scale(add(ch.pts[0], ch.pts[1]), 0.5);
+      for (const r of ch.key) { const m = round(r); if (m && regionTris.get(r)!.length < 8 && Math.abs(fit.distanceP(m, mid)) > most) { failed.add(r); if ((globalThis as any).BREPDBG) console.log("   a straight edge off its round face", r, m.type, "by", Math.abs(fit.distanceP(m, mid)).toFixed(3), "most", most.toFixed(3)); } }
+    }
+  }
   for (const ch of chains) {
-    if (ch.collapsed || ch.poly || ch.pts.length === 2) continue;
-    const c = curveEdge(ch.pts, tolE);
+    if (ch.collapsed || ch.poly) continue;
+    // (where the two faces beside it are known, the curve is where they meet: a point on one of the chain's straight pieces is put there)
+    // (its ends may be a hair off that, where a third face had a say in where the corner is: what's between them goes over from the one to the other)
+    const beside = [...new Set(ch.key)].map((r) => analytic.get(r)), onto = beside.length === 2 && beside.every((m) => m && m.type !== "thread") ? meetLine(beside as Model[], ch.pts[0], ch.pts[ch.pts.length - 1]) : null;
+    let pts = ch.pts;
+    if (pts.length === 2) {
+      // (one straight piece of the mesh between two corners: straight, unless the faces cross in a curve there — two bevels round corners that
+      // meet, 0.05 mm in from the straight line. Not where they only touch: the least thing moves the place where they'd cross then)
+      if (!onto) continue;
+      const [a, b] = pts, on = (t: number): V3 => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t], mid = on(0.5), q = onto(mid, 0.5), d = dist(q, mid);
+      const [m, n] = beside as Model[]; if (!(d > tolE && d < 0.3 * dist(a, b)) || Math.abs(dot(fit.normalAt(m, q), fit.normalAt(n, q))) > 0.995) continue;
+      pts = Array.from({ length: 9 }, (_, i) => (i === 0 ? a : i === 8 ? b : onto(on(i / 8), i / 8))); if (!pts.every((x) => x.every(Number.isFinite))) continue;
+      const c = curveEdge(pts, tolE, onto); if (c) ch.edge = c; continue;
+    }
+    const c = curveEdge(pts, tolE, onto);
     if (!c) ch.poly = true; else ch.edge = c;
   }
 
   TT("topo-edges");
   // ---- faces
-  const regionTris = new Map<number, number[]>();
-  for (let t = 0; t < nt; t++) (regionTris.get(L[t]) ?? regionTris.set(L[t], []).get(L[t])!).push(t);
   const facesBy = new Map<number, Map<number, Made[]>>(); // solid → shell piece → faces
   let patched = 0, facets = 0;
   const split: number[] = [], curveFailed: number[] = [];
@@ -486,7 +583,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
       // freeform: one smooth patch through the region's points, bounded by its edges — when it follows the mesh
       // closely; else (or with holes in it) flat facets, as before
       let patch: { face: FaceSpec } | { why: "loops" | "fit" | "fail" } | null = null;
-      if (inp.patches !== false && tris.length >= 12) {
+      if (inp.patches !== false && tris.length >= 12 && !inp.noPatch?.has(r)) {
         // the same region (same triangles) as last round: the same answer
         const curved = inp.curveFree?.has(r) ?? false;
         const key = `${r}:${tris.length}:${tris[0]}:${tris[tris.length - 1]}:${curved ? "c" : "s"}`;
@@ -526,12 +623,14 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   // wouldn't make, or came out the wrong size, fails its region as before); a solid's biggest shell is its outside,
   // the others hollows taken out of it
   const stitch = stitchTol(tol);
-  const solidsOut: Shape[] = [], shellsOut: Shape[] = [];
+  const solidsOut: Shape[] = [], solidIds: number[] = [], shellsOut: Shape[] = [];
+  /** points along the edges left open */
+  const openAt: V3[] = [];
   let open = 0;
   const made: Shape[] = [];
   const free = () => { for (const s of made) s.delete(); };
   try {
-    for (const pieces of facesBy.values()) {
+    for (const [solid, pieces] of facesBy) {
       const bodies: Shape[] = [];
       for (const faces of pieces.values()) {
         const want = faces.flatMap((f, i) => (f.kind === "analytic" && !f.thread ? [i] : []));
@@ -554,14 +653,24 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
           }
         }
         // (SMLib calls it a solid with a face left over as a shell of its own — a facet folded flat where its corners
-        // were moved onto the surfaces beside it: its STEP doesn't read back as a solid, so it isn't one)
-        if (r.solid && shellCount(r.body) === 1) bodies.push(r.body);
+        // were moved onto the surfaces beside it: its STEP doesn't read back as a solid, so it isn't one. Two such facets
+        // back to back, holding nothing, are left out: what's left is the part)
+        const shells = r.failed.length ? [] : r.body.shells().sort((a, b) => b.faces.length - a.faces.length);
+        if (shells.length > 1) made.push(...shells);
+        const some = shells.filter((s, i) => !i || s.faces.length > 12 || Math.abs(s.volume()) > s.area() * stitch);
+        if (some.length === 1 && (shells.length === 1 ? r.solid : some[0].isValid() && !!some[0].hasMaterial?.())) bodies.push(some[0]);
         else {
+          // (where it's open: the edges with a face on one side only — not a seam, which its one face has twice — and the
+          // edges of whatever came out as a shell of its own beside the biggest)
+          const W = wasmlibModule() as any, p = (some[0] as any)?.p ?? (r.body as any).p;
+          const uses = (f: number): number[] => W.SmApiFaceGetBoundaryLoops(f).rEdges;
+          const free: number[] = W.brepEdges(p).filter((e: number) => { const f = W.edgeFaces(e); return f.length === 1 && uses(f[0]).filter((x) => x === e).length === 1; });
+          for (const e of new Set([...free, ...some.slice(1).flatMap((s) => (W.brepFaces((s as any).p) as number[]).slice(0, 50).flatMap(uses))])) {
+            const q = Array.from(W.edgeSample(e, [0.25, 0.5, 0.75], false) as Float64Array);
+            for (let i = 0; i < 3 && openAt.length < 600; i++) openAt.push([q[3 * i], q[3 * i + 1], q[3 * i + 2]]);
+          }
           if ((globalThis as any).BREPDBG) {
-            // (where it's open: the edges with a face on one side only)
-            const W = wasmlibModule() as any, p = (r.body as any).p;
-            const free = W.brepEdges(p).filter((e: number) => W.edgeFaces(e).length === 1);
-            console.log("   open shell:", free.length, "free edges", faces.length, "faces", r.failed.length, "failed");
+            console.log("   open shell:", free.length, "free edges", faces.length, "faces", r.failed.length, "failed", shells.length, "shells,", some.length, "that hold something");
             for (const e of free.slice(0, 12)) { const q = W.edgeSample(e, [0, 0.5, 1], false); console.log("     free edge", Array.from(q as Float64Array).map((x: number) => x.toFixed(3)).join(" ")); }
           }
           shellsOut.push(r.body); open++;
@@ -579,12 +688,14 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
         try { next = sol.cut(hollow); } catch { free(); return { shape: null, failed, solids: 0, open: 0, valid: false, patched, facets, split, curveFailed }; }
         made.push(next); sol = next;
       }
-      solidsOut.push(sol);
+      solidsOut.push(sol); solidIds.push(solid);
     }
   } catch (e) { free(); throw e; }
   // solids that overlap or touch (pieces of a file left stacked, not joined — when they couldn't be joined as meshes)
   // are one solid: joined here. Apart, they stay side by side
-  const solids = solidsOut.length > 1 ? joinTouching(solidsOut, stitch, made) : solidsOut;
+  const trisOf = new Map<number, number[]>();
+  if (solidsOut.length > 1) for (let t = 0; t < nt; t++) (trisOf.get(inp.solidOf[t]) ?? trisOf.set(inp.solidOf[t], []).get(inp.solidOf[t])!).push(t);
+  const solids = solidsOut.length > 1 ? joinTouching(solidsOut, stitch, made, (i, j) => piecesMeet({ V, F }, trisOf.get(solidIds[i])!, trisOf.get(solidIds[j])!, stitch)) : solidsOut;
   // (pieces fused here overlapped: the mesh's volume counts their overlap twice, so it isn't the solid's to match)
   const fused = solids.length < solidsOut.length;
   const all = [...solids, ...shellsOut];
@@ -595,15 +706,17 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   const shape = all.length === 1 ? all[0] : wasmlib.compound(all);
   let valid = false;
   try { valid = shape.isValid(); } catch { /* */ }
-  return { shape, failed, solids: solids.length, open, valid, patched, facets, split, curveFailed, fused };
+  return { shape, failed, solids: solids.length, open, valid, patched, facets, split, curveFailed, fused, openAt };
 }
 
-/** solids whose boxes meet, joined (a join that fails leaves them as they were); new shapes go in `made` */
-function joinTouching(ss: Shape[], gap: number, made: Shape[]): Shape[] {
+/** solids that meet, joined (a join that fails leaves them as they were); new shapes go in `made`. (`meet`: does this one
+ *  meet that one, asked where their boxes do. A pin loose in its hole is no part of what it's in: the kernel took 4 s to
+ *  say so for each of a clearance test's five) */
+function joinTouching(ss: Shape[], gap: number, made: Shape[], meet: (i: number, j: number) => boolean): Shape[] {
   const box = ss.map((s) => s.bbox());
   const up = ss.map((_, i) => i), find = (i: number): number => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
   for (let i = 0; i < ss.length; i++) for (let j = i + 1; j < ss.length; j++)
-    if ([0, 1, 2].every((k) => box[i][0][k] <= box[j][1][k] + gap && box[j][0][k] <= box[i][1][k] + gap)) up[find(j)] = find(i);
+    if (find(i) !== find(j) && [0, 1, 2].every((k) => box[i][0][k] <= box[j][1][k] + gap && box[j][0][k] <= box[i][1][k] + gap) && meet(i, j)) up[find(j)] = find(i);
   const groups = new Map<number, Shape[]>();
   ss.forEach((s, i) => (groups.get(find(i)) ?? groups.set(find(i), []).get(find(i))!).push(s));
   const out: Shape[] = [];
@@ -618,11 +731,6 @@ function joinTouching(ss: Shape[], gap: number, made: Shape[]): Shape[] {
   return out;
 }
 
-/** how many shells a body's faces make */
-function shellCount(s: Shape): number {
-  const p = (s as any).p;
-  return p ? (wasmlibModule() as any).brepShellFaces(p).length : 1;
-}
 
 /** how big a body is: the diagonal of its box */
 function boxSize(s: Shape): number { const b = s.bbox(); return Math.hypot(b[1][0] - b[0][0], b[1][1] - b[0][1], b[1][2] - b[0][2]); }
@@ -700,6 +808,22 @@ function patchFace(loops: number[][], heA: Int32Array, heB: Int32Array, segmentE
   }
   if (worstEdge > allow) return why("fit", `edge error ${worstEdge}`);
   if (worst > allow) return why("fit", `off the mesh by ${worst}`);
+  // and between the mesh's points: a coarse region has few or none inside it, and a surface held only at its corners is
+  // free to bulge (a wall 0.38 mm off its flat triangles made a robot's leg 1% heavier). The true surface stands off a
+  // triangle by about an eighth of its width times the angle it turns by there; twice that is let be
+  const sides = new Map<number, number>(), T = tris.map((t) => { const [a, b, d] = [0, 1, 2].map((k) => P(F[3 * t + k])), n = triN(t), l = Math.hypot(...n) || 1; return { a, b, d, n: scale(n, 1 / l), l }; });
+  const turn = new Float64Array(tris.length);
+  tris.forEach((t, i) => { for (let k = 0; k < 3; k++) {
+    const u = F[3 * t + k], w = F[3 * t + ((k + 1) % 3)], key = u < w ? u * K21 + w : w * K21 + u, j = sides.get(key);
+    if (j === undefined) { sides.set(key, i); continue; }
+    const ang = Math.acos(Math.max(-1, Math.min(1, dot(T[i].n, T[j].n)))), side = Math.max(1e-9, dist(P(u), P(w)));
+    for (const q of [i, j]) turn[q] = Math.max(turn[q], (ang * T[q].l) / side);
+  } });
+  const every = Math.max(1, Math.ceil(tris.length / 2000));
+  for (let i = 0; i < tris.length; i += every) {
+    const { a, b, d } = T[i], m = scale(add(add(a, b), d), 1 / 3), [u, v] = uvOf(m), off = Math.abs(dot(sub(surfaceAt(srf, u, v), m), T[i].n));
+    if (off > allow + turn[i] / 4) return why("fit", `off the mesh by ${off.toFixed(3)} inside a triangle (${(allow + turn[i] / 4).toFixed(3)} allowed)`);
+  }
   // the surface's normal (u × v, the frame's normal) faces the way the mesh does: the material is behind it
   return { face: { surface: srf, reversed: false, loops: [{ curves, senses: curves.map(() => 1) }] } };
 }
@@ -748,7 +872,7 @@ function facet(curves: Curve[], p0: V3, p1: V3, p2: V3): FaceSpec | null {
 }
 
 /** a line, circular arc or smooth curve through the chain points, from its first to its last */
-function curveEdge(P: V3[], tolE: number): Curve | null {
+function curveEdge(P: V3[], tolE: number, onto: ((p: V3, along: number) => V3) | null = null): Curve | null {
   const p0 = P[0], p1 = P[P.length - 1];
   const d = sub(p1, p0), Lc = Math.hypot(d[0], d[1], d[2]);
   const dbg = (globalThis as any).DBG || (globalThis as any).BREPDBG;
@@ -771,9 +895,13 @@ function curveEdge(P: V3[], tolE: number): Curve | null {
           let dev = 0; for (let i = 0; i < P.length; i++) dev = Math.max(dev, Math.abs(Math.hypot(X[2 * i] - c.c[0], X[2 * i + 1] - c.c[1]) - c.r));
           // (a closed chain is never one: chains run between two corners)
           if (dev < tolE && dist(p0, p1) > 1e-9) {
-            // (and it runs by the chain: three points nearly in a line make a huge circle, easily the wrong way round)
-            const arcC = arc3(p0, P[Math.floor(P.length / 2)], p1);
-            if (arcC && Array.from({ length: 17 }, (_, i) => curveAt(arcC, arcC.U[0] + ((arcC.U[arcC.U.length - 1] - arcC.U[0]) * i) / 16)).every((q) => distToPolyline(q, P) <= Math.max(4 * tolE, 1e-3))) return arcC;
+            // (and it runs by the chain, as near as the longest of its straight pieces is to the round: three points nearly in a line make a huge
+            // circle, easily the wrong way round. Held to a thousandth of a millimetre whatever the mesh, most arcs were a spline along the chain
+            // until v0.28, as far inside the true edge as the mesh's flats are: up to 0.02 mm, and the part weighed that much wrong)
+            const arcC = arc3(p0, P[Math.floor(P.length / 2)], p1); let step = 0; for (let i = 1; i < P.length; i++) step = Math.max(step, dist(P[i], P[i - 1]));
+            // (no more than 50° of it to a piece: the four corners of a long thin strip lie on a circle too, three millimetres off its long sides)
+            const sag = step < 0.85 * c.r ? c.r - Math.sqrt(c.r * c.r - (step * step) / 4) : 0, by = Math.max(4 * tolE, 1e-3, 1.2 * sag);
+            if (arcC && Array.from({ length: 33 }, (_, i) => curveAt(arcC, arcC.U[0] + ((arcC.U[arcC.U.length - 1] - arcC.U[0]) * i) / 32)).every((q) => distToPolyline(q, P) <= by)) return arcC;
           }
         }
       }
@@ -789,7 +917,9 @@ function curveEdge(P: V3[], tolE: number): Curve | null {
       for (let k = 1; k < N; k++) {
         const t = (len * k) / N; while (seg + 1 < P.length - 1 && cum[seg + 1] < t) seg++;
         const segL = cum[seg + 1] - cum[seg], acc = segL > 0 ? (t - cum[seg]) / segL : 0;
-        const a = P[seg], b = P[seg + 1]; pts.push([a[0] + (b[0] - a[0]) * acc, a[1] + (b[1] - a[1]) * acc, a[2] + (b[2] - a[2]) * acc]);
+        const a = P[seg], b = P[seg + 1], on: V3 = [a[0] + (b[0] - a[0]) * acc, a[1] + (b[1] - a[1]) * acc, a[2] + (b[2] - a[2]) * acc], q = onto && segL > 1e-9 ? onto(on, k / N) : on;
+        // (no further than the round can be from its chord: past that it's another of the places where the two meet)
+        pts.push(q !== on && q.every(Number.isFinite) && dist(q, on) <= Math.max(4 * tolE, 0.3 * segL) ? q : on);
       }
       pts.push(P[P.length - 1]); }
     // (a closed chain — it starts where it ends — would be a curve of no length)
@@ -806,6 +936,13 @@ function curveEdge(P: V3[], tolE: number): Curve | null {
     }
     return c;
   } catch (e) { if (dbg) console.log("   curveEdge threw", String(e).slice(0, 80)); return null; }
+}
+
+/** the place where two faces cross that's nearest a point, so much of the way from a to b (0 … 1), which are on that line but for a hair (null
+ *  when they aren't): what they're off by at either end goes over smoothly from the one to the other */
+function meetLine(two: Model[], a: V3, b: V3): ((p: V3, along: number) => V3) | null {
+  const ea = sub(a, fit.projectMulti(two, a)), eb = sub(b, fit.projectMulti(two, b)); if (!(Math.hypot(...ea) < 0.05 && Math.hypot(...eb) < 0.05)) return null;
+  return (p, s) => add(fit.projectMulti(two, p), add(scale(ea, 1 - s), scale(eb, s)));
 }
 
 /** how far a point is from a polyline */
@@ -903,7 +1040,8 @@ function seamCorners(analytic: Map<number, Model>, loops: Map<number, number[][]
     const rims = lps.filter((lp) => winding(pts(lp), o, m.axis) !== 0);
     if (rims.length !== 2) continue;
     const level = (lp: number[]) => { const hs = lp.map((j) => dot(sub(vtx(heA[j]), o), m.axis)); return Math.max(...hs) - Math.min(...hs) <= eps; };
-    if (rims.every(level)) continue;
+    // (with holes through its side a band won't do either: a rod with a hole across it, a collar with a set screw's)
+    if (rims.every(level) && lps.length === 2) continue;
     const polar = (v: number) => { const d = sub(vtx(v), o), x = dot(d, f.x), y = dot(d, f.y); return { a: Math.atan2(y, x), rho: Math.hypot(x, y) }; };
     // (what the seam must keep clear of: every corner of the face, and every point of a hole through its side)
     const avoid: number[] = [];
@@ -994,9 +1132,23 @@ function analyticFace(m: Model, isThread: boolean, besideThread: boolean, loops:
   const axisOf = m.type === "cylinder" ? [m.origin, m.axis] : m.type === "cone" ? [m.apex, m.axis] : m.type === "torus" ? [m.center, m.axis] : null;
   const wraps = axisOf ? loops.some((lp) => winding(loopPts(lp), axisOf[0] as V3, axisOf[1] as V3) !== 0) : false;
   if (!seam && (wraps || loops.some((lp) => !lp.some((j) => corners.has(heA[j]))))) {
+    // (its rims are true circles: where what's beside it runs straight from corner to corner further inside them than edges
+    // can be sewn — a square hole under a round countersink, whose corners all lie on a cone — it isn't one)
+    for (const lp of loops) {
+      const p = loopPts(lp);
+      for (let i = 0; i < lp.length; i++) {
+        const u = heA[lp[i]], w = heB[lp[i]], ec = edgeChain.get(u < w ? u * K21 + w : w * K21 + u), ch = ec && chains[ec[0]];
+        if (!ch || ch.collapsed || (ch.edge && ec[1] > 0)) continue;
+        const c = ch.edge, on = c ? [0.25, 0.5, 0.75].map((t) => curveAt(c, c.U[0] + t * (c.U[c.U.length - 1] - c.U[0]))) : [scale(add(p[i], p[(i + 1) % p.length]), 0.5)];
+        const off = Math.max(...on.map((q) => Math.abs(fit.distanceP(m, q))));
+        if (off > sewingReach(tol)) return (lastWhy = `band: a side ${off.toFixed(3)} inside its rim`, null);
+      }
+    }
     const f = bandFace(m, loops.map(loopPts), agree, tol, regionPts);
-    if (!f) return (lastWhy = "band", null);
-    return { ...base, spec: f };
+    if (f) return { ...base, spec: f };
+    // (its rims aren't level, or something goes through its side: a cone with its tip and a hole across it, a ring or a ball
+    // cut askew. Made from its outline like any other, and geom/seams.ts gives it the seam it needs)
+    if (m.type === "plane" || m.type === "thread") return (lastWhy = "band", null);
   }
   const ukey = (a: number, b: number) => (a < b ? a * K21 + b : b * K21 + a);
   const out: { curves: Curve[]; senses: number[]; pts: V3[] }[] = [];

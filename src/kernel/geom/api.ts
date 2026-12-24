@@ -55,12 +55,15 @@ export interface UVBounds { uMin: number; uMax: number; vMin: number; vMax: numb
 export interface TriMesh {
   vertices: ArrayLike<number>; normals: ArrayLike<number>; triangles: ArrayLike<number>;
   faceGroups: { start: number; count: number }[];
+  /** faces whose triangles aren't to be trusted, however they were asked for (none, as good as always) */
+  wrong?: number;
 }
 /**
  * Edges as line segments (pairs of points, xyz each) and which run of points is which edge. `seams`, when given:
  * which edges are seams of a round face (a backend that works this out while meshing says so, to save asking again).
+ * `quiet`, when given: which edges aren't to be drawn at all (between the facets of a mesh kept as a mesh).
  */
-export interface EdgeMesh { lines: ArrayLike<number>; edgeGroups: { start: number; count: number }[]; seams?: boolean[] | null }
+export interface EdgeMesh { lines: ArrayLike<number>; edgeGroups: { start: number; count: number }[]; seams?: boolean[] | null; quiet?: boolean[] }
 /**
  * `grid` (the view only): the tolerance and turn for faces a backend samples on a grid instead of meshing (a thread's
  * flank) — cheap, so it can be finer than `tolerance`, which a threaded body raises to keep the general mesher quick
@@ -150,6 +153,10 @@ export interface Shape extends Topo {
   /** the solids in it (a solid: itself; a compound: its solids, possibly none) */
   solids(): Shape[];
   shells(): Shape[];
+  /** some of its faces by themselves, as a sheet (a copy) */
+  sheet?(faces: Face[]): Shape;
+  /** is a point in the material? null on the skin, or where it can't be told (only a backend with it says) */
+  contains?(p: V3): boolean | null;
 
   volume(): number;
   /**
@@ -164,6 +171,8 @@ export interface Shape extends Topo {
   isValid(geometry?: boolean): boolean;
   /** has a shell that isn't closed (gaps in the surface) */
   hasOpenShell(): boolean;
+  /** where a closed solid only touches itself along a line (a hole that just reaches a wall's far side): no thickness there */
+  touching?(): Edge[];
 
   /** `glue`: the two only meet face to face (a much quicker join) */
   fuse(other: Shape, opts?: { glue?: boolean }): Shape;
@@ -254,6 +263,18 @@ export const BALL_TURN: [V3, V3, V3] = (() => {
 export interface GeomKernel {
   /** "occt", "smlib"… */
   readonly name: string;
+  /** why the kernel stopped working, if it fell over inside a call (its memory can't be trusted from then on, and it
+   *  refuses everything until it's started afresh); null while it's sound */
+  fell?(): string | null;
+  /** note every shape made from now on, so `tidy` can free those nobody wants any more (or stop noting them) */
+  track?(on: boolean): void;
+  /** free every shape made since `track` but these, at once (JavaScript's own collector comes round when JavaScript's
+   *  memory fills, and knows nothing of what the kernel holds). `now`: the ones in use, whose working-out is kept; the rest,
+   *  kept to go back to, let go of anything big that can be worked out again */
+  tidy?(keep: Iterable<Topo>, now?: Iterable<Topo>): void;
+  /** run `f` and free every shape made on the way, but those `kept` finds in its answer, as soon as it's over: a thing
+   *  tried ten ways leaves nine bodies behind (use `within` in geom/index.ts, which does without where a backend can't) */
+  within?<T>(f: () => T, kept: (answer: T) => Iterable<Topo | null | undefined>): T;
 
   // ------------------------------------------------------------ primitives (local frame, Z up)
   /** w × d × h, centred on the Z axis, standing on z = 0 */
@@ -291,8 +312,13 @@ export interface GeomKernel {
    * vertices and edges shared from the start (no sewing — quick with thousands of facets).
    */
   polyhedron(polys: V3[][], outward: (p: V3[]) => V3): Shape;
-  /** a closed, consistently wound triangle mesh (vertices xyz, triangles as index triples) as a solid; null if it isn't one */
+  /**
+   * A closed, consistently wound triangle mesh (vertices xyz, triangles as index triples) as a solid, kept as a mesh; null if
+   * it isn't one
+   */
   meshSolid(V: ArrayLike<number>, F: ArrayLike<number>): Shape | null;
+  /** here's Manifold, for a backend that cuts and joins what `meshSolid` makes on its triangles (mesh2solid/join.ts loads it) */
+  meshes?(manifold: unknown): void;
   /** shapes together as one compound (the inputs stay usable) */
   compound(shapes: Topo[]): Shape;
 
@@ -324,6 +350,8 @@ export interface GeomKernel {
   imprint(shape: Shape, edges: Shape): Shape | null;
   /** faces lying on one surface merged into one (null if that failed) */
   unify(shape: Shape): Shape | null;
+  /** …without the strips of face up to `width` wide that a round just touching a face it's joined to can leave, what's either side joined over them; null: none, or it doesn't close so */
+  slim?(shape: Shape, width: number): Shape | null;
   /** the solid grown (or shrunk, negative) by `distance` all round, as a solid; null if it failed */
   offsetSolid(shape: Shape, distance: number, mode: OffsetMode, tolerance?: number): Shape | null;
   /**

@@ -1,5 +1,71 @@
 # Changelog
 
+## v0.28.0 — 2026-12-24
+
+Every modeling tool has been held to plain geometry: some 70,000 random cuts, joins, sketches, revolves, rounds and files, each measured against an answer worked out by hand or by counting, not by another CAD program. v0.27 got about one cut or join in thirty wrong, most of them without a word. What was wrong is fixed in DadCAD's own kernel, some sixty faults of it. Every result is now looked at before you get it, and what can't be made is refused with a reason, never handed over wrong. Importing gained too: of 74 real downloads, one still comes in as a bare mesh (twelve did).
+
+### Fixed: making things
+- **Shells with walls too short or too thin.** A 40 × 40 × 20 mm box with 1 mm rounds and a 2 mm wall came out with its walls 2 mm too low; with its top edges rounded, the rim was half as thick as the wall. Both are exact now. So are hollows round a countersink, round a post standing in a pocket, and where two walls run into each other. Every shell is measured before you get it: how thick each wall is, all over, whether there's a crack in it, and whether the opening is open.
+- **Cuts and joins.** Of 2,936 random ones v0.27 got 97 wrong or refused them: a piece gone, a hole left shut, two pieces counted as one. Now 2 of 2,913 are refused and none is wrong. Parts a few thousandths of a millimetre out of line with each other were where most quiet mistakes were: 35 in 1,808, now none in 1,809. When one can't be made, DadCAD asks its kernel again in other ways, with everything sixteen times as big for one, before it says no.
+- **Rounds beside other shapes.** Where a rounded lug or arm runs into a plate with rounded or bevelled edges, the round took up to a quarter too much, or a bite out of the plate: 54 of 100 such corners were wrong; 99 are exact now, and the last comes out 0.02 mm smaller than asked. The same goes for the corner between a round boss and a rounded edge, rims that run out into a countersink, arms as wide as their hub, and the walls of a window or a pocket picked as a face.
+- **Ribs and gussets.** Round or bevel every inside corner of a rib at once, or one after another in any order, against a wall or a round boss: it all meets as it should. There was a notch at the top of each side, 2 × 0.65 mm on a 2 mm round, a bevel along a rib's edge could take 2 mm³ of the wall with it without a word, and most orders were refused. A rib drawn from the outline of a round boss works too, though it has only 0.16 mm of flat where it starts; OpenCascade won't round those.
+- **Everything at once is the same as one by one.** Every edge of a part, every inside corner, every outside edge, picked together: checked against each edge and each corner done by itself, 501 lots of them on 44 everyday parts, and all agree.
+- **A round bigger than the corner it goes round.** On a box with 3 mm upright corners and 5 mm round its top, three of the four corners came out as a rough patch, a quarter of a millimetre off the fourth. All four are alike now, and run on smoothly. One exactly as big as the corner comes out at exactly that size; it was made a hair smaller.
+- **Bevels as wide as you typed.** Beside a round face a 1 mm bevel could come out nearly 3 mm wide: round a Ø14 mm hole across a Ø20 mm rod it took 70.7 mm³ where 21.3 belong. And a bevel bigger than the rounded corner it goes round left a soft bump there. Both are what you asked for now, to four figures or better.
+- **Rounds and bevels that wouldn't go on.** Every edge, and every two that touch, of fourteen everyday parts takes one now (1,622 of 1,622). When a size really is too big, DadCAD says the most the edge can take, and says it in seconds: a gear with 966 faces used to take 80 s to refuse.
+- **What a round leaves alone.** One could take the far end of a rod with it, or turn an earlier step's round sharp again. Every face it doesn't come near is now checked to be where it was.
+- **Threads and knurls on a rod that isn't whole**, with a flat, a keyway or a cross hole: they filled the flat in again. They're cut out of what's there now, in a third of the time.
+- **Push/Pull** follows walls that lean, and works on tapped plates and threaded rods, where it took minutes or was refused.
+- **Draft** goes wall by wall, so a boss or a pocket with leaning neighbours takes one too. What it can't do yet it says: see the README.
+- **Holes** can be drilled from inside a ring, a countersink is as wide as you typed (it was 0.02 mm narrower), and the M2.5 insert fits the common 5.7 mm long one.
+- **Lofts** have real flat and conical sides you can sketch on, measure and hollow. No line is drawn where a loft or a round side merely starts.
+- **Outlines with arcs and splines.** Of a thousand random ones pushed, turned, swept and lofted, v0.27 refused 248 and got 44 wrong. All of them come out now. The commonest was one anybody would draw: a keyhole whose arc runs past the top of its circle.
+- **Turned profiles.** An end a hair off the axis made a part of no volume. A ring with a channel running round inside came out with the channel solid. A turn of exactly 180° came inside out about once in a thousand.
+- **Shapes missing in a sketch, or there twice.** A circle just touching a box's sides could be picked two or three times over, and two crossings close together were missed with the sliver between them. Of 11,500 random sketches nine have a shape missing now, about one in 1,300; it was one in two hundred.
+- **Extrude, two sides, flipped** lost part of its depth.
+- **A part of several bodies** can be rounded, bevelled and shelled, each body by itself.
+- **The same part, every time.** The same steps could give a slightly different part depending on what was open before, or once the part was turned or resized. One part came out in five versions in eight builds. It's one now.
+
+### Fixed: numbers and files
+- **Volumes and weights** were out by up to 1.4%: a D-shaped slab weighed 0.6% too much, an M8 thread 0.3% too little. They're right to about eight figures now, areas and centers of mass too.
+- **STEP files from other programs.** v0.27 read 28 of 29 round parts wrong when the file left out the seam most CAD programs leave out: a hole gone, a dome with no volume. They come in right. Files whose edges don't quite meet are joined the way the file says they go, and one that still has gaps says so.
+- **Exports with triangles facing the wrong way.** A cone with a hole across it exported as 1,039 mm³ of a 1,201 mm³ part. Each face's triangles are checked now, and made again when they fold.
+- **Fine exports of imported parts** no longer add triangles without end: a robot's leg took 113,800 and came out 0.7% too heavy; it's 15,400 now and right to 0.01%.
+
+- **A piece missing in the drawing and the file, not in the part.** A boss with tiny edges round its side was drawn, and saved as STL, 850 mm³ short of the 23,209 it had. The cause is fixed, and when a face won't turn into triangles properly DadCAD tries again at other settings, then says so and doesn't save the file.
+
+### Fixed: when something goes wrong
+- **Only that step stops.** A bug deep in the kernel could stop it, and nothing worked again until you reloaded. DadCAD now starts a fresh kernel by itself, builds the part again without the step that did it, and says which one. The bugs behind it are fixed as well: 4.8 million kernel calls were recorded and played back under a memory checker until it had nothing left to find.
+- **A no that never came.** In rare corners DadCAD asked itself the same thing over and over and never answered.
+- **Which edge is in the way.** When one of the edges you picked runs along a strip too narrow for the size, it says so, and how wide the strip is, instead of "try fewer at a time".
+- **Memory that only grew.** Resizing a knurled knob sixty times held 1 GB, more than a phone gives a web page; it's 241 MB now and stays there. A set-screw thread in a gear needed 5 GB; it needs 0.4.
+- **A project saved by a newer DadCAD** opens in an older one with the steps it doesn't know left alone and named, not lost.
+
+### Importing meshes
+- **73 of the 74 real downloads come back as solids you can edit** (62 before), 22 of them with sketches you can edit (16). The one left is a screw thread test, half of it thread. Where a corner of the rebuilt part won't close, only the faces beside the gap are filled in with the mesh's own triangles, and the rest stays exact with its rounds, bevels and holes as steps. The Autodesk FDM test print, which v0.27 gave up on after three and a half minutes, takes 76 s.
+- **Letters and L-shaped pockets are pockets.** The 20 mm calibration cube comes in as a box and six letters sunk into its sides.
+- **Clearance tests and hinges keep their loose pieces.** A pin standing free in its hole used to be cut away with the hole.
+- **A mesh kept as a mesh can be any size.** Past 4,000 triangles it was refused, which left out nearly every sculpted or scanned model. Now anything closed comes in, thinned to 20,000 triangles, and it says how far that moved the surface. Its flat areas are faces you can pick and sketch on, and cutting it takes under a second.
+- **Meshes with something wrong inside** (walls between shapes drawn against each other, gaps that touch at a corner, a file written inside out) are put right.
+- **Every step it offers goes on.** What an import settles on is built once more just as the timeline will build it, and a step that would fail there stays part of the solid. Rounds and bevels hold on parts read from a mesh, whose edges lie a hair off their faces, and picking half the rim of a hole takes the whole rim.
+- **No made-up shapes.** A bent side cut into a fan of triangles could come back with a ball at its corner that isn't in the part.
+
+### Added
+- **A Stop button for a step that takes too long.** After ten seconds DadCAD says which step it's on and offers to stop it. The part is built again without that step until you change it.
+- **"Only just touching"** in the check before export: two pieces joined along a line with no thickness come apart in your hand. *Show me* goes to the spot.
+- **A step that has nothing to do says so** (a round on an edge an earlier one already took in) instead of failing.
+
+### Faster
+- **Meshes kept as meshes:** a 9,800-triangle one becomes a solid in 0.14 s (2.2 before), a 25,280-triangle one in 0.4 s (11 to 12), and a hole through it takes 0.46 s (6).
+- **A STEP file of 6,765 faces** opens in 7.5 s (21).
+- **Rounds on big parts:** the 2 mm one on the Autodesk test print takes 1.3 s (4.1). A knob with an M3 set-screw thread builds in 1.4 s (5.0), and the threads on rods in 2.8 s (10).
+- **What got slower.** Looking at every result takes time. A box with all its edges rounded builds in about 50 ms (22 before), a bracket in 120 (70), an M8 bolt in 45 (28). A shelled box with a boss (42 ms, was 76) and a plate full of holes (105, was 130) are quicker. Importing a mesh takes longer where v0.27 gave up: the 74 downloads together 1,070 s, 798 before, half of them in under 8.2 s and the slowest in 101.
+
+### Checked
+- **Random parts** (`bench/csgfuzz.ts` and the others in AGENTS.md's table): on the released code 6,724 cuts and joins (one refused) and 5,897 counted cubes, none wrong without a word. Before that, on the builds leading up to it, what's in the table in [docs/kernel.md](docs/kernel.md#held-to-plain-geometry-v0280).
+- **74 real downloads**, against v0.27: as solids 62 → 73, with sketches 16 → 22, none losing its sketches. A little worse: a magnetic base has 39 faces where it had 30, and one bracket (`DC-068`) keeps 2 bevels as steps where it kept 5.
+- **What's still refused, plainly.** Of 528 random lots of edges picked together, 18 are refused. One of the 74 downloads stays a mesh. A random part sent out as a mesh and back is a solid within a thousandth nearly every time, but one in four has a size rounded or a few faces more than it had; one came back 0.4% too big, with a warning. The rest is in the README's *Honest limitations* and the ROADMAP.
+
 ## v0.27.0 — 2026-11-28
 
 Fifty more real downloads through mesh import — Voron, Prusa, Jubilee and E3D printer parts, a robot arm, a trackball's scroll wheel, FreeCAD's fasteners, an ISS tool from NASA — and the general fixes they showed. Five that came in as meshes now come in as solids with their edges and holes as steps, a nut keeps its thread, a part of two pieces no longer comes in half sheet, small bevels come back as bevels instead of rounds, and a part saved a hair off square is trued first. Sketches barely moved (8 → 9 of the fifty): the kernel's booleans fail on faces that almost lie on one another, and that's now the one thing holding most of them back.

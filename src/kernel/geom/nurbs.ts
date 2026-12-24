@@ -12,9 +12,20 @@ export interface Curve {
   p: number; U: number[]; P: number[]; W: number[] | null;
   /** only the stretch of the curve from `from` to `to` (points on it), `along` its own direction or against it */
   from?: V3; to?: V3; along?: boolean;
+  /** what it is, when it's a circular or elliptical arc: cut in two it's two of them, not two splines */
+  arc?: { f: Frame; rx: number; ry: number; a0: number; a1: number };
 }
-export interface Surface { p: number; q: number; U: number[]; V: number[]; nu: number; nv: number; P: number[]; W: number[] | null }
-export interface FaceSpec { surface: Surface; reversed: boolean; loops: { curves: Curve[]; senses: number[] }[] }
+export interface Surface {
+  p: number; q: number; U: number[]; V: number[]; nu: number; nv: number; P: number[]; W: number[] | null;
+  /** turned about this axis, u going all the way round it: the same surface starts at any angle */
+  axis?: { o: V3; z: V3 };
+  /** a whole ball: any line through its middle is an axis of it */
+  ball?: { o: V3; r: number };
+  /** a whole ring, closed round its tube too (which starts at the angle phi) */
+  ring?: { f: Frame; R: number; r: number; phi: number };
+}
+/** `ids` (one per curve): which edge of the part each is — the same edge in two faces has the same id (see seams.ts) */
+export interface FaceSpec { surface: Surface; reversed: boolean; loops: { curves: Curve[]; senses: number[]; ids?: (number | string)[] }[] }
 
 // ---------------------------------------------------------------- vectors
 export const add = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -54,7 +65,7 @@ export function arc(f: Frame, rx: number, ry: number, a0: number, a1: number): C
     if (s < segs - 1) U.push((s + 1) / segs, (s + 1) / segs);
   }
   U.push(1, 1, 1);
-  return { p: 2, U, P, W };
+  return { p: 2, U, P, W, arc: { f, rx, ry, a0, a1 } };
 }
 
 /** the circular arc from a through m to b (null when the three points lie on a line) */
@@ -85,6 +96,8 @@ export function reverse(c: Curve): Curve {
   const a = c.U[0], b = c.U[c.U.length - 1];
   const out: Curve = { ...c, P, W: c.W ? c.W.slice().reverse() : null, U: c.U.map((k) => a + b - k).reverse() };
   if (c.from) { out.from = c.to; out.to = c.from; }
+  // (an arc run the other way: the same circle seen from behind)
+  if (c.arc) { const { f, rx, ry, a0, a1 } = c.arc; out.arc = { f: { o: f.o, x: f.x, y: mul(f.y, -1), z: mul(f.z, -1) }, rx, ry, a0: -a1, a1: -a0 }; }
   return out;
 }
 
@@ -152,7 +165,7 @@ export function turned(f: Frame, prof: [number, number][], wv: number[], q: numb
     }
   }
   const rational = W.some((w) => w !== 1);
-  return { p: 2, q, U: CIRCLE.U, V, nu: CIRCLE.xy.length, nv: prof.length, P, W: rational ? W : null };
+  return { p: 2, q, U: CIRCLE.U, V, nu: CIRCLE.xy.length, nv: prof.length, P, W: rational ? W : null, axis: { o: f.o, z: f.z } };
 }
 /** a curve turned a full turn about the axis through o along z (u round the axis, v along the curve), starting
  *  `start` radians round from where the curve is */
@@ -169,7 +182,7 @@ export function revolve(c: Curve, o: V3, z: V3, start = 0): Surface {
       W.push(CIRCLE.W[i] * (c.W ? c.W[j] : 1));
     }
   }
-  return { p: 2, q: c.p, U: CIRCLE.U, V: c.U, nu: CIRCLE.xy.length, nv: n, P, W };
+  return { p: 2, q: c.p, U: CIRCLE.U, V: c.U, nu: CIRCLE.xy.length, nv: n, P, W, axis: { o, z } };
 }
 
 /**
@@ -208,14 +221,18 @@ export function sphereSurface(f: Frame, r: number, lat0 = -Math.PI / 2, lat1 = M
   const h = arc({ o: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, lat0, lat1);
   const prof: [number, number][] = [];
   for (let i = 0; i < h.W!.length; i++) prof.push([h.P[3 * i], h.P[3 * i + 1]]);
-  return turned(f, prof, h.W!, 2, h.U);
+  const s = turned(f, prof, h.W!, 2, h.U);
+  if (lat1 - lat0 > Math.PI - 1e-9) s.ball = { o: f.o, r };
+  return s;
 }
 /** a torus round f.z (tube radius r, its middle R from the axis), the tube's angle from phi0 to phi1 (from its outside) */
 export function torusSurface(f: Frame, R: number, r: number, phi0 = 0, phi1 = 2 * Math.PI): Surface {
   const c = arc({ o: [R, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, r, r, phi0, phi1);
   const prof: [number, number][] = [];
   for (let i = 0; i < c.W!.length; i++) prof.push([c.P[3 * i], c.P[3 * i + 1]]);
-  return turned(f, prof, c.W!, 2, c.U);
+  const s = turned(f, prof, c.W!, 2, c.U);
+  if (phi1 - phi0 > 2 * Math.PI - 1e-9) s.ring = { f, R, r, phi: phi0 };
+  return s;
 }
 /** the angle round a torus's tube of a point (0 on the outside, π/2 on top) */
 export function tubeAngle(f: Frame, R: number, q: V3): number {
@@ -271,6 +288,92 @@ export function surfaceAt(s: Surface, u: number, v: number): V3 {
     x += f * s.P[3 * k]; y += f * s.P[3 * k + 1]; z += f * s.P[3 * k + 2]; w += f;
   }
   return [x / w, y / w, z / w];
+}
+
+// ---------------------------------------------------------------- a curve cut into pieces
+/** the parameter of the point on a curve closest to q (`about`: near this parameter only) */
+export function closestOn(c: Curve, q: V3, about?: number): number {
+  const a = c.U[0], b = c.U[c.U.length - 1], spans = new Set(c.U).size - 1, n = Math.max(16, Math.min(400, 8 * spans * c.p));
+  let t = about ?? a, best = Infinity;
+  if (about === undefined) for (let i = 0; i <= n; i++) { const x = a + ((b - a) * i) / n, d = len(sub(curveAt(c, x), q)); if (d < best) { best = d; t = x; } }
+  // (between the samples either side of it: golden section, then as near as its slope says)
+  let lo = Math.max(a, t - (b - a) / n), hi = Math.min(b, t + (b - a) / n);
+  const g = (Math.sqrt(5) - 1) / 2, D = (x: number) => { const d = sub(curveAt(c, x), q); return dot(d, d); };
+  let x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = D(x1), f2 = D(x2);
+  for (let i = 0; i < 40 && hi - lo > 1e-9 * (b - a); i++) {
+    if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - g * (hi - lo); f1 = D(x1); } else { lo = x1; x1 = x2; f1 = f2; x2 = lo + g * (hi - lo); f2 = D(x2); }
+  }
+  t = (lo + hi) / 2;
+  for (let i = 0; i < 4; i++) {
+    const h = 1e-5 * (b - a), ta = Math.max(a, t - h), tb = Math.min(b, t + h), p = curveAt(c, t);
+    const d1 = mul(sub(curveAt(c, tb), curveAt(c, ta)), 1 / (tb - ta)), k = dot(d1, d1);
+    if (!(k > 0)) break;
+    const to = Math.min(b, Math.max(a, t - dot(sub(p, q), d1) / k));
+    if (D(to) > D(t)) break;
+    t = to;
+  }
+  // (an end counts when it's as near)
+  for (const e of [a, b]) if (D(e) <= D(t) * (1 + 1e-9) + 1e-24) t = e;
+  return t;
+}
+/** the stretch of a curve between two of its parameters, as a curve of its own (an arc's is an arc) */
+export function stretch(c: Curve, a: number, b: number): Curve {
+  const lo = c.U[0], hi = c.U[c.U.length - 1], eps = 1e-12 * (hi - lo);
+  if (a <= lo + 1e4 * eps) a = lo; if (b >= hi - 1e4 * eps) b = hi;
+  if (a <= lo + eps && b >= hi - eps) return c;
+  if (c.arc) {
+    const { f, rx, ry, a0, a1 } = c.arc;
+    const ang = (t: number, near: number) => { if (t <= lo + eps) return a0; if (t >= hi - eps) return a1; const d = sub(curveAt(c, t), f.o); const x = Math.atan2(dot(d, f.y) / ry, dot(d, f.x) / rx); return x + 2 * Math.PI * Math.round((near - x) / (2 * Math.PI)); };
+    const guess = (t: number) => a0 + ((a1 - a0) * (t - lo)) / (hi - lo);
+    return arc(f, rx, ry, ang(a, guess(a)), ang(b, guess(b)));
+  }
+  let U = c.U, pts = homogeneous(c.P, c.W);
+  for (const t of [a, b]) {
+    if (t <= lo + eps || t >= hi - eps) continue;
+    // (a knot already there, or a hair off it)
+    const at = U.find((k) => Math.abs(k - t) <= 1e4 * eps) ?? t;
+    while (U.filter((k) => k === at).length < c.p) ({ U, pts } = insertKnot(c.p, U, pts, at));
+    if (t === a) a = at; else b = at;
+  }
+  const s = (t: number) => U.filter((k) => k < t).length;
+  const i0 = a <= lo + eps ? 0 : s(a) - 1, i1 = b >= hi - eps ? pts.length - 1 : s(b) - 1;
+  const ka = a <= lo + eps ? lo : a, kb = b >= hi - eps ? hi : b;
+  const inner = U.filter((k) => k > ka && k < kb);
+  const ends = (k: number) => Array(c.p + 1).fill(k);
+  return { p: c.p, U: [...ends(ka), ...inner, ...ends(kb)], ...cartesian(pts.slice(i0, i1 + 1), !!c.W) };
+}
+/** two curves of one degree, end to end, as one */
+export function joined(a: Curve, b: Curve): Curve {
+  if (a.arc && b.arc && len(sub(a.arc.f.o, b.arc.f.o)) < 1e-9 && a.arc.rx === b.arc.rx && a.arc.ry === b.arc.ry && dot(a.arc.f.z, b.arc.f.z) > 1 - 1e-12 && (a.arc.rx === a.arc.ry || dot(a.arc.f.x, b.arc.f.x) > 1 - 1e-12))
+    return arc(a.arc.f, a.arc.rx, a.arc.ry, a.arc.a0, a.arc.a1 + (b.arc.a1 - b.arc.a0));
+  const A = homogeneous(a.P, a.W ?? (b.W ? Array(a.P.length / 3).fill(1) : null)), B = homogeneous(b.P, b.W ?? (a.W ? Array(b.P.length / 3).fill(1) : null));
+  const rational = !!(a.W || b.W), k = rational ? A[A.length - 1][3] / B[0][3] : 1;
+  const ae = a.U[a.U.length - 1], b0 = b.U[0];
+  return { p: a.p, U: [...a.U.slice(0, -1), ...b.U.slice(b.p + 1).map((t) => t - b0 + ae)], ...cartesian([...A, ...B.slice(1).map((q) => q.map((x) => x * k))], rational) };
+}
+/** the curve along a surface's edge u = its start (or v = its start, for `v`) */
+export function rimOf(s: Surface, v = false): Curve {
+  const at = Array.from({ length: v ? s.nu : s.nv }, (_, i) => (v ? i * s.nv : i));
+  return { p: v ? s.p : s.q, U: v ? s.U : s.V, P: at.flatMap((k) => [s.P[3 * k], s.P[3 * k + 1], s.P[3 * k + 2]]), W: s.W ? at.map((k) => s.W![k]) : null };
+}
+/** a surface with u and v changed round (its normal the other way) */
+export function transposed(s: Surface): Surface {
+  const P: number[] = [], W: number[] = [];
+  for (let j = 0; j < s.nv; j++) for (let i = 0; i < s.nu; i++) { const k = i * s.nv + j; P.push(s.P[3 * k], s.P[3 * k + 1], s.P[3 * k + 2]); if (s.W) W.push(s.W[k]); }
+  return { p: s.q, q: s.p, U: s.V, V: s.U, nu: s.nv, nv: s.nu, P, W: s.W ? W : null };
+}
+/** a surface closed in u, starting at the parameter t instead */
+export function startingAt(s: Surface, t: number): Surface {
+  // (each line of points along u is a closed curve, cut at t and put together the other way round)
+  const T = transposed(s);
+  let U: number[] = [], out: Curve[] = [];
+  for (let j = 0; j < T.nu; j++) {
+    const c: Curve = { p: s.p, U: s.U, P: T.P.slice(3 * j * T.nv, 3 * (j + 1) * T.nv), W: T.W ? T.W.slice(j * T.nv, (j + 1) * T.nv) : null };
+    // (cut in homogeneous points, all the lines at once: the weights stay as they are)
+    const a = stretch(c, t, s.U[s.U.length - 1]), b = stretch(c, s.U[0], t), m = joined(a, b);
+    U = m.U; out.push(m);
+  }
+  return transposed({ p: s.q, q: s.p, U: s.V, V: U, nu: s.nv, nv: out[0].P.length / 3, P: out.flatMap((c) => c.P), W: s.W ? out.flatMap((c) => c.W!) : null });
 }
 
 // ---------------------------------------------------------------- fitting

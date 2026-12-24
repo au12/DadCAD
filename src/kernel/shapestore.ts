@@ -37,6 +37,9 @@ export function idbShapeStore(): ShapeStore | null {
   const db = () => (dbp ??= open());
   const ns = (key: string) => `${FORMAT}/${typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev"}/${key}`;
   let puts = 0;
+  // (a browser's database can fail to answer at all: Safari's has, after a restart. Whatever the engine is asked waits behind this, so it's given up on, for as
+  // long as the page is open)
+  let dead = false; const soon = <T>(p: Promise<T | null>): Promise<T | null> => { let t: ReturnType<typeof setTimeout>; return Promise.race([p, new Promise<null>((done) => { t = setTimeout(() => { dead = true; console.warn("the browser's database doesn't answer"); done(null); }, 4000); })]).finally(() => clearTimeout(t)); };
   const prune = async () => {
     const d = await db();
     const tx = d.transaction(STORE, "readwrite");
@@ -49,7 +52,8 @@ export function idbShapeStore(): ShapeStore | null {
   };
   return {
     async get(key) {
-      try {
+      if (dead) return null;
+      return soon((async () => { try {
         const d = await db();
         const k = ns(key);
         const e = await req(d.transaction(STORE, "readonly").objectStore(STORE).get(k)) as { data: Blob | string } | undefined;
@@ -57,9 +61,10 @@ export function idbShapeStore(): ShapeStore | null {
         // touch it so it's kept longer
         try { const tx = d.transaction(STORE, "readwrite"); tx.objectStore(STORE).put({ ...e, at: Date.now() }, k); } catch { /* */ }
         return JSON.parse(await unpack(e.data)) as Snapshot;
-      } catch { return null; }
+      } catch { return null; } })());
     },
     async put(key, snap) {
+      if (dead) return;
       const text = JSON.stringify(snap);
       const data = await pack(text);
       const size = typeof data === "string" ? data.length : data.size;

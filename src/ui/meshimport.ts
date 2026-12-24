@@ -12,7 +12,7 @@ import { uid } from "../core/types";
 import { convertMesh, fingerprint, rememberedResult, rememberResult, BODY_PLACEHOLDER, type MeshJob } from "../mesh2solid/client";
 import type { ConvertResult, MeshView, StepKey } from "../mesh2solid/pipeline";
 import { optionsKey } from "../mesh2solid/keys";
-import { readTriangles } from "../mesh2solid/mesh";
+import { MESH_MOST, readTriangles } from "../mesh2solid/mesh";
 import { clear, h, icon } from "./dom";
 import type { Viewport } from "../view/viewport";
 import type { UnitChoice } from "./units";
@@ -425,7 +425,7 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
     const choiceRow = h("div", { class: "segmented m2s-choice", role: "radiogroup", "aria-label": "Bring it in as" }, opt("steps", "Steps", canSteps), opt("solid", "Solid", canSolid), opt("mesh", "Mesh", true));
     const choiceNote = h("p", { class: "note" }, st.choice === "steps" ? "A solid with its rounds, holes and pockets as steps you can change."
       : st.choice === "solid" ? "One solid, its rounds and holes part of it: lighter, nothing to edit but its faces."
-      : "The triangles as they are: move, cut, combine and print it, but no faces or edges to work on.");
+      : `The mesh itself, its flat areas as faces to sketch on: move it, cut it, combine it and print it.${trianglesIn(st) > MESH_MOST ? ` It has ${trianglesIn(st).toLocaleString("en-US")} triangles, so it's thinned to about ${MESH_MOST.toLocaleString("en-US")}, by as little as that takes.` : ""}`);
     // mesh / part
     const v = currentView(st);
     const flip = v?.part ? h("div", { class: "segmented small imp-flip", role: "radiogroup", "aria-label": "Show" },
@@ -508,6 +508,9 @@ export async function importMeshes(host: MeshImportHost, parts0: MeshPart[], opt
   render();
   for (let i = 0; i < states.length; i++) void start(i);
 }
+
+/** how many triangles the part's mesh has */
+const trianglesIn = (st: PartState) => (st.mesh?.F ? st.mesh.F.length / 3 : (st.mesh?.V.length ?? 0) / 9);
 
 // ------------------------------------------------------------------ words
 /**

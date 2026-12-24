@@ -7,7 +7,7 @@
 import wasmlibWasm from "wasmlib/wasmlib.wasm?url";
 import manifoldWasm from "manifold-3d/manifold.wasm?url";
 import { useKernel } from "../kernel/geom";
-import { loadWasmlib } from "../kernel/geom/wasmlib";
+import { kernelFell, loadWasmlib } from "../kernel/geom/wasmlib";
 import { ImportSession } from "./session";
 import { setJoinWasm } from "./join";
 import { stepAt } from "./makestep";
@@ -51,9 +51,10 @@ self.onmessage = async (ev: MessageEvent) => {
     try {
       await loadKernel();
       const res = await stepAt(bytes!, name, units, msg.at!, (stage, f) => post({ type: "progress", stage, f }));
+      if (kernelFell()) throw new Error(kernelFell()!);
       const c = copyOut(res);
       post({ type: "done", result: c.r }, c.transfer);
-    } catch (e: any) { post({ type: "error", error: String(e?.message ?? e), fatal: isTrap(e) }); }
+    } catch (e: any) { post({ type: "error", error: String(e?.message ?? e), fatal: !!kernelFell() }); }
     return;
   }
   try {
@@ -69,16 +70,12 @@ self.onmessage = async (ev: MessageEvent) => {
       onSolid: (r) => { const c = copyOut(r); post({ type: "solid", result: c.r }, c.transfer); },
       onSteps: (steps) => post({ type: "steps", steps }),
     });
+    // (the kernel fell over in the middle of something that was only being tried: what came out after it isn't an answer)
+    if (kernelFell()) throw new Error(kernelFell()!);
     const c = copyOut(res);
     post({ type: "done", result: c.r }, c.transfer);
   } catch (e: any) {
-    // (the kernel itself fell over — a WebAssembly trap: what's in its memory can't be trusted after it, so this worker
-    // isn't used again)
-    post({ type: "error", error: String(e?.message ?? e), fatal: isTrap(e) });
+    // (the kernel itself fell over: what's in its memory can't be trusted after it, so this worker isn't used again)
+    post({ type: "error", error: String(e?.message ?? e), fatal: !!kernelFell() });
   }
 };
-
-/** a WebAssembly trap (memory out of bounds, unreachable…): the module's memory may be left inconsistent */
-function isTrap(e: unknown): boolean {
-  return (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || /memory access out of bounds|unreachable|RuntimeError/.test(String((e as any)?.message ?? e));
-}

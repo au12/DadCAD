@@ -471,7 +471,9 @@ export function rebuildTree(shape: Shape, units: Units, body: string, tol = 0): 
 export function mixedTrees(shape: Shape, units: Units, body: string, limit = 3, stepTol?: number, tol = 0): Tree[] {
   SLACK = 2 * tol;
   const faces = shape.faces;
-  if (!faces.length || faces.length > 200) return [];
+  // (every part in the test set that came apart this way has forty faces or fewer; with a hundred and more the cuts between what the sketches hold and
+  // the part, side against side, took half a minute and gave nothing)
+  if (!faces.length || faces.length > 100) return [];
   const infos = faces.map((f) => faceInfo(f));
   // (faces of no kind the steps make — a ball, a smooth patch — can be in the pieces left over, never the main body)
   const size = sizeOf(shape);

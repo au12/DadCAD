@@ -119,3 +119,40 @@ export function offPoints(a: TriMesh, b: Nearest, tol: number, max?: number, cor
   for (const p of pts) { const d = b.distance(p, 50 * tol); worst = Math.max(worst, d); if (d > tol) off.push([...p, d]); }
   return { worst, off, n: pts.length };
 }
+
+/**
+ * Do two closed pieces meet: come within `gap` of each other, cross, or lie one inside the other? By their triangles, in
+ * milliseconds. (`a`, `b`: which triangles are whose; too many near one another to go through, and they're taken to.)
+ */
+export function piecesMeet(m: TriMesh, a: number[], b: number[], gap: number): boolean {
+  const V = m.V, F = m.F, P = (v: number) => [V[3 * v], V[3 * v + 1], V[3 * v + 2]];
+  const box = (ts: number[]) => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const t of ts) for (let k = 0; k < 3; k++) for (let q = 0; q < 3; q++) { const x = V[3 * F[3 * t + k] + q]; lo[q] = Math.min(lo[q], x); hi[q] = Math.max(hi[q], x); } return { lo, hi }; };
+  const A = box(a), B = box(b), lo = A.lo.map((x, k) => Math.max(x, B.lo[k]) - gap), hi = A.hi.map((x, k) => Math.min(x, B.hi[k]) + gap);
+  if (lo.some((x, k) => x > hi[k])) return false;
+  // (only what lies where both boxes do can meet)
+  const near = (ts: number[]) => ts.filter((t) => [0, 1, 2].every((q) => { const x = V[3 * F[3 * t] + q], y = V[3 * F[3 * t + 1] + q], z = V[3 * F[3 * t + 2] + q]; return Math.min(x, y, z) <= hi[q] && Math.max(x, y, z) >= lo[q]; }));
+  const na = near(a), nb = near(b);
+  if (na.length * nb.length > 3e7) return true;
+  // does the stretch p → q go through triangle t?
+  const through = (p: number[], q: number[], t: number, ray = false): boolean => {
+    const o = P(F[3 * t]), x = P(F[3 * t + 1]), y = P(F[3 * t + 2]), d = q.map((v, k) => v - p[k]), e1 = x.map((v, k) => v - o[k]), e2 = y.map((v, k) => v - o[k]);
+    const h = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]], det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    if (Math.abs(det) < 1e-300) return false;
+    const s = p.map((v, k) => v - o[k]), u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det; if (u < 0 || u > 1) return false;
+    const c = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]], v = (d[0] * c[0] + d[1] * c[1] + d[2] * c[2]) / det; if (v < 0 || u + v > 1) return false;
+    const w = (e2[0] * c[0] + e2[1] * c[1] + e2[2] * c[2]) / det; return w >= 0 && (ray || w <= 1);
+  };
+  if (na.length && nb.length) for (const [x, y] of [[na, nb], [nb, na]]) {
+    const n = new Nearest({ V, F: x.flatMap((t) => [F[3 * t], F[3 * t + 1], F[3 * t + 2]]) }), seen = new Set<number>();
+    for (const t of y) for (let k = 0; k < 3; k++) { const v = F[3 * t + k]; if (!seen.has(v)) { seen.add(v); if (n.within(P(v), gap)) return true; } }
+    const at = x.map((t) => { const c = [0, 1, 2].map((k) => P(F[3 * t + k])); return { t, lo: [0, 1, 2].map((q) => Math.min(c[0][q], c[1][q], c[2][q])), hi: [0, 1, 2].map((q) => Math.max(c[0][q], c[1][q], c[2][q])) }; });
+    for (const t of y) for (let k = 0; k < 3; k++) {
+      const u = F[3 * t + k], w = F[3 * t + ((k + 1) % 3)]; if (u > w) continue;   // (each side once: the pieces are closed)
+      const p = P(u), q = P(w);
+      for (const s of at) if ([0, 1, 2].every((i) => Math.min(p[i], q[i]) <= s.hi[i] && Math.max(p[i], q[i]) >= s.lo[i]) && through(p, q, s.t)) return true;
+    }
+  }
+  // …or one inside the other: a line from it out through the other's skin, an odd number of times
+  const within = (from: number[], ts: number[]) => { const p = P(F[3 * from[0]]), q = [p[0] + 0.5377, p[1] + 0.6231, p[2] + 0.5683]; let n = 0; for (const t of ts) if (through(p, q, t, true)) n++; return n % 2 === 1; };
+  return within(a, b) || within(b, a);
+}

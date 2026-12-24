@@ -55,14 +55,6 @@ export const minorDiameter = (major: number, pitch: number) => major - 1.25 * fu
 /** Recommended tap-drill for a printed internal thread (≈ basic minor diameter). */
 export const tapDrill = (major: number, pitch: number) => n(major - pitch);
 
-/** Clearance hole sizes (normal fit) for screws. */
-export function clearanceHole(major: number): number {
-  if (major <= 3) return n(major + 0.4);
-  if (major <= 6) return n(major + 0.5);
-  if (major <= 12) return n(major + 1);
-  return n(major + 2);
-}
-
 /** Find the closest standard thread to a measured diameter. */
 export function closestThread(std: Exclude<ThreadStandard, "custom">, diameter: number): ThreadSize {
   const list = THREADS[std];

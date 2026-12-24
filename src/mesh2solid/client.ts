@@ -92,7 +92,7 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
   let settle: { resolve: (r: ConvertResult) => void; reject: (e: Error) => void };
   const promise = new Promise<ConvertResult>((resolve, reject) => { settle = { resolve, reject }; });
   let finished = false, slot: Slot | null = null, queued: (() => void) | null = null;
-  let tries = 0;
+  let tries = 0, plainly: MeshJob | null = null;
   const start = () => {
     queued = null;
     if (finished) return;
@@ -121,8 +121,16 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
       else if (m.type === "error") {
         // (its session was dropped: send the file again)
         if (m.error === "lost" && tries++ < 1) { s.w.removeEventListener("message", onMsg); s.w.removeEventListener("error", onErr); s.keys.delete(key); send(s, true); return; }
-        // (the worker's kernel fell over: it isn't used again — the next job gets a fresh one)
-        if (m.fatal) { finished = true; s.w.removeEventListener("message", onMsg); s.w.removeEventListener("error", onErr); endSlot(s); settle.reject(new Error(m.error)); return; }
+        // (the worker's kernel fell over: it isn't used again — the next job gets a fresh one. Looking for steps is where
+        // the most is tried: the part is asked for once more without them)
+        if (m.fatal) {
+          console.error("the import's kernel stopped:", m.error);
+          s.w.removeEventListener("message", onMsg); s.w.removeEventListener("error", onErr); endSlot(s);
+          if (opts.features === false || (opts as any).type) { finished = true; settle.reject(new Error("the shape engine stopped on it")); return; }
+          plainly = convertMesh(bytes, name, units, onProgress, { tolerance: opts.tolerance, square: opts.square, features: false }, {}, `${key}|plain`);
+          plainly.promise.then((r) => { finished = true; if (r.kind === "solid") r.report.warnings.push("Its steps couldn't be worked out: it comes in as one solid"); settle.resolve(r); }, (e) => { finished = true; settle.reject(e); });
+          return;
+        }
         done(); settle.reject(new Error(m.error));
       }
     };
@@ -148,6 +156,7 @@ export function convertMesh(bytes: Uint8Array, name: string, units: "mm" | "in",
     cancel: () => {
       if (finished) return;
       finished = true;
+      if (plainly) { plainly.cancel(); return; }
       if (queued && slot) { const i = slot.queue.indexOf(queued); if (i >= 0) slot.queue.splice(i, 1); }
       // the only way to stop a conversion part-way is to end its worker
       else if (slot) endSlot(slot);

@@ -393,7 +393,10 @@ export interface ScadFeature extends FeatureBase {
 export interface DeleteFeature extends FeatureBase { type: "delete"; bodies: string[] }
 
 /** move flat faces along their normal: positive adds material, negative removes it */
-export interface PressPullFeature extends FeatureBase { type: "pressPull"; faces: FaceRef[]; distance: Expr }
+export interface PressPullFeature extends FeatureBase {
+  type: "pressPull"; faces: FaceRef[]; distance: Expr;
+  along?: boolean;     // pushed in, the face follows sides that lean or wind (older parts: its outline is cut straight in)
+}
 
 export interface DraftFeature extends FeatureBase {
   type: "draft";

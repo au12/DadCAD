@@ -223,8 +223,9 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   what SMLib can't do is refused (`unsupported(...)`, a plain message in the step) and listed under ROADMAP's Kernel
   improvements. `replicad`, `replicad-opencascadejs`, `occt-wasm` and `@classcad/smlibwasm` are devDependencies, for the
   comparison backends `occt` (OpenCascade 7), `occtwasm` (OpenCascade 8) and `smlib` (smlibwasm) in tests and the
-  benchmark: `DADCAD_KERNEL=occt npm test` runs the suite on OpenCascade, and both kernels must pass. Volumes on SMLib are
-  integrated to a part in a thousand (`VOL_ACC`): tests compare to that. **The four-way benchmark is the gate:** don't
+  benchmark: `DADCAD_KERNEL=occt npm test` runs the suite on OpenCascade, and both kernels must pass. Volumes, areas and
+  centers on SMLib are exact to about eight figures since v0.28 (`wl_GaussSums` in its `SmFace.cpp`), and quick: tests hold
+  them to that. **The four-way benchmark is the gate:** don't
   switch the default kernel, or land a backend change meant to make one faster, without `node bench/run.mjs` showing
   it (same parts, valid, same volumes; before → after numbers in `docs/kernel.md`). What SMLib lacks is built in
   WASMLib itself (`bind/build.cpp`: the screw sweep, `mergeDisjoint`, `brepBox`, `sweepPath`, `brepFromFaces`), an
@@ -239,6 +240,120 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   trace then names each file and line on the way out);
   DadCAD pins WASMLib as a codeload tarball of a pushed commit (`github:` URLs need git, which the Docker build hasn't).
   A measured idea that loses (several tools in one SMLib boolean) stays off and goes in ROADMAP's Deferred.
+- **No second kernel** (Adam's call, December 2026: "fix our own kernel only"). What SMLib gets wrong is found and fixed in
+  SMLib, or done another exact way with it; nothing extra to download, and never a wrong part kept quiet about.
+- **A result is looked at before it's believed** (v0.28; `boolean` in `geom/wasmlib/index.ts`, `kernel/blend.ts`,
+  `kernel/hollow.ts`, `kernel/verify.ts`). A boolean with gaps, a wall left inside or nothing where something must be is asked
+  another way (`WAYS`: sixteen times as big or a sixteenth, `resized`, as SMLib tells what meets from what doesn't by fixed
+  distances, by powers of two so that not a digit is lost; the tool or the part in halves; what's round the tool kept), a fillet or shell that isn't what was
+  asked for is made in groups or slab by slab, and what still isn't right is refused with a plain message. SMLib says
+  SM_SUCCESS to wrong answers: new code that calls it directly does the same or goes through these. While mesh import tries
+  pieces to see which will do, wrap it in `hasty(f)`: there a refusal is as good an answer (it doubled import times).
+  Looking has to be cheap on a big part: past 150 faces only the faces a round changed are weighed (`addsUp`, `LOTS`), and
+  which skin lies inside which is told by a few lines askew through all of them (`wl_LabelsHold` in WASMLib), not by a mesh
+  of the whole part.
+- **A round or bevel leaves the rest alone** (`strayed` / `sameElsewhere` in `kernel/blend.ts`): every face it doesn't come near
+  must still be there, as it was, or the two parts are compared all over. SMLib took the far end off a rod with the round beside
+  it, and an earlier step's round went sharp again, both without a word. Nothing of a picked edge may be left standing
+  (`standing`), no flat face may lie parallel to one beside the edge and level with none (`noSteps`: a tool's own side, a fifth
+  of a millimetre off the wall), and the whole of a smooth line is done or another way is tried (`allAlong`).
+- **Nothing nobody picked is ever rounded along with the rest, and a corner is the same whatever else was picked.** The two rules for sets of edges. Once a corner
+  is round, a kernel's next round runs on through it along the edge beyond (54 mm of a pocket's rim, two sides of a hexagon's top), so places on every edge next
+  to the picked ones are held to staying where they were (`besides`), at every step. A set is held to its edges and corners one by one: `bench/addup.ts`, and for the
+  random ones of `bench/sets.ts` (`OCC=1 ADD=1`), OpenCascade's too. When they differ OpenCascade is the odd one out four times in five.
+- **The order at a corner where inside and outside edges meet** (`inTurns` in `kernel/blend.ts`, fillets). All three of its edges picked: the odd one first (a rib's
+  sloping edge before the corners round its foot, the inside corner of a T before its top edges), and the two others run on round what it made; the kernel, asked
+  for all at once, puts a lump of its own there, another shape at another size. Two of the three: the one of the third's kind first, or it runs on along the third;
+  what's left is what a ball rolling up there leaves (0.047 R³ more than the round straight up, `tests/rims.test.ts`). Those of a kind that meet go in one turn
+  where they can; where they can't, those that meet round an edge of the other kind still do, and those that meet none of the other kind come last (`loose`), made
+  as they'd be on the part before any of it. Anything else is tried after that: inside then outside, the other way about, one at a time.
+- **Bevels of both kinds at one corner have a flat side across it** (`facetsOf`), as the kernel and OpenCascade put there when asked for the three alone.
+- **A bit of flat too narrow for the round, between a wall and a side that falls away** (`kernel/narrow.ts`): a rib drawn from a boss's outline has 0.16 mm of it, and
+  most ribs are drawn so. The slope is carried on up to the wall, the edges done on that, and what was added cut level again unless a round took it all in.
+- **What's put in must not hang over where its face stops** (`hangsOver` there): SMLib ended a bevel level with the flat bit all across, a fin 2.4 mm high over the slope.
+- **A stand-in is never made of a stand-in** (`standIn`), or a no goes on for ever. And what's spent on one doesn't count for the part (`had` in `blendAt`).
+- **A direct answer with scraps in it** (faces under 0.02 of the size squared, `clean`) is taken only if no other way does better.
+- **A corner as big as the round** (`ballsOf`, `tests/samesize.test.ts`): a ball or the tip of a cone there; SMLib refuses most sizes of it, or folds two of four.
+- **Rounds put in that meet round an outside edge go on until they meet** (`mitres` in `cornersBy`): one ends square with its own side, the other goes on past
+  it as far as the first one's round, carried on (`airOver`); which one is told by the angles, never by the order they were picked in, and the other
+  way about is tried too. Three in a corner get the kernel's own ball patch, made on a stand-in of nothing but those three faces (`cornerBlock`). A
+  rib's sloping top against a round boss (`slantBlock`): the kernel's round on a stand-in too, made 64 times as big and brought back, as its rounds
+  wander in and out of the wall they should just touch by an edge's tolerance, and what strips that leaves are taken out (`K.slim`). All held to what
+  a ball that size can't reach in `tests/ribs.test.ts`; OpenCascade is up to a tenth off at some of these.
+- **Where a side goes over into the wall smoothly, its edge runs out to nothing there** (`runsOut` in `kernel/ends.ts`), and so does what's cut off, kept in front
+  of the wall. SMLib went on into it: up to 2 mm³ of a wall gone beside a bevelled rib, without a word.
+- **An edge that turns straight back isn't the same line** (`runningOn`): compare the way one arrives with the way the other leaves, never the two lines alone.
+- **Over a hole beside the wall** what's put in along a floor's edge has the hole carried on up through it (`carriedOn`), its sides leaning as they do below.
+  Only an outline whose edges stand out is a hole: a boss's foot is one in the floor too.
+- **A round refused after another of its size is made together with it** (`roundedWith` in `engine.ts`): the corner where they meet is one shape, and neither
+  can be made after the other. And the biggest size that would fit is worked out only once nothing else has helped (`TooBig`): it's a dozen tries.
+  Where one of several edges runs along a strip too narrow for the size, that's what is said, and how wide it is (`stripBeside`), not "try fewer at a time".
+- **A bevel round a corner tighter than itself** is the outline moved in by as much all round: it comes to a point at the corner's
+  middle and the sides mitre below that (`tightCorners`, `tipOf`; held to the exact volume in `tests/bevels.test.ts`). SMLib puts
+  a cushion there, and OpenCascade something worse. A round there is left to the kernel's patch: the two are alike.
+- **What's cut off as a solid of its own starts a little out in the air** (`up` in `corners`, `kernel/blend.ts`): with its flat side on
+  the part's own face and a third face touching there, SMLib loses its way. Not where it ends at a wall: that has a way of its
+  own. Distances like that shrink with a small round (`small()`), or a part a tenth as big comes out differently.
+- **A round or bevel that ends at a wall of more than one face** (a lug beside a plate with rounded edges; `kernel/ends.ts`, `stopsOf`
+  and `corners` in `kernel/blend.ts`; v0.28): SMLib ends it on one face carried on, and took up to a quarter too much. The wall is seen
+  from the side as one outline (straight along its lines, or round an axis); a flat-bottomed groove as wide as the round goes on into
+  it, what that took of the wall is put back, then the piece between groove and round goes. Don't cut with a tool that comes to
+  nothing level with a face: SMLib gets lost where the two hardly meet. What came off is held to what should have
+  (`tests/lugs.test.ts`, `bench/lugs.ts`; `OUT=1` in `bench/corners.ts` does every outside edge of its table).
+- **The lists of what meets where are kept** (`edgeSides`, `meetAt`, `Corners` in `kernel/meets.ts`): the same list each time, so read
+  it, never change it. A round on every edge of a gear took 80 s to refuse without them.
+- **A round goes by where its two faces meet, not by the edge between them** (`meetNow`, `crossingOf` in `kernel/meets.ts`; `carried`, `wayOut` in `kernel/blend.ts`): an
+  imported edge lies up to a few hundredths of a millimetre off. A flat side in two pieces whose planes are a hair apart is one face where an edge
+  ends (`flush`), and a side the part stops at isn't a wall (`wallAt`).
+- **What a check asks has to be true of a right answer**, or it refuses one: a round's middle is no further from the skin than anything else that was close by
+  (`spotsOf`), a bevel's own flat isn't a step (`noSteps`), what's off to begin with is held to being no further off (`addsUp`). Try a new check on
+  parts it should pass as well as on those it should catch.
+- **Past `LOTS` faces ask the kernel about the places that matter** (`lookAt`: 0.3 ms each), don't mesh the part: six fine meshes of a 600-face part were 12 of the
+  15 seconds a small round on it took.
+- **A bevel's size is a straight line from the edge, on both faces** (`chamfer`, `chamferTool` in `geom/wasmlib/index.ts`; v0.28).
+  SMLib sizes its bevels by a ball, which is right only between faces that run straight on from the edge as far as the bevel goes
+  (`evenBevel`): beside a round face it came out up to three times too big, from v0.16 on. All others are solids made here, cut
+  off or put in. What makes them come out: the points lie on the part's *skin* (the face, what it carries on into without a corner,
+  the surface running on past its end: SMLib's nearest point stops at a surface's rim); edges that carry on into one another
+  share one clearance and are sewn into one tool before it's used; a tool's sides cross the faces, an edge of it never ends on one; its
+  corner is no deeper than it has to be, or it runs into itself where the edge turns sharply; two bevels that meet round a corner
+  that stands out both run on past it, and what they share there goes too; a skinned tool can come inside out (`settleRegions`).
+  `tests/chamfer.test.ts`, `tests/bevels.test.ts`, `bench/corners.ts` (inside corners of plates, rods and blocks, against
+  OpenCascade). Two that aren't alike there and are both right: a round wider than the side it's on (ours is cut off level with the
+  top, theirs drops to touch its edge), and one that ends at a slope (ours goes on up the slope, theirs stops square).
+- **Where a part stands in a row of builds can't matter.** Nothing in the kernel is gone through by address (WASMLib's
+  `WlOrdered.h`), pieces that only meet are made to lap (the wedges in `hollow.ts`), and what the kernel has refused once isn't asked
+  again (`refused` in `blend.ts`). `tests/samepart.test.ts`, `bench/sameness.ts` (random parts turned and at other sizes).
+- **How much work a step gets is counted, never timed** (`geom/patience.ts`): it's told no after the same number of tries on a phone
+  as on a desktop. One small piece put in or cut off counts for a third (`spend`): a round's thirty pieces aren't thirty tries.
+- **A step with nothing left to do isn't a failure** (`Idle` in `engine.ts`, `idle` in its status): the part stays as it was and the step says why.
+- **Is a point in or out of the material** (`Point3DClassify` in WASMLib's `SmBrep.cpp`): by rays askew to everything, two clean ones having to
+  agree where a face's crossings have to be searched for, and never fatter than the part's own tolerance, whatever counts as on the skin.
+- **A loft's flat and conical sides are planes and cones** (`withAnalytics`), so they can be sketched on, measured and hollowed.
+- **No line where there's nothing to see** (`unify` → WASMLib's `seamsAway`, after every step): a round side cut in two only because its
+  surface starts there is one face again.
+- **Threads and knurls on a rod that isn't whole** (a flat, a keyway, a cross hole) are cut out of what's there (`kernel/around.ts`),
+  never swept and joined.
+- **Draft goes wall by wall** (`kernel/taper.ts`), each leaned about its own line and the walls joined again where they meet;
+  the same as OpenCascade's in every case both make (`tests/taper.test.ts`, `bench/taper.ts`).
+- **Whatever tries several ways frees what it doesn't give back** (`within(f, keep)` in `geom/index.ts`): a big part's rounds
+  can take dozens of tries.
+- **A hair out of line** (`hairApart` in WASMLib's `bind/check.h`): two bodies with a side, axis or corner 2e-8 to 0.0075 mm
+  off the other's is where a boolean is wrong without a word. There, and only there (looking costs as much as the boolean),
+  the result is held to points on both bodies (`booleanWitness`), slivers under 0.00002 mm wide are taken out
+  (`withoutSlivers`; SMLib gets lost on them in the *next* boolean), and the tool is lined up by up to 0.00005 mm when it
+  has to be asked again. Points on the skin say nothing where both skins lie within a hair of each other: those are asked a
+  little in from and out of it as well (a cone's hole was filled in, a copy of the part beside it).
+- **Every wall of a shell is looked at along its edges, and for cracks** (`checkShell` in `verify.ts`): what's wrong there is often too small to
+  be met by places spread over the faces (a bit of wall 3 mm² big was missing, one time in three without a word), so places just inside every edge
+  are asked too, and one that looks wrong is settled by the kernel (`contains`). From the skin a step of 0.02 mm out that comes to plastic
+  facing it, where wall should be, is a crack. Pieces that only meet along a line are made to lap (`across` in `hollow.ts`), or a wall round a countersunk hole has a gap 0.007 mm wide
+  right through it.
+- **Random checks are the gate for kernel work** (`bench/random.ts`): `bench/csgfuzz.ts` (boxes, rods, cones, balls and
+  rings against exact lines through them), `bench/cubes.ts` (counted cubes), `bench/stepround.ts` (STEP out, seams taken
+  out, and back), `bench/stepfuzz.ts` (whole steps against OpenCascade — which is wrong about as often: look at each
+  difference). A change to SMLib, the booleans, the mesher or the STEP code runs three seeds of what it touches, one of
+  csgfuzz with `HAIR=1`: nothing may be wrong without a word. `tests/random.test.ts` runs a little of each.
 - **Behave like OpenCascade did.** Users built parts on OpenCascade until v0.15: where a backend's answer differs
   (a fillet on one edge of a smooth chain rounds the whole chain; a sweep keeps the profile where it was drawn and
   mitres corners; a two-distance chamfer in an inside corner adds material), match OpenCascade and test it on both
@@ -259,11 +374,60 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   result isn't watertight (`watertight` in `engine.ts`); everything else exports `mesh`. Seams aren't drawn as edges
   (`displayEdges` says which they are). `tests/threadview.test.ts` checks threads draw unfolded and on their surface,
   `tests/threadexport.test.ts` that exports are watertight with under 2% folded.
+- **A face's triangles are looked at, and made again when they're wrong** (WASMLib's `bind/mesh.h` `append_remeshed`,
+  `bind/facemesh.h`; v0.28): folded, cut across the surface, or lost where an outline just touches itself or runs into a
+  cone's tip. An edge that runs into a pole takes the angle it has just short of it, never the pole's own. An imported face's
+  edges lie a little off it (0.05 mm on a big round): the triangles are held to no more than that, and a point along an edge is
+  one on the edge's own curve, not one that's near it (its tolerance can be a quarter of a millimetre). `tests/stray.test.ts`.
+  Corners may be as loose as their own tolerance says: held to more, a face with edges 0.001 mm long was left with its wrong
+  triangles, a boss saved 850 mm³ short. **Triangles known to be wrong are never given out**: WASMLib names the faces it can't get
+  right (`wrong`), they're asked for at four other settings, then the step says so, the export refuses, and `weigh` leaves them be.
+- **What a part weighs is worked out twice** (`weigh` in `verify.ts`): the kernel's volume is held to the one the drawn mesh
+  gives, and only where the two disagree is the part meshed finer and the triangles believed. (SMLib's own sums were 0.3 to
+  5% out on threads, balls, rings and turned splines until v0.28.)
+- **The kernel can fall, and must never be used after it** (`fell`, `KernelFell`, `restartWasmlib` in `geom/wasmlib/index.ts`;
+  `startAfresh` in `kernel/worker.ts`). A trap leaves its memory half-changed and skips every destructor: every call after
+  one is refused, whatever `try` it's inside. The app's worker starts a fresh kernel, builds the part again and leaves out the
+  step that did it, by name; an import asks once more for the plain solid. Don't catch a trap and carry on, and don't look for
+  one by its message: ask `kernelFell()`. `tests/kernelfell.test.ts`; `kernel.call("fall")` makes it happen in the app.
+- **What never comes to an end can be stopped** (`look` / `stop` in `kernel/client.ts`; v0.28): a request that's taken ten
+  seconds says which step it's on, with a Stop button. A worker in the middle of a call can't be asked anything, so it's ended and
+  a new one started; whoever was waiting gets `Stopped`, and the part is built again without that step (`leaveOut`, said in its
+  message) until it's changed. The engine tells which step it's on (`onStep`): new work that can take long says so too.
+  `tests/stop.mjs`; `kernel.call("hang")` makes one in the app.
+- **What's no longer wanted is freed after each request** (`track` / `tidy`, `Engine.holds`): the garbage collector doesn't
+  know how big a shape is in the kernel and came too late, if at all (a knob resized sixty times held 1 GB; 241 MB now, and
+  flat). Whatever keeps a shape past a request says so in `holds`. `tests/tidy.test.ts`.
+- **A kernel change is recorded and played back under a memory checker** (`bench/record.ts` here; `tools/native/player.cpp` in
+  WASMLib, built with `-fsanitize=address`): every call a test or an import makes, made again natively. In WebAssembly address
+  0 can be read and freed memory is just memory, so a bug shows as a crash somewhere else, or not at all: the dozen and more
+  found this way in December 2026 were behind "null function or function signature mismatch" and "table index is out of
+  bounds". And nothing in the bindings may go by an address (which of two edges comes first, say): the same file read four
+  times gave four different parts until v0.28.
+- **A mesh kept as a mesh is a solid of its flat areas** (`Body.facets`, WASMLib's `brepFromMesh`; v0.28), any size of file,
+  thinned to `MESH_MOST` triangles by how far that moves the surface. It's cut, joined and split on its triangles by Manifold
+  (`onTriangles`, `geom/wasmlib/facets.ts`), never by SMLib's booleans; the edges between its facets are `quiet` (not
+  drawn, not picked, not what a round is asked for), and its saved form starts with `~`. `tests/keptmesh.test.ts`.
+- **A wall behind a small round goes straight up** (`behindRound` in `hollow.ts`): where a rounded edge is smaller than the
+  wall, the cavity's corner is sharp, and its walls run on to where they'd meet, as if the round weren't there.
+- **Faces that come from a file** (`geom/seams.ts`, v0.28): most CAD programs write a rod's side as two circles with no seam,
+  and SMLib needs one: read as they are, a dome is 0 mm³ in a part called sound. `seamed` gives them one, and every edge
+  carries the name the file gives it (`ids`) so `brepFromFaces` joins what the file says is one, not what lies close. An
+  import whose triangles don't close says so (`looseImports` in `engine.ts`). STEP angles come in the file's unit too.
+- **What's written to STEP is plain where it's plain** (WASMLib's `plain_of`): rods, cones, balls, rings, lines and circles,
+  however SMLib holds them; other programs can only work with those. Two solids that touch are two solids.
 - **Revolve across the axis** (`revolveRegions` in `engine.ts`): kernels only sweep what lies on one side of the axis
   (SMLib quietly makes a broken one-face part otherwise), so the engine cuts the profile at the axis — folded and swept
   once all the way round (or from half a turn for a shape the same on both sides), each side swept and joined part of
-  the way. SMLib also sweeps a ring's hollow as a second, filled solid; the backend cuts it out (`hollowed`).
+  the way. Which side of each skin is solid is worked out afterwards (`settleRegions(p, true)`): SMLib takes a ring's hollow
+  for a second solid, and a turn of exactly 180° comes inside out about once in a thousand. A profile's end within 2e-5 mm of
+  the axis is put on it (`ontoAxis`): a hair off, the kernel made an invalid part or fell over on the next cut.
   `tests/revolve.test.ts` checks volumes against the exact ones.
+- **Crossings are solved, never looked for along a polyline** (`core/crossings.ts`; lines, circles, arcs and splines against
+  one another and themselves). Two crossings inside one step of a polyline went unseen, and the shape between them wasn't
+  there to click. A change to `regions.ts` or `crossings.ts` runs a few thousand of `bench/shapes.ts` (which shapes are
+  found, against counting on a grid); one to how a sketch becomes a solid (`engine.ts`' drawings, the profile code in the
+  backend) runs `bench/sketches.ts` (random outlines pushed, turned, swept and lofted, against the exact volume).
 - **Sketch solver:** DadCAD's own, MIT (`src/core/solve`, bridged by `src/core/solver.ts`; design and how to add a
   constraint in `docs/solver.md`). It replaced planegcs (LGPL), which stays only as a devDependency for
   `tests/solver-compare`. Its promises are tested and must hold: every answer checked independently, never solved by
@@ -374,6 +538,13 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   slack; the sketches of one frame share one origin shift and one snap, or a union of rounded layers stops lining up.
   The solver confirms dof 0 and that nothing moved more than the slack, and the tree is built and checked again
   defined; if it doesn't hold, the sketch comes in as drawn. `core/define.ts` is the workings *Finish defining* will use.
+- **A round face is fitted to all of its corners once more at the end** (`settle` in `convert.ts`), and where seven in ten of them agree ten times
+  better than all do, to those: the rest are a triangle of the face beside it. While faces grow a surface is only asked to come within the tolerance,
+  and a 1.1 mm round came in as 1.05. A fit holds the length of an axis (`lm` in `fit.ts`), and a face's own point is never at a cone's tip.
+  Only where the face is really off (by a tenth of the tolerance), and only on five different lines round its axis: a circle goes through any three or
+  four, so eight corners on four lines always "agree", and whole imports came back as facets for it.
+- **Each edge is picked once** (`toSteps`): a round that comes in as eight faces is one edge, not eight picks of it.
+- **A corner halfway along a straight edge isn't a corner** (`dropMidpoints` in `repair.ts`): it's off the round face the rim is part of, and gave holes flat sides.
 - **Repeats are counts** (`core/holepattern.ts`, v0.23): a hole group that's a row, a grid square to its plane or a ring
   (`findPattern`, within the slack) is one placed hole and a Repeat; the plane's x is turned along the holes' spacing to
   make a grid square to it. A hole on its side with a pointed or flat-topped roof (`teardropRoof` in `features.ts`) is a
@@ -433,13 +604,11 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   quarter of the slack of round gets its length and angle last, after the corners' places. Anything else is sized as
   before — steps after a sketch find their edges to about 0.001 mm, so a define change that moves an edge 0.002 mm
   broke bracket1.5's tree while every check of the sketch itself passed. Run the fixtures after touching define.ts.
-- **A face is what it is, whoever made it.** SMLib calls every face a revolve sweeps a surface of revolution; the
-  backend reports the cylinders, cones and balls among them as such (`BFace.turned`, from their edges: SMLib won't
-  evaluate points on them). Tools that need a round face must work after a revolve.
-- **Never ask SMLib for a volume just to sanity-check a result.** It integrates slowly — 2 s on a 250-face imported
-  solid, against 0.1 s for the fillet itself. Use `hasMaterial()` (topology only), and read a body's own `volume()`
-  only where the number matters (not `Engine.properties`, which works out area and centre of mass too). Check engines
-  set `meshes = false` (nothing to draw).
+- **A face is what it is, whoever made it.** SMLib calls every face a revolve sweeps a surface of revolution; WASMLib's
+  `faceInfo` names the cylinders, cones, balls and rings among them (`plain_of`). Tools that need a round face must work
+  after a revolve.
+- **Don't ask for a volume where a look will do.** `hasMaterial()` (topology only) says whether anything's left. Check
+  engines set `meshes = false` (nothing to draw).
 - **The import never finishes on a result it hasn't read back** (`pipeline.ts`, v0.26): a solid whose STEP the timeline
   can't read (`unreadable`) falls back to the last good round, then the plain solid, then the mesh with the reason. The
   import step carries the tolerance its solid was stitched at (`ImportFeature.tol`, `stitchTol`), and the STEP reader
@@ -469,7 +638,7 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **Openings of the same span are one sketch and one cut** (`extrudeTree`): a plate's 48 slots were 48 sketches. And
   `defineSketch` drops a dimension that moves only pinned points without working it out.
 - **A body the STEP writer would turn to B-splines is turned first** (`stepText` in wasmlib/index.ts): one with a face or edge
-  of a kind the writer can't write as it is (`STEP_FACES` / `STEP_EDGES`: a turned surface, SMLib's torus) is copied and
+  of a kind the writer can't write as it is (`stepWritable` in WASMLib says: an offset surface, a twisted revolve) is copied and
   turned before `stepWrite` — what the writer does itself, the same text; left to it, the FDM test part's solid never came
   back in WebAssembly (natively it did; cause not found, ROADMAP's kernel list). Everything else goes straight to the
   writer: turning a box would lose its exact planes in an export (`tests/step.test.ts` caught that).
@@ -495,10 +664,45 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **WASMLib builds here** with emsdk 7.0.0 (`git clone emsdk; ./emsdk install 7.0.0`, then `tools/build.sh` in WASMLib,
   about 10 minutes on two cores). The build isn't byte-for-byte the shipped `dist/wasmlib.wasm`: a kernel change is
   measured against a rebuild of the pinned commit, not against the shipped file.
+- **Rebuilt faces are joined by name, not by what lies close** (`namedByPlace` in `geom/seams.ts`, v0.28): the two sides of one
+  edge carry one name into `brepFromFaces`. And nothing is asked of a face before it's sewn: measuring one gives it trim
+  curves, and the sewing then goes another way (two downloads were left open by it).
+- **A gap left in the shell is closed with the mesh's own triangles** (`besideGaps` in `brep.ts`, at most `MENDS` times): the
+  round faces beside it first, then the flat ones; everything else stays exact. A part that came in as a mesh before is a
+  solid with a few facets where two rounds meet badly.
+- **A face is held to the mesh between its points as well** (a fitted patch at every triangle's middle; a whole band only
+  where the sides of its rims lie on it), and **what's off is blamed on its own face** (`offMesh` goes face by face). Where a
+  round or bevel lies beside faces that do fit, the step alone stays in the solid (`offCauses`): turning the faces into
+  facets as well made one part three times as big.
+- **A pocket's flat walls face the bit of floor beside them** (`findPockets`, v0.28), not the middle of the floor, which can lie
+  behind a wall of an L or a letter: held to the middle, only an X of a calibration cube's letters was a pocket.
+- **A hole or pocket with something standing in it isn't one** (`things` in `features.ts`): a clearance test's loose pin would
+  go with the cut. Its own thread doesn't count. Pieces are only joined where they meet (`piecesMeet` in `deviation.ts`),
+  and scraps that hold nothing (two or three faces back to back) are left out.
+- **A lump beside the sketches isn't the last word** (`pipeline.ts`, v0.28): when a tree comes with leftover pieces and rounds
+  are still in the solid, those are taken off and the sketches tried again; most often it's the rounds that made the lump.
 - **When the volume is off and no step is to blame, try by kind** (`kindTry`, pipeline.ts, v0.27): holes and pockets
   alone, then rounds and bevels alone, before dropping every step.
+- **Faces that all but meet are made to meet** (`trueup.ts`, v0.28) before a solid is built of them: moved and leaned by the least that brings those
+  sharing a corner together in it, level with x, y, z and one another where they all but are, never more than a fifth of the tolerance further from
+  the mesh; what pulls hardest gives way. Without it corners were up to 0.02 mm off the faces round them, and steps on the import failed later.
+- **What an import settles on is built once the timeline's way** (`careful.look` on): the steps on the solid (`validateOnce`), and the steps on the
+  sketches (`treeFor`). The mesh says what's right while it looks; the timeline has no mesh to ask.
+- **What's checked is the whole list on the part.** Trying one round by itself (`extendFailedBlends`) leaves the engine with that round alone: the body to
+  hold to the mesh is kept from before. (Every step looked wrong then, and imports lost good ones or took four times as long.)
+- **A corner off the mesh is the feature's it lies on, not the kept face's beside it as well** (`offCauses`). And a round that won't go on after a fix stays in
+  the solid, with one more round of checking: a part that's right beats one with one more step.
+- **A pick lies halfway along its edge** (`edgeMid`), never at its end, where the next edge is as near. Two faces that meet at 30° do it four times the
+  round's size away from it.
+- **Sizes are rounded no further than they were measured** (`niceSize`: twice the tolerance or 0.2%, a hundredth only when nothing else fits), and a sketch's only
+  where the part stays the same (half a percent, or half the tolerance all over), else in finer numbers, else as drawn. An outline's arcs run through
+  their corners exactly, or it isn't closed.
+- **How much a mesh's part holds** takes in what its flat triangles cut off its round faces (`sagVolume`): on a small ball that's over a hundredth.
+- **Random parts out as an STL and back** (`bench/meshround.ts`, seeds of plain, `SLANT=1` and `STEPS=1`) for every change to the import: each comes back a solid, its
+  volume within a thousandth, nearly all of them exactly. `tests/random.test.ts` runs a few, `tests/meshexact.test.ts` holds sixteen to the part itself.
 - **A mixed part's directions are ranked by share** (`mixedTrees`): the axes and up to 40 plane normals, by how much of
   the surface is along or square to each; the top four are tried (two with freeform faces). Each costs booleans.
+- **The last resort is held to a hundredth** (`pipeline.ts`): a plain solid whose volume is further off than that stays a mesh; nearer, it comes in and says how far off it is.
 - **A thread is never dropped quietly** (pipeline.ts, v0.27): the quick check cuts a tapped hole as a plain hole of its
   thread's size, so it's allowed a fiftieth of the pitch round its wall (`tapSlack`); a tapped hole that can't be a
   step leaves its thread as a thread step (`tapsOf`); and a by-kind result says which kind stayed in the solid
@@ -572,7 +776,7 @@ in the README. Don't remove or let any of them go stale.
 | Command | What | When |
 |---|---|---|
 | `npm test [filter]` | (the corpus runs in a process of its own inside the full run: with it in, the kernel's memory passed 6 GB) Engine + pure-logic tests (`tests/*.test.ts`, WASMLib in Node; mesh import always on WASMLib, as in the app), and the server's project store (`server.test.ts` runs the real server) | Every change; CI runs it |
-| `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller | Kernel or engine changes |
+| `DADCAD_KERNEL=occt npm test` | The same tests with OpenCascade as the modeller; files that start with `// @wasmlib` are left out (held to exact answers OpenCascade doesn't give, or about our own kernel) | Kernel or engine changes |
 | `npm run build` | Type-check, bundle, pre-compress | Every change; CI runs it |
 | `npm run test:smoke` | Playwright: sketch → extrude → fillet → export, desktop + phone (needs a running build) | Every change; CI runs it |
 | `npm run test:snaphold` | Phone Snap-button behaviour | CI runs it |
@@ -587,14 +791,24 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:nav` | The view: Top turns level and never ends upside down, overhead reached and not passed, a tilted view comes level, a slide and the wheel hold what's under the pointer, Shift + middle turns, a pinch holds what's between the fingers (also as fingers come and go); desktop + phone | CI runs it |
 | `npm run test:sketchsnap` | A sketch snaps to the part behind it: as it was at that step, a hole's rim as a true circle, edges below a plane, a boss's centre line and sides from the front, a hidden body left out; desktop + phone | CI runs it |
 | `npm run test:sketchtools` | Sketch tools by real taps: Trim leaves an arc of a circle and a closed, constrained shape; Tangent and Parallel leave the first pick where it is; badges re-placed a frame after the view moves; a tool opened while a size is being typed opens whole; desktop + phone | CI runs it |
+| `npm run test:stop` | A question and a step that never end: said after ten seconds, stopped by the button, the part built again without that step, tried again once it's changed | CI runs it |
 | `npm run test:inspect` | The Inspect menu by real taps on a part with known answers: Measure (distance, ΔX / ΔY / ΔZ, the line drawn, inches), Mass & Size, Overlaps, Section's areas, Print-in-place gaps, Thin walls, Print Check, Avoid supports looked at from underneath and fixed; nothing on the console; desktop + phone | CI runs it |
 | `SKETCH_FUZZ_N=5000 npm test sketchfuzz` | Random sketches through the sketch tools, the solver and the area finder (300 in the ordinary run) | When touching `sketcher/ops.ts`, `core/regions.ts` or the solver |
 | `node scripts/corpus.mjs && npm test corpus` | The import test corpus: 74 real downloads (54 run in the test, the slow ones by `node bench/meshimport.mjs`), their STEP twins and parser cases (fetched, not in the repo); CI fetches them before the engine tests | Every change to mesh or STEP import |
 | `node bench/importfuzz.mjs [target] [cases]` | Fuzzing the importers with broken files (parse / prepare / convert / step); anything but a clean answer or a refusal with a reason is written to `/tmp/importfuzz` | A change to a reader or the mesh repairs |
+| `node bench/run-ts.mjs bench/csgfuzz.ts` (`cubes.ts`, `bores.ts`, `stepround.ts`, `stepfuzz.ts`) | Random parts held to plain geometry (`N=`, `SEED=`, `HAIR=1`, `MESH=1` for bodies kept as meshes), a little of which runs in `npm test` (`random.test.ts`) | A change to SMLib, the booleans, the mesher or the STEP code |
+| `node bench/run-ts.mjs bench/meshround.ts` | Random parts out as an STL and back in as solids (`N=`, `SEED=`, `TOL=0.1,0.02`, `STEPS=1`, `SLANT=1`, `SPLINES=1`), against the parts themselves | A change to the mesh import, or to how the kernel sews faces |
+| `node bench/run-ts.mjs bench/corners.ts` (`lugs.ts`, `sameness.ts`, `taper.ts`, `copies.ts`) | Every inside corner (with `OUT=1` every outside edge) of a table of plates, rods and blocks, rounded and bevelled, against OpenCascade (`PART=0/8` a part at a time: with OpenCascade in, two at once run out of memory); lugs and rims beside plates with square, rounded and bevelled edges; random parts turned and at other sizes, against themselves; random drafts; a part joined to, cut by and crossed with a copy of itself a hair away | A change to rounds, bevels, shells or drafts |
+| `node bench/run-ts.mjs bench/sets.ts` | Several edges at once, picked at random, on thirty parts of the sort people make (`N=`, `SEED=`, `PART=`, `SAY=1`), held to the same thing at twice the size and, with `OCC=1` (a part at a time), to OpenCascade's own answer; `ADD=1` says which of the two agrees with the edges done one by one | A change to rounds or bevels |
+| `node bench/run-ts.mjs bench/addup.ts` | Every edge, every inside corner and every outside edge at once of each part in `tests/everyday.ts` and `bench/parts.ts`, held to the edges and corners one by one (`PART=`, `TYPE=`, `R=`, `SAY=1`); four of them run in `npm test` (`everyedge.test.ts`) | A change to rounds or bevels |
+| `node bench/monkey.mjs <url>` | Random use of the whole app in a browser (`N=`, `SEED=`, `PHONE=1`): nothing on the console, nothing that grows without end, the part still builds | Before a release |
+| `node bench/run-ts.mjs bench/shapes.ts` (`sketches.ts`) | Which closed shapes a random sketch has, against counting on a grid; random outlines pushed, turned, swept and lofted, against the exact volume | A change to `crossings.ts`, `regions.ts` or how a sketch becomes a solid |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
 - New engine or logic code gets a `tests/<area>.test.ts`. Bugs get a regression test.
+- **Long checks run in a frozen copy** (a git worktree of what's committed, with its own copy of `node_modules/wasmlib`), never in the tree that's being
+  changed: a file edited half-way through made an hour's run worthless. Runs with OpenCascade in take 2.5 to 5 GB: one at a time.
 - **Quote a CI step name that has `: ` in it.** Unquoted, the YAML is invalid and GitHub silently skips the whole Tests
   workflow (a 0 s "failure" with the file path as its name) — v0.21.0 to v0.22.1 ran no tests on CI this way. Check
   with `python3 -c "import yaml;yaml.safe_load(open('.github/workflows/tests.yml'))"` after editing it.

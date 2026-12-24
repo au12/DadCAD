@@ -59,3 +59,10 @@ for (const [what, feats, want, tol] of cases) {
   check("chamfer round an extruded spline: builds, the whole outline", !t.problems.length && !!s && s.isValid() && v < (await exact(b0)) - 50, `${t.problems.join("; ")} ${v}`);
   if (K.name === "wasmlib") check("chamfer round an extruded spline: exactly the triangle carried round", Math.abs(v - want) < 0.05, `${v} vs ${want}`);
 }
+// two that meet beside an older one: every face flat, so the volume is that of the planes' own shape. The kernel left the last
+// quarter of a millimetre of one edge standing in the corner, turned inside out, and now and then the whole part with it (-8 729 mm³)
+{
+  const two = (id: string, distance: number, ...p: number[][]) => ({ id, name: id, type: "chamfer", edges: p.map((q) => ({ body: "b", p: q })), distance: String(distance) });
+  const old = [box("b", 30.5, 25, 11.5, { at: [-2, 0, 0] }), two("a", 0.75, [-2, -12.5, 11.5], [-2, 12.5, 11.5])], t = await build([...old, two("c", 1, [-2, 12.5, 10.75], [13.25, 0, 11.5])]), s = t.shape("b"), v = s ? await exact(s) : NaN;
+  check("two bevels that meet beside an older one", !t.problems.length && !!s && s.isValid() && Math.abs(v - (8751.59375 - 22.778508)) < 1e-3, `${t.problems.join("; ")} ${v}`);
+}

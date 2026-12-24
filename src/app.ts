@@ -168,6 +168,13 @@ export class App {
       if (b && !longBuild) longBuild = setTimeout(() => wake.hold("build"), 2000);
       if (!b) { if (longBuild) clearTimeout(longBuild); longBuild = null; wake.release("build"); }
     };
+    // one step has been going for ten seconds: which one, and a way out if it never ends
+    let slow: HTMLElement | null = null;
+    this.kernel.onSlow = (w) => {
+      slow?.remove(); slow = null; if (!w) return;
+      const f = w.at ? this.doc.features.find((x) => x.id === w.at) ?? (this.draft?.id === w.at ? this.draft : null) : null;
+      slow = this.toast(f ? `${f.name} is taking a while` : "Still working on it", "info", [{ label: "Stop", run: () => { slow = null; this.kernel.stop(); } }], true);
+    };
     this.store.onStatus = (s) => this.renderSyncStatus(s);
     this.store.onConflict = (id) => void this.syncConflict(id);
     this.store.onNewer = (id) => { if (id === this.doc.id) void this.resumed(); };
@@ -2126,6 +2133,7 @@ export class App {
       else this.toast("Imported geometry can't be edited — re-import to replace it", "warn");
       return;
     }
+    if (!FEATURES[f.type]) { this.toast("This step comes from a newer DadCAD than this one: update to change it", "warn"); return; }
     if (this.mode !== "model") this.exitMode(false);
     this.openFeature(JSON.parse(JSON.stringify(f)), false);
   }
@@ -4061,6 +4069,17 @@ export class App {
       out.push(bad.length
         ? { key: "solid", ok: false, title: "Not a closed solid", text: `${names(bad)} ${bad.length === 1 ? "has" : "have"} gaps or faults in ${bad.length === 1 ? "its" : "their"} surface — a slicer can't always tell inside from out, and may skip parts of it.`, fix: { label: "Show me", run: fixAndClose(() => { this.selection = bad.map((id) => ({ kind: "body", body: id, point: [0, 0, 0] }) as any); this.updateSelectionHighlight(); this.renderContext(); }) } }
         : { key: "solid", ok: true, title: "Closed solid" + (ids.length > 1 ? "s" : "") });
+      // joined along a line only: there's nothing there to print
+      const slim = r.filter((x) => x.touching.length);
+      if (slim.length) {
+        const at = slim.flatMap((x) => x.touching), n = at.length;
+        out.push({ key: "touching", ok: false, title: "Only just touching", text: `${names(slim.map((x) => x.id))} ${n === 1 ? "is joined along a line in one place" : `is joined along lines in ${n} places`}, with no thickness there — it will come apart in the print. Move the two sides into each other by 0.2 mm or more, or leave a gap.`,
+          fix: { label: "Show me", run: fixAndClose(() => {
+            const near = new THREE.Box3().setFromPoints(at.map((p) => new THREE.Vector3(...p))).expandByScalar(4);
+            this.selection = slim.map((x) => ({ kind: "body", body: x.id, point: at[0] }) as any); this.updateSelectionHighlight(); this.renderContext();
+            this.vp.frameBox(near, { fill: 0.5 });
+          }) } });
+      }
     } catch { /* skip the check */ }
     // 2. bodies overlapping each other
     if (ids.length > 1) {
@@ -6229,10 +6248,11 @@ export class App {
   /** (a dialog waiting on an answer — "What units is this file in?" — hears that it was closed, by Esc, Back or another dialog) */
   closeModal() { document.querySelectorAll<HTMLElement & { onDismiss?: () => void }>(".modal").forEach((m) => { m.remove(); m.onDismiss?.(); }); }
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
-  toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[]): HTMLElement {
+  /** `stay`: until it's taken away */
+  toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[], stay = false): HTMLElement {
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
       ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
-    this.el.toasts.append(t);
+    this.el.toasts.append(t); if (stay) return t;
     const life = actions?.length ? 8000 : kind === "error" ? 6000 : 3800;
     setTimeout(() => t.classList.add("out"), life);
     setTimeout(() => t.remove(), life + 500);

@@ -5,7 +5,7 @@ import type { App } from "../app";
 import { evaluate, fmtBare, trimNum, wrapDeg, wrapTurn, type Units } from "../core/expr";
 import { findRegions, type Region } from "../core/regions";
 import { holePositions } from "../core/holepattern";
-import { THREADS, closestThread, tapDrill, clearanceHole, minorDiameter } from "../core/threads";
+import { THREADS, closestThread, tapDrill, minorDiameter } from "../core/threads";
 import type {
   BoolOp, ConstructFeature, ConstructKind, Feature, FeatureType, GeoRef, PlaneDef, PrimitiveShape, SketchFeature, ThreadSpec, V2, Vec3,
 } from "../core/types";
@@ -647,7 +647,7 @@ export const FEATURES: Record<string, FeatureDef> = {
   pressPull: {
     type: "pressPull", label: "Push/Pull", icon: "pressPull",
     help: "Move flat faces in or out. Positive adds material, negative carves it away — quick resizing without a sketch.",
-    create: (app) => ({ id: uid("f"), name: "", type: "pressPull", faces: app.selectedFaces().filter((_, i) => (app.selection.filter((p) => p.kind === "face")[i] as any)?.faceType === "PLANE"), distance: LEN(app.doc.units, 5) } as Feature),
+    create: (app) => ({ id: uid("f"), name: "", type: "pressPull", faces: app.selectedFaces().filter((_, i) => (app.selection.filter((p) => p.kind === "face")[i] as any)?.faceType === "PLANE"), distance: LEN(app.doc.units, 5), along: true } as Feature),
     fields: () => [
       { kind: "pick", key: "faces", label: "Flat faces", filter: "planarFace", multi: true, what: "flat faces" },
       { kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true, hint: "negative pushes in" },
@@ -1332,5 +1332,5 @@ export const PRIMITIVES: { shape: PrimitiveShape; label: string; icon: string }[
   { shape: "prism", label: "Prism", icon: "prism" }, { shape: "wedge", label: "Wedge", icon: "wedge" },
 ];
 
-export { planeFromNormal, clearanceHole };
+export { planeFromNormal };
 export type { PlaneDef };

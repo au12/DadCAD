@@ -1,7 +1,7 @@
 // Runs every tests/*.test.ts (engine and pure-logic tests) in Node through Vite's loader; exits 1 if any check fails.
 // Usage: node tests/run.mjs [name-filter]
 import { createServer } from "vite";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const filter = process.argv[2];
@@ -12,7 +12,10 @@ let crashed = 0;
 // kernel grew to for them is given back — with it in, the suite passed 6 GB and was killed, v0.27)
 const OWN = /^corpus\.test\.ts$/;
 const own = { pass: 0, fail: 0, failures: [] };
+// (marked so: held to exact answers no other kernel gets right, or about WASMLib itself. Run on OpenCascade they'd test OpenCascade)
+const OURS = /^\/\/ @wasmlib\b/m, other = process.env.DADCAD_KERNEL && process.env.DADCAD_KERNEL !== "wasmlib";
 for (const f of files) {
+  if (other && OURS.test(readFileSync(new URL(f, import.meta.url), "utf8"))) { console.log(`\n${f}: for DadCAD's own kernel only`); continue; }
   if (!filter && OWN.test(f)) {
     const r = spawnSync(process.execPath, [fileURLToPath(import.meta.url), f], { encoding: "utf8", maxBuffer: 1 << 28 });
     // (its Vite server finds the HMR port taken by this one's and says so on stderr: nothing to do with the tests)

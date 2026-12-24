@@ -1,11 +1,11 @@
 // Tiny, safe expression evaluator for dimension fields.
-// Supports + - * / ^ ( ), unary minus, fractions, unit suffixes (mm, cm, m, in, ", ft, deg, rad)
-// and user parameters by name, e.g. "wall*2 + 1/8in".
+// Supports + - * / ^ ( ), unary minus, fractions (1/8, 1 1/2), unit suffixes (mm, cm, m, um, in, ", thou, ft, deg, rad), feet
+// and inches (5' 6"), a comma for the decimals, and user parameters by name, e.g. "wall*2 + 1/8in".
 
 export type Units = "mm" | "in";
 
 const UNIT: Record<string, number> = {
-  mm: 1, cm: 10, m: 1000, in: 25.4, '"': 25.4, inch: 25.4, ft: 304.8, "'": 304.8,
+  mm: 1, cm: 10, m: 1000, um: 0.001, in: 25.4, '"': 25.4, inch: 25.4, inches: 25.4, thou: 0.0254, ft: 304.8, "'": 304.8, foot: 304.8, feet: 304.8,
   deg: 1, "°": 1, rad: 180 / Math.PI,
 };
 
@@ -20,7 +20,20 @@ const CONSTS: Record<string, number> = { pi: Math.PI, PI: Math.PI };
 type Tok = { t: "num" | "id" | "op" | "unit"; v: string };
 const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
-function tokenize(s: string): Tok[] {
+/** the unit a word stands for, however it's written (MM, In) */
+const unitOf = (w: string): string | null => (has(UNIT, w) ? w : has(UNIT, w.toLowerCase()) ? w.toLowerCase() : null);
+const FEET = new Set(["ft", "'", "foot", "feet"]);
+/** the signs a phone or a word processor puts in for the ones on a keyboard: curly quotes, a real minus, × and ÷, ½ */
+const PLAIN: Record<string, string> = { "\u201c": '"', "\u201d": '"', "\u2033": '"', "\u2018": "'", "\u2019": "'", "\u2032": "'", "\u2212": "-", "\u2013": "-", "\u00d7": "*", "\u00b7": "*", "\u00f7": "/", "\u2044": "/", "\u00bd": " 1/2", "\u00bc": " 1/4", "\u00be": " 3/4", "\u215b": " 1/8", "\u215c": " 3/8", "\u215d": " 5/8", "\u215e": " 7/8", "\u00b5": "u", "\u03bc": "u", "\u00a0": " ", "\u202f": " " };
+function plain(s: string): string {
+  if (/[^\x20-\x7e°]/.test(s)) s = s.replace(/[^\x20-\x7e]/g, (c) => PLAIN[c] ?? c);
+  // 1,5 is one and a half in most of Europe; 1,500 could be either, so it's asked about, not guessed. (In min(1,5) a comma parts two values)
+  if (/\d,\d/.test(s) && !/[A-Za-z_]\w*\s*\(/.test(s)) { if (/\d,\d{3}(?!\d)/.test(s)) throw new Error("Write it without the comma: 1.5, or 1500"); s = s.replace(/(\d),(?=\d)/g, "$1."); }
+  return s;
+}
+
+function tokenize(raw: string): Tok[] {
+  const s = plain(raw);
   const out: Tok[] = [];
   let i = 0;
   while (i < s.length) {
@@ -47,25 +60,26 @@ function tokenize(s: string): Tok[] {
  * `params`: the variables' values; `dims`: which of them carry a length (written with a unit, or from one that
  * does) — those are in mm already; a plain-number variable stays a plain number, like typing it in its place.
  */
-export interface EvalCtx { params?: Record<string, number>; dims?: Record<string, boolean>; units?: Units; angle?: boolean }
+export interface EvalCtx { params?: Record<string, number>; /** (how many lengths are multiplied in it: true or 1 a size, 2 an area) */ dims?: Record<string, boolean | number>; units?: Units; angle?: boolean }
 
-/** a value as it's worked out: `len` once a unit (or a variable with one) has made it a length in mm */
-type Val = { v: number; len: boolean };
+/** a value as it's worked out: `len` how many lengths (in mm) are multiplied in it — none in a plain number, one in a size, two in an area */
+type Val = { v: number; len: number };
 
 /**
  * Work out an expression, keeping track of what has a unit: in an inch part "2 + 1mm" is 2 in + 1 mm, and with
  * a variable w = 50 mm, "w + 1" is w + 1 in — a plain number added to a length is in the part's units, a plain
- * number it's multiplied by is just a number.
+ * number it's multiplied by is just a number. Three lengths as w * h / d are a length again (in an inch part that came out 25.4 times too
+ * big until v0.28), and sqrt(w^2 + 1) adds one square inch.
  */
 export function evaluateRaw(src: string | number, ctx: EvalCtx = {}): Val {
-  if (typeof src === "number") return { v: src, len: false };
+  if (typeof src === "number") return { v: src, len: 0 };
   const toks = tokenize(String(src));
   let p = 0, depth = 0;
   const peek = () => toks[p];
   const scaleLen = ctx.angle ? 1 : ctx.units === "in" ? 25.4 : 1;
-  const asLen = (a: Val): number => a.len ? a.v : a.v * scaleLen;
   /** two sides of a + or −, or min/max's choices: if any has a unit, the plain ones are in the part's units */
-  const mix = (vals: Val[]): { vs: number[]; len: boolean } => vals.some((x) => x.len) ? { vs: vals.map(asLen), len: true } : { vs: vals.map((x) => x.v), len: false };
+  const mix = (vals: Val[]): { vs: number[]; len: number } => { const len = Math.max(0, ...vals.map((x) => x.len)); return { vs: vals.map((x) => (len > 0 && !(x.len > 0) ? x.v * scaleLen ** len : x.v)), len }; };
+  const whole = (t?: Tok) => t?.t === "num" && /^\d+$/.test(t.v);
 
   function primary(): Val {
     const t = toks[p++];
@@ -73,7 +87,9 @@ export function evaluateRaw(src: string | number, ctx: EvalCtx = {}): Val {
     if (t.t === "num") {
       const n = parseFloat(t.v);
       if (Number.isNaN(n)) throw new Error(`Bad number ${t.v}`);
-      return { v: n, len: false };
+      // 1 1/2 is one and a half
+      if (whole(t) && whole(toks[p]) && toks[p + 1]?.v === "/" && whole(toks[p + 2])) { const f = +toks[p].v / +toks[p + 2].v; p += 3; return { v: n + f, len: 0 }; }
+      return { v: n, len: 0 };
     }
     if (t.t === "op" && t.v === "(") {
       if (++depth > 100) throw new Error("Too many brackets");
@@ -89,29 +105,33 @@ export function evaluateRaw(src: string | number, ctx: EvalCtx = {}): Val {
         expect(")"); depth--;
         if (!args.length) throw new Error(`${t.v}( ) needs a value`);
         if (t.v === "min" || t.v === "max") { const m = mix(args); return { v: FUNCS[t.v](...m.vs), len: m.len }; }
-        if (t.v === "sin" || t.v === "cos" || t.v === "tan") return { v: FUNCS[t.v](args[0].v), len: false };
-        return { v: FUNCS[t.v](...args.map((a) => a.v)), len: args[0].len };
+        if (t.v === "sin" || t.v === "cos" || t.v === "tan") return { v: FUNCS[t.v](args[0].v), len: 0 };
+        return { v: FUNCS[t.v](...args.map((a) => a.v)), len: t.v === "sqrt" ? args[0].len / 2 : args[0].len };
       }
       // a variable wins over a built-in name (one called "pi" is that variable)
-      if (ctx.params && has(ctx.params, t.v)) return { v: ctx.params[t.v], len: ctx.dims ? !!ctx.dims[t.v] : true };
-      if (has(CONSTS, t.v)) return { v: CONSTS[t.v], len: false };
+      if (ctx.params && has(ctx.params, t.v)) return { v: ctx.params[t.v], len: ctx.dims ? Number(ctx.dims[t.v] ?? 0) : 1 };
+      if (has(CONSTS, t.v)) return { v: CONSTS[t.v], len: 0 };
       throw new Error(`Unknown name "${t.v}"`);
     }
     throw new Error(`Unexpected "${t.v}"`);
   }
   function factor(): Val {
     const b = primary();
-    if (peek()?.v === "^") { p++; const e = factor(); return { v: Math.pow(b.v, e.v), len: b.len }; }
+    if (peek()?.v === "^") { p++; const e = factor(); return { v: Math.pow(b.v, e.v), len: b.len ? +(b.len * e.v).toFixed(6) : 0 }; }
     return b;
   }
   function term(): Val {
     let v = factor();
     for (;;) {
       const t = peek();
-      if (t?.v === "*") { p++; const r = factor(); v = { v: v.v * r.v, len: v.len || r.len }; }
-      else if (t?.v === "/") { p++; const r = factor(); v = { v: v.v / r.v, len: v.len !== r.len ? v.len : false }; }
+      if (t?.v === "*") { p++; const r = factor(); v = { v: v.v * r.v, len: v.len + r.len }; }
+      else if (t?.v === "/") { p++; const r = factor(); v = { v: v.v / r.v, len: v.len - r.len }; }
       // a unit applies to what's before it in the term, so "3/8in" means (3/8) inch; "1in*2" is 2 in
-      else if (t && (t.t === "unit" || (t.t === "id" && has(UNIT, t.v)))) { p++; v = { v: v.v * UNIT[t.v], len: true }; }
+      else if (t && (t.t === "unit" || (t.t === "id" && unitOf(t.v)))) {
+        p++; const u = unitOf(t.v)!; v = { v: v.v * UNIT[u], len: 1 };
+        // 5' 6": feet and inches
+        if (FEET.has(u) && peek()?.t === "num") { const r = term(); if (r.len !== 1) throw new Error("Inches after feet need their mark: 5' 6\""); return { v: v.v + r.v, len: 1 }; }
+      }
       else break;
     }
     return v;
@@ -139,7 +159,7 @@ export function evaluate(src: string | number, ctx: EvalCtx = {}): number {
   if (typeof src === "number") return src;
   const r = evaluateRaw(src, ctx);
   // values without any explicit unit are in the part's units
-  return r.len ? r.v : r.v * (ctx.angle ? 1 : ctx.units === "in" ? 25.4 : 1);
+  return r.len > 0 ? r.v : r.v * (ctx.angle ? 1 : ctx.units === "in" ? 25.4 : 1);
 }
 
 /**
@@ -147,7 +167,7 @@ export function evaluate(src: string | number, ctx: EvalCtx = {}): number {
  * can't be worked out — a typo, or going round in a circle — is left out, and says why in `errors`.
  */
 export function paramCtx(list: { name: string; expr: string }[], units: Units): EvalCtx & { errors: Record<string, string> } {
-  const params: Record<string, number> = {}, dims: Record<string, boolean> = {}, errors: Record<string, string> = {};
+  const params: Record<string, number> = {}, dims: Record<string, number> = {}, errors: Record<string, string> = {};
   let todo = list.filter((p) => p.name);
   for (let pass = 0; todo.length && pass <= list.length; pass++) {
     const left: typeof todo = [];

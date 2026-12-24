@@ -529,3 +529,94 @@ drawn at its corners face (OpenCascade's grid, normals from neighbouring samples
 0.02–0.05 mm of the surface. Exports still use the tessellator (the grid doesn't share points with the faces beside it):
 its folds there are small (0.03 mm at export quality) but are on the roadmap. `tests/threadview.test.ts` checks the
 three threads; WASMLib's own tests check a thread-like screw sweep.
+
+## Held to plain geometry (v0.28.0)
+
+Until v0.28 DadCAD's kernel was judged by OpenCascade's: where the two agreed on faces and volume, a part was taken to be
+right. On random parts each of them is wrong about as often as the other, so neither can be the judge. For v0.28 the answers
+come from outside any kernel:
+
+| Check | What it makes | What it's held to |
+|---|---|---|
+| `bench/csgfuzz.ts` | boxes, rods, cones, balls and rings joined, cut and overlapped, eight operations a part; `HAIR=1` puts them a few thousandths of a millimetre out of line | the exact length of material along squared lines through the part, worked out from the solids' own equations (`bench/csg.ts`); the volume from its triangles |
+| `bench/cubes.ts` | boxes on a whole-number grid | the cubes counted: volume, and how many pieces |
+| `bench/sketches.ts` | closed outlines of lines, arcs and splines, pushed, turned, swept and lofted | the outline's own area and middle (Green's theorem, by hand), and Pappus |
+| `bench/shapes.ts` | lines, circles, arcs, rectangles and splines dropped on a sheet | the sheet filled in from the outside: which shapes there are |
+| `bench/stepround.ts` | round parts written as STEP, seams taken out as most CAD programs write them, and read back | what they were |
+| `bench/stepfuzz.ts` | whole everyday parts, every tool taking its turn | OpenCascade, each difference looked at by hand (it was wrong about as often) |
+| `bench/sameness.ts` | the same kind of parts, built as drawn and then turned, a tenth as big and eight times as big | themselves: the same volume and the same faces |
+| `bench/copies.ts` | a part joined to, cut by and crossed with a copy of itself a hair away | points on both of them |
+| `bench/corners.ts`, `bench/lugs.ts` | rods, blocks and lugs on and beside plates with square, rounded and bevelled edges, every corner rounded and bevelled | the exact amount where it can be worked out, OpenCascade elsewhere |
+
+| | v0.27 | v0.28 |
+|---|---:|---:|
+| Random cuts, joins and overlaps not right | 97 of 2 936 | 2 of 2 913 (refused; none wrong) |
+| …with a hair between the parts | 35 of 1 808 (19 without a word) | 0 of 1 809 |
+| Counted cubes: wrong volume / wrong number of pieces / good parts called invalid | 37 / 552 / 1 845 of 20 532 | 0 / 0 / 0 of 41 316 |
+| Outlines made into solids: refused / wrong by over 0.5% | 248 / 44 of 1 024 | 0 / 0 of 2 016 (within 6e-9) |
+| Sketches with a shape missing or there twice | 7 of 1 500 | 9 of 11 500 (all with splines or arcs that nearly touch themselves or one another) |
+| Round STEP files without seams read wrong | 28 of 29 | 0 of 29, and 0 of 60 domes written by hand |
+
+### What was wrong, and where it's fixed
+
+- **SMLib's own bugs** are fixed in its source, each with what went wrong and what was measured in
+  [WASMLib's `smlib/README.md`](https://github.com/au12/WASMLib/blob/main/smlib/README.md#bugs-fixed): crossings lost by a
+  search that can be solved (line against cylinder, cone, ball and ring), crossings that stopped half way, which side of a
+  skin is solid, two arcs of one circle taken for two curves, triangles inside out.
+- **What it can't do, asked another way.** A boolean is looked at before it's believed (`boolean` in
+  `geom/wasmlib/index.ts`): no open edge, no wall left inside, something where something must be; and where the two bodies are
+  a hair out of line (`hairApart`), points on both of them must have become what they should (`booleanWitness`). If not, it's
+  asked again at another size (`resized`: SMLib tells what meets from what doesn't by fixed distances, so what it loses its way on it mostly does
+  sixteen times as big, or a sixteenth; by a power of two, so not a digit is lost), with the tool or the part in halves, or the tool lined up by up to
+  0.00005 mm, or it's refused. Of 900 parts joined to near copies of themselves, 127 were refused before that way was added and 43 are now; none is wrong. A fillet is held
+  to each edge's own depth, to every face it doesn't come near being where it was, and to leaving no step (`blend.ts`); a shell to its wall's
+  thickness all over, along its edges too, and to having no crack (`hollow.ts`, `verify.ts`). What isn't right is made in groups, by cutting the corner
+  off as a solid of its own, or slab by slab.
+- **What a file leaves out.** SolidWorks, Onshape, NX and Creo write a rod's side as two circles with nothing between; SMLib
+  trims a face in its surface's parameters and needs the seam. `geom/seams.ts` works out where one goes.
+
+### Crashes
+
+A call that reads freed memory usually gets away with it in WebAssembly, where address 0 can be read too: what comes of it shows
+somewhere else, as "null function or function signature mismatch", or not at all. So the calls are written down
+(`bench/record.ts`) and made again natively, kernel and bindings built with AddressSanitizer (WASMLib's
+`tools/native/player.cpp`): 4.8 million calls from the tests and from bringing in the corpus's mesh files. Some thirty faults came
+of it, nearly all in SMLib's fillets and in how it glues what two bodies share; several of them had stopped imports now and then. A further
+hundred thousand random rounds and bevels (`tools/native/filfuzz.cpp`) ran until the last forty thousand went by without one.
+
+When the kernel does stop, nothing in its memory can be trusted (a trap skips every destructor), so every later call is
+refused, whatever it's inside of (`KernelFell`), and the worker starts a fresh one, builds the part again and leaves out the
+step that did it. `tests/kernelfell.test.ts`.
+
+### Volumes
+
+SMLib summed volume, area and moments with a Runge-Kutta solver along each face's outline and another across the face at every
+step. At the setting DadCAD used (1e-3) that was 0.6% out on a D-shaped slab, 1.4% on a part from a STEP file, 0.3% on an M8
+thread. Gauss's rule from corner to corner gives eight figures in a third of the time (0.6 ms for 2.6 on the benchmark's
+plate; 52 for 147 on a 228-face import; 160 for 206 on the thread). `weigh` in `verify.ts` still holds the number to
+the drawn mesh's own volume.
+
+### Memory
+
+The browser's garbage collector sees a shape as a few bytes of JavaScript, whatever it holds in the kernel, and came to it late
+or never. The worker now says after each request what's still wanted and frees the rest (`tidy`), and keeps no more than 20,000
+faces of earlier results for undo. A knurled knob resized sixty times: 1,002 MB and growing → 241 MB, flat. A plate with twelve
+holes rebuilt 400 times: 241 MB and growing → 67 MB, flat.
+
+### Speed
+
+Our kernel now and in v0.27, on the same machine a few minutes apart (`node bench/run.mjs --kernels wasmlib --runs 7`, twice each,
+the middle of the two; ms). Every result is looked at now, which is what the small parts pay for:
+
+| | v0.27 | v0.28 | | v0.27 | v0.28 |
+|---|---:|---:|---|---:|---:|
+| Box, all edges rounded | 22 | 51 | Engraved text | 420 | 453 |
+| Bracket | 68 | 123 | Helical gear | 400 | 395 |
+| Plate with a grid of holes | 133 | 105 | Flush booleans | 6 | 6 |
+| Shelled box with a boss | 76 | 42 | Holes in a ring | 22 | 23 |
+| M8 bolt | 28 | 45 | Draft | 7 | 33 |
+| M8 nut | 75 | 68 | 48 holes in one boolean | 130 | 93 |
+| Knurled knob | 1 010 | 1 090 | Shelling a rounded box | 129 | 133 |
+
+In the four-kernel run the same day the rounded box took 126 ms, the knob 1 068 and the bracket 115, against OpenCascade 7's 188, 1 382
+and 327; OpenCascade is still quicker at the plate with a grid of holes (86 against 119) and at shelling a rounded box (52 against 146).

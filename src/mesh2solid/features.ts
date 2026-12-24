@@ -185,7 +185,7 @@ function nearestVert(c: Ctx, verts: number[]): V3 {
  * edges of that corner too and the wrong one could be picked. The blend's centroid slid onto the edge, unless that's
  * far off (a ring's centroid is on its axis): then a point of the ring slid onto it.
  */
-function edgeMid(c: Ctx, verts: number[], ms: Model[], size: number): V3 | null {
+function edgeMid(c: Ctx, verts: number[], ms: Model[], size: number, tris?: ArrayLike<number>): V3 | null {
   // where the blend's vertices land on the edge: the edge point must lie among them
   const lo: V3 = [Infinity, Infinity, Infinity], hi: V3 = [-Infinity, -Infinity, -Infinity];
   for (const v of verts) {
@@ -193,10 +193,19 @@ function edgeMid(c: Ctx, verts: number[], ms: Model[], size: number): V3 | null 
     if (!q) continue;
     for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]); }
   }
+  // (between two flat faces it's straight: halfway along. Where they meet at 30° the edge is four times the round's size away, too far for what follows,
+  // and the point came out at its end: a robot arm had the edge beside it rounded, and then all of them left in the solid)
+  if (ms.length === 2 && ms.every((m) => m.type === "plane") && lo[0] <= hi[0]) return [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   const inside = (q: V3) => [0, 1, 2].every((k) => q[k] >= lo[k] - c.tol * 10 && q[k] <= hi[k] + c.tol * 10);
   const cen = verts.reduce<V3>((s, v) => add(s, scale(c.topo.vertex(v), 1 / verts.length)), [0, 0, 0]);
   const q = onAll(ms, cen, c.tol, 3 * size + c.tol);
   if (q && inside(q)) return q;
+  // (the middle of one of its triangles before one of its corners: those of a strip are all at its two ends)
+  if (tris?.length) {
+    const TC = c.topo.TC; let best = -1, bd = Infinity;
+    for (let i = 0; i < tris.length; i++) { const t = 3 * tris[i], d = Math.hypot(TC[t] - cen[0], TC[t + 1] - cen[1], TC[t + 2] - cen[2]); if (d < bd) { bd = d; best = t; } }
+    const m = onAll(ms, [TC[best], TC[best + 1], TC[best + 2]], c.tol, 6 * size + c.tol); if (m && inside(m)) return m;
+  }
   return onAll(ms, nearestVert(c, verts), c.tol, 6 * size + c.tol);
 }
 
@@ -218,12 +227,17 @@ function onAll(models: Model[], p: V3, tol: number, maxMove: number): V3 | null 
   return q;
 }
 
-/** "nice" value: a round number of tenths of a millimetre, or a 64th of an inch, when the measurement allows it */
+/**
+ * "nice" value: a round number of tenths of a millimetre, or a 64th of an inch, when the measurement allows it. The roundest one it can't be told
+ * from; failing that, one within a hundredth of it. (Within a hundredth straight away, a 1 inch round came in as 25.5 mm and a 1½ inch hole as
+ * 38: a tenth of a millimetre off the mesh all round, until v0.28.)
+ */
 export function niceSize(x: number, tol: number): number {
-  const slack = Math.max(tol * 2, x * 0.01, 0.005);
-  for (const step of [0.5, 0.1, 0.05]) { const r = Math.round(x / step) * step; if (r > 0 && Math.abs(r - x) <= slack) return +r.toFixed(3); }
   const inch = Math.round((x / 25.4) * 64) / 64 * 25.4;
-  if (inch > 0 && Math.abs(inch - x) <= slack) return inch;
+  for (const slack of [Math.max(tol * 2, x * 0.002, 0.005), Math.max(tol * 2, x * 0.01, 0.005)]) {
+    for (const step of [0.5, 0.1, 0.05]) { const r = Math.round(x / step) * step; if (r > 0 && Math.abs(r - x) <= slack) return +r.toFixed(3); }
+    if (inch > 0 && Math.abs(inch - x) <= slack) return inch;
+  }
   return +x.toFixed(3);
 }
 
@@ -275,7 +289,7 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       const ms = [A.model, B.model];
       let ok = true, mid: V3 | null = null;
       for (const v of verts) if (!onAll(ms, c.topo.vertex(v), c.tol, 4 * r + c.tol)) { ok = false; if ((globalThis as any).DBG) console.log("  vert fails", v, c.topo.vertex(v), fit.projectMulti(ms, c.topo.vertex(v))); break; }
-      if (ok) mid = edgeMid(c, verts, ms, r);
+      if (ok) mid = edgeMid(c, verts, ms, r, F.tris);
       if (!ok || !mid) { if ((globalThis as any).DBG) console.log("  no edge", ok, mid); continue; }
       // a real edge: the faces aren't tangent where they meet
       if (Math.abs(dot(fit.normalAt(A.model, mid), fit.normalAt(B.model, mid))) > Math.cos(8 * DEG)) { if ((globalThis as any).DBG) console.log("  tangent supports"); continue; }
@@ -307,7 +321,7 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       const lo = pts.reduce((x, p) => (p.s < x.s ? p : x)), hi = pts.reduce((x, p) => (p.s > x.s ? p : x));
       const r1 = a + b * lo.s, r2 = a + b * hi.s;
       if (!(r1 > c.tol * 5 && r2 > c.tol * 5) || Math.abs(r2 - r1) < Math.max(c.tol * 4, 0.03 * Math.max(r1, r2))) continue;
-      const mid = edgeMid(c, verts, ms, Math.max(r1, r2));
+      const mid = edgeMid(c, verts, ms, Math.max(r1, r2), F.tris);
       if (!mid || Math.abs(dot(fit.normalAt(A.model, mid), fit.normalAt(B.model, mid))) > Math.cos(8 * DEG)) continue;
       out.push({ rid: F.id, kind: "fillet", size: r1, size2: r2, from: lo.q, supports: [A.id, B.id], edgePoint: mid });
     } else if (F.model.type === "cone" && coneChamfer(c, F, nb, out)) {
@@ -345,7 +359,7 @@ function findBlends(c: Ctx, skip: Set<number>): Blend[] {
       if (Math.min(la, lb) < 1.2 * d) { dbg("short"); continue; }
       const width = 2 * c.topo.area(F.tris) / (la + lb);
       if (width > 0.35 * Math.min(la, lb)) { dbg("wide " + width); continue; }
-      const mid = edgeMid(c, verts, ms, d);
+      const mid = edgeMid(c, verts, ms, d, F.tris);
       if (!mid) { dbg("mid"); continue; }
       const ang = Math.acos(Math.min(1, Math.abs(dot(fit.normalAt(A.model, mid), fit.normalAt(B.model, mid)))));
       if (ang < 20 * DEG) { dbg("angle"); continue; }
@@ -999,10 +1013,14 @@ function findPockets(c: Ctx, taken: Set<number>): PocketRec[] {
     const pf = fit.project(Fl.model, c.topo.vertex(c.topo.F[3 * Fl.tris[0]])), pt = fit.project(T.model, pf);
     const depth = dot(sub(pt, pf), n);
     if (!(depth > c.tol * 5)) continue;
-    // flat walls face into the pocket
-    const fc = c.topo.verts(Fl.tris).reduce<V3>((s, v) => add(s, scale(c.topo.vertex(v), 1)), [0, 0, 0]);
-    const fcen = scale(fc, 1 / c.topo.verts(Fl.tris).length);
-    if (walls.some((w) => w.model!.type === "plane" && dot(outward(c, w), sub(fcen, c.topo.vertex(c.topo.F[3 * w.tris[0]]))) < 0)) continue;
+    // flat walls face into the pocket: towards the bit of floor beside them (not towards the middle of the floor, which can
+    // lie behind a wall of an L or a letter)
+    const faces = (w: Region) => {
+      const at = c.pairV.get(pk(Fl.id, w.id)); if (!at) return false;
+      for (const t of Fl.tris) { const on = [0, 1, 2].filter((k) => at.has(c.topo.F[3 * t + k])); if (on.length === 2) return dot(outward(c, w), sub([c.topo.TC[3 * t], c.topo.TC[3 * t + 1], c.topo.TC[3 * t + 2]], c.topo.vertex(c.topo.F[3 * t + on[0]]))) > 0; }
+      return false;
+    };
+    if (walls.some((w) => w.model!.type === "plane" && !faces(w))) { PD("a wall facing out"); continue; }
     // the ring in order
     const ring: Region[] = [walls[0]];
     while (ring.length < walls.length) {
@@ -1074,8 +1092,12 @@ function recogniseIn(topo: Topo, regions: Region[], tol: number, exclude?: Exclu
   const allThreads = findThreads(c);
   for (const h of holes) { const th = allThreads.find((t) => t.rid === h.remove[0]); if (th?.internal) h.tapped = th; }
   holes = holes.filter((h) => !h.remove.slice(1).some((r) => allThreads.some((t) => t.rid === r)) && (!allThreads.some((t) => t.rid === h.remove[0]) || h.tapped));
+  // (a hole or pocket with something standing in it — the loose pin of a clearance test, a hinge's — isn't one to fill and
+  // cut again: the cut would take what's in it as well)
+  const eps = Math.max(3 * tol, 0.02), taken = things(topo, regions);
+  holes = holes.filter((h) => !taken(inHole(h, eps), h.remove));
   const holeRegions = new Set(holes.flatMap((h) => h.remove));
-  const pockets = findPockets(c, holeRegions).filter((p) => !exclude?.pockets?.has(p.floor));
+  const pockets = findPockets(c, holeRegions).filter((p) => !exclude?.pockets?.has(p.floor) && !taken(inPocket(p, eps), p.remove));
   for (const p of pockets) p.remove.forEach((r) => holeRegions.add(r));
   const openings = new Set([...holes.flatMap((h) => h.openings), ...pockets.map((p) => p.opening)]);
   isOpeningOf = (id) => openings.has(id);
@@ -1100,6 +1122,54 @@ function recogniseIn(topo: Topo, regions: Region[], tol: number, exclude?: Exclu
   return { blends, corners, holes, threads, pockets: keptPockets };
 }
 let isOpeningOf: (id: number) => boolean = () => false;
+
+/** is there a corner of the mesh for which `inside` holds, on a face that isn't one of `own`? (a tapped hole's own thread
+ *  stands out into it) */
+function things(topo: Topo, regions: Region[]): (inside: (p: V3) => boolean, own: number[]) => boolean {
+  let on: Set<number>[] | null = null;
+  const at = (v: number) => {
+    if (!on) { on = Array.from({ length: topo.V.length / 3 }, () => new Set<number>()); for (const r of regions) for (const t of r.tris) for (let k = 0; k < 3; k++) on[topo.F[3 * t + k]].add(r.id); }
+    return on[v];
+  };
+  return (inside, own) => {
+    for (let v = 0; v < topo.V.length / 3; v++) if (inside(topo.vertex(v)) && [...at(v)].some((r) => !own.includes(r))) return true;
+    return false;
+  };
+}
+/** well inside what a hole takes out: clear of its wall, its floor and its mouth by `eps` */
+function inHole(h: HoleRec, eps: number): (p: V3) => boolean {
+  const down: V3 = [-h.normal[0], -h.normal[1], -h.normal[2]], r = h.diameter / 2, cone = h.csDiameter ? Math.tan(((h.csAngle ?? 90) / 2) * DEG) : 0;
+  return (p) => {
+    const d = sub(p, h.origin), along = dot(d, down);
+    if (along < eps || along > h.depth - eps) return false;
+    const wide = Math.max(r, h.cbDiameter && along < (h.cbDepth ?? 0) - eps ? h.cbDiameter / 2 : 0, h.csDiameter ? h.csDiameter / 2 - along * cone : 0);
+    return Math.hypot(...sub(d, [down[0] * along, down[1] * along, down[2] * along])) < wide - eps;
+  };
+}
+/** …and what a pocket takes out */
+function inPocket(k: PocketRec, eps: number): (p: V3) => boolean {
+  const n = k.normal, x = unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), y = cross(n, x), flat = (p: V3): [number, number] => { const d = sub(p, k.origin); return [dot(d, x), dot(d, y)]; };
+  const line: [number, number][] = [];
+  for (const s of k.outline) {
+    line.push(flat(s.a));
+    if (s.k !== "arc") continue;
+    const c = flat(s.c), a = flat(s.a), m = flat(s.m), b = flat(s.b), at = (q: [number, number]) => Math.atan2(q[1] - c[1], q[0] - c[0]), turn = (t: number) => ((t % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+    const a0 = at(a), ccw = turn(at(m) - a0) < turn(at(b) - a0) || turn(at(b) - a0) === 0, whole = turn(ccw ? at(b) - a0 : a0 - at(b)) || 2 * Math.PI;
+    for (let i = 1; i < 16; i++) { const t = a0 + ((ccw ? 1 : -1) * whole * i) / 16; line.push([c[0] + s.r * Math.cos(t), c[1] + s.r * Math.sin(t)]); }
+  }
+  const lo = [0, 1].map((i) => Math.min(...line.map((q) => q[i]))), hi = [0, 1].map((i) => Math.max(...line.map((q) => q[i])));
+  return (p) => {
+    const along = -dot(sub(p, k.origin), n); if (along < eps || along > k.depth - eps) return false;
+    const [u, v] = flat(p); if (u < lo[0] || u > hi[0] || v < lo[1] || v > hi[1]) return false;
+    let within = false;
+    for (let i = 0, j = line.length - 1; i < line.length; j = i++) {
+      const a = line[i], b = line[j], dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l > 0 ? Math.max(0, Math.min(1, ((u - a[0]) * dx + (v - a[1]) * dy) / l)) : 0;
+      if (Math.hypot(u - a[0] - t * dx, v - a[1] - t * dy) < eps) return false;
+      if (a[1] > v !== b[1] > v && u < ((b[0] - a[0]) * (v - a[1])) / (b[1] - a[1]) + a[0]) within = !within;
+    }
+    return within;
+  };
+}
 
 /**
  * The mesh with the chosen features taken back out: blend vertices slid into their sharp edges, blend and hole facets

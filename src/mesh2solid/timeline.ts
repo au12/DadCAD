@@ -55,7 +55,8 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
   const first = (g: (typeof groups)[number]) => (early && g.idx.some((i) => early.has(rec.blends[i].rid)) ? 0 : 1);
   groups.sort((a, b) => a.level - b.level || first(a) - first(b) || (a.kind === b.kind ? 0 : a.kind === "chamfer" ? -1 : 1) || b.size - a.size || extent(b) - extent(a));
   for (const { kind, size, size2, idx } of groups) {
-    const edges = idx.map((i) => ({ body, p: rec.blends[i].edgePoint as Vec3 }));
+    // (a round come in as several faces, a patch or a facet apart, is one edge to pick, once)
+    const edges = idx.map((i) => rec.blends[i].edgePoint as Vec3).filter((p, i, l) => l.findIndex((q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 1e-6) === i).map((p) => ({ body, p }));
     const b0 = rec.blends[idx[0]];
     const name = `${kind === "fillet" ? "Fillet" : "Chamfer"} ${fmt(size, units)}${size2 != null ? ` – ${fmt(size2, units)}` : ""}`;
     const f = kind === "fillet"
@@ -187,8 +188,12 @@ export function toSteps(body: string, rec: Recognised, units: Units, tol: number
       const c = loc(o.c), a = loc(o.a), b = loc(o.b), m = loc(o.m);
       const ang = (q: [number, number]) => { const x = Math.atan2(q[1] - c[1], q[0] - c[0]); return x < 0 ? x + 2 * Math.PI : x; };
       const ccw = ((ang(m) - ang(a) + 4 * Math.PI) % (2 * Math.PI)) < ((ang(b) - ang(a) + 4 * Math.PI) % (2 * Math.PI));
-      const id = P(o.c as V3);
-      sk.entities.push({ id: `${sk.id}e${e++}`, kind: "arc", c: id, s: ccw ? P(o.a) : P(o.b), e: ccw ? P(o.b) : P(o.a), r: o.r });
+      // (its middle where the arc runs through both its ends: read off the mesh the three are a thousandth of a millimetre at odds, and an outline whose
+      // arcs miss their corners by that isn't closed. A round of 1 mm in the corner of a pocket kept the whole pocket in the solid)
+      const half = Math.hypot(b[0] - a[0], b[1] - a[1]) / 2, r = Math.max(o.r, half), up = Math.sqrt(Math.max(0, r * r - half * half)), n = half > 1e-9 ? [-(b[1] - a[1]) / (2 * half), (b[0] - a[0]) / (2 * half)] : [0, 0];
+      const [c1, c2] = [up, -up].map((h) => [(a[0] + b[0]) / 2 + h * n[0], (a[1] + b[1]) / 2 + h * n[1]]), mid = Math.hypot(c1[0] - c[0], c1[1] - c[1]) <= Math.hypot(c2[0] - c[0], c2[1] - c[1]) ? c1 : c2;
+      const own = half > 1e-9 && Math.hypot(mid[0] - c[0], mid[1] - c[1]) > 1e-6; let id: string; if (own) { id = `${sk.id}c${e}`; sk.points.push({ id, x: mid[0], y: mid[1] }); } else id = P(o.c as V3);
+      sk.entities.push({ id: `${sk.id}e${e++}`, kind: "arc", c: id, s: ccw ? P(o.a) : P(o.b), e: ccw ? P(o.b) : P(o.a), r: own ? r : o.r });
     }
     const label = pk0.slot ? "Slot" : "Pocket";
     const many = g.length > 1 ? `s ×${g.length}` : "";

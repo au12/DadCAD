@@ -183,7 +183,12 @@ function fineSTL(s: any, tol = 0.002, ang = 0.02) {
   const t = await withWasmlib(() => build([sk, { id: "rv", name: "rv", type: "revolve", profile: { sketch: "s", seeds: [[2, 1]] }, axis: "Y", angle: "360", op: "new", targets: [] }]));
   const r: any = await meshToSolid(new Uint8Array(toSTL(t.eng.exportMesh(["rv"], "fine"))), "cap.stl", { units: "mm" });
   check("mesh import: a turned part DadCAD exported comes back as its profile, revolved", r.kind === "solid" && r.report.tree?.kind === "revolve", `${r.kind} ${r.report.faces} faces ${JSON.stringify(r.report.tree)}`);
-  const b = await withWasmlib(() => build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]));
+  const b = await withWasmlib(() => build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "0", bed: "0" }]));
   const r2: any = await meshToSolid(fineSTL(b.shape("b"), 0.002, 0.02), "box.stl", { units: "mm" });
   check("mesh import: a rounded box DadCAD cut very finely comes back as a solid, not a mesh", r2.kind === "solid" && r2.report.faces < 40, `${r2.kind} ${r2.reason ?? ""} ${r2.report.faces} faces`);
+  // (its bottom edges bevelled as much as its corners are round: each corner's bevel comes to a point)
+  const c = await withWasmlib(() => build([box("b", 60, 40, 20), { id: "pr", name: "Round", type: "printRound", bodies: ["b"], vertical: "2", top: "2", bottom: "2", bed: "0" }]));
+  check("print rounds: bevels as big as the corners' rounds come to a point there", c.shape("b").faces.length === 26 && near(c.shape("b").volume(), 47380.32, 1e-5), `${c.shape("b").faces.length} faces, ${c.shape("b").volume()}`);
+  const r3: any = await meshToSolid(new Uint8Array(toSTL(c.eng.exportMesh(["b"], "fine"))), "box.stl", { units: "mm" });
+  check("mesh import: …and the part cut as finely as DadCAD exports comes back as a solid", r3.kind === "solid" && r3.report.faces < 40, `${r3.kind} ${r3.reason ?? ""} ${r3.report.faces} faces`);
 }

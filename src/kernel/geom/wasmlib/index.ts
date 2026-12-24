@@ -15,7 +15,9 @@
 // - SMLib has no STEP reader or writer: STEP is read by ./step.ts and built with WASMLib's brepFromFaces, and written
 //   by WASMLib's own writer. OpenCascade's own BRep files (bodies saved by older versions) are turned into STEP by
 //   ../../../io/brep.ts and read the same way.
-// - No face draft and no two-distance chamfer: built here from what SMLib has, or refused where they can't be.
+// - No face draft and no two-distance chamfer: made here (a draft wall by wall in ../../taper.ts, a chamfer as a solid of its
+//   own, cut off or put in: chamferTool). Its own bevel is sized by a ball, right only between faces that run straight on from
+//   the edge; beside any other one the bevel is made here as well.
 // - Its curve sweep takes one curve and moves the profile onto it: sweeps go through WASMLib's sweepPath.
 import { readSTL } from "../../../mesh2solid/mesh";
 import createWASMLib, { type EdgeInfo, type FaceInfo, type WASMLib } from "wasmlib";
@@ -23,10 +25,13 @@ import { stepSolids, type FaceSpec } from "./step";
 import { matchSections, reversed, sectionCurve, type Seg } from "./loft";
 import { brepToStep } from "../../../io/brep";
 import { type Curve, frameOf, interpolate, lineCurve, planeSurface, room } from "../nurbs";
+import { seamed } from "../seams";
 import type {
   Box3, ChamferSize, Closest, Continuity, Edge, EdgeMesh, EdgeType, Face, FaceType, FilletSize, Frame, GeomKernel,
   MeshOptions, OffsetMode, Pen, Profile, Shape, ShapeKind, StepItem, Surface, Topo, TriMesh, UVBounds, V2, V3, Vertex, Wire,
 } from "../api";
+import { isPatient, worked } from "../patience";
+import { type Op, combine, hasManifold, useManifold, withoutNeedles } from "./facets";
 import { BALL_TURN } from "../api";
 
 let W: WASMLib;
@@ -44,9 +49,9 @@ const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[
 const perp = (d: V3): V3 => nrm(cross(d, Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
 const DEG = 180 / Math.PI;
 /**
- * Relative accuracy asked of SMLib's integrals. It's a bound, and results land far closer — a tapped nut's volume at
- * 1e-3 agrees with 1e-4 to 1e-6 — while each tenfold tightening costs 2–3× the time on threads (1e-6: ~15×). Areas
- * converge more slowly but cost little, so they're asked for more.
+ * Relative accuracy asked of SMLib's integrals. It's a bound: WASMLib works them out by Gauss's rule, and they land at
+ * eight figures and more (v0.28; they were stepped along with this as the target before, and came out 0.6% off on a
+ * D-shaped slab).
  */
 const ACC = 1e-4, VOL_ACC = 1e-3;
 /** how far a screw sweep's surface may stray from the true screw surface (mm) — fitted helices a few degrees apart */
@@ -75,14 +80,67 @@ const EDGE_TYPES: Record<string, EdgeType> = {
   offset: "OFFSET_CURVE",
 };
 
+// ---------------------------------------------------------------- if the kernel itself falls over
+// A WebAssembly trap (a call through a bad pointer, memory read where there's none), a stack run out or no memory left
+// stops SMLib in the middle of what it was doing. Nothing is put back, so what's in its memory can't be trusted from
+// then on, and a part built on it could be wrong without a word — or stop somewhere else entirely, much later (a freed
+// corner in one boolean once stopped an import twenty files on). So the first one is remembered and everything after it
+// is refused, here, however many try-this-then-that's it happens inside of; whoever runs the kernel looks (`fell`) and
+// starts it afresh (`restartWasmlib`): the engine's worker builds the part again, an import begins again in a new one.
+/** what stopped the kernel, or null */
+let fell: string | null = null;
+/** how many times it's been started: a handle from before the last start is no use */
+let started = 0;
+/** the kernel stopped inside a call (now or earlier) */
+export class KernelFell extends Error {}
+export const kernelFell = () => fell;
+const isTrap = (e: any) => (typeof WebAssembly !== "undefined" && e instanceof WebAssembly.RuntimeError) || ((e instanceof RangeError || e?.name === "InternalError") && /call stack|recursion/i.test(e.message)) || /bad_alloc|out of memory/i.test(String(e?.message ?? ""));
+/** the module's calls, each watched for the kernel stopping inside it */
+function watched(M: WASMLib): WASMLib {
+  const out = Object.create(M) as any;
+  for (const k of Object.keys(M)) {
+    const f = (M as any)[k];
+    // (its own calls only, not what Emscripten puts beside them)
+    if (typeof f !== "function" || !/^(SmApi|[a-z][A-Za-z]+$)/.test(k) || /^(ready|print|printErr|locateFile|inspect)$/.test(k)) continue;
+    out[k] = (...a: unknown[]) => {
+      if (fell) throw new KernelFell(fell);
+      try { return f(...a); }
+      catch (e: any) { if (!isTrap(e)) throw e; fell = `${k}: ${e.message}`; console.error("the kernel stopped inside", fell, e); throw new KernelFell(fell); }
+    };
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- lifetimes
 /** one kernel object (a Brep or a free curve) and how many handles hold it */
 class Held {
   refs = 1;
-  constructor(public p: number) {}
-  release() { if (--this.refs <= 0 && this.p) { W.destroy(this.p); this.p = 0; } }
+  /** the kernel it's in: one started since has no such object */
+  private in = started;
+  /** (0 once it's been freed, or taken over by a transform) */
+  constructor(public at: number) {}
+  /** the object, for the kernel to work on */
+  get p(): number {
+    if (this.at && this.in !== started) throw new Error("WASMLib backend: this shape was in a kernel that has been started again since");
+    return this.at;
+  }
+  release() { if (--this.refs <= 0 && this.at) { if (this.in === started && !fell) W.destroy(this.at); this.at = 0; } }
 }
 const reaper = new FinalizationRegistry<Held>((h) => h.release());
+/**
+ * The handles made since `track`, if anyone asked. The registry frees a Brep once its last handle has been collected,
+ * but the collector goes by how full JavaScript is, and a handle is a few bytes in front of megabytes in the kernel:
+ * left to it, a knurled knob resized sixty times took the kernel past 1 GB, where a phone ends the page. The engine's
+ * worker says after each request what it still wants (`tidy`), and the rest is freed there and then.
+ */
+let alive: Base[] | null = null;
+/**
+ * SMLib keeps what it works out about a surface or a curve (divided into a tree of boxes, for the next time it's crossed or
+ * dropped onto) for as long as the shape lives: 136 MB for one long thread's flank, in every step's part that has it. A part
+ * is copied before anything is done with it, and the copy starts without, so what a result has in there is of no use to the
+ * next step: past `over` bytes a surface it goes, and is worked out again if that very part is asked about.
+ */
+const lean = <T extends Topo | null>(r: T, over = 1e6): T => { if (r instanceof Body && !r.isNull) W.dropCaches(r.p, over); else if (r instanceof Compound) for (const x of parts(r)) lean(x, over); return r; };
 
 /** what every handle here can do; `kernelPtr` is the SMLib object behind it */
 abstract class Base implements Topo {
@@ -106,6 +164,8 @@ abstract class Base implements Topo {
 // ---------------------------------------------------------------- bodies (a Brep)
 class Body extends Base implements Shape {
   private held: Held | null;
+  /** a mesh kept as a mesh, or something made with one: cut and joined as triangles (./facets.ts) */
+  facets = false;
   private topo?: { faces: number[]; edges: number[]; vertices: number[] };
   private faceW?: BFace[];
   private edgeW?: BEdge[];
@@ -114,13 +174,16 @@ class Body extends Base implements Shape {
     super();
     this.held = new Held(p);
     reaper.register(this, this.held, this);
+    alive?.push(this);
   }
   /** another handle on the same Brep */
   private static sharing(h: Held): Body {
     const b = Object.create(Body.prototype) as Body;
     (b as any).held = h;
+    b.facets = false;
     h.refs++;
     reaper.register(b, h, b);
+    alive?.push(b);
     return b;
   }
   get p(): number {
@@ -128,8 +191,8 @@ class Body extends Base implements Shape {
     if (!p) throw new Error("WASMLib backend: this shape was used up by a transform, or deleted");
     return p;
   }
-  get isEmpty() { return !this.held?.p; }
-  get hashCode() { return this.held?.p ?? 0; }
+  get isEmpty() { return !this.held?.at; }
+  get hashCode() { return this.held?.at ?? 0; }
   get kind(): ShapeKind {
     if (this.isEmpty) return "compound";
     const c = this.materials();
@@ -159,12 +222,16 @@ class Body extends Base implements Shape {
   get faces(): Face[] { if (this.isEmpty) return []; return (this.faceW ??= this.topology().faces.map((f) => new BFace(this, f))); }
   get edges(): Edge[] { if (this.isEmpty) return []; return (this.edgeW ??= this.topology().edges.map((e) => new BEdge(this, e))); }
 
+  private weighs?: number;
+  /** what going over it once costs, in ordinary faces: a tapped hole is one face with the work of thousands in it */
+  get heft(): number { return this.isEmpty ? 0 : (this.weighs ??= this.topology().faces.length + W.netPoints(this.p) / 5); }
+
   // ---- transforms: in place when this is the only handle (the interface lets a transform use its shape up)
   /** the Brep, ours to change: taken from this handle when nothing else holds it, else a copy */
   private take(): number {
     const h = this.held!;
     if (!h?.p) throw new Error("WASMLib backend: this shape was used up by a transform, or deleted");
-    if (h.refs === 1) { reaper.unregister(this); const p = h.p; h.p = 0; this.held = null; return p; }
+    if (h.refs === 1) { const p = h.p; reaper.unregister(this); h.at = 0; this.held = null; return p; }
     return W.SmApiBrepCopy(h.p);
   }
   /**
@@ -180,9 +247,11 @@ class Body extends Base implements Shape {
     const b = new Body(p);
     if (vol != null) b.vol = vol * k;
     if (rigid && ar != null) b.ar = ar;
-    return b as this;
+    return b.like(this) as this;
   }
-  clone(): this { return this.isEmpty ? this : Body.sharing(this.held!) as this; }
+  /** this one, a mesh kept as a mesh if any of those is */
+  like(...from: Body[]): this { if (from.some((x) => x.facets)) this.facets = true; return this; }
+  clone(): this { return this.isEmpty ? this : Body.sharing(this.held!).like(this) as this; }
   delete() { if (this.held) { reaper.unregister(this); this.held.release(); this.held = null; } }
   translate(v: V3): this { return this.moved((p) => W.SmApiTranslate(p, v)); }
   rotate(deg: number, o: V3, axis: V3): this { return this.moved((p) => W.SmApiRotate(p, o, axis, deg)); }
@@ -210,36 +279,23 @@ class Body extends Base implements Shape {
     const n = this.materials().solids;
     if (n === 0) return [];
     if (n === 1) return [this];
-    // one Brep per solid; SMLib keeps several solids in one Brep. Each solid's skin is a shell of faces — or, after
-    // some booleans, several shells that only meet at their edges' ends (a rib cut off a plate came back as its round
-    // side and ends in one shell, its floor in another): shells that share a corner are one solid's
-    const shells = W.brepShellFaces(this.p);
-    const key = (q: V3) => q.map((x) => Math.round(x * 1e6)).join(",");
-    const parent = shells.map((_, i) => i);
-    const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-    if (shells.length > n) {
-      const owner = new Map<string, number>();
-      shells.forEach((fs, i) => {
-        for (const f of fs) for (const e of W.faceEdges(f, false)) for (const v of W.edgeVertices(e)) {
-          if (!v) continue;
-          const k = key(W.vertexPoint(v)), o = owner.get(k);
-          if (o === undefined) owner.set(k, i); else { const a = find(o), b = find(i); if (a !== b) parent[b] = a; }
-        }
-      });
-    }
-    const groups = new Map<number, number[]>();
-    shells.forEach((fs, i) => { const g = find(i); groups.set(g, [...(groups.get(g) ?? []), ...fs]); });
-    return [...groups.values()].map((fs) => {
+    // one Brep per solid; SMLib keeps several solids in one Brep, each with its outer skin and those of the voids in it
+    // (a void's skin isn't a piece of its own: until v0.28 a part in two pieces with a sealed pocket came apart in
+    // three, the pocket filled in)
+    return W.brepSolidFaces(this.p).map((fs) => {
       const p = W.keepFaces(this.p, fs, true);
       if (!W.SmApiBrepMaterialCensus(p).rlSolidCount) W.SmApiStitchIntoSolid(p);
-      return new Body(p);
+      W.settleRegions(p, false);
+      return new Body(p).like(this);
     });
   }
   shells(): Shape[] {
     if (this.isEmpty) return [];
     const groups = W.brepShellFaces(this.p);
-    return groups.length === 1 ? [this] : groups.map((fs) => new Body(W.keepFaces(this.p, fs, true)));
+    return groups.length === 1 ? [this] : groups.map((fs) => new Body(W.keepFaces(this.p, fs, true)).like(this));
   }
+  sheet(faces: Face[]): Shape { return new Body(W.keepFaces(this.p, faces.map((f) => (f as BFace).fp), false)); }
+  contains(p: V3): boolean | null { const no = (want: number) => W.witnessWrong(this.p, [...p, want]) > 0, i = no(1), o = no(-1); return i === o ? null : o; }
   // (a body never changes, so its integrals are worked out once)
   private vol?: number;
   private ar?: number;
@@ -247,21 +303,35 @@ class Body extends Base implements Shape {
   volume(): number {
     if (this.vol != null) return this.vol;
     if (this.isEmpty || !this.faces.length) return 0;
+    if (this.facets) { const m = W.flatMesh(this.p); if (m) return (this.vol = volumeOf(m)); }
     try { return (this.vol = W.SmApiBrepComputeVolume(this.p, VOL_ACC)); } catch { return 0; }
   }
   area(): number { return this.isEmpty ? 0 : (this.ar ??= W.SmApiBrepComputeArea(this.p, ACC)); }
   centerOfMass(): V3 {
     if (this.isEmpty) return [0, 0, 0];
     if (this.com) return this.com;
-    try { const m = W.SmApiBrepComputeMassProperties(this.p, VOL_ACC, 1, [0, 0, 0]) as any; this.vol ??= m.rdVolume; return (this.com = m.rCentroid as V3); }
+    // (all three come of one pass over the faces)
+    try { const m = W.SmApiBrepComputeMassProperties(this.p, VOL_ACC, 1, [0, 0, 0]) as any; this.vol ??= m.rdVolume; this.ar ??= m.rdArea; return (this.com = m.rCentroid as V3); }
     catch { const b = this.bbox(); return scl(add(b[0], b[1]), 0.5); }
   }
-  isValid(): boolean { if (this.isEmpty) return false; try { return this.materials().solids === 0 || !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; } }
+  isValid(): boolean { if (this.isEmpty) return false; try { return this.materials().solids === 0 || this.closed(); } catch { return false; } }
+  /**
+   * No gaps in the surface (touching itself along a line, where a hole just reaches a wall's far side, isn't one), and
+   * every face's outline joins up: SMLib's own check passes a fillet that lost a face's third side.
+   */
+  private closed(): boolean {
+    const f = W.brepFaults(this.p); if (f.open.length || f.wire.length || f.broken.length || f.inside.length) return false;
+    return f.touching.length > 0 || !!W.SmApiBrepIsManifoldSolid(this.p);
+  }
+  touching(): Edge[] {
+    if (this.isEmpty) return [];
+    try { return W.SmApiBrepIsManifoldSolid(this.p) ? [] : W.brepFaults(this.p).touching.map((e) => this.edgeOf(e)); } catch { return []; }
+  }
   /** a closed solid region, manifold (its topology says so: no integration over its faces) */
   hasMaterial(): boolean {
     if (this.vol != null) return this.vol > 0;
     if (this.isEmpty || !this.faces.length) return false;
-    try { return this.materials().solids > 0 && !!W.SmApiBrepIsManifoldSolid(this.p); } catch { return false; }
+    try { return this.materials().solids > 0 && this.closed(); } catch { return false; }
   }
   hasOpenShell(): boolean { return !this.isEmpty && this.faces.length > 0 && this.materials().solids === 0; }
 
@@ -276,12 +346,9 @@ class Body extends Base implements Shape {
     const keep = edges.filter((_, i) => sizes[i] != null), ks = sizes.filter((s) => s != null) as (number | [number, number])[];
     if (!keep.length) return this;
     const fixed = keep.filter((_, i) => typeof ks[i] === "number"), radii = ks.filter((s) => typeof s === "number") as number[];
-    const { brep, map } = W.copyMapped(this.p, fixed.map(edgePtr));
+    worked(this.heft);
+    const brep = fixed.length ? rounded(this.p, fixed, radii, FSG.circular) : W.SmApiBrepCopy(this.p);
     try {
-      if (fixed.length) {
-        if (radii.every((r) => r === radii[0])) W.SmApiFilletEdges(brep, map, radii[0], 1, 1, 1);
-        else W.SmApiFilletEdgesPerEdge(brep, map, radii, map.map(() => FSG.circular), 1, 1);
-      }
       // radii that change along the edge: one edge at a time, each found again on the part as the last one left it
       keep.forEach((e, i) => {
         const s = ks[i];
@@ -292,86 +359,125 @@ class Body extends Base implements Shape {
     } catch (e) { W.destroy(brep); throw e; }
     return new Body(brep);
   }
-  chamfer(edges: Edge[], size: ChamferSize): Shape {
+  /** `ownWay`: every one of them as a solid of its own, cut off or put in */
+  chamfer(edges: Edge[], size: ChamferSize, ownWay = false): Shape {
     // SMLib's chamfer is a fillet with a straight cross-section, sized as a rolling ball: its setback on each face is
-    // r / tan(α/2) for faces meeting at α, so r = d · tan(α/2) gives OpenCascade's equal-distance chamfer d (outside
-    // edges and inside corners alike). SMLib has no two-distance chamfer: each such edge's chamfer is built as a solid
-    // and cut off (an outside edge) or added on (an inside corner) — see chamferTool.
-    const keep: Edge[] = [], radii: number[] = [], cuts: number[] = [], adds: number[] = [];
+    // r / tan(α/2) for faces that run straight on from the edge and meet at α, so r = d · tan(α/2) gives OpenCascade's
+    // equal-distance chamfer d (outside edges and inside corners alike). Where a face curves away from the edge, or the
+    // angle changes along it, the ball touches somewhere else (a 1 mm bevel round a hole across a rod came out up to
+    // 2.8 mm wide until v0.28), and SMLib has no two-distance chamfer: each such edge's chamfer is built as a solid and cut
+    // off (an outside edge) or added on (an inside corner) — see chamferTool.
+    const keep: Edge[] = [], radii: number[] = [], own: { e: BEdge; d: ChamferEach }[] = [];
+    type ChamferEach = number | { distances: [number, number]; face: Face };
     const rs = edges.filter(roundable), chained = withTangentChains(this, rs, rs.map((e) => (typeof size === "number" ? size : size(e))));
+    let near: Beside | null = null; const beside = (): Beside => (near ??= besideOf(this, chained.edges.filter((_, k) => chained.sizes[k] != null) as BEdge[]));
+    // (a run of edges that carry on into one another is done one way or the other, all of it)
+    const odd = new Set<Edge>(chained.edges.filter((e, k) => typeof chained.sizes[k] === "number" && (ownWay || !evenBevel(e as BEdge, chained.sizes[k] as number))));
+    // (and so are two that meet beside a corner that stands out between them: the corners of a window)
+    for (const todo = [...odd] as BEdge[]; todo.length;) { const e = todo.pop()!; for (const j of [0, 1]) for (const o of [runsInto(e, j, beside()), ...meetsRound(e, j, beside()).map((m) => m.o)]) if (o && !odd.has(o) && chained.edges.some((x, k) => x === o && typeof chained.sizes[k] === "number")) { odd.add(o); todo.push(o); } }
+    for (const [k, e] of chained.edges.entries()) {
+      const d = chained.sizes[k];
+      if (d == null) continue;
+      if (typeof d !== "number" || odd.has(e)) own.push({ e: e as BEdge, d }); else { keep.push(e); radii.push(d * Math.tan(interiorAngle(e as BEdge) / 2)); }
+    }
+    const tools: { p: number; add: boolean }[] = [], drop = () => { for (const t of tools) W.destroy(t.p); }, made1 = new Map<number, { x: BevelPlan; clear: number; ends: [EdgeEnd, EdgeEnd]; add: boolean; long: number | null }>();
     try {
-      for (const [k, e] of chained.edges.entries()) {
-        const d = chained.sizes[k];
-        if (d == null) continue;
-        if (typeof d === "number") { keep.push(e); radii.push(d * Math.tan(interiorAngle(e as BEdge) / 2)); continue; }
-        const t = chamferTool(e as BEdge, d.distances, d.face as BFace);
-        (t.add ? adds : cuts).push(...t.tools);
+      while (own.length) {
+        const run = [own.pop()!]; for (const m of run) for (const j of [0, 1]) { const o = runsInto(m.e, j, beside()), k = o ? own.findIndex((x) => x.e.ep === o.ep) : -1; if (k >= 0) run.push(...own.splice(k, 1)); }
+        const pieces = (b: Beside | null): BevelPiece[] | null => {
+          const plans = run.map(({ e, d }) => (typeof d === "number" ? chamferTool(e, [d, d], null, b) : chamferTool(e, d.distances, d.face as BFace, b))), clear = Math.max(...plans.map((x) => x.clear)), out: BevelPiece[] = [];
+          const ends = plans.map((x) => x.ends(clear)); if (!ends.every((x) => !!x)) return null;
+          if (b) for (const [i, x] of plans.entries()) if (x.straight) for (const j of [0, 1]) { const E = ends[i]![j]; if (!E.stops.length || !E.stops.every(({ f }) => f.info.kind === "plane" || ROUND.has(f.info.kind)) || !meetsRound(x.e, j, b).length) continue; E.meets = true; E.on = Math.max(E.on, 6 * x.size); E.trims = [...E.trims, ...E.stops.filter((y) => !E.trims.some((z) => z.f.fp === y.f.fp))]; }
+          // (a run that ends just past the next corner of it: what's taken off there is taken off this side of the corner too)
+          const by = (i: number) => { const near = plans[i].e.samples([0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1]); return ends.flatMap((x, k) => (k === i ? [] : x!.filter((E) => (E.trims.length || E.sides.length) && near.some((q) => len(sub(q, E.v)) < 2.5 * plans[i].size)))); };
+          try { for (const [i, x] of plans.entries()) { out.push(x.make(clear, ends[i]!, by(i))); made1.set(x.e.ep, { x, clear, ends: ends[i]!, add: out[i].add, long: out[i].long }); } return out; } catch (err) { for (const w of out.flatMap((y) => y.tools)) W.destroy(w); throw err; }
+        };
+        let made = pieces(beside());
+        // (an end that isn't one it can be trimmed to: as near as a ball's bevel comes, or ending square)
+        if (!made && run.every((m) => typeof m.d === "number")) { for (const m of run) { const ball = ballFor(m.e, m.d as number); if (ball == null) throw new Error("No bevel that size ends where this edge does"); keep.push(m.e); radii.push(ball); } continue; }
+        made ??= pieces(null)!;
+        // sewn into one: cut off or added on one after another, each had an end face just where the last one's was
+        for (const add of [false, true]) { const l = made.filter((x) => x.add === add), all = l.flatMap((x) => x.tools), one = all.length > 1 ? sewnPieces(all, l.flatMap((x) => x.joints)) : null; if (one) for (const w of all) W.destroy(w); tools.push(...(one ? [one] : all).map((w) => ({ p: w, add }))); }
       }
-    } catch (err) { for (const w of [...cuts, ...adds]) W.destroy(w); throw err; }
-    if (!keep.length && !cuts.length && !adds.length) return this;
+      // where two of them meet round a corner that stands out, what both would take (or put) beyond it
+      for (const [ep, a] of made1) for (const j of [0, 1]) for (const { o, k } of meetsRound(a.x.e, j, beside())) {
+        const b = made1.get(o.ep); if (!b || o.ep < ep || b.add !== a.add) continue; const past = (m: typeof a, i: number) => (m.long && m.ends[i].meets ? new Body(W.SmApiBrepCopy(m.long)) : m.x.beyond(m.clear, m.ends, i)), [p, q] = [past(a, j), past(b, k)];
+        try { const c = p && q ? p.intersect(q) : null; if (c instanceof Body && c.hasMaterial()) tools.push({ p: W.SmApiBrepCopy(c.p), add: a.add }); c?.delete(); } finally { p?.delete(); q?.delete(); }
+      }
+    } catch (err) { drop(); throw err; } finally { for (const m of made1.values()) if (m.long) W.destroy(m.long); }
+    if (!keep.length && !tools.length) return this;
     let body: number;
     if (keep.length) {
-      const { brep, map } = W.copyMapped(this.p, keep.map(edgePtr));
-      try { W.SmApiFilletEdgesPerEdge(brep, map, radii, map.map(() => FSG.linear), 1, 1); }
-      catch (e) { W.destroy(brep); for (const w of [...cuts, ...adds]) W.destroy(w); throw e; }
-      body = brep;
+      worked(this.heft);
+      try { body = rounded(this.p, keep, radii, FSG.linear); }
+      catch (e) {
+        drop(); const round = (x: Edge) => x.geomType !== "LINE" || W.edgeFaces((x as BEdge).ep).some((f: number) => this.faceOf(f).info.kind !== "plane");
+        if (ownWay || !isPatient() || chained.edges.length > 12 || !keep.some(round)) throw e; return this.chamfer(edges, size, true);
+      }
     } else body = W.SmApiBrepCopy(this.p);
-    // one tool at a time (SMLib's list union drops pieces of tools that don't touch), each step on copies: now and then
-    // SMLib's boolean comes back empty where pieces close a ring (two pipes' junction, in one order of the three pieces
-    // round it), and then it starts again with the piece that failed first
-    const tools = [...cuts.map((t) => [t, "cut"] as const), ...adds.map((t) => [t, "add"] as const)];
-    if (tools.length) {
-      let order = tools, done = 0;
-      try {
-        for (let attempt = 0; attempt <= tools.length; attempt++) {
-          let b = W.SmApiBrepCopy(body), failed = -1;
-          for (let i = 0; i < order.length; i++) {
-            const [t, op] = order[i];
-            let r = 0;
-            const c = W.SmApiBrepCopy(t), keep = W.SmApiBrepCopy(b);
-            try { r = op === "cut" ? W.SmApiBooleanDifference(b, c) : W.SmApiBooleanUnion(b, c); } catch { W.destroy(b); W.destroy(c); }
-            if (r && W.SmApiBrepMaterialCensus(r).rlSolidCount > 0) { b = r; W.destroy(keep); continue; }
-            if (r) W.destroy(r);
-            b = keep; failed = i;
-            break;
-          }
-          if (failed < 0) { W.destroy(body); body = b; done = 1; break; }
-          W.destroy(b);
-          order = [order[failed], ...order.filter((_, j) => j !== failed)];
+    // one tool at a time (SMLib's list union drops pieces of tools that don't touch): now and then SMLib's boolean comes back
+    // empty where pieces close a ring (two pipes' junction, in one order of the three pieces round it), and then it starts
+    // again with the piece that failed first
+    let b = new Body(body); if (!tools.length) return b;
+    const from = b, pieces = [...tools.filter((t) => !t.add), ...tools.filter((t) => t.add)].map((t) => ({ t: new Body(t.p), op: t.add ? "union" as const : "cut" as const })), solid = (x: Shape): x is Body => x instanceof Body && x.hasMaterial();
+    let order = pieces;
+    try {
+      for (let attempt = 0; attempt <= pieces.length; attempt++) {
+        let failed = -1; b = from;
+        for (const [i, { t, op }] of order.entries()) {
+          let r: Shape | null = null; try { r = boolean(op, [b], [t]); } catch { /* not that way */ }
+          if (!r || !solid(r)) { r?.delete(); failed = i; break; }
+          if (b !== from) b.delete(); b = r;
         }
-        if (!done) throw new Error("Chamfer failed — the kernel couldn't combine its pieces");
-      } catch (e) { W.destroy(body); throw e; }
-      finally { for (const [t] of tools) W.destroy(t); }
-    }
-    return new Body(body);
+        if (failed < 0) { from.delete(); return b; }
+        if (b !== from) b.delete(); order = [order[failed], ...order.filter((_, j) => j !== failed)];
+      }
+      throw new Error("Chamfer failed — the kernel couldn't combine its pieces");
+    } catch (e) { from.delete(); throw e; }
+    finally { for (const { t } of pieces) t.delete(); }
   }
   shell(open: Face[], th: number): Shape {
-    return new Body(W.SmApiShellBrepFull(this.p, -th, 1, 1, 1, open.map((f) => (f as BFace).fp)));
+    return new Body(outside(W.SmApiShellBrepFull(this.p, -th, 1, 1, 1, open.map((f) => (f as BFace).fp))));
   }
-  split(pl: Frame) {
-    // SmApiCut leaves the cut open, so each side is the body's intersection with a box filling that half of space
+  /** each side of a plane by `cut` of the body and a box filling that half of space (SmApiCut leaves the cut open) */
+  private bySide(pl: Frame, cut: (half: Body) => Shape | null): { pos: Body | null; neg: Body | null; on: null } {
     const bb = this.bbox(), c = scl(add(bb[0], bb[1]), 0.5), n = nrm(pl.normal);
     const D = 2 * len(sub(bb[1], bb[0])) + len(sub(c, pl.origin)) + 1;
     const o = sub(c, scl(n, dot(sub(c, pl.origin), n)));  // the plane's point nearest the middle of the body
-    const side = (m: V3) => {
-      const half = W.SmApiCreateBox([-D, -D, 0], 2 * D, 2 * D, D);
-      W.SmApiTransform(half, placement({ origin: o, xDir: perp(m), normal: m }));
-      const a = W.SmApiBrepCopy(this.p);
-      let r = 0;
-      try { r = W.SmApiBooleanIntersection(a, half); } catch { W.destroy(a); W.destroy(half); return null; }
-      if (!r) return null;
-      const b = new Body(r);
-      return b.faces.length ? b : (b.delete(), null);
+    const side = (m: V3): Body | null => {
+      const box = W.SmApiCreateBox([-D, -D, 0], 2 * D, 2 * D, D);
+      W.SmApiTransform(box, placement({ origin: o, xDir: perp(m), normal: m }));
+      const half = new Body(box), r = cut(half);
+      half.delete();
+      return r instanceof Body && r.faces.length ? r : (r?.delete(), null);
     };
     return { pos: side(n), neg: side(scl(n, -1)), on: null };
   }
+  /** as `split`, as it comes: nothing looked at */
+  halved(pl: Frame) { return this.bySide(pl, (half) => { try { return plainBoolean("intersect", [this], [half]); } catch { return null; } }); }
+  split(pl: Frame): { pos: Shape | null; neg: Shape | null; on: Shape | null } {
+    if (!this.facets) {
+      // (taken when both sides are sound and add up to the whole; asked for again the careful way when they don't)
+      const r = this.halved(pl), sides = [r.pos, r.neg].filter((x) => x) as Body[];
+      if (sides.length && sides.every((x) => x.isValid() && x.hasMaterial())) {
+        const whole = this.volume(), sum = sides.reduce((v, x) => v + x.volume(), 0);
+        if (Math.abs(sum - whole) <= 1e-6 * Math.abs(whole) + 1e-6 * this.area()) return r;
+      }
+      for (const x of sides) x.delete();
+    }
+    return this.bySide(pl, (half) => boolean("intersect", [this], [half]));
+  }
   mesh(o: MeshOptions): TriMesh {
     if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
-    const deg = o.angularTolerance * DEG;
-    const m = W.mesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: this.curveDeg(o), surfaceAngleTolDeg: deg });
-    const faceGroups: { start: number; count: number }[] = [];
-    for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
-    return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
+    // (flat faces with straight sides are drawn as exactly as they can be exported)
+    if (this.facets && W.flatMesh(this.p)) return this.displayMesh(o);
+    return this.triangles(o, (q) => W.mesh(this.p, { chordHeightTol: q.tolerance, curveAngleTolDeg: this.curveDeg(q), surfaceAngleTolDeg: q.angularTolerance * DEG }));
+  }
+  /** (a face that comes out folded, and can't be made afresh either, is asked for a little finer or coarser: which of its points fall together changes with that) */
+  private triangles(o: MeshOptions, go: (o: MeshOptions) => { vertices: Float32Array; normals: Float32Array; triangles: Uint32Array; groups: Uint32Array; wrong?: Uint32Array }): TriMesh {
+    let m = go(o), wrong = m.wrong?.length ?? 0; for (const k of [0.7, 0.45, 1.4, 2]) { if (!wrong) break; const q = go({ ...o, tolerance: o.tolerance * k, angularTolerance: Math.min(0.6, o.angularTolerance * k) }), w = q.wrong?.length ?? 0; if (w < wrong) { m = q; wrong = w; } }
+    const faceGroups: { start: number; count: number }[] = []; for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
+    return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups, ...(wrong ? { wrong } : {}) };
   }
   /**
    * For the view: big B-spline faces that are all of a rectangle of their parameters (a thread's flank, a twisted
@@ -383,11 +489,8 @@ class Body extends Base implements Shape {
   displayMesh(o: MeshOptions): TriMesh {
     if (this.isEmpty) return { vertices: [], normals: [], triangles: [], faceGroups: [] };
     const g = o.grid ?? o;
-    const m = W.displayMesh(this.p, { chordHeightTol: o.tolerance, curveAngleTolDeg: this.curveDeg(o), surfaceAngleTolDeg: o.angularTolerance * DEG },
-      { tol: g.tolerance, angleDeg: Math.max(1, g.angularTolerance * DEG), maxPoints: 250_000, ...(o.sealed ? { sealed: true } : {}) });
-    const faceGroups: { start: number; count: number }[] = [];
-    for (let i = 0; i < m.groups.length; i += 2) faceGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
-    return { vertices: m.vertices, normals: m.normals, triangles: m.triangles, faceGroups };
+    return this.triangles(o, (q) => W.displayMesh(this.p, { chordHeightTol: q.tolerance, curveAngleTolDeg: this.curveDeg(q), surfaceAngleTolDeg: q.angularTolerance * DEG },
+      { tol: g.tolerance, angleDeg: Math.max(1, g.angularTolerance * DEG), maxPoints: 250_000, ...(o.sealed ? { sealed: true } : {}) }));
   }
   /**
    * The turn per segment along a curved edge. SMLib splits edges by angle alone (the chord height only reaches into
@@ -427,10 +530,12 @@ class Body extends Base implements Shape {
     for (let i = 0; i < m.groups.length; i += 2) edgeGroups.push({ start: m.groups[i], count: m.groups[i + 1] });
     return { lines: m.lines, edgeGroups };
   }
-  /** as meshEdges, saying which are seams (an edge a face meets itself along: the line down a thread's flank) */
+  /** as meshEdges, saying which are seams (an edge a face meets itself along: the line down a thread's flank; or two pieces of one smooth surface, where it starts) */
   displayEdges(o: MeshOptions): EdgeMesh {
     const m = this.meshEdges(o);
     if (this.isEmpty) return m;
+    // a mesh kept as a mesh: only where it turns sharply, not round every facet
+    if (this.facets) return { ...m, quiet: Array.from(W.flatTurns(this.p), (turn) => turn >= 0 && turn < CREASE) };
     // (SMLib lists a seam's face once: it's a seam when that face's boundary runs along it twice)
     const twice = new Map<number, Set<number>>();
     const usesTwice = (f: number, e: number) => {
@@ -445,11 +550,11 @@ class Body extends Base implements Shape {
     };
     return { ...m, seams: (this.edges as BEdge[]).map((e) => {
       const fs = W.edgeFaces(e.ep);
-      return (fs.length === 2 && fs[0] === fs[1]) || (fs.length === 1 && usesTwice(fs[0], e.ep));
+      return (fs.length === 2 && fs[0] === fs[1]) || (fs.length === 1 && usesTwice(fs[0], e.ep)) || (fs.length === 2 && W.startLine(e.ep));
     }) };
   }
   encodeRegularity() { /* continuity is answered from the faces directly */ }
-  serialize(): string { return this.isEmpty ? "E" : b64(W.writeBrep(this.p, false)); }
+  serialize(): string { return this.isEmpty ? "E" : (this.facets ? "~" : "") + b64(W.writeBrep(this.p, false)); }
 }
 
 // ---------------------------------------------------------------- faces, edges, vertices of a Brep
@@ -457,9 +562,6 @@ const edgePtr = (e: Edge): number => {
   if (e instanceof BEdge) return e.ep;
   return unsupported("filleting an edge that isn't on the body");
 };
-
-type Turned = { type: "CYLINDRE"; origin: V3; axis: V3; radius: number } | { type: "CONE"; origin: V3; axis: V3; semiAngle: number; refRadius: number } | { type: "SPHERE"; origin: V3; axis: V3; radius: number };
-const anyPerpTo = (n: V3): V3 => nrm(cross(n, Math.abs(n[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
 
 class BFace extends Base implements Face {
   private inf?: FaceInfo;
@@ -470,47 +572,7 @@ class BFace extends Base implements Face {
   get geomType(): FaceType {
     const i = this.info;
     if (i.kind === "cone" && Math.abs(i.semiAngleDeg ?? 1) < 1e-9) return "CYLINDRE";
-    if (i.kind === "revolution") { const r = this.turned(); if (r) return r.type; }
     return FACE_TYPES[i.kind] ?? "OTHER_SURFACE";
-  }
-  private turnedMemo?: Turned | null;
-  /**
-   * SMLib's revolve makes every face it sweeps a "surface of revolution", the straight ones too: a face that's really a
-   * cylinder, cone or ball says so (threads, holes, measuring and mesh import's checks ask for a round face). Its axis
-   * from circles across it, its kind from how far out it lies along it.
-   */
-  private turned(): Turned | null {
-    if (this.turnedMemo !== undefined) return this.turnedMemo;
-    this.turnedMemo = null;
-    try {
-      // (SMLib won't evaluate points on these faces: their edges say it all — circles round the axis at the ends, and
-      // the seam that runs along the face, straight or not)
-      const es = this.edges as BEdge[];
-      const circles = es.filter((e) => e.geomType === "CIRCLE").map((e) => e.circle()!).filter(Boolean);
-      if (!circles.length) return null;
-      const n = nrm(circles[0].axis), c0 = circles[0].center;
-      for (const c of circles) {
-        if (Math.abs(dot(nrm(c.axis), n)) < 1 - 1e-7) return null;
-        const d = sub(c.center, c0);
-        if (len(sub(d, scl(n, dot(d, n)))) > 1e-7 * (1 + len(d) + c.radius)) return null;
-      }
-      const seam = es.find((e) => e.geomType !== "CIRCLE");
-      // (each point along the face: how far along the axis, and how far out)
-      const hr = (p: V3) => { const d = sub(p, c0), h = dot(d, n); return { h, r: len(sub(d, scl(n, h))) }; };
-      const pts = [...(seam ? seam.samples([0, 0.2, 0.4, 0.5, 0.6, 0.8, 1]) : []), ...circles.map((c) => add(c.center, scl(anyPerpTo(n), c.radius)))].map(hr);
-      if (pts.length < 2) return null;
-      const size = Math.max(...pts.map((q) => q.r), ...pts.map((q) => Math.abs(q.h)), 1), eps = 1e-7 * size;
-      const hs = pts.map((q) => q.h), rs = pts.map((q) => q.r);
-      const hspan = Math.max(...hs) - Math.min(...hs);
-      if (!(hspan > eps)) return null;
-      if (Math.max(...rs) - Math.min(...rs) <= eps) return (this.turnedMemo = { type: "CYLINDRE", origin: c0, axis: n, radius: rs[0] });
-      const q0 = pts[0], q1 = pts.reduce((m, q) => (Math.abs(q.h - q0.h) > Math.abs(m.h - q0.h) ? q : m));
-      const k = (q1.r - q0.r) / (q1.h - q0.h), r0 = q0.r - k * q0.h;
-      if (pts.every((q) => Math.abs(q.r - (r0 + k * q.h)) <= eps)) return (this.turnedMemo = { type: "CONE", origin: c0, axis: n, semiAngle: Math.atan(k), refRadius: r0 });
-      const h0 = (q1.r * q1.r + q1.h * q1.h - q0.r * q0.r - q0.h * q0.h) / (2 * (q1.h - q0.h)), R = Math.hypot(q0.r, q0.h - h0);
-      if (pts.every((q) => Math.abs(Math.hypot(q.r, q.h - h0) - R) <= eps)) return (this.turnedMemo = { type: "SPHERE", origin: add(c0, scl(n, h0)), axis: n, radius: R });
-    } catch { /* not one of them */ }
-    return this.turnedMemo;
   }
   bbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 0); return [b.rMin, b.rMax]; }
   exactBbox(): Box3 { const b = W.SmApiFaceBoundingBox(this.fp, 1); return [b.rMin, b.rMax]; }
@@ -526,14 +588,17 @@ class BFace extends Base implements Face {
   serialize(): string { return this.alone().serialize(); }
   meshEdges(o: MeshOptions): EdgeMesh { return edgeLines(this.edges, o); }
 
-  get center(): V3 { return (W.SmApiFaceComputeCentroid(this.fp, ACC) as any).rCentroid; }
+  get center(): V3 {
+    try { return (W.SmApiFaceComputeCentroid(this.fp, ACC) as any).rCentroid; }
+    // (a face hardly there, as an import can have, has no middle the kernel can work out: the middle of its corners)
+    catch (e) { const l = this.edges.filter((x) => !x.degenerated).flatMap((x) => [x.startPoint, x.pointAt(0.5)]); if (!l.length) throw e; return scl(l.reduce((a, b) => add(a, b), [0, 0, 0] as V3), 1 / l.length); }
+  }
   // (a flat face's from its plane, without asking the kernel: the engine asks for every edge's two face normals when
   // it decides which lines to draw, 36 000 times on a knurl's 3 000 facets)
   normalAt(at?: V3): V3 { return this.info.kind === "plane" ? outwardAt(this, at ?? [0, 0, 0]) : W.faceNormal(this.fp, at ?? null).normal; }
   area(): number { return W.SmApiFaceComputeArea(this.fp, ACC); }
   surface(): Surface {
-    const t = this.info.kind === "revolution" ? this.turned() : null;
-    const i: FaceInfo = t ? { ...this.info, origin: t.origin, axis: t.axis, radius: t.type === "CONE" ? t.refRadius : t.radius, semiAngleDeg: t.type === "CONE" ? (t.semiAngle * 180) / Math.PI : undefined } : this.info;
+    const i = this.info;
     const type = this.geomType;
     if (type === "PLANE") return { type, origin: i.origin!, axis: i.axis!, xDir: i.xAxis! };
     if (type === "CYLINDRE") {
@@ -580,10 +645,38 @@ function roundable(e: Edge): boolean {
   return dot(outwardAt(a, m), outwardAt(b, m)) < 1 - 1e-6;
 }
 /**
+ * SMLib's fillet (or, with a straight cross-section, its chamfer) on a copy. What it makes of a corner that shrinks to
+ * nothing (a round exactly as big as the round it follows) depends on the order it's given the edges in: one can come
+ * back with a side missing from a face and still count as a solid. So the outline of every face is looked at, and where one
+ * doesn't close the straight edges are tried first, then the curved ones first, before giving up.
+ */
+/** a solid as the kernel made it, right side out: now and then a round, a turn or a skin comes back with the empty side of its skin for the
+ *  solid one, everything else right (two bevels on a 30 mm block weighed -8729 mm³, until v0.28) */
+const outside = (p: number): number => { W.settleRegions(p, true); return p; };
+function rounded(brep: number, edges: Edge[], radii: number[], section: number): number {
+  const straight = edges.map((e) => e.geomType === "LINE"), all = edges.map((_, i) => i), of = (want: boolean) => all.filter((i) => straight[i] === want);
+  // (each order once: the edges often come straight ones first to begin with)
+  const orders = (straight.includes(true) && straight.includes(false) ? [all, [...of(true), ...of(false)], [...of(false), ...of(true)]] : [all]).filter((o, k, l) => l.findIndex((x) => x.join() === o.join()) === k);
+  let why: unknown = new Error("the rounded part came back with a face that doesn't close");
+  for (const o of orders) {
+    const { brep: b, map } = W.copyMapped(brep, o.map((i) => edgePtr(edges[i]))), rs = o.map((i) => radii[i]);
+    try {
+      if (section === FSG.circular && rs.every((r) => r === rs[0])) W.SmApiFilletEdges(b, map, rs[0], 1, 1, 1);
+      else W.SmApiFilletEdgesPerEdge(b, map, rs, map.map(() => section), 1, 1);
+      if (!W.brepFaults(b).broken.length) return outside(b);
+    } catch (e) {
+      // (what's refused outright is refused in any order: of 431 random sets none came out for being asked again)
+      W.destroy(b); if (o === orders[0]) throw e; why = e; continue;
+    }
+    W.destroy(b);
+  }
+  throw why;
+}
+/**
  * The edges with every edge that runs on smoothly from them added: a rounded corner's top edge goes with the straight
  * edges either side of it, as OpenCascade (and every CAD program) rounds a tangent chain whole when one edge of it is
- * picked. At each end, the one roundable edge leaving the vertex in line with this one (within ~0.5°) is taken, and
- * the chain followed on; it gets the size of the edge it was reached from (a two-distance chamfer's distance along the
+ * picked. At each end, the one roundable edge leaving the vertex in line with this one (within ~0.5°), its faces
+ * carrying on from this one's, is taken, and the chain followed on; it gets the size of the edge it was reached from (a two-distance chamfer's distance along the
  * face that carries on from the picked one). Edges with a size that changes along them don't spread.
  */
 function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: Edge[]; sizes: S[] } {
@@ -605,6 +698,22 @@ function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: E
     const d = nrm(fromStart ? e.tangentAt(0) : e.tangentAt(1));
     return dot(d, sub(p1, p0)) >= 0 ? d : scl(d, -1);
   };
+  /** the material's angle at an edge, close to one of its ends */
+  const angleAt = (e: BEdge, v: number) => W.edgeAngles(e.ep, [ends.get(e)![0] === v ? 1e-3 : 1 - 1e-3])[0] as number | undefined;
+  /**
+   * The faces either side of `e` carry on either side of `o` past their shared corner: facing the same ways, and both
+   * edges outside corners or both inside ones. A straight line can run on where they don't — the foot of a box that
+   * stands half over the edge of another is an inside corner on the part and an outside one past it.
+   */
+  const carriesOn = (e: BEdge, o: BEdge, v: number): boolean => {
+    const a = angleAt(e, v), b = angleAt(o, v);
+    if (a == null || b == null || Math.abs(a - b) > 0.03) return false;
+    const p = W.vertexPoint(v), out = (x: BEdge) => W.edgeFaces(x.ep).map((f: number) => outwardAt(body.faceOf(f), p));
+    const [n1, n2] = out(e), [m1, m2] = out(o), same = (x: V3, y: V3) => dot(x, y) > 1 - 4e-4;
+    return (same(n1, m1) && same(n2, m2)) || (same(n1, m2) && same(n2, m1));
+  };
+  /** between the same two faces: the line where they meet has no corner in it, however an imported part's splines end where they join (up to 4° askew) */
+  const sameTwo = (e: BEdge, o: BEdge) => { const a = W.edgeFaces(e.ep), b = W.edgeFaces(o.ep); return a.length === 2 && b.length === 2 && a[0] !== a[1] && a.every((f: number) => b.includes(f)) && !a.every((f: number) => body.faceOf(f).info.kind === "plane"); };
   const outE = [...edges], outS = [...sizes], have = new Set(edges.filter((e) => e instanceof BEdge).map((e) => (e as BEdge).ep));
   const todo = seeds.map(([e, s]) => [e as BEdge, s] as const);
   while (todo.length) {
@@ -613,7 +722,7 @@ function withTangentChains<S>(body: Body, edges: Edge[], sizes: S[]): { edges: E
       if (v == null) continue;
       const d = leaving(e, v);
       if (!d) continue;
-      const next = (at.get(v) ?? []).filter((o) => o !== e && roundable(o) && (() => { const q = leaving(o, v); return !!q && dot(q, d) < -(1 - 4e-5); })());
+      const next = (at.get(v) ?? []).filter((o) => o !== e && roundable(o) && (() => { const q = leaving(o, v); return !!q && dot(q, d) < (sameTwo(e, o as BEdge) ? -0.99 : -(1 - 4e-5)); })() && carriesOn(e, o as BEdge, v));
       if (next.length !== 1 || have.has(next[0].ep)) continue;
       let nsz = sz;
       if (typeof sz === "object" && sz && "distances" in (sz as object)) {
@@ -641,59 +750,177 @@ function interiorAngle(e: BEdge): number {
   return Math.PI - Math.acos(Math.max(-1, Math.min(1, dot(n1, n2))));
 }
 
+/** where a closed edge's bevel is made in two */
+const HALVES = [0.137, 0.637];
+/** a bevel along one edge as solids of its own, to be cut off or added on; `joints`: where two of them, or the next edge's, meet end to end */
+/** one to be made: how far its corner stands off the faces, how it ends (null: it can't be made to), the solid, given the ends the rest of its run comes to nearby, and what it'd take running straight on past what stops it at an end */
+interface BevelPlan { e: BEdge; size: number; clear: number; straight: boolean; ends: (clear: number) => [EdgeEnd, EdgeEnd] | null; make: (clear: number, ends: [EdgeEnd, EdgeEnd], nearby: EdgeEnd[]) => BevelPiece; beyond: (clear: number, ends: [EdgeEnd, EdgeEnd], j: number) => Shape | null }
+/** `long`: the same before it was cut along what stops it at a corner it meets another at */
+interface BevelPiece { tools: number[]; add: boolean; joints: { v: V3; t: V3 }[]; long: number | null }
+/** pieces that meet end to end as one solid: the faces they meet on left out, the rest sewn; null when that doesn't come to all of them */
+function sewnPieces(pieces: number[], joints: { v: V3; t: V3 }[]): number | null {
+  const sheets: number[] = []; let all = 0, sum = 0;
+  try {
+    for (const p of pieces) {
+      const b = new Body(W.SmApiBrepCopy(p)); sum += b.volume();
+      const size = len(sub(...(b.bbox() as unknown as [V3, V3]))), faces = (b.faces as BFace[]).filter((f) => !(f.info.kind === "plane" && joints.some((j) => { const c = f.center; return Math.abs(dot(nrm(f.info.axis!), j.t)) > 1 - 1e-6 && Math.abs(dot(sub(c, j.v), j.t)) < 1e-4 && len(sub(c, j.v)) < size; })));
+      sheets.push(W.keepFaces(b.p, faces.map((f) => f.fp), true)); b.delete();
+    }
+    all = W.combineSheets(sheets); W.SmApiStitchIntoSolid(all);
+    const r = new Body(W.SmApiBrepCopy(all)), right = r.solids().length === 1 && r.isValid() && Math.abs(r.volume() - sum) < 1e-4 * sum; r.delete();
+    if (right) { const x = all; all = 0; return x; } return null;
+  } catch { return null; } finally { for (const x of sheets) W.destroy(x); if (all) W.destroy(all); }
+}
+/** the edges at each corner of a body, and which edges are being bevelled together */
+interface Beside { at: Map<number, BEdge[]>; mine: Set<number> }
+function besideOf(body: Body, mine: BEdge[]): Beside {
+  const at = new Map<number, BEdge[]>();
+  for (const e of body.edges as BEdge[]) for (const v of new Set(W.edgeVertices(e.ep))) if (v) at.set(v, [...(at.get(v) ?? []), e]);
+  return { at, mine: new Set(mine.map((e) => e.ep)) };
+}
+/** the outward normal, and the closest point, of a face's surface near a point */
+const surfaceNear = (f: BFace, p: V3): { n: V3; q: V3 } => {
+  if (f.info.kind === "plane") { const n = outwardAt(f, p); return { n, q: sub(p, scl(n, dot(sub(p, f.info.origin!), n))) }; }
+  // (a surface ends where it was made to: past that, on straight from its end)
+  const r = W.faceNormal(f.fp, p), n = r.normal as V3, off = sub(p, r.point as V3), on = sub(off, scl(n, dot(off, n)));
+  return { n, q: len(on) > 1e-9 ? add(r.point as V3, on) : r.point as V3 };
+};
+/** is it an inside corner, one that's filled in? */
+function fillsIn(e: BEdge): boolean {
+  const F = W.edgeFaces(e.ep).map((f: number) => e.body.faceOf(f)) as BFace[]; if (F.length !== 2) return false;
+  const P = e.pointAt(0.5), t = nrm(e.tangentAt(0.5)), n = F.map((f) => surfaceNear(f, P).n); return dot(scl(cross(t, n[0]), sidesOf(e, F, 1e-3)[0]), n[1]) > 0;
+}
+/** the faces at an edge's start (0) or end (1) that stand in the way of a bevel along it, or that the part stops at where it's filled in */
+function stopsAt(e: BEdge, j: number, beside: Beside): Set<number> {
+  const v = e.pointAt(j), t = nrm(e.tangentAt(j)), out = dot(t, sub(v, e.pointAt(j ? 1 - 1e-3 : 1e-3))) >= 0 ? t : scl(t, -1), put = fillsIn(e), mine = W.edgeFaces(e.ep), all = new Set<number>();
+  const here = W.edgeVertices(e.ep).find((x) => x && len(sub(W.vertexPoint(x), v)) < 1e-6 * (1 + e.length)); if (!here) return all;
+  for (const o of beside.at.get(here) ?? []) for (const f of W.edgeFaces(o.ep)) if (!mine.includes(f) && !all.has(f)) { const k = dot(nrm(outwardAt(e.body.faceOf(f), v)), out); if (Math.abs(k) > 1e-6 && (k > 0) === put) all.add(f); }
+  return all;
+}
+/** the other bevelled edges one meets there round a corner that stands out between them, and which end of theirs (`k`) */
+function meetsRound(e: BEdge, j: number, beside: Beside): { o: BEdge; k: number }[] {
+  const v = e.pointAt(j), here = W.edgeVertices(e.ep).find((x) => x && len(sub(W.vertexPoint(x), v)) < 1e-6 * (1 + e.length)), out: { o: BEdge; k: number }[] = []; if (!here) return out;
+  const near = (beside.at.get(here) ?? []).filter((o) => o.ep !== e.ep && beside.mine.has(o.ep)); if (!near.length) return out;
+  const stops = stopsAt(e, j, beside), mine = W.edgeFaces(e.ep); if (!stops.size) return out;
+  for (const o of near) { if (!W.edgeFaces(o.ep).some((f) => stops.has(f)) || fillsIn(o) !== fillsIn(e)) continue; const k = len(sub(o.pointAt(0), v)) < len(sub(o.pointAt(1), v)) ? 0 : 1, theirs = stopsAt(o, k, beside); if (mine.some((f) => theirs.has(f))) out.push({ o, k }); }
+  return out;
+}
+/** how far a point is from a face, its outline and all */
+const offFace = (f: BFace, q: V3): number => W.SmApiFaceClosestPoint(f.fp, q).rdDistance;
+/** the faces one carries on into without a corner */
+function smoothBeside(f: BFace): BFace[] {
+  const out: BFace[] = [];
+  for (const e of f.edges as BEdge[]) for (const fp of W.edgeFaces(e.ep)) { if (fp === f.fp || out.some((g) => g.fp === fp)) continue; const g = f.body.faceOf(fp), m = e.pointAt(0.5); if (dot(outwardAt(f, m), outwardAt(g, m)) > 1 - 1e-6) out.push(g); }
+  return out;
+}
+/**
+ * Which way each face lies from the edge (1: the way of tangent × normal, -1 the other), found once in the middle of the edge
+ * (at an end the face's corner may be sharper than square): the point a hair along each way, and which is on the face.
+ */
+function sidesOf(e: BEdge, F: BFace[], h: number): number[] {
+  const P = e.pointAt(0.5), t = nrm(e.tangentAt(0.5));
+  return F.map((f) => {
+    const on = surfaceNear(f, P), w = nrm(cross(t, on.n)), dist = (q: V3) => W.SmApiFaceClosestPoint(f.fp, q).rdDistance; let a = 0, b = 0;
+    // (further off until it's plain: on a part that came from a file the kernel takes what's a hundredth of a millimetre past the edge for on the face)
+    for (let l = h, k = 0; k < 6; k++, l *= 4) { a = dist(add(on.q, scl(w, l))); b = dist(sub(on.q, scl(w, l))); if (Math.abs(a - b) > 0.25 * l) break; }
+    return a <= b ? 1 : -1;
+  });
+}
+/** does a rolling ball's bevel come out `d` from the edge on both faces, all along it? Where each runs straight on from the edge
+ *  (a flat one; a cylinder's or cone's side from its own rim), as far as that, and they meet at one angle */
+function evenBevel(e: BEdge, d: number): boolean {
+  const fs = W.edgeFaces(e.ep); if (fs.length !== 2) return true;
+  const F = fs.map((f: number) => e.body.faceOf(f)) as BFace[], more = F.map((f) => smoothBeside(f).length > 0); if (!more.some(Boolean) && F.every((f) => f.info.kind === "plane")) return true;
+  const sides = sidesOf(e, F, 1e-3 * d), n0 = Math.min(48, Math.max(5, more.some(Boolean) ? Math.ceil((3 * e.length) / d) : 5)); let first: number | null = null;
+  for (let j = 0; j < n0; j++) {
+    const s = n0 === 5 ? 0.06 + 0.22 * j : (j + 0.5) / n0, P = e.pointAt(s), t = nrm(e.tangentAt(s)), on = F.map((f) => surfaceNear(f, P)), n = on.map((x) => x.n), a = Math.acos(Math.max(-1, Math.min(1, dot(n[0], n[1]))));
+    if (first == null) first = a; else if (Math.abs(a - first) > 2e-3) return false;
+    for (const [i, f] of F.entries()) {
+      // (from the face's own nearest point: an imported part's edges lie a little off its faces, up to a thousandth of a millimetre and more)
+      const X = add(on[i].q, scl(nrm(cross(t, n[i])), sides[i] * d)); if (f.info.kind !== "plane" && len(sub(surfaceNear(f, X).q, X)) > 1e-3 * d) return false;
+      if (more[i] && offFace(f, X) > 1e-4 + 2 * len(sub(on[i].q, P))) return false; // (it goes over the line where a rounded edge starts)
+    }
+  }
+  return true;
+}
+/** the ball whose bevel is `d` from the edge as near as a ball's can be: on one curved face a little more, on the other a little less; null: it'd be
+ *  more than a twentieth out somewhere */
+function ballFor(e: BEdge, d: number): number | null {
+  const F = W.edgeFaces(e.ep).map((f: number) => e.body.faceOf(f)) as BFace[], sides = sidesOf(e, F, 1e-3 * d);
+  /** how far from the edge a ball of radius r touches each face, at a fraction s along it */
+  const legsAt = (s: number) => {
+    const P = e.pointAt(s), t = nrm(e.tangentAt(s)), n = F.map((f) => surfaceNear(f, P).n), u = n.map((x, i) => scl(nrm(cross(t, x)), sides[i])), out = dot(u[0], n[1]) > 0 ? 1 : -1;
+    // seen across the edge each face is a circle (or a line) through it: how fast it leaves its own tangent there
+    const two = (v: V3): V2 => [dot(v, u[0]), dot(v, n[0])], N = n.map(two), bend = F.map((f, i) => { const X = surfaceNear(f, add(P, scl(u[i], d))).q, v = sub(X, P); return (2 * dot(v, n[i])) / dot(v, v); });
+    return (r: number): number[] | null => {
+      let c: V2 = two(scl(add(n[0], n[1]), (out * r) / (1 + dot(n[0], n[1])))); // (between flat faces)
+      /** how far off it is from being `r` off face i, and the way that grows */
+      const off = (i: number): [number, V2] => { const k = bend[i]; if (Math.abs(k) < 1e-9) return [c[0] * N[i][0] + c[1] * N[i][1] - out * r, N[i]]; const m: V2 = [c[0] - N[i][0] / k, c[1] - N[i][1] / k], l = Math.hypot(...m), g = -Math.sign(k); return [g * (l - Math.abs(1 / k)) - out * r, [(g * m[0]) / l, (g * m[1]) / l]]; };
+      for (let j = 0; j < 40; j++) { const [f0, g0] = off(0), [f1, g1] = off(1), D = g0[0] * g1[1] - g0[1] * g1[0]; if (Math.abs(D) < 1e-9) return null; const x = (f0 * g1[1] - f1 * g0[1]) / D, y = (g0[0] * f1 - g1[0] * f0) / D; c = [c[0] - x, c[1] - y]; if (Math.hypot(x, y) < 1e-12 * (1 + r)) break; }
+      const l = [0, 1].map((i) => { const [, g] = off(i); return Math.hypot(c[0] - out * r * g[0], c[1] - out * r * g[1]); }); return l.every(Number.isFinite) ? l : null;
+    };
+  };
+  const mid = legsAt(0.5); let r = d * Math.tan(interiorAngle(e) / 2);
+  for (let j = 0; j < 30; j++) { const l = mid(r); if (!l) return null; const m = (l[0] + l[1]) / 2; if (Math.abs(m - d) < 1e-9 * d) break; r *= d / m; }
+  return [0.06, 0.28, 0.5, 0.72, 0.94].every((s) => legsAt(s)(r)?.every((l) => Math.abs(l - d) <= 0.05 * d)) ? r : null;
+}
+
 /**
  * A two-distance chamfer on one edge, as a solid: cut off at an outside edge, added on in an inside corner (OpenCascade's
  * chamfer adds material there). Its cross-section, in the plane square to the edge at its start: the edge, the point
  * `ds[0]` along `face` and the point `ds[1]` along the other face from it (on a round face, that far from the edge in a
- * straight line), and two corners a little way out past the faces (into the material, for an inside corner) so the
+ * straight line), each corner a little way out past the faces (into the material, for an inside corner) so the
  * tool crosses them cleanly. Where that cross-section is the same all along the edge (checked at points along it:
  * the faces meeting at the same angle, carried the way the sweep carries it), WASMLib's sweepPath carries it: pushed
  * along a straight edge, turned about a round edge's axis (exact planes, cones and tori), carried along a curve that
  * lies flat. Where it isn't (a slanted cut through a cylinder), it's worked out every few degrees and lofted through.
+ * At each end, given what's `beside` it: where the bevel runs on into the next edge's the two join; where the part stops it
+ * runs on until it's clear (cut off) or is trimmed to the end face (added on); where a wall stands in the way, the other way
+ * about. null when that wants trimming to a face that isn't flat. (Without `beside`, it ends square at the edge's ends.)
  */
-function chamferTool(e: BEdge, ds: [number, number], face: BFace): { tools: number[]; add: boolean } {
+function chamferTool(e: BEdge, ds: [number, number], face: BFace | null, beside: Beside | null): BevelPlan {
   const fs = W.edgeFaces(e.ep);
   if (fs.length !== 2) unsupported("a chamfer on an edge that doesn't join two faces");
-  const f1 = e.body.faceOf(fs.includes(face?.fp) ? face.fp : fs[0]), f2 = e.body.faceOf(fs[0] === f1.fp ? fs[1] : fs[0]);
+  const f1 = e.body.faceOf(face && fs.includes(face.fp) ? face.fp : fs[0]), f2 = e.body.faceOf(fs[0] === f1.fp ? fs[1] : fs[0]);
   const F = [f1, f2], D = ds;
   const size = Math.max(D[0], D[1]), tol = 1e-6 * Math.max(1, size);
-  /** the outward normal, and the closest point, of face f's surface near p */
-  const at = (f: BFace, p: V3) => {
-    if (f.info.kind === "plane") { const n = outwardAt(f, p); return { n, q: sub(p, scl(n, dot(sub(p, f.info.origin!), n))) }; }
-    const r = W.faceNormal(f.fp, p);
-    return { n: r.normal as V3, q: r.point as V3 };
+  // (how near counts as on a face: as near as the edge itself is, on a part that came from a file)
+  const at = surfaceNear, loose = Math.max(...[0.1, 0.3, 0.5, 0.7, 0.9].flatMap((x) => { const P = e.pointAt(x); return F.map((f) => len(sub(surfaceNear(f, P).q, P))); })), near = 1e-4 * Math.max(1, size) + Math.min(0.01, 3 * loose), smooth: (BFace[] | null)[] = [null, null];
+  /** what face i carries on into without a corner, one after another */
+  const carries = (i: number): BFace[] => { const l = [F[i]]; for (const f of l) if (l.length < 12) for (const g of smoothBeside(f)) if (!l.some((x) => x.fp === g.fp)) l.push(g); return l.slice(1); };
+  /** the point at distance d from P (in a straight line) on face i, setting off along u: on the face it carries on into without a corner,
+   *  where it isn't as wide as that; `on`: is there one at all? */
+  const along = (i: number, P: V3, u: V3, d: number): { q: V3; n: V3; on: boolean } => {
+    const walk = (get: (p: V3) => { n: V3; q: V3 }) => {
+      let Y = get(add(P, scl(u, d)));
+      for (let k = 0; k < 20; k++) { const Z = get(add(P, scl(nrm(sub(Y.q, P)), d))), moved = len(sub(Z.q, Y.q)); Y = Z; if (moved < tol * 1e-3) break; }
+      return Y;
+    };
+    const f = F[i], Y = f.info.kind === "plane" ? { q: add(P, scl(u, d)), n: outwardAt(f, P) } : walk((p) => at(f, p)); if (offFace(f, Y.q) < near) return { ...Y, on: true };
+    const more = (smooth[i] ??= carries(i)); if (!more.length) return { ...Y, on: false };
+    const Z = walk((p) => skin(i, p));
+    return { ...Z, on: more.some((g) => offFace(g, Z.q) < near) };
   };
-  /** the point on face f at distance d from P, setting off along u (on a curved face: on its surface, d away in a straight line) */
-  const along = (f: BFace, P: V3, u: V3, d: number): V3 => {
-    if (f.info.kind === "plane") return add(P, scl(u, d));
-    let Y = at(f, add(P, scl(u, d))).q;
-    for (let k = 0; k < 20; k++) {
-      const Z = at(f, add(P, scl(nrm(sub(Y, P)), d))).q;
-      const moved = len(sub(Z, Y));
-      Y = Z;
-      if (moved < tol * 1e-3) break;
-    }
-    return Y;
-  };
-  // which way each face lies from the edge, found once in the middle of the edge (at an end the face's corner may be
-  // sharper than square): the point a hair along each way, and which is on the face
-  const mid = { P: e.pointAt(0.5), t: nrm(e.tangentAt(0.5)) };
-  const sides = F.map((f) => {
-    const w = nrm(cross(mid.t, at(f, mid.P).n)), h = 1e-3 * Math.min(D[0], D[1]);
-    const dist = (q: V3) => W.SmApiFaceClosestPoint(f.fp, q).rdDistance;
-    return dist(add(mid.P, scl(w, h))) <= dist(sub(mid.P, scl(w, h))) ? 1 : -1;
-  });
+  /** the nearest point of face i, or of what it carries on into */
+  const skin = (i: number, p: V3) => { const f = F[i], more = f.info.kind !== "plane" || offFace(f, at(f, p).q) > near ? (smooth[i] ??= carries(i)) : []; return at(more.length ? [f, ...more].map((g) => ({ g, d: offFace(g, p) })).reduce((a, b) => (b.d < a.d ? b : a)).g : f, p); };
+  const sides = sidesOf(e, F, 1e-3 * Math.min(D[0], D[1]));
   /** the cross-section at a fraction s of the edge */
   const section = (s: number) => {
     const P = e.pointAt(s), t = nrm(e.tangentAt(s));
     const n = F.map((f) => at(f, P).n);
     const u = F.map((_, i) => scl(nrm(cross(t, n[i])), sides[i]));
-    const X = F.map((f, i) => along(f, P, u[i], D[i]));
-    return { P, t, n, u, X, nX: F.map((f, i) => at(f, X[i]).n) };
+    const x = F.map((_, i) => along(i, P, u[i], D[i]));
+    return { P, t, n, u, X: x.map((y) => y.q), nX: x.map((y) => y.n), on: x.map((y) => y.on) };
   };
-  const S0 = section(0);
+  // an edge can run out: its faces come level with one another at an end of it (a rod that just reaches a plate's side), and the
+  // bevel between them goes with them. It ends where there's next to nothing left of it
+  const info = W.edgeInfo(e.ep), rise = (s: number) => { const S = section(s); return dot(sub(scl(add(S.X[0], S.X[1]), 0.5), S.P), nrm(add(S.n[0], S.n[1]))); }, mid = rise(0.5), least = 0.03 * Math.min(D[0], D[1]);
+  const span = [0, 1].map((j) => {
+    if (info.closed || Math.abs(mid) < 2 * least || rise(j) * Math.sign(mid) > least) return j;
+    let a = 0.5, b = j; for (let k = 0; k < 30; k++) { const m = (a + b) / 2; if (rise(m) * Math.sign(mid) > least) a = m; else b = m; } return a;
+  }), part = (s: number) => section(span[0] + (span[1] - span[0]) * s);
+  const S0 = part(0);
   // how the cross-section is carried along the edge (as sweepPath carries it): a rotation for each sample
-  const info = W.edgeInfo(e.ep);
   const rotate = (axis: V3, a: number) => (v: V3) => add(add(scl(v, Math.cos(a)), scl(cross(axis, v), Math.sin(a))), scl(axis, dot(axis, v) * (1 - Math.cos(a))));
   let turnAt: ((P: V3, t: V3) => (v: V3) => V3) | null = null;
   if (e.geomType === "LINE") turnAt = () => (v) => v;
@@ -710,23 +937,84 @@ function chamferTool(e: BEdge, ds: [number, number], face: BFace): { tools: numb
     if (flat) turnAt = (_P, t) => rotate(N, Math.atan2(dot(cross(S0.t, t), N), dot(S0.t, t)));
   }
   // the same cross-section all along (so one can be carried)? — else it's lofted through many
-  const samples = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(section);
+  const samples = [0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(part);
   const add_ = dot(samples[3].u[0], samples[3].n[1]) > 0;   // an inside corner: the other face leans out over this one
-  const same = !!turnAt && samples.every((Si) => {
+  const same = !!turnAt && span[1] - span[0] === 1 && samples.every((Si) => {
     const R = turnAt!(Si.P, Si.t);
     return [0, 1].every((i) => len(sub(R(sub(S0.X[i], S0.P)), sub(Si.X[i], Si.P))) <= 1e-5 * Math.max(1, size));
   });
-  // the chamfer's lines must stay on the faces (a chamfer wider than a face fails, as a fillet that size would)
-  for (const Si of [S0, samples[3], samples[7]])
-    for (let i = 0; i < 2; i++) if (W.SmApiFaceClosestPoint(F[i].fp, Si.X[i]).rdDistance > 1e-4 * Math.max(1, size)) throw new Error("The chamfer is wider than a face it runs along");
-  // how far the tool's corners stand off the faces: a fraction of the chamfer, more than a round face bulges past its chord
-  const bulge = Math.max(...[S0, samples[3]].flatMap((Si) => F.map((f, i) => { const m = scl(add(Si.P, Si.X[i]), 0.5); return len(sub(at(f, m).q, m)); })));
-  const g = Math.max(0.1 * Math.min(D[0], D[1]), 4 * bulge, 1e-3);
-  const k = add_ ? -g : g;
-  const outlineOf = (Si: typeof S0) => {
-    const [X1, X2] = Si.X, [n1, n2] = Si.n, [m1, m2] = Si.nX;
-    return [X1, add(X1, scl(m1, k)), add(Si.P, scl(add(n1, n2), k)), add(X2, scl(m2, k)), X2]
+  // how far the tool's corner at the edge stands off the faces: a fraction of the chamfer, and more than a face comes across its own
+  // chord there (a bore's wall, for what's put in; a rod's side, for what's cut off); as much for every piece of a run, so that they
+  // meet end to end. No more than that: on an edge that turns sharply a deep corner runs into itself
+  const bulge = Math.max(...[S0, samples[3]].flatMap((Si) => F.map((f, i) => { const m = scl(add(Si.P, Si.X[i]), 0.5), c = at(f, m); return Math.max(0, (add_ ? 1 : -1) * dot(sub(m, c.q), c.n)); })));
+  const clear = Math.max(0.1 * Math.min(D[0], D[1]), 4 * bulge, 1e-3);
+  // (the bevel's own line runs on past both faces: a tool with an edge just on a curved face, not across it, is one the
+  // kernel loses its way on)
+  const outlineAt = (Si: typeof S0, g: number) => {
+    const [n1, n2] = Si.n, w = nrm(sub(Si.X[0], Si.X[1])), way = add_ ? -1 : 1, h = Math.min(g, 0.1 * Math.min(D[0], D[1]));
+    // (as far past as takes it a little way under, or clear of, the face there. Where a round face curves away from it, the bevel's
+    // line can come to that point from the other side: then it's where it was deepest on the way)
+    const past = (i: number) => {
+      const v = scl(w, i ? -1 : 1), far = h / Math.max(0.2, Math.abs(dot(v, Si.nX[i]))), back = 0.5 * len(sub(Si.X[0], Si.X[1]));
+      const at = (l: number) => { const q = add(Si.X[i], scl(v, l)), c = skin(i, q); return { q, n: c.n, off: way * dot(sub(q, c.q), c.n) }; };
+      let best = at(far); if (best.off >= 0.2 * h) return best.q;
+      for (let k = 1; k <= 12; k++) { const x = at(far - (k * (far + back)) / 12); if (x.off > best.off) best = x; }
+      if (best.off >= 0.05 * h) return best.q;
+      const x = at(0); return add(x.q, scl(x.n, way * (0.2 * h - x.off)));
+    };
+    return [past(0), add(Si.P, scl(add(n1, n2), add_ ? -g : g)), past(1)]
       .map((q) => sub(q, scl(Si.t, dot(sub(q, Si.P), Si.t))));   // all in the plane square to the edge
+  };
+  const endsAt = (g: number): [EdgeEnd, EdgeEnd] | null => {
+    const l = [S0, samples[7]].map((S, j) => (span[j] === j ? endAt(e, S.P, S.t, j, outlineAt(S, g).map((q) => sub(q, S.P)), F, D, add_, info.closed ? null : beside) : { v: S.P, out: scl(S.t, j ? 1 : -1), on: 0, trims: [], sides: [], stops: [] }));
+    return l[0] && l[1] ? [l[0], l[1]] : null;
+  };
+  /** a piece cut along what stops the bevel at an end: this side of it, or (`past`) the other */
+  const cutAt = (b: Body, E: EdgeEnd, { n, f }: { n: V3; f: BFace }, past: boolean): Body | null => {
+    const gone: (Shape | null)[] = []; let keep: Shape | null;
+    try {
+      if (f.info.kind === "plane") { const sp = b.split({ origin: E.v, normal: n, xDir: perp(n) }), inner = add_ !== past; gone.push(inner ? sp.pos : sp.neg); keep = inner ? sp.neg : sp.pos; }
+      else { const { solid, out } = roundSolid(f, E.v, 2 * (e.length + 10 * size + E.on)); gone.push(solid); keep = ((dot(n, out) > 0) === add_) !== past ? b.intersect(solid) : b.cut(solid); if (keep.isNull || !keep.faces.length) { gone.push(keep); keep = null; } }
+      if (keep && !(keep instanceof Body)) { gone.push(keep); throw new Error("the chamfer's piece came apart at its end"); }
+      return keep;
+    } finally { for (const x of gone) x?.delete(); }
+  };
+  const beyond = (g: number, ends: [EdgeEnd, EdgeEnd], j: number): Body | null => {
+    if (span[j] !== j) return null;
+    // (from a little before the end where what stops it stands askew; along the edge's own line, round with a round one, so that it's one face with the bevel)
+    const E = ends[j], S = j ? samples[7] : S0, back = E.trims.length ? 3 * size : 0, c = info.center, ax = info.axis && nrm(info.axis), round = same && info.kind === "circle" && c && ax && info.radius! > 4 * size;
+    const way = round ? Math.sign(dot(cross(ax, sub(S.P, c)), E.out)) : 0, move = (l: number) => (round ? (q: V3) => add(c, rotate(ax, (way * l) / info.radius!)(sub(q, c))) : (q: V3) => add(q, scl(E.out, l)));
+    const from = move(-back), to = move(6 * size), l = [...polyCurves(outlineAt(S, g).map(from)), round ? arc3(from(S.P), move(3 * size - back / 2)(S.P), to(S.P)) : W.SmApiCreateLineSegment(from(S.P), to(S.P))];
+    let b: Body | null; try { b = new Body(W.sweepPath(l.slice(0, -1), l.slice(-1), 1e-5, 0.5)); } finally { for (const x of l) W.destroy(x); }
+    for (const t of E.trims) { const c: Body | null = b && cutAt(b, E, t, true); b?.delete(); b = c; }
+    return b;
+  };
+  return { e, size, clear, straight: same && (e.geomType === "LINE" || (info.kind === "circle" && !info.closed && info.radius! * 5 > e.length + 12 * size)), ends: endsAt, beyond, make: (g, [E0, E1], nearby) => {
+  const outlineOf = (Si: typeof S0) => outlineAt(Si, g);
+  // the chamfer's lines must stay on the faces (a chamfer wider than a face fails, as a fillet that size would), but for what's
+  // past the edge's ends, which is trimmed off or in thin air
+  const past = (q: V3) => [E0, E1, ...nearby].some((E) => E.sides.some((n) => dot(sub(q, E.v), n) > -1e-6 * size));
+  for (const Si of beside && !info.closed ? [samples[1], samples[3], samples[5]] : [S0, samples[3], samples[7]])
+    for (let i = 0; i < 2; i++) if (!Si.on[i] && !past(Si.X[i])) throw new Error("The chamfer is wider than a face it runs along");
+  /** what sticks out past an end's faces taken off, and `more` pieces beyond the ends put with it */
+  const finished = (main: number[], more: boolean): BevelPiece => {
+    let tools = [...main], long: number | null = null; const joints: { v: V3; t: V3 }[] = [], inner: { v: V3; t: V3 }[] = []; if (beside && !info.closed) for (const [j, S] of [S0, samples[7]].entries()) { if (span[j] === j && runsInto(e, j, beside)) joints.push({ v: S.P, t: S.t }); else if (more && (j ? E1 : E0).on > 1e-9) inner.push({ v: S.P, t: S.t }); }
+    for (const q of main.length > 1 ? HALVES : []) { const S = section(q); inner.push({ v: S.P, t: S.t }); }
+    try {
+      if (more) for (const [E, S] of [[E0, S0], [E1, samples[7]]] as const) if (E.on > 1e-9) {
+        const l = [...polyCurves(outlineOf(S)), W.SmApiCreateLineSegment(S.P, add(S.P, scl(E.out, E.on)))];
+        try { tools.push(W.sweepPath(l.slice(0, -1), l.slice(-1), 1e-5, 0.5)); } finally { for (const x of l) W.destroy(x); }
+      }
+      // (one piece before it's trimmed: an end face trimmed in two has a line across it just where the edge ends)
+      const one = tools.length > 1 ? sewnPieces(tools, inner) : null; if (one) { for (const t of tools) W.destroy(t); tools = [one]; } else joints.push(...inner);
+      if ((E0.meets || E1.meets) && tools.length === 1) long = W.SmApiBrepCopy(tools[0]);
+      for (const E of [E0, E1, ...nearby]) for (const t of E.trims) for (let i = tools.length - 1; i >= 0; i--) {
+        // (the pieces are the kernel's own handles here, freed by whoever cuts with them: a Body frees itself)
+        const b = new Body(W.SmApiBrepCopy(tools[i])), keep = cutAt(b, E, t, false); b.delete();
+        W.destroy(tools[i]); if (keep) { tools[i] = W.SmApiBrepCopy(keep.p); keep.delete(); } else tools.splice(i, 1);
+      }
+      return { tools, add: add_, joints, long };
+    } catch (err) { for (const t of tools) W.destroy(t); if (long) W.destroy(long); throw err; }
   };
   if (!same) {
     // the faces meet at an angle that changes along the edge (a slanted cut through a cylinder, two pipes crossing):
@@ -735,24 +1023,36 @@ function chamferTool(e: BEdge, ds: [number, number], face: BFace): { tools: numb
     let turn = 0;
     for (let i = 0; i < 64; i++) turn += Math.acos(Math.max(-1, Math.min(1, dot(nrm(e.tangentAt(i / 64)), nrm(e.tangentAt((i + 1) / 64))))));
     const n = Math.min(96, Math.max(16, Math.ceil(turn / (4 * Math.PI / 180)), Math.ceil(e.length / Math.max(D[0], D[1]))));
-    const halves = info.closed ? [[0, 0.5], [0.5, 1]] : [[0, 1]];
+    // (where a closed one starts is most often where a surface does too, in line with the part: cut in two away from there)
+    const halves = info.closed ? [HALVES, [HALVES[1], 1 + HALVES[0]]] : [span];
     const tools: number[] = [];
     try {
       for (const [a, b] of halves) {
         const m = Math.max(8, Math.ceil(n * (b - a)));
-        const secs = Array.from({ length: m + 1 }, (_, j) => section(a + ((b - a) * j) / m));
-        // (SMLib's skin comes out inside out unless each section winds clockwise round the way it runs)
+        const secs = Array.from({ length: m + 1 }, (_, j) => a + ((b - a) * j) / m).map((q) => section(q > 1 ? q - 1 : q));
+        // (each section wound clockwise round the way it runs: SMLib's skin comes out inside out otherwise, and now and then even so)
         const curves = secs.map((Si) => {
           const o = outlineOf(Si);
           let N: V3 = [0, 0, 0];
           for (let q = 0; q < o.length; q++) N = add(N, cross(sub(o[q], Si.P), sub(o[(q + 1) % o.length], Si.P)));
           return polyCurves(dot(N, Si.t) > 0 ? o.reverse() : o);
         });
-        try { tools.push(W.SmApiCreateSkinPrimitive(curves.map((c) => c.length), curves.flat(), 3, 1).rpResult); }
+        try { tools.push(outside(W.SmApiCreateSkinPrimitive(curves.map((c) => c.length), curves.flat(), 3, 1).rpResult)); }
         finally { for (const c of curves.flat()) W.destroy(c); }
       }
-      return { tools, add: add_ };
     } catch (err) { for (const t of tools) W.destroy(t); throw err; }
+    return finished(tools, true);
+  }
+  // (straight, or round one axis: the edge's own line runs on past its ends)
+  if (!info.closed && (E0.on > 1e-9 || E1.on > 1e-9) && (e.geomType === "LINE" || info.kind === "circle")) {
+    const c = info.center, ax = info.axis && nrm(info.axis), way = ax && c ? Math.sign(dot(cross(ax, sub(S0.P, c)), scl(E0.out, -1))) || 1 : 1, r = info.radius ?? 0;
+    if (e.geomType === "LINE" || (r > 0 && E0.on + E1.on + e.length < 2 * Math.PI * r * 0.98)) {
+      const past = (P: V3, E: EdgeEnd, sign: number) => (e.geomType === "LINE" ? add(P, scl(E.out, E.on)) : add(c!, rotate(ax!, (sign * way * E.on) / r)(sub(P, c!))));
+      const A = past(S0.P, E0, -1), B = past(samples[7].P, E1, 1), turn = e.geomType === "LINE" ? (v: V3) => v : rotate(ax!, (-way * E0.on) / r);
+      const l = [...polyCurves(outlineOf(S0).map((q) => add(A, turn(sub(q, S0.P))))), e.geomType === "LINE" ? W.SmApiCreateLineSegment(A, B) : arc3(A, samples[3].P, B)];
+      let p: number; try { p = W.sweepPath(l.slice(0, -1), l.slice(-1), 1e-5, 0.5); } finally { for (const x of l) W.destroy(x); }
+      return finished([p], false);
+    }
   }
   const cs = polyCurves(outlineOf(S0));
   // the edge's curve as the path (a closed curve that isn't a circle in two halves, so the sweep doesn't end on itself)
@@ -763,8 +1063,60 @@ function chamferTool(e: BEdge, ds: [number, number], face: BFace): { tools: numb
     W.curveTrim(c, a, m); W.curveTrim(c2, m, b);
     path = [c, c2];
   }
-  try { return { tools: [W.sweepPath(cs, path, 1e-5, 0.5)], add: add_ }; }
-  finally { for (const x of [...cs, ...path]) W.destroy(x); }
+  let p: number; try { p = W.sweepPath(cs, path, 1e-5, 0.5); } finally { for (const x of [...cs, ...path]) W.destroy(x); }
+  return finished([p], true);
+  } };
+}
+/** the edge one runs straight on into at its start (0) or end (1), of those bevelled with it */
+function runsInto(e: BEdge, j: number, beside: Beside): BEdge | null {
+  const v = e.pointAt(j), t = nrm(e.tangentAt(j)), out = dot(t, sub(v, e.pointAt(j ? 1 - 1e-3 : 1e-3))) >= 0 ? t : scl(t, -1), tol = 1e-6 * (1 + e.length);
+  const here = W.edgeVertices(e.ep).find((x) => x && len(sub(W.vertexPoint(x), v)) < tol); if (!here) return null;
+  for (const o of beside.at.get(here) ?? []) {
+    if (o.ep === e.ep || !beside.mine.has(o.ep)) continue;
+    const s0 = len(sub(o.pointAt(0), v)) < len(sub(o.pointAt(1), v)) ? 0 : 1, w = sub(o.pointAt(s0 ? 1 - 1e-3 : 1e-3), v);
+    if (Math.abs(dot(nrm(o.tangentAt(s0)), out)) > 1 - 4e-5 && dot(w, out) > 0) return o;
+  }
+  return null;
+}
+const ROUND = new Set(["cylinder", "cone", "sphere"]);
+/** the rod, cone or ball a round face lies on, `far` each way from `v` on it; `out`: the way out of it there */
+function roundSolid(f: BFace, v: V3, far: number): { solid: Body; out: V3 } {
+  const o = f.info.origin!, R = f.info.radius!; if (f.info.kind === "sphere") return { solid: wasmlib.sphere(R).translate(o) as Body, out: sub(v, o) };
+  const a = nrm(f.info.axis!), up = (p: V3) => dot(sub(p, o), a), wide = (p: V3) => len(sub(sub(p, o), scl(a, up(p)))), h = up(v), out = sub(sub(v, o), scl(a, h));
+  if (f.info.kind === "cylinder") return { solid: wasmlib.cylinder(R, 2 * far, add(o, scl(a, h - far)), a) as Body, out };
+  // (how fast it opens, from two places on it)
+  const ps = [0.1, 0.9].flatMap((x) => [0.1, 0.9].map((y) => f.pointOnSurface(x, y))).sort((x, y) => up(x) - up(y)), lo = ps[0], hi = ps[3], k = (wide(hi) - wide(lo)) / (up(hi) - up(lo)), at = (z: number) => wide(lo) + k * (z - up(lo));
+  let z0 = h - far, z1 = h + far; const tip = up(lo) - wide(lo) / k; if (at(z0) < 0) z0 = tip; if (at(z1) < 0) z1 = tip;
+  const p = W.SmApiCreateCone([0, 0, 0], Math.max(0, at(z0)), Math.max(0, at(z1)), z1 - z0); W.SmApiTransform(p, placement({ origin: add(o, scl(a, z0)), xDir: perp(a), normal: a })); return { solid: new Body(p), out };
+}
+/** an end of a bevel: how far it runs on past the edge's own end `v`, the way `out`, the faces (their normals) it's trimmed to there, and
+ *  which way lies beyond each flat face there */
+interface EdgeEnd { v: V3; out: V3; on: number; trims: { n: V3; f: BFace }[]; sides: V3[]; stops: { n: V3; f: BFace }[]; meets?: boolean }
+/** `C`: the corners of the bevel's cross-section there, from the edge's end; null: it wants trimming to a face that isn't flat, or it'd run on for ever */
+function endAt(e: BEdge, v: V3, t: V3, j: number, C: V3[], F: BFace[], D: number[], put: boolean, beside: Beside | null): EdgeEnd | null {
+  const out = dot(t, sub(v, e.pointAt(j ? 1 - 1e-3 : 1e-3))) >= 0 ? t : scl(t, -1), E: EdgeEnd = { v, out, on: 0, trims: [], sides: [], stops: [] }, size = Math.max(...D);
+  if (!beside) return E;
+  const here = W.edgeVertices(e.ep).find((x) => x && len(sub(W.vertexPoint(x), v)) < 1e-6 * Math.max(1, size)), others = (here ? beside.at.get(here) ?? [] : []).filter((o) => o.ep !== e.ep);
+  // (into the next edge's, where that runs straight on and is bevelled with it)
+  if (runsInto(e, j, beside)) return E;
+  const faces = new Set<number>(others.flatMap((o) => W.edgeFaces(o.ep))); for (const f of F) faces.delete(f.fp);
+  for (const fp of faces) {
+    const f = e.body.faceOf(fp), n = nrm(outwardAt(f, v)), k = dot(n, out), flat = f.info.kind === "plane"; if (flat) E.sides.push(k < -1e-6 ? scl(n, -1) : n);
+    // a side the edge ends level with: what's put in mustn't stick out past it (and goes on under one that a face of its own
+    // carries on into: ending just there, it'd end a hair from the corner the body has there). Where one of its own two runs on past
+    // the end, the level one only lies beside it
+    if (Math.abs(k) < 1e-6) {
+      if (F.some((g) => offFace(g, add(v, scl(out, 0.01 * size))) < 2e-4 * size)) continue;
+      if (put && C.some((c) => dot(c, n) > 1e-6 * size)) { if (!flat) return null; E.trims.push({ n, f }); if (F.some((g) => dot(nrm(outwardAt(g, v)), n) > 1 - 1e-6)) E.on = Math.max(E.on, 0.1 * size); }
+      continue;
+    }
+    // the part stops there: what's cut off may run on into thin air, what's put in may not. A wall: the reverse
+    const far = Math.max(...C.map((c) => -dot(c, n) / k), 0), square = far < 1e-6 * size && C.every((c) => Math.abs(dot(c, n)) < 1e-6 * size), trim = !square && (k > 0) === put;
+    if (trim) { if (!flat && !ROUND.has(f.info.kind)) return null; E.trims.push({ n, f }); }
+    if ((k > 0) === put) E.stops.push({ n, f });
+    E.on = Math.max(E.on, square && (k > 0) === put ? 0 : (flat ? far : 1.5 * far) + 0.1 * size);
+  }
+  return E.on > 40 * size ? null : E;
 }
 
 /** what an edge shows, whether it's one of a Brep's or a free curve */
@@ -798,12 +1150,15 @@ abstract class EdgeBase extends Base implements Edge {
 class BEdge extends EdgeBase {
   private inf?: EdgeInfo;
   private len?: number;
+  private box?: Box3;
   constructor(public body: Body, public ep: number) { super(); }
   get hashCode() { return this.ep; }
   protected get einfo() { return (this.inf ??= W.edgeInfo(this.ep)); }
   get info(): EdgeInfo { return this.einfo; }
   protected sample(fr: number[], t: boolean) { return W.edgeSample(this.ep, fr, t); }
   get length() { return (this.len ??= W.SmApiEdgeComputeLength(this.ep, ACC)); }
+  // (a body's edges stay where they are: looked up again and again on a part of hundreds of them)
+  bbox(): Box3 { return (this.box ??= super.bbox()); }
   isSeamOf(f: Face): boolean {
     if (!(f instanceof BFace)) return false;
     const l = W.SmApiFaceGetBoundaryLoops(f.fp);
@@ -823,19 +1178,19 @@ class BEdge extends EdgeBase {
 class CEdge extends EdgeBase {
   private held: Held | null;
   private inf?: EdgeInfo & { length: number };
-  constructor(p: number) { super(); this.held = new Held(p); reaper.register(this, this.held, this); }
+  constructor(p: number) { super(); this.held = new Held(p); reaper.register(this, this.held, this); alive?.push(this); }
   get cp(): number { const p = this.held?.p; if (!p) throw new Error("WASMLib backend: this curve was used up by a transform"); return p; }
-  get hashCode() { return this.held?.p ?? 0; }
+  get hashCode() { return this.held?.at ?? 0; }
   protected get einfo() { return (this.inf ??= W.curveInfo(this.cp) as any); }
   protected sample(fr: number[], t: boolean) { return W.curveSample(this.cp, fr, t); }
   get length() { return this.einfo.length!; }
   curve() { return W.curveCopy(this.cp); }
-  clone(): this { const c = Object.create(CEdge.prototype) as CEdge; (c as any).held = this.held; this.held!.refs++; reaper.register(c, this.held!, c); return c as this; }
+  clone(): this { const c = Object.create(CEdge.prototype) as CEdge; (c as any).held = this.held; this.held!.refs++; reaper.register(c, this.held!, c); alive?.push(c); return c as this; }
   delete() { if (this.held) { reaper.unregister(this); this.held.release(); this.held = null; } }
   private moved(f: (p: number) => void): this {
     const h = this.held!;
     let p: number;
-    if (h.refs === 1) { reaper.unregister(this); p = h.p; h.p = 0; this.held = null; } else p = W.curveCopy(h.p);
+    if (h.refs === 1) { p = h.p; reaper.unregister(this); h.at = 0; this.held = null; } else p = W.curveCopy(h.p);
     try { f(p); } catch (e) { W.destroy(p); throw e; }
     return new CEdge(p) as this;
   }
@@ -903,6 +1258,11 @@ class Compound extends Base implements Shape {
   get edges(): Edge[] { return this.items.flatMap((i) => (i instanceof EdgeBase ? [i] : i instanceof SWire ? i.edges : i instanceof Body || i instanceof Compound ? i.edges : [])); }
   solids(): Shape[] { return this.items.flatMap((i) => (i instanceof Body || i instanceof Compound ? i.solids() : [])); }
   shells(): Shape[] { return this.items.flatMap((i) => (i instanceof Body || i instanceof Compound ? i.shells() : [])); }
+  sheet(faces: Face[]): Shape {
+    const of = new Map<Body, Face[]>();
+    for (const f of faces) { const b = (f as BFace).body; (of.get(b) ?? of.set(b, []).get(b)!).push(f); }
+    return compound([...of].map(([b, fs]) => b.sheet(fs)));
+  }
   private bodies(): (Body | Compound)[] { return this.items.filter((i) => i instanceof Body || i instanceof Compound) as (Body | Compound)[]; }
   volume(): number { return this.bodies().reduce((s, i) => s + i.volume(), 0); }
   area(): number { return this.bodies().reduce((s, i) => s + i.area(), 0); }
@@ -912,20 +1272,27 @@ class Compound extends Base implements Shape {
     return v ? scl(c, 1 / v) : c;
   }
   isValid(): boolean { return this.bodies().every((i) => i.isValid()); }
+  touching(): Edge[] { return this.bodies().flatMap((i) => i.touching?.() ?? []); }
   hasMaterial(): boolean { const b = this.bodies(); return b.length > 0 && b.every((i) => i.hasMaterial()); }
   hasOpenShell(): boolean { return this.bodies().some((i) => i.hasOpenShell()); }
   fuse(o: Shape): Shape { const [a, ...rest] = parts(this); return boolean("union", [a, ...rest], parts(o)); }
   cut(o: Shape): Shape { return boolean("cut", parts(this), parts(o)); }
   intersect(o: Shape): Shape { return boolean("intersect", parts(this), parts(o)); }
-  fillet(e: Edge[], s: FilletSize): Shape { return one(this).fillet(e, s); }
-  chamfer(e: Edge[], s: ChamferSize): Shape { return one(this).chamfer(e, s); }
-  shell(f: Face[], th: number): Shape { return one(this).shell(f, th); }
+  /** each member worked on along its own edges (or faces), the rest left as they are */
+  private each<T extends Topo>(at: T[], f: (b: Body, mine: T[]) => Shape): Shape {
+    const bs = parts(this), of = (x: T) => { const b = (x as unknown as { body?: Body }).body; return bs.find((y) => y === b || (b && !b.isEmpty && y.p === b.p)); };
+    if (at.some((x) => !of(x))) throw new Error("WASMLib backend: an edge or face of another shape");
+    return compound(bs.map((b) => { const mine = at.filter((x) => of(x) === b); return mine.length ? f(b, mine) : b; }));
+  }
+  fillet(e: Edge[], s: FilletSize): Shape { return this.each(e, (b, mine) => b.fillet(mine, s)); }
+  chamfer(e: Edge[], s: ChamferSize): Shape { return this.each(e, (b, mine) => b.chamfer(mine, s)); }
+  shell(f: Face[], th: number): Shape { return this.each(f, (b, mine) => b.shell(mine, th)); }
   split(pl: Frame) { return one(this).split(pl); }
   mesh(o: MeshOptions): TriMesh { return concatMeshes(this.bodies().map((i) => i.mesh(o))); }
   displayMesh(o: MeshOptions): TriMesh { return concatMeshes(this.bodies().map((i) => i.displayMesh(o))); }
   displayEdges(o: MeshOptions): EdgeMesh {
     const ms = this.items.map((i) => (i instanceof Body || i instanceof Compound ? i.displayEdges(o) : i.meshEdges(o)));
-    return { ...concatEdges(ms), seams: ms.flatMap((m) => m.seams ?? m.edgeGroups.map(() => false)) };
+    return { ...concatEdges(ms), seams: ms.flatMap((m) => m.seams ?? m.edgeGroups.map(() => false)), ...(ms.length && ms.every((m) => m.quiet) ? { quiet: ms.flatMap((m) => m.quiet!) } : {}) };
   }
   encodeRegularity() { /* */ }
 }
@@ -946,13 +1313,184 @@ function unionBox(bs: Box3[]): Box3 {
 
 // ---------------------------------------------------------------- booleans
 /**
+ * `as` op `bs`. SMLib refuses about one boolean in two hundred of parts full of rings (one in thousands without: a flat
+ * side that just reaches the inside of a ring cuts it in a figure of eight, which it can't trace), and says so. The same
+ * thing is then asked another way that is just as exact. It's asked again too when what comes out has gaps in it (looking
+ * costs a hundredth of the boolean), or when nothing is left of a part that sticks out of the tool.
+ *
+ * Where the two have something a hair out of line — a side 0.00002 mm off the other's, as rounded files and typed-in
+ * decimals leave — a result can look sound and be wrong. There, and only there (looking takes as long as the boolean), it's
+ * held to points on both bodies; one that's wrong is asked another way, and refused with the distance when none is right.
+ */
+const boolean = (op: Op, as: Body[], bs: Body[]): Shape => lean(booleanOf(op, as, bs));
+/**
+ * Is it where it can only be? What's cut is all within what it was cut from, what two bodies share within both, and what
+ * they make together reaches as far as each of them. Corners are looked at, which lie on a body for certain, against boxes
+ * that are never too small: it can't be wrong about a good result, and takes no time. (A flat along a threaded rod left the
+ * block it was cut with, inside out, sound by every other look, until v0.28.)
+ */
+function inPlace(op: Op, as: Body[], bs: Body[], r: Body): boolean {
+  const within = (c: Box3 | null, b: Box3) => !c || [0, 1, 2].every((k) => c[0][k] >= b[0][k] - 1e-3 && c[1][k] <= b[1][k] + 1e-3);
+  if (op === "union") { const b = r.bbox(); return [...as, ...bs].every((x) => within(W.cornerBox(x.p), b)); }
+  const c = W.cornerBox(r.p) as Box3 | null;
+  return within(c, unionBox(as.map((x) => x.bbox()))) && (op === "cut" || within(c, unionBox(bs.map((x) => x.bbox()))));
+}
+function booleanOf(op: Op, as: Body[], bs: Body[]): Shape {
+  if (!as.length || !bs.length || !isPatient()) return plainBoolean(op, as, bs);
+  if ([...as, ...bs].some((x) => x.facets)) { const r = onTriangles(op, as, bs); if (r) return r; }
+  const hair = hairBetween(as, bs), points = hair ? W.booleanWitness(as.map((x) => x.p), bs.map((x) => x.p), WORD[op], 4) : null;
+  const solid = (x: Body) => x.isValid() && x.hasMaterial();
+  let r: Shape | null = null, some = false, why: unknown;
+  try { r = plainBoolean(op, as, bs); if (hair) r = smooth(r); some = r instanceof Body && r.faces.length > 0; } catch (e) { why = e; }
+  if (r && some && !inPlace(op, as, bs, r as Body)) r = null;
+  if (r && points && W.witnessWrong(some ? (r as Body).p : null, points)) r = null;
+  if (r && (some ? solid(r as Body) || ![...as, ...bs].every(solid) : op === "union" || !sticksOut(op, as, bs))) return r;
+  try { return anotherWay(op, as, bs, why); } catch {
+    // (sound solids in, something with gaps out; where there's no better to be had it's given as it is, and the step says so
+    // — unless there's no solid left in it at all)
+    if (r && (!some || (r as Body).hasMaterial())) return r;
+    throw hair ? new Error(TIGHT(hair)) : why ?? new Error("This doesn't come out as a solid: try a slightly different size or place");
+  }
+}
+/** a mesh kept as a mesh from its triangles */
+function fromTriangles(V: ArrayLike<number>, F: ArrayLike<number>): Body | null {
+  let p: number | null = null;
+  try { p = W.brepFromMesh(V, F, false); } catch { /* every triangle by itself, then */ }
+  if (!p) try { p = W.brepFromMesh(V, F, true); } catch { /* not a closed mesh */ }
+  if (!p) return null;
+  const b = new Body(p);
+  b.facets = true;
+  return b;
+}
+/** a boolean with a mesh kept as a mesh in it, done on triangles; null when it can't be */
+function onTriangles(op: Op, as: Body[], bs: Body[]): Shape | null {
+  if (!hasManifold()) return null;
+  const fine = { tolerance: 0.005, angularTolerance: 0.1 };
+  const side = (b: Body, sealed: boolean) => { const f = W.flatMesh(b.p); if (f) return f; const m = b.displayMesh({ ...fine, sealed }); return { V: m.vertices, F: m.triangles, loose: true }; };
+  // (a thread is meshed on its grid, sealed to what's beside it; when that doesn't close, as for export)
+  const r = combine(op, as.map((b) => side(b, true)), bs.map((b) => side(b, true))) ?? combine(op, as.map((b) => side(b, false)), bs.map((b) => side(b, false)));
+  if (!r) return null;
+  return r.F.length ? fromTriangles(r.V, r.F) : new Compound([]);
+}
+/** a body with the slivers taken out that a hair between two sides leaves (up to 0.00002 mm wide): the next step loses its way on them */
+function smooth(s: Shape): Shape {
+  if (!(s instanceof Body) || s.isEmpty) return s;
+  const p = W.withoutSlivers(s.p, 2e-5);
+  if (!p) return s;
+  s.delete();
+  return new Body(p);
+}
+const WORD = { union: "join", cut: "cut", intersect: "meet" } as const;
+const TIGHT = (hair: number) => `Something here is ${hair < 0.001 ? "less than 0.001" : `only ${+hair.toPrecision(1)}`} mm out of line with the part, too close to work out. Line the two up exactly, or set them 0.01 mm or more apart`;
+/** the least distance by which something of one lot is just out of line with something of the other's, or 0 */
+function hairBetween(as: Body[], bs: Body[]): number {
+  let least = 0;
+  for (const a of as) for (const b of bs) { const [d] = W.hairApart(a.p, b.p); if (d && (!least || d < least)) least = d; }
+  return least;
+}
+/** by their boxes: can't it all be gone? (a part reaching past every tool; a part and a tool well into each other) */
+function sticksOut(op: Op, as: Body[], bs: Body[]): boolean {
+  const a = unionBox(as.map((x) => x.bbox())), b = unionBox(bs.map((x) => x.bbox())), gap = 1e-3;
+  return op === "cut" ? [0, 1, 2].some((k) => a[0][k] < b[0][k] - gap || a[1][k] > b[1][k] + gap) : [0, 1, 2].every((k) => a[0][k] < b[1][k] - gap && b[0][k] < a[1][k] - gap);
+}
+/** one boolean of two bodies, both left alone; null: nothing left */
+function single(op: Op, a: Body, b: Body): Body | null {
+  const r = plainBoolean(op, [a], [b]);
+  return r instanceof Body && r.faces.length ? r : null;
+}
+/** a body in two, across the middle of its box and a little off it (so that the cut runs along nothing) */
+function halves(b: Body, axis: number, at: number): Body[] {
+  const [lo, hi] = b.bbox();
+  const { pos, neg } = b.halved({ origin: lo.map((x, k) => x + (hi[k] - x) * (k === axis ? at : 0.5)) as V3, normal: [0, 1, 2].map((k) => (k === axis ? 1 : 0)) as V3, xDir: axis === 0 ? [0, 1, 0] : [1, 0, 0] });
+  if (!pos || !neg) throw new Error("won't be halved");
+  return [pos, neg];
+}
+const byTool = (op: Op, axis: number) => (a: Body, b: Body): Body | null => {
+  const [g, h] = halves(b, axis, 0.5137);
+  if (op !== "intersect") { const m = single(op, a, g); return m && single(op, m, h); }
+  const m = single(op, a, g), n = single(op, a, h);
+  return m && n ? single("union", m, n) : m ?? n;
+};
+const byPart = (op: Op, axis: number) => (a: Body, b: Body): Body | null => {
+  const [g, h] = halves(a, axis, 0.4871);
+  if (op === "union") { const m = single(op, b, g); return m && single(op, m, h); }
+  const m = single(op, g, b), n = single(op, h, b);
+  return m && n ? single("union", m, n) : m ?? n;
+};
+/** the tool's halves joined first, then the part to them */
+const partLast = (axis: number) => (a: Body, b: Body): Body | null => { const [g, h] = halves(b, axis, 0.5137), m = single("union", a, g); return m && single("union", h, m); };
+/** what's round the tool, kept to the part */
+const around = (a: Body, b: Body): Body | null => {
+  const [lo, hi] = unionBox([a.bbox(), b.bbox()]), box = new Body(W.SmApiCreateBox(lo.map((x) => x - 7) as V3, hi[0] - lo[0] + 16.6, hi[1] - lo[1] + 16.6, hi[2] - lo[2] + 16.6)), rest = single("cut", box, b);
+  return rest && single("intersect", rest, a);
+};
+/** the tool moved the few millionths of a millimetre it's out of line with the part (up to 0.00005 mm in all, a five-hundredth
+ *  of what a printer can place): sides that all but meet, meet */
+const linedUp = (op: Op) => (a: Body, b: Body): Body | null => {
+  let by: V3 = [0, 0, 0];
+  for (let k = 0; k < 5; k++) {
+    const moved = len(by) ? b.clone().translate(by) as Body : b, [d, x, y, z] = W.hairApart(a.p, moved.p);
+    if (!d) return k ? single(op, a, moved) : null;
+    by = add(by, [x, y, z]);
+    if (!(len([x, y, z]) > 0) || len(by) > 5e-5) break;
+  }
+  throw new Error("won't line up");
+};
+/**
+ * The same two at another size. SMLib tells what meets from what doesn't by fixed distances, a hundred-thousandth of a millimetre and
+ * up, so what it loses its way on it mostly does with the same thing sixteen times as big (what's nearly in one place is well apart
+ * then) or a sixteenth (what's a hair apart is in one place). By a power of two, so not a digit is lost on the way there or back.
+ */
+const resized = (op: Op, k: number) => (a: Body, b: Body): Body | null => { const r = single(op, a.clone().scale(k, [0, 0, 0]) as Body, b.clone().scale(k, [0, 0, 0]) as Body); return r && r.scale(1 / k, [0, 0, 0]) as Body; };
+const SIZES = [16, 1 / 4, 1 / 16];
+/** the ways that have worked most often first, of those csgfuzz's and copies' refusals were asked in (bench/csgfuzz.ts, bench/copies.ts) */
+const WAYS: Record<Op, ((a: Body, b: Body) => Body | null)[]> = {
+  cut: [...SIZES.map((k) => resized("cut", k)), byTool("cut", 1), byPart("cut", 1), byTool("cut", 2), byPart("cut", 0), byTool("cut", 0), byPart("cut", 2), around],
+  union: [...SIZES.map((k) => resized("union", k)), partLast(1), byTool("union", 1), byPart("union", 1), byPart("union", 2), byTool("union", 0), byPart("union", 0), byTool("union", 2)],
+  intersect: [...SIZES.map((k) => resized("intersect", k)), byPart("intersect", 1), byTool("intersect", 1), byTool("intersect", 0), byTool("intersect", 2), byPart("intersect", 0)],
+};
+const freeform = (b: Body) => b.faces.filter((f) => f.geomType === "BSPLINE_SURFACE").length;
+/**
+ * A boolean SMLib wouldn't do, a tool at a time, each that's refused in another way: the tool or the part in halves, or
+ * what's round the tool kept. What comes of it is only taken when it's sound and points on both bodies' faces are where
+ * they must be in it (WASMLib's booleanWitness: worked out from the two bodies alone, before anything was joined or cut).
+ */
+function anotherWay(op: Op, as: Body[], bs: Body[], why: unknown): Shape {
+  const step = (o: Op, a: Body, b: Body): Body | null => {
+    let first: unknown = why;
+    const points = W.booleanWitness([a.p], [b.p], WORD[o], 8);
+    const right = (r: Body | null) => (r ? r.isValid() && r.hasMaterial() && inPlace(o, [a], [b], r) : o !== "union") && W.witnessWrong(r ? r.p : null, points) === 0;
+    const hair = W.hairApart(a.p, b.p)[0] > 0, tidy = (r: Body | null) => (r && hair ? smooth(r) as Body : r);
+    // (one tool on one part has just been asked for as it is, and would only be refused again)
+    if (as.length > 1 || bs.length > 1) try { const r = tidy(single(o, a, b)); if (right(r)) return r; } catch (e) { first = e; }
+    // (with a thread cut open in it, or something as winding, each takes seconds: the likeliest, then)
+    const ways = freeform(a) + freeform(b) > 24 ? WAYS[o].slice(0, 4) : WAYS[o];
+    for (const way of hair ? [linedUp(o), ...ways] : ways) {
+      try { const r = tidy(way(a, b)); if (right(r)) return r; r?.delete(); } catch { /* the next, then */ }
+    }
+    throw first;
+  };
+  let a: Body = as[0];
+  for (const x of as.slice(1)) a = step("union", a, x)!;
+  if (op === "intersect") {
+    let b = bs[0];
+    for (const x of bs.slice(1)) b = step("union", b, x)!;
+    return step(op, a, b) ?? new Compound([]);
+  }
+  for (const x of bs) { const r = step(op, a, x); if (!r) return new Compound([]); a = r; }
+  return a === as[0] ? a.clone() : a;
+}
+
+/**
  * `as` op `bs`, leaving both alone: one working copy, the others applied to it in turn (SM_API's booleans change
  * their first Brep and use up the second). Several on the left are joined first; several on the right are each cut
  * or joined in turn (SmApiMergeBreps unions a list in one call, but drops pieces of disjoint tools, and its
  * "difference" isn't left-minus-the-rest); an intersection takes the right ones joined.
  */
-function boolean(op: "union" | "cut" | "intersect", as: Body[], bs: Body[]): Shape {
-  const apply = (o: "union" | "cut" | "intersect", a: number, x: Body): number => {
+function plainBoolean(op: Op, as: Body[], bs: Body[]): Shape {
+  const first = [...as, ...bs].reduce((n, x) => n + x.heft, 0);
+  const apply = (o: Op, a: number, x: Body): number => {
+    worked(first);
     const b = W.SmApiBrepCopy(x.p);
     try { return o === "union" ? W.SmApiBooleanUnion(a, b) : o === "cut" ? W.SmApiBooleanDifference(a, b) : W.SmApiBooleanIntersection(a, b); }
     catch (e) { W.destroy(b); throw e; }
@@ -984,6 +1522,7 @@ function boolean(op: "union" | "cut" | "intersect", as: Body[], bs: Body[]): Sha
   if (op === "union") return new Body(a);
   try {
     if (op === "intersect") {
+      worked(first);
       const b = joined(bs);
       try { a = W.SmApiBooleanIntersection(a, b); } catch (e) { W.destroy(b); throw e; }
     } else {
@@ -1034,7 +1573,7 @@ function concatMeshes(ms: TriMesh[]): TriMesh {
     for (const g of m.faceGroups) faceGroups.push({ start: g.start + to, count: g.count });
     vo += m.vertices.length; to += m.triangles.length;
   }
-  return { vertices, normals, triangles, faceGroups };
+  const wrong = ms.reduce((n, m) => n + (m.wrong ?? 0), 0); return { vertices, normals, triangles, faceGroups, ...(wrong ? { wrong } : {}) };
 }
 /** edges as segment pairs: lines as one segment, curves by their length and the tolerance */
 function edgeLines(edges: Edge[], o: MeshOptions): EdgeMesh {
@@ -1247,7 +1786,7 @@ class Prof implements Profile {
           }
           counts.push(base.length);
         }
-        return W.SmApiCreateSkinPrimitive(counts, all, twist ? 3 : 1, 1).rpResult;
+        return outside(W.SmApiCreateSkinPrimitive(counts, all, twist ? 3 : 1, 1).rpResult);
       } finally { for (const c of [...base, ...all]) W.destroy(c); }
     };
     const regions = this.b.faces.map((f) => {
@@ -1258,9 +1797,15 @@ class Prof implements Profile {
     return regions.length === 1 ? regions[0] : boolean("union", [regions[0]], regions.slice(1));
   }
   revolve(pl: Frame, axis: V3, opts: { origin?: V3; angle?: number } = {}): Shape {
-    const cs = this.placed(pl);
-    try { return hollowed(new Body(W.SmApiCreateRotationalSweep(cs, opts.origin ?? pl.origin, axis, opts.angle ?? 360, 1))); }
-    finally { for (const c of cs) W.destroy(c); }
+    const cs = ontoAxis(this.placed(pl), opts.origin ?? pl.origin, nrm(axis));
+    try {
+      const p = W.SmApiCreateRotationalSweep(cs, opts.origin ?? pl.origin, axis, opts.angle ?? 360, 1);
+      // (all the way round, SMLib makes a solid of each closed skin, the hollows' too: a ring with a hole along it, or
+      // half a ring turned into a ball, came with the hollow filled in and its skin inside out. And half way round, the
+      // whole part came inside out once in a thousand)
+      W.settleRegions(p, true);
+      return new Body(p);
+    } finally { for (const c of cs) W.destroy(c); }
   }
   wire(pl: Frame): Wire {
     const P = placement(pl);
@@ -1270,27 +1815,24 @@ class Prof implements Profile {
   }
   faces(pl: Frame): Face[] { return this.b.clone().transform(frameRows(pl), pl.origin).faces; }
 }
+/** this near the axis (mm) is on it: a hole a fiftieth of a thousandth across is nobody's idea of a hole */
+const ON_AXIS = 2e-5;
 /**
- * SMLib sweeps a profile that meets the axis in two places (half a ring, turned all the way round) as two solids:
- * the ball and its hollow, the hollow filled in. A solid lying wholly inside another's material is its hollow, and is
- * cut out of it; solids side by side (two rings) stay as they are.
+ * A profile's curves with ends that lie a hair off the axis put on it. A sketch's solver leaves a point some billionths
+ * of a millimetre off the line it's held to. SMLib made a pinhole of that, right through the part, or a broken solid of
+ * no volume at all, and the next cut stopped it dead. (A line along the axis stays: part of the way round, the two end
+ * faces share it.)
  */
-function hollowed(b: Body): Shape {
-  const ss = b.solids();
-  if (ss.length < 2) return b;
-  const vs = new Map(ss.map((x) => [x, x.volume()]));
-  ss.sort((x, y) => vs.get(y)! - vs.get(x)!);
-  const inBox = (i: Box3, o: Box3) => [0, 1, 2].every((k) => i[0][k] >= o[0][k] - 1e-9 && i[1][k] <= o[1][k] + 1e-9);
-  const kept: Shape[] = [];
-  let changed = false;
-  for (const x of ss) {
-    const vx = vs.get(x)!;
-    const k = kept.findIndex((o) => inBox(x.bbox(), o.bbox()) && Math.abs(o.intersect(x).volume() - vx) <= 1e-3 * vx);
-    if (k < 0) { kept.push(x); continue; }
-    kept[k] = kept[k].cut(x) as Shape;
-    changed = true;
-  }
-  return !changed ? b : kept.length === 1 ? kept[0] : new Compound(kept);
+function ontoAxis(cs: number[], o: V3, d: V3): number[] {
+  const foot = (p: V3) => add(o, scl(d, dot(sub(p, o), d))), off = (p: V3) => len(sub(p, foot(p)));
+  return cs.map((c) => {
+    const i = W.curveInfo(c), a = off(i.start), b = off(i.end), near = (x: number) => x < ON_AXIS, stray = (x: number) => near(x) && x > 1e-13;
+    if (i.closed || !(stray(a) || stray(b))) return c;
+    const A = near(a) ? foot(i.start) : i.start, B = near(b) ? foot(i.end) : i.end;
+    const n = i.kind === "line" ? W.SmApiCreateLineSegment(A, B) : i.kind === "circle" ? arc3(A, Array.from(W.curveSample(c, [0.5], false)) as V3, B) : W.curveWithEnds(c, A, B);
+    W.destroy(c);
+    return n;
+  });
 }
 /** the rotation rows taking local XY to a frame */
 function frameRows(pl: Frame): [V3, V3, V3] {
@@ -1329,7 +1871,19 @@ function arc2(a: V2, m: V2, b: V2): number {
   if (ccw(a0, am) > ccw(a0, a1)) [a0, a1] = [a1, a0];
   let e = a0 + ccw(a0, a1);
   if (e <= a0) e += 360;
+  // (SMLib takes angles from −360° to 360° and refuses the arc outside: one that starts above the middle and runs on past
+  // the right-hand side, a keyhole with its slot at the top, was "couldn't work this one out" from v0.16 to v0.27)
+  if (e > 360) { a0 -= 360; e -= 360; }
   return W.SmApiCreateArc([cx, cy, 0], r, a0, e);
+}
+/** the arc from a through m to b, anywhere */
+function arc3(a: V3, m: V3, b: V3): number {
+  // in the plane of the three points
+  const z = nrm(cross(sub(m, a), sub(b, a))), x = perp(z), y = cross(z, x);
+  const loc = (p: V3): V2 => [dot(sub(p, a), x), dot(sub(p, a), y)];
+  const c = arc2(loc(a), loc(m), loc(b));
+  W.SmApiTransform(c, { origin: a, xAxis: x, yAxis: y });
+  return c;
 }
 /** a Bézier curve through its control points */
 function bezierCurve(pts: V3[]): number {
@@ -1420,9 +1974,53 @@ function cylinderOf(r: number, h: number): number {
   return c;
 }
 
+/** what holds the memory behind some shapes: the bodies faces and edges belong to, what a compound is made of */
+function owners(of: Iterable<Topo | null | undefined>): Set<unknown> {
+  const out = new Set<unknown>(), mark = (x: Topo) => { if (x instanceof Compound || x instanceof SWire) x.items.forEach(mark); else out.add(x instanceof BFace || x instanceof BEdge ? x.body : x); };
+  for (const x of of) if (x) mark(x);
+  return out;
+}
+
+/** the most triangles made into a solid as they are: each can be a face, some 4 kB of it (engine.ts thins to fewer) */
+const MESH_LIMIT = 100_000;
+/** a mesh kept as a mesh shows an edge where two of its facets turn by this much (degrees) */
+const CREASE = 22;
+/** the volume of a closed mesh */
+function volumeOf({ V, F }: { V: ArrayLike<number>; F: ArrayLike<number> }): number {
+  let v = 0;
+  for (let i = 0; i < F.length; i += 3) {
+    const a = 3 * F[i], b = 3 * F[i + 1], c = 3 * F[i + 2];
+    v += V[a] * (V[b + 1] * V[c + 2] - V[b + 2] * V[c + 1]) - V[a + 1] * (V[b] * V[c + 2] - V[b + 2] * V[c]) + V[a + 2] * (V[b] * V[c + 1] - V[b + 1] * V[c]);
+  }
+  return v / 6;
+}
+
 // ---------------------------------------------------------------- the kernel
 export const wasmlib: GeomKernel = {
   name: "wasmlib",
+  fell: () => fell,
+  track: (on) => { alive = on ? alive ?? [] : null; },
+  tidy: (keep, now) => {
+    if (!alive) return;
+    const wanted = owners(keep), used = owners(now ?? []);
+    // (what's kept for undo and later steps keeps what it is, not what's been worked out about it: see `lean`)
+    alive = alive.filter((x) => { if (!wanted.has(x)) { x.delete(); return false; } lean(x, used.has(x) ? 32e6 : 0.25e6); return true; });
+  },
+  within: (f, kept) => {
+    const outer = alive, made: Base[] = (alive = []);
+    const end = (keep: Iterable<Topo | null | undefined>) => {
+      // (something else may have changed what's noted meanwhile, as starting the kernel afresh does: then it's all gone)
+      if (alive !== made) return;
+      alive = outer;
+      const wanted = owners(keep);
+      for (const x of made) if (wanted.has(x)) outer?.push(x); else x.delete();
+    };
+    let r: ReturnType<typeof f>;
+    try { r = f(); } catch (e) { end([]); throw e; }
+    if (r instanceof Promise) return r.then((v) => { end(kept(v)); return v; }, (e) => { end([]); throw e; }) as typeof r;
+    end(kept(r));
+    return r;
+  },
 
   box: (w, d, h) => new Body(W.SmApiCreateBox([-w / 2, -d / 2, 0], w, d, h)),
   boxBetween: (p0, p1) => new Body(W.SmApiCreateBox([Math.min(p0[0], p1[0]), Math.min(p0[1], p1[1]), Math.min(p0[2], p1[2])], Math.abs(p1[0] - p0[0]), Math.abs(p1[1] - p0[1]), Math.abs(p1[2] - p0[2]))),
@@ -1442,14 +2040,7 @@ export const wasmlib: GeomKernel = {
   vertex: (p) => new SVertex(p),
   line: (a, b) => new CEdge(W.SmApiCreateLineSegment(a, b)),
   circle: (r, c, n) => { const x = W.SmApiCreateCircle_Circle([0, 0, 0], r); W.SmApiTransform(x, placement({ origin: c, xDir: perp(nrm(n)), normal: n })); return new CEdge(x); },
-  arc: (a, m, b) => {
-    // in the plane of the three points
-    const z = nrm(cross(sub(m, a), sub(b, a))), x = perp(z), y = cross(z, x);
-    const loc = (p: V3): V2 => [dot(sub(p, a), x), dot(sub(p, a), y)];
-    const c = arc2(loc(a), loc(m), loc(b));
-    W.SmApiTransform(c, { origin: a, xAxis: x, yAxis: y });
-    return new CEdge(c);
-  },
+  arc: (a, m, b) => new CEdge(arc3(a, m, b)),
   bezier: (pts) => new CEdge(bezierCurve(pts)),
   helix: (pitch, h, r, center, dir, left) => {
     const c = W.SmApiCreateHelix([0, 0, 0], h, r, r, h / pitch, left ? 0 : 1, 1e-4);
@@ -1463,16 +2054,10 @@ export const wasmlib: GeomKernel = {
   solidFromFaces: (faces) => sewn(faces.map((f) => (f as BFace).sheet())),
   polyhedron: (polys) => sewn(polys.map((p) => W.SmApiCreatePlanarFaces(polyCurves(p)))),
   meshSolid(V, F) {
-    // SMLib has no mesh-to-Brep conversion: one flat face per triangle, sewn — fine for a few thousand, hopeless (and
-    // memory-hungry) beyond, where it gives up and the caller falls back
-    if (F.length / 3 > 4000) return null;
-    try {
-      const polys: V3[][] = [];
-      for (let t = 0; t < F.length; t += 3) polys.push([0, 1, 2].map((k) => [V[3 * F[t + k]], V[3 * F[t + k] + 1], V[3 * F[t + k] + 2]] as V3));
-      const s = wasmlib.polyhedron(polys, () => [0, 0, 1]);
-      return s.kind === "solid" ? s : null;
-    } catch { return null; }
+    // a face for each flat area, its corners and edges its neighbours' own (WASMLib's brepFromMesh; nothing sewn)
+    return F.length / 3 > MESH_LIMIT ? null : fromTriangles(V, withoutNeedles(V, Uint32Array.from(F)));
   },
+  meshes: useManifold,
   compound: (shapes) => new Compound(shapes.flatMap((s) => (s instanceof Compound ? s.items : [s]))),
 
   pen: (start) => new SPen(start, start, []),
@@ -1505,7 +2090,8 @@ export const wasmlib: GeomKernel = {
         made.push(c);
         return [c];
       }) : cs;
-      return new Body(W.SmApiCreateSkinPrimitive(sections.map((c) => c.length), sections.flat(), o.ruled ? 1 : 3, 1).rpResult);
+      // (a side that's flat, or a cone, is one to sketch on, hollow and round like any other: SMLib skins them all as splines)
+      return analytic(outside(W.SmApiCreateSkinPrimitive(sections.map((c) => c.length), sections.flat(), o.ruled ? 1 : 3, 1).rpResult));
     } finally { for (const c of [...cs.flat(), ...made]) W.destroy(c); }
   },
   sweep(profile, spine) {
@@ -1513,7 +2099,7 @@ export const wasmlib: GeomKernel = {
     // curves SMLib's sweep surface; smooth joins carried on and corners mitred, as OpenCascade's "right corner" pipe.
     // (SMLib's curve sweep on its own moves the profile's first point onto the path.)
     const prof = curvesOf(profile.edges), path = curvesOf(spine.edges);
-    try { return new Body(W.sweepPath(prof, path, 1e-5, 0.5)); }
+    try { return new Body(outside(W.sweepPath(prof, path, 1e-5, 0.5))); }
     finally { for (const c of [...prof, ...path]) W.destroy(c); }
   },
   prism: (edge, v) => { const c = (edge as EdgeBase).curve(); try { return new Body(W.SmApiCreateLinearSweep([c], nrm(v), len(v), 0)); } finally { W.destroy(c); } },
@@ -1554,14 +2140,25 @@ export const wasmlib: GeomKernel = {
       return out.kind === "solid" ? out : (out.delete(), null);
     } catch { return null; }
   },
-  unify: (shape) => shape,
+  // (SMLib's booleans make pieces of one surface one face themselves; what they leave is the line where a round side's
+  // surface starts, when that's out on a side that doesn't go all the way round)
+  slim(shape, width) {
+    if (!(shape instanceof Body) || shape.isEmpty) return null; const p = W.withoutSlivers(shape.p, width); if (!p) return null; const r = new Body(p), was = shape.volume();
+    // (nothing else may have gone with them)
+    if (!r.isValid() || Math.abs(r.volume() - was) > 1e-6 * was + width * width * 100) { r.delete(); return null; } return r;
+  },
+  unify(shape) {
+    if (!(shape instanceof Body) || shape.facets || shape.isEmpty) return shape;
+    const p = W.seamsAway(shape.p);
+    return p ? new Body(p) : shape;
+  },
   offsetSolid(shape, d, mode: OffsetMode) {
-    try { return new Body(W.SmApiOffsetBrepFull(one(new Compound([shape])).p, d, mode === "intersection" ? 1 : 0, 1)); } catch { return null; }
+    try { return new Body(outside(W.SmApiOffsetBrepFull(one(new Compound([shape])).p, d, mode === "intersection" ? 1 : 0, 1))); } catch { return null; }
   },
   draft(shape, faces, dir, angle, neutral) {
     // SMLib has no face draft, but it can extrude a profile with tapered sides: so a prism with all its side faces
-    // drafted about one of its caps (a draft feature on a block, a support's slope) is rebuilt that way. Anything else
-    // isn't supported (null).
+    // drafted about one of its caps (a draft feature on a block, a support's slope) is rebuilt that way. Anything else is
+    // done wall by wall (../../taper.ts), and null here.
     try {
       const ps = parts(shape);
       if (ps.length !== 1) return { shape: null };
@@ -1643,11 +2240,24 @@ export const wasmlib: GeomKernel = {
   deserialize: (text) => {
     if (text === "E") return emptyBody();
     if (text.startsWith("[")) return compound((JSON.parse(text) as string[]).map((t) => wasmlib.deserialize(t)));
-    return new Body(W.readBrep(unb64(text), false));
+    const mesh = text[0] === "~", b = new Body(W.readBrep(unb64(mesh ? text.slice(1) : text), false));
+    b.facets = mesh;
+    return b;
   },
 };
 
 // ---------------------------------------------------------------- shapes from elsewhere
+/** a shell's faces, those that hang together by their edges (as the file names them) in a list of their own, the biggest first: one list where
+ *  the file doesn't say, or its edges aren't used by two faces each */
+function skins(faces: FaceSpec[]): FaceSpec[][] {
+  const root = faces.map((_, i) => i), top = (i: number): number => (root[i] === i ? i : (root[i] = top(root[i]))), at = new Map<number | string, number[]>();
+  for (let i = 0; i < faces.length; i++) for (const l of faces[i].loops) { if (!l.ids) return [faces]; for (const id of l.ids) { const o = at.get(id); if (o) o.push(i); else at.set(id, [i]); } }
+  for (const l of at.values()) { if (l.length !== 2) return [faces]; const [a, b] = [top(l[0]), top(l[1])]; if (a !== b) root[Math.max(a, b)] = Math.min(a, b); }
+  const by = new Map<number, FaceSpec[]>(); faces.forEach((f, i) => { const r = top(i); (by.get(r) ?? by.set(r, []).get(r)!).push(f); });
+  if (by.size === 1) return [faces];
+  const size = (l: FaceSpec[]) => { const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const f of l) for (const q of f.loops) for (const c of q.curves) for (let i = 0; i < c.P.length; i++) { lo[i % 3] = Math.min(lo[i % 3], c.P[i]); hi[i % 3] = Math.max(hi[i % 3], c.P[i]); } return hi.reduce((s, h, k) => s + (h - lo[k]), 0); };
+  return [...by.values()].map((l) => ({ l, s: size(l) })).sort((a, b) => b.s - a.s).map((x) => x.l);
+}
 /** each solid in a STEP text, built here: its faces made from their surfaces and edges and stitched together (and
  *  their planes, cylinders, cones, spheres and tori found again) */
 function fromStep(text: string, tol?: number): Shape {
@@ -1655,9 +2265,16 @@ function fromStep(text: string, tol?: number): Shape {
   const bodies: Topo[] = [];
   try {
     for (const { faces, solid, voids } of solids) {
-      let body: Shape = madeFromStep(faces, solid, tol);
+      const [skin, ...more] = solid ? skins(faces) : [faces];
+      let body: Shape = madeFromStep(skin, solid, tol);
       // a hollow inside: its shell made a solid of its own and taken away
       for (const v of voids) body = body.cut(madeFromStep(v, true, tol));
+      // (one shell in the file, but two skins that only meet at a corner: a hollow cone whose tip reaches the outside. DadCAD
+      // wrote those so until v0.28, and read as they are the hollow is a solid too)
+      for (const m of more) {
+        const piece = madeFromStep(m, true, tol) as Body, inside = piece.faces.every((f) => (body as Body).contains?.(f.pointOnSurface(0.5, 0.5)) ?? false);
+        if (inside) body = body.cut(piece); else bodies.push(...parts(piece));
+      }
       bodies.push(...parts(body));
     }
   } catch (e) { for (const b of bodies) (b as Body).delete?.(); throw e; }
@@ -1669,8 +2286,10 @@ function fromStep(text: string, tol?: number): Shape {
  * program that works to a looser tolerance — are stitched again further apart (up to a hundredth of a millimetre),
  * and a small hole left in the shell where a face is missing is filled with a flat face when its edge is flat.
  */
-function madeFromStep(faces: FaceSpec[], solid: boolean, hint?: number): Body {
+function madeFromStep(given: FaceSpec[], solid: boolean, hint?: number): Body {
   let last = "";
+  // (faces that go right round something, as most CAD programs write them: with no seam)
+  const { faces } = seamed(given);
   // (a solid DadCAD rebuilt from a mesh: at the tolerance it was stitched to, then ten times it — and no patching: its
   // faces either close round it or it's no solid)
   const tols = hint && hint > 0 ? [Math.max(hint, 1e-6), 10 * Math.max(hint, 1e-6)] : [1e-6, 1e-4, 1e-3, 1e-2];
@@ -1753,33 +2372,32 @@ function holePatches(b: number): FaceSpec[] {
  * the faces made.
  */
 export function facesToBody(faces: FaceSpec[], tol: number, areasOf: number[] = [], analytic = true): { body: Shape; solid: boolean; failed: number[]; areas: number[] } {
-  const r = W.brepFromFaces(faces, tol, areasOf.length ? { areas: areasOf } : null);
+  // (domes and the like that came without a seam get one: `of`, which face each was)
+  const { faces: ready, of } = seamed(faces);
+  const want = new Set(areasOf), r = W.brepFromFaces(ready, tol, areasOf.length ? { areas: of.flatMap((f, i) => (want.has(f) ? [i] : [])) } : null);
   let b = r.brep;
   if (analytic && r.solid) { try { const a = W.withAnalytics(b); W.destroy(b); b = a; } catch { /* keep the B-splines */ } }
-  return { body: new Body(b), solid: r.solid, failed: r.failed, areas: r.areas ?? [] };
+  const areas: number[] = faces.map(() => NaN);
+  (r.areas ?? []).forEach((a: number, i: number) => { if (Number.isFinite(a)) areas[of[i]] = (Number.isFinite(areas[of[i]]) ? areas[of[i]] : 0) + a; });
+  return { body: new Body(b), solid: r.solid, failed: [...new Set((r.failed as number[]).map((i) => of[i]))], areas: areasOf.length ? areas : [] };
 }
 /** a shape as STEP (WASMLib's writer), at once */
 export function stepBytes(shape: Shape, name = "part"): Uint8Array {
   return new TextEncoder().encode(stepText(parts(shape).map((p) => ({ brep: p.p, name, color: null })), name));
 }
-/** what WASMLib's STEP writer writes as it is: anything else (a turned surface — SMLib's torus from a mesh — an offset
- *  curve) makes it turn the whole body to B-splines first */
-const STEP_FACES = new Set(["plane", "cylinder", "cone", "sphere", "torus", "bspline"]);
-const STEP_EDGES = new Set(["line", "circle", "ellipse", "bspline"]);
 /**
- * WASMLib's STEP writer, with a body it would turn to B-splines itself (a face or edge it can't write as it is) turned
- * here first — the same text. Left to the writer, the import of the Autodesk FDM test part (908 faces, six of them turned
- * surfaces) never finished in WebAssembly, though each step of it takes half a second called from here, and natively
- * it all does (v0.26.2; the cause isn't found: see ROADMAP's kernel list). Bodies it writes as they are go straight to it.
+ * WASMLib's STEP writer, with a body it would turn to B-splines itself (a face that's no plain shape and no spline: an
+ * offset surface, a twisted revolve) turned here first — the same text. Left to the writer, the import of the Autodesk FDM
+ * test part (908 faces) never finished in WebAssembly, though each step of it takes half a second called from here, and
+ * natively it all does (v0.26.2; the cause isn't found: see ROADMAP's kernel list).
  */
 function stepText(items: { brep: number; name: string; color: [number, number, number] | null }[], product: string): string {
   const temps: number[] = [];
   try {
     const ready = items.map((it) => {
-      const asIs = (W.brepFaces(it.brep as any) as any[]).every((f) => STEP_FACES.has((W as any).faceInfo(f).kind))
-        && (W.brepEdges(it.brep as any) as any[]).every((e) => STEP_EDGES.has(W.edgeInfo(e).kind));
-      if (asIs) return it;
-      const api = W as any, c = api.SmApiBrepCopy(it.brep);
+      const api = W as any;
+      if (api.stepWritable(it.brep)) return it;
+      const c = api.SmApiBrepCopy(it.brep);
       temps.push(c);
       api.SmApiTurnToNurbs(c);
       return { ...it, brep: c };
@@ -1790,9 +2408,18 @@ function stepText(items: { brep: number; name: string; color: [number, number, n
 
 /** load WASMLib (once) and hand back the backend */
 export async function loadWasmlib(wasmUrl?: string): Promise<GeomKernel> {
-  if (!W) { W = await createWASMLib(wasmUrl ? { locateFile: () => wasmUrl } : undefined); W.init(); }
+  if (!W) { from = wasmUrl; await start(); }
   return wasmlib;
 }
+let from: string | undefined;
+async function start() {
+  const M = await createWASMLib(from ? { locateFile: () => from! } : undefined);
+  W = watched(M); fell = null; started++; cylinders.clear(); if (alive) alive = [];
+  W.init();
+}
+/** start the kernel afresh, in memory of its own, after it fell over. Every shape made before is gone with the old one:
+ *  whoever keeps any (the engine's results, files read lately) drops them and builds again */
+export async function restartWasmlib(): Promise<void> { await start(); }
 /** the WASMLib module behind the backend (for profiling) */
 export function wasmlibModule(): WASMLib { return W;
 }

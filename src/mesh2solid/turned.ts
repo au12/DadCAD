@@ -6,7 +6,8 @@
 import type { Feature, SketchFeature, SkEntity, SkPoint, Vec3 } from "../core/types";
 import type { Units } from "../core/expr";
 import type { Topo } from "./mesh";
-import type { Region } from "./segment";
+import { type Region, triLabels } from "./segment";
+import { type Model, projectMulti } from "./fit";
 import type { Tree } from "./rebuild";
 import { Nearest } from "./deviation";
 import { splineBeziers, splineNearest } from "../core/spline";
@@ -119,7 +120,8 @@ export function turnedProfile(topo: Topo, regions: Region[], ax: TurnedAxis, tol
   const t = 0.3137;
   const dirAt = (u: number) => unit(add(scale(y0, Math.cos(u)), scale(x0, Math.sin(u))));
   const y = dirAt(t);
-  const half = cut(topo, o, a, y);
+  const L = triLabels(topo, regions), models = new Map(regions.map((r) => [r.id, r.model]));
+  const half = cut(topo, o, a, y, (t) => models.get(L[t]) ?? null, tol);
   if (!half.length) return null;
   // threads the finder found: the teeth replaced by the line of the crest the thread step cuts them from
   for (const r of regions) {
@@ -179,8 +181,10 @@ export function despike(l: V2[], eps: number): V2[] {
   return pts;
 }
 
-/** the mesh cut by the half plane through the axis that points along y: closed loops (along, out) */
-function cut(topo: Topo, o: V3, a: V3, y: V3): V2[][] {
+/** the mesh cut by the half plane through the axis that points along y: closed loops (along, out). `face`: the surface a triangle was found to be
+ *  part of; the outline's points are put on it, and where two meet, on both (a mesh's edges cut inside a ball: its outline came out 0.006 mm
+ *  small, and a rod's end 0.01 mm short, up to v0.27) */
+function cut(topo: Topo, o: V3, a: V3, y: V3, face?: (t: number) => Model | null, tol = 0): V2[][] {
   const n = cross(a, y);
   const V = topo.V, F = topo.F;
   const s = new Float64Array(V.length / 3);
@@ -204,17 +208,21 @@ function cut(topo: Topo, o: V3, a: V3, y: V3): V2[][] {
     return [dot(d, a), side];
   };
   const key = (i: number, j: number) => (i < j ? `${i},${j}` : `${j},${i}`);
-  const at = new Map<string, V2>(), link = new Map<string, string[]>();
+  const at = new Map<string, V2>(), link = new Map<string, string[]>(), on = new Map<string, Set<Model>>();
   for (let tI = 0; tI < F.length / 3; tI++) {
     const c = [F[3 * tI], F[3 * tI + 1], F[3 * tI + 2]];
     const ks: string[] = [];
     for (let k = 0; k < 3; k++) {
       const i = c[k], j = c[(k + 1) % 3];
-      if ((s[i] > 0) !== (s[j] > 0)) { const kk = key(i, j); if (!at.has(kk)) at.set(kk, cross2(i, j)); ks.push(kk); }
+      if ((s[i] > 0) !== (s[j] > 0)) { const kk = key(i, j); if (!at.has(kk)) at.set(kk, cross2(i, j)); ks.push(kk); const m = face?.(tI); if (m && m.type !== "thread") (on.get(kk) ?? on.set(kk, new Set()).get(kk)!).add(m); }
     }
     if (ks.length !== 2) continue;
     (link.get(ks[0]) ?? link.set(ks[0], []).get(ks[0])!).push(ks[1]);
     (link.get(ks[1]) ?? link.set(ks[1], []).get(ks[1])!).push(ks[0]);
+  }
+  for (const [k, ms] of on) {
+    const p = at.get(k)!, [i, j] = k.split(",").map(Number), d = sub(projectMulti([...ms], add(o, add(scale(a, p[0]), scale(y, p[1])))), o), q: V2 = [dot(d, a), dot(d, y)];
+    if (q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[1]) <= Math.max(10 * tol, 0.25 * Math.hypot(H[i] - H[j], R[i] - R[j]))) at.set(k, q);
   }
   const seen = new Set<string>(), loops: V2[][] = [];
   for (const k0 of link.keys()) {

@@ -4,7 +4,8 @@
 
 import type { SketchFeature, V2 } from "./types";
 import { normAngle } from "./vec";
-import { curveBeziers, entityBeziers, inRange, spanBeziers, splineAt, splineNearest, splinePoly, splineSub, type Bez } from "./spline";
+import { bezAt, curveBeziers, entityBeziers, inRange, spanBeziers, splineAt, splinePoly, splineSub, type Bez } from "./spline";
+import { bezBez, bezCircle, bezLine, bezNearest, clear } from "./crossings";
 
 export type Seg =
   | { kind: "line"; a: V2; b: V2 }
@@ -83,9 +84,8 @@ export function splineCrossings(sk: SketchFeature, eid: string, only?: string): 
     if (o.id === eid || (o as any).construction || o.id === "axX" || o.id === "axY") continue;
     if (only && o.id !== only) continue;
     const oc = curveOf(sk, o, P); if (!oc) continue;
-    for (const p of intersect(c, oc, eps)) {
-      const t = paramOf(c, p) ?? splineNearest(c.bs, p).t;
-      if (t > 1e-6 && t < 1 - 1e-6 && (only || inRange(t, e.range))) ts.push({ t, by: o.id });
+    for (const { t1: t } of crossings(c, oc, eps)) {
+      if (t != null && t > 1e-6 && t < 1 - 1e-6 && (only || inRange(t, e.range))) ts.push({ t, by: o.id });
     }
   }
   ts.sort((a, b) => a.t - b.t);
@@ -108,8 +108,8 @@ export function curveCrossings(sk: SketchFeature, eid: string): { t: number; p: 
   for (const o of sk.entities) {
     if (o.id === eid || o.kind === "point" || (o as any).construction || o.id === "axX" || o.id === "axY") continue;
     const oc = curveOf(sk, o, P); if (!oc) continue;
-    for (const p of intersect(c, oc, eps)) {
-      const t = paramOf(c, p); if (t == null) continue;
+    for (const { t1: t } of crossings(c, oc, eps)) {
+      if (t == null) continue;
       if (c.kind !== "circle" && (t < 1e-7 || t > 1 - 1e-7)) continue;
       out.push({ t, p: evalC(c, t), by: o.id });
     }
@@ -141,9 +141,8 @@ function evalC(c: Curve, t: number): V2 {
   const ang = c.kind === "arc" ? c.t0 + c.sweep * t : t;
   return [c.c[0] + c.r * Math.cos(ang), c.c[1] + c.r * Math.sin(ang)];
 }
-function paramOf(c: Curve, p: V2): number | null {
+function paramOf(c: Exclude<Curve, { kind: "bez" }>, p: V2): number | null {
   const tol = 1e-6;
-  if (c.kind === "bez") { const r = splineNearest(c.bs, p); return r.d <= 1e-5 + 1e-7 * Math.hypot(p[0], p[1]) ? r.t : null; }
   if (c.kind === "line") {
     const vx = c.b[0] - c.a[0], vy = c.b[1] - c.a[1]; const l2 = vx * vx + vy * vy;
     const t = ((p[0] - c.a[0]) * vx + (p[1] - c.a[1]) * vy) / l2;
@@ -162,8 +161,58 @@ function paramOf(c: Curve, p: V2): number | null {
   return Math.min(1, t);
 }
 
-function intersect(c1: Curve, c2: Curve, eps: number): V2[] {
-  if (c1.kind === "bez" || c2.kind === "bez") return numericIntersect(c1, c2, eps);
+type Plain = Exclude<Curve, { kind: "bez" }>;
+/** where two curves cross or touch, and how far along each (as evalC takes it; null: past its end, by a hair) */
+function crossings(c1: Curve, c2: Curve, eps: number): { p: V2; t1: number | null; t2: number | null }[] {
+  if (c1.kind === "bez") return splineHits(c1.bs, c2, eps);
+  if (c2.kind === "bez") return splineHits(c2.bs, c1, eps).map((h) => ({ p: h.p, t1: h.t2, t2: h.t1 }));
+  return intersect(c1, c2, eps).map((p) => ({ p, t1: paramOf(c1, p), t2: paramOf(c2, p) }));
+}
+/** where a spline crosses or touches another curve (core/crossings.ts), `t1` along the whole spline */
+function splineHits(bs: Bez[], o: Curve, eps: number): { p: V2; t1: number; t2: number | null }[] {
+  const out: { p: V2; t1: number; t2: number | null }[] = [], n = bs.length, box = curveBox(o, 2 * eps);
+  // (where one span runs into the next it's found on both: once)
+  const add = (t1: number, t2: number | null, p: V2) => { if (!out.some((h) => Math.abs(h.t1 - t1) * n < 1e-3 && Math.hypot(h.p[0] - p[0], h.p[1] - p[1]) < 3 * eps)) out.push({ p, t1, t2 }); };
+  bs.forEach((b, i) => {
+    if (Math.min(b[0][0], b[1][0], b[2][0], b[3][0]) > box[2] || Math.max(b[0][0], b[1][0], b[2][0], b[3][0]) < box[0] || Math.min(b[0][1], b[1][1], b[2][1], b[3][1]) > box[3] || Math.max(b[0][1], b[1][1], b[2][1], b[3][1]) < box[1]) return;
+    if (o.kind === "bez") { o.bs.forEach((q, j) => { for (const [s, t] of bezBez(b, q, eps)) add((i + s) / n, (j + t) / o.bs.length, bezAt(b, s)); }); return; }
+    // (its own ends on the spline first: one that stops there, or a hair short)
+    if (o.kind !== "circle") for (const t of [0, 1]) { const e = evalC(o, t); if (clear(b, e, eps)) continue; const w = bezNearest(b, e); if (w.d <= eps) add((i + w.u) / n, t, bezAt(b, w.u)); }
+    const us = o.kind === "line" ? bezLine(b, o.a, [o.b[0] - o.a[0], o.b[1] - o.a[1]], eps) : bezCircle(b, o.c, o.r, eps);
+    for (const u of us) { const p = bezAt(b, u); if (onCurve(o, p, 1.5 * eps)) add((i + u) / n, paramOf(o, p), p); }
+  });
+  return out;
+}
+/** where along a spline (0…1) it crosses itself: both times it passes each spot */
+function selfCrossings(bs: Bez[], closed: boolean, eps: number): number[] {
+  const n = bs.length, out: number[] = [];
+  // (how far each span turns, and where it runs into the next: a curve that turns less than half way round can't meet itself)
+  const way = (p: V2, q: V2) => (Math.hypot(q[0] - p[0], q[1] - p[1]) > 1e-9 ? Math.atan2(q[1] - p[1], q[0] - p[0]) : null);
+  const bends = bs.map((b) => [way(b[0], b[1]), way(b[1], b[2]), way(b[2], b[3])].filter((x) => x != null) as number[]);
+  const by = (x: number, y: number) => { const d = Math.abs(x - y) % (2 * Math.PI); return d > Math.PI ? 2 * Math.PI - d : d; };
+  const turns = bends.map((a) => a.slice(1).reduce((t, x, k) => t + by(x, a[k]), 0)), joins = bends.map((a, i) => { const c = bends[(i + 1) % n]; return a.length && c.length ? by(a[a.length - 1], c[0]) : 0; });
+  bs.forEach((b, i) => {
+    let bend = turns[i];
+    // one span: B(s) = B(t) with s + t and s² + st + t² the unknowns, two straight equations
+    const k = ([0, 1] as const).map((c) => [3 * (b[1][c] - b[0][c]), 3 * (b[2][c] - 2 * b[1][c] + b[0][c]), b[3][c] - 3 * b[2][c] + 3 * b[1][c] - b[0][c]]), det = k[0][2] * k[1][1] - k[0][1] * k[1][2];
+    if (turns[i] >= Math.PI - 1e-9 && Math.abs(det) > 1e-12) {
+      const w = (-k[0][0] * k[1][1] + k[0][1] * k[1][0]) / det, p = (-k[0][2] * k[1][0] + k[0][0] * k[1][2]) / det, d = p * p - 4 * (p * p - w);
+      if (d > 1e-12) { const s = (p - Math.sqrt(d)) / 2, t = (p + Math.sqrt(d)) / 2; if (s >= 0 && t <= 1) out.push((i + s) / n, (i + t) / n); }
+    }
+    for (let j = i + 1; j < n; j++) {
+      bend += joins[j - 1] + turns[j];
+      if (bend < Math.PI - 1e-9) continue;
+      for (const [s, t] of bezBez(b, bs[j], eps)) {
+        // (the end one starts from the other isn't a crossing)
+        if ((j === i + 1 && s > 1 - 1e-6 && t < 1e-6) || (closed && i === 0 && j === n - 1 && s < 1e-6 && t > 1 - 1e-6)) continue;
+        out.push((i + s) / n, (j + t) / n);
+      }
+    }
+  });
+  return out;
+}
+/** where lines, circles and arcs cross or touch */
+function intersect(c1: Plain, c2: Plain, eps: number): V2[] {
   if (c1.kind === "line" && c2.kind === "line") {
     const [p, r] = [c1.a, [c1.b[0] - c1.a[0], c1.b[1] - c1.a[1]]];
     const [q, s] = [c2.a, [c2.b[0] - c2.a[0], c2.b[1] - c2.a[1]]];
@@ -182,10 +231,10 @@ function intersect(c1: Curve, c2: Curve, eps: number): V2[] {
     if (t >= -eps / lr && t <= 1 + eps / lr && u >= -eps / ls && u <= 1 + eps / ls) res.push([p[0] + r[0] * t, p[1] + r[1] * t]);
     return res;
   }
-  if (c1.kind === "line") return circleLine(c2 as any, c1, eps);
-  if (c2.kind === "line") return circleLine(c1 as any, c2, eps);
+  if (c1.kind === "line") return circleLine(c2 as Round, c1, eps);
+  if (c2.kind === "line") return circleLine(c1, c2, eps);
   // circle/arc vs circle/arc
-  const a = c1 as Round, b = c2 as Round;
+  const a = c1, b = c2;
   const dx = b.c[0] - a.c[0], dy = b.c[1] - a.c[1]; const d = Math.hypot(dx, dy);
   if (d < 1e-12) return [];
   if (d > a.r + b.r + eps || d < Math.abs(a.r - b.r) - eps) return [];
@@ -214,14 +263,6 @@ function circleLine(c: Round, l: { a: V2; b: V2 }, eps: number): V2[] {
   }
   return out;
 }
-// ---- splines: find crossings on fine polylines, then polish each one on the true curves (Newton)
-function samples(c: Curve): { p: V2; t: number }[] {
-  if (c.kind === "line") return [{ p: c.a, t: 0 }, { p: c.b, t: 1 }];
-  if (c.kind === "circle") { const out = []; for (let i = 0; i <= 96; i++) { const t = (2 * Math.PI * i) / 96; out.push({ p: evalC(c, t), t }); } return out; }
-  const n = c.kind === "arc" ? Math.max(8, Math.ceil((c.sweep / (2 * Math.PI)) * 96)) : c.bs.length * 32;
-  const out = []; for (let i = 0; i <= n; i++) { const t = i / n; out.push({ p: evalC(c, t), t }); }
-  return out;
-}
 /** a curve's box [x0, y0, x1, y1], grown by `pad` */
 function curveBox(c: Curve, pad: number): number[] {
   if (c.kind === "line") return [Math.min(c.a[0], c.b[0]) - pad, Math.min(c.a[1], c.b[1]) - pad, Math.max(c.a[0], c.b[0]) + pad, Math.max(c.a[1], c.b[1]) + pad];
@@ -232,67 +273,7 @@ function curveBox(c: Curve, pad: number): number[] {
   for (const b of c.bs) for (const q of b) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
   return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
 }
-function bbox(pts: { p: V2 }[]) { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const { p } of pts) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } return [x0, y0, x1, y1]; }
-const clampT = (c: Curve, t: number) => (c.kind === "circle" ? t : Math.min(1, Math.max(0, t)));
-function numericIntersect(A: Curve, B: Curve, eps: number): V2[] {
-  const sa = samples(A), sb = samples(B);
-  const ba = bbox(sa), bb = bbox(sb);
-  const pad = 1e-3 + eps;
-  if (ba[2] < bb[0] - pad || bb[2] < ba[0] - pad || ba[3] < bb[1] - pad || bb[3] < ba[1] - pad) return [];
-  const out: V2[] = [];
-  const keep = (p: V2) => { if (!out.some((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) < eps * 50 + 1e-7)) out.push(p); };
-  for (let i = 0; i + 1 < sa.length; i++) {
-    const p = sa[i].p, r: V2 = [sa[i + 1].p[0] - p[0], sa[i + 1].p[1] - p[1]];
-    const lr = Math.hypot(r[0], r[1]); if (lr < 1e-12) continue;
-    const x0 = Math.min(p[0], sa[i + 1].p[0]) - pad, x1 = Math.max(p[0], sa[i + 1].p[0]) + pad, y0 = Math.min(p[1], sa[i + 1].p[1]) - pad, y1 = Math.max(p[1], sa[i + 1].p[1]) + pad;
-    for (let j = 0; j + 1 < sb.length; j++) {
-      const q = sb[j].p, q2 = sb[j + 1].p;
-      if (Math.max(q[0], q2[0]) < x0 || Math.min(q[0], q2[0]) > x1 || Math.max(q[1], q2[1]) < y0 || Math.min(q[1], q2[1]) > y1) continue;
-      const s: V2 = [q2[0] - q[0], q2[1] - q[1]];
-      const ls = Math.hypot(s[0], s[1]); if (ls < 1e-12) continue;
-      const rxs = r[0] * s[1] - r[1] * s[0];
-      let u: number, v: number;
-      if (Math.abs(rxs) < 1e-12 * lr * ls) {
-        // parallel chords: try their end points (touching ends)
-        for (const [pp, ta] of [[p, sa[i].t], [sa[i + 1].p, sa[i + 1].t]] as [V2, number][]) { const nb = refine(A, B, ta, closestT(B, sb, pp), eps); if (nb) keep(nb); }
-        continue;
-      }
-      const qp = [q[0] - p[0], q[1] - p[1]];
-      u = (qp[0] * s[1] - qp[1] * s[0]) / rxs; v = (qp[0] * r[1] - qp[1] * r[0]) / rxs;
-      const slack = 0.02;
-      if (u < -slack || u > 1 + slack || v < -slack || v > 1 + slack) continue;
-      const ta = sa[i].t + (sa[i + 1].t - sa[i].t) * u, tb = sb[j].t + (sb[j + 1].t - sb[j].t) * v;
-      const hit = refine(A, B, ta, tb, eps);
-      if (hit) keep(hit);
-    }
-  }
-  return out;
-}
-function closestT(c: Curve, s: { p: V2; t: number }[], p: V2) { let bt = s[0].t, bd = Infinity; for (const x of s) { const d = Math.hypot(x.p[0] - p[0], x.p[1] - p[1]); if (d < bd) { bd = d; bt = x.t; } } return bt; }
-/** Newton on A(ta) = B(tb); null when it doesn't settle on a real crossing inside both curves */
-function refine(A: Curve, B: Curve, ta: number, tb: number, eps: number): V2 | null {
-  for (let it = 0; it < 30; it++) {
-    const pa = evalC(A, ta), pb = evalC(B, tb);
-    const fx = pa[0] - pb[0], fy = pa[1] - pb[1];
-    if (Math.hypot(fx, fy) < 1e-11) break;
-    const h = 1e-7;
-    const da = evalC(A, clampT(A, ta + h)), db = evalC(B, clampT(B, tb + h));
-    const ha = clampT(A, ta + h) - ta || -h, hb = clampT(B, tb + h) - tb || -h;
-    const daa = ha === -h ? evalC(A, ta - h) : da, dbb = hb === -h ? evalC(B, tb - h) : db;
-    const j11 = (daa[0] - pa[0]) / ha, j21 = (daa[1] - pa[1]) / ha, j12 = -(dbb[0] - pb[0]) / hb, j22 = -(dbb[1] - pb[1]) / hb;
-    const det = j11 * j22 - j12 * j21;
-    if (Math.abs(det) < 1e-14) break;
-    ta = clampT(A, ta - (fx * j22 - fy * j12) / det);
-    tb = clampT(B, tb - (j11 * fy - j21 * fx) / det);
-  }
-  const pa = evalC(A, ta), pb = evalC(B, tb);
-  if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) > Math.max(eps, 1e-7)) return null;
-  if (!onCurve(A, pa, eps * 10) || !onCurve(B, pa, eps * 10)) return null;
-  return pa;
-}
-
-function onCurve(c: Curve, p: V2, eps: number): boolean {
-  if (c.kind === "bez") return splineNearest(c.bs, p).d <= eps + 1e-9;
+function onCurve(c: Plain, p: V2, eps: number): boolean {
   if (c.kind === "line") {
     const vx = c.b[0] - c.a[0], vy = c.b[1] - c.a[1]; const l2 = vx * vx + vy * vy;
     let t = ((p[0] - c.a[0]) * vx + (p[1] - c.a[1]) * vy) / l2;
@@ -381,13 +362,15 @@ export function findRegions(sk: SketchFeature): Region[] {
       if (b[0] > a[2]) break;
       if (a[1] > b[3] || b[1] > a[3]) continue;
       const i = Math.min(order[oi], order[oj]), j = Math.max(order[oi], order[oj]);
-      for (const p of intersect(curves[i], curves[j], eps * 10)) {
-        const ti = paramOf(curves[i], p), tj = paramOf(curves[j], p);
-        if (ti != null) splits[i].push(ti);
-        if (tj != null) splits[j].push(tj);
+      for (const { t1, t2 } of crossings(curves[i], curves[j], eps * 10)) {
+        if (t1 != null) splits[i].push(t1);
+        if (t2 != null) splits[j].push(t2);
       }
     }
   }
+
+  // (a spline can cross itself: a figure of eight is two shapes)
+  curves.forEach((c, i) => { if (c.kind === "bez") splits[i].push(...selfCrossings(c.bs, c.closed, eps * 10)); });
 
   // 2. vertices (merged by tolerance)
   const verts: V2[] = [];
@@ -421,7 +404,9 @@ export function findRegions(sk: SketchFeature): Region[] {
       const n = ts.length;
       for (let k = 0; k < n; k++) {
         const a0 = ts[k], a1 = k + 1 < n ? ts[k + 1] : ts[0] + 2 * Math.PI;
-        if (a1 - a0 < 1e-9) continue;
+        // (a line that touches it is found twice, a hair apart; the scrap between isn't an arc. Its two ends are one corner,
+        // and it was taken for the whole circle: a circle inside a square was there twice until v0.28)
+        if ((a1 - a0) * c.r < q * 2) continue;
         const pa = evalC(c, a0), pb = evalC(c, a1), pm = evalC(c, (a0 + a1) / 2);
         const seg: Seg = { kind: "arc", a: pa, b: pb, c: c.c, r: c.r, ccw: true, m: pm };
         addEdge(seg);
@@ -435,8 +420,9 @@ export function findRegions(sk: SketchFeature): Region[] {
       if (c.kind === "line") addEdge({ kind: "line", a: pa, b: pb });
       else if (c.kind === "bez") {
         const ctrl = splineSub(c.bs, t0, t1);
-        if (!ctrl.length || (Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < q * 2 && !c.closed && ts.length > 2)) continue;
-        addEdge({ kind: "bez", a: pa, b: pb, ctrl, m: evalC(c, (t0 + t1) / 2) });
+        const m = evalC(c, (t0 + t1) / 2);
+        if (!ctrl.length || (Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < q * 2 && Math.hypot(pa[0] - m[0], pa[1] - m[1]) < q * 2)) continue;
+        addEdge({ kind: "bez", a: pa, b: pb, ctrl, m });
       } else {
         if ((t1 - t0) * c.sweep * c.r < q * 2) continue;
         addEdge({ kind: "arc", a: pa, b: pb, c: c.c, r: c.r, ccw: true, m: evalC(c, (t0 + t1) / 2) });
@@ -453,8 +439,9 @@ export function findRegions(sk: SketchFeature): Region[] {
     }
     if (u === v) {
       // closed single arc (full circle split once) – treat as loose loop
-      const poly = segPoly(seg).slice(0, -1);
-      looseLoops.push({ segs: [seg], poly, area: Math.abs(polyArea(poly)) });
+      // (or a spline's own loop; anticlockwise, as every outline is)
+      const poly = segPoly(seg).slice(0, -1), area = polyArea(poly);
+      looseLoops.push(area < 0 ? { segs: [reverseSeg(seg)], poly: poly.reverse(), area: -area } : { segs: [seg], poly, area });
       return;
     }
     // drop duplicate edges (overlapping lines)
@@ -517,6 +504,11 @@ export function findRegions(sk: SketchFeature): Region[] {
   for (const o of out) o.sort((a, b) => a.ang - b.ang);
   const twin = (h: HE) => out[h.to].find((x) => x.e === h.e && x.fwd !== h.fwd)!;
 
+  // which corners hang together: the outside of the pieces a shape is made of isn't a hole in it
+  const root = verts.map((_, i) => i), find = (i: number): number => { while (root[i] !== i) i = root[i] = root[root[i]]; return i; };
+  for (const e of E) root[find(e.u)] = find(e.v);
+  const piece = new Map<Loop, number>();
+
   const faces: Loop[] = [];
   const outerLoops: Loop[] = [];
   for (const h0 of hes) {
@@ -533,8 +525,8 @@ export function findRegions(sk: SketchFeature): Region[] {
     const segs = seq.map((x) => (x.fwd ? x.e.seg : reverseSeg(x.e.seg)));
     const poly = loopPoly(segs);
     const area = polyArea(poly);
-    if (area > eps) faces.push({ segs, poly, area });
-    else if (area < -eps) outerLoops.push({ segs: segs.reverse().map(reverseSeg), poly: [...poly].reverse(), area: -area });
+    const l: Loop | null = area > eps ? { segs, poly, area } : area < -eps ? { segs: segs.reverse().map(reverseSeg), poly: [...poly].reverse(), area: -area } : null;
+    if (l) { (area > 0 ? faces : outerLoops).push(l); piece.set(l, find(h0.from)); }
   }
   for (const l of looseLoops) { faces.push(l); outerLoops.push(l); }
 
@@ -552,8 +544,8 @@ export function findRegions(sk: SketchFeature): Region[] {
     // keep only direct children (not inside another face that is inside f)
     const within = inside.length ? allFaces.filter((g) => g !== f && contains(f, g)) : [];
     const direct = inside.filter((o) => !within.some((g) => !sameLoop(g, o) && contains(g, o)));
-    // de-dup holes that touch/overlap (a face of the same component) – keep largest
-    const holes = direct.filter((o) => !sharesVertexWith(o, f));
+    // (a loop on its own, `piece` unset, is a hole even where it touches the outline: a spline's own loop hangs on it by a point)
+    const holes = direct.filter((o) => !piece.has(o) || piece.get(o) !== piece.get(f));
     const area = f.area - holes.reduce((s, hh) => s + hh.area, 0);
     if (area <= eps) continue;
     const r: Region = { id: "", outer: f, holes, area, seed: [0, 0], poly: [f.poly, ...holes.map((h) => h.poly)] };
@@ -564,16 +556,6 @@ export function findRegions(sk: SketchFeature): Region[] {
   return regions.sort((a, b) => b.area - a.area);
 
   function sameLoop(a: Loop, b: Loop) { return a === b || (Math.abs(a.area - b.area) < eps * 10 && a.poly.length === b.poly.length && pointInPoly(of(a).probe, b.poly) && pointInPoly(of(b).probe, a.poly)); }
-  function sharesVertexWith(a: Loop, b: Loop) {
-    // an outer loop of the face's own component (same vertices) is not a hole
-    let shared = 0;
-    const bb = of(b).bb, q2s = q * q;
-    for (const p of a.poly) {
-      if (p[0] < bb[0] - q || p[0] > bb[2] + q || p[1] < bb[1] - q || p[1] > bb[3] + q) continue;
-      for (const k of b.poly) { const dx = p[0] - k[0], dy = p[1] - k[1]; if (dx * dx + dy * dy < q2s) { shared++; if (shared > 1) return true; } }
-    }
-    return false;
-  }
 }
 
 function interiorProbe(l: Loop): V2 {
