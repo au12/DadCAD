@@ -262,6 +262,7 @@ export const ICONS: Record<string, string> = {
   project: `<path d="M4 14l8 4 8-4"/><path d="M12 3l6 3-6 3-6-3z" opacity=".6"/><path d="M12 9v6M9.5 12.5L12 15l2.5-2.5"/>`,
   flip: `<path d="M7 7h12l-3-3M17 17H5l3 3"/>`,
   back: `<path d="M15 5l-7 7 7 7"/>`,
+  list: `<path d="M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01"/>`,
   pressPull: `<path d="M4 16l8 4 8-4-8-4z"/><path d="M12 12V3M9 6l3-3 3 3"/>`,
   draft: `<path d="M6 20l3-16h6l3 16z"/><path d="M12 4v16" stroke-dasharray="2 2" opacity=".5"/>`,
   sweep: `<circle cx="6" cy="17" r="3"/><path d="M9 17c5 0 4-11 11-11"/><circle cx="20" cy="6" r="1.5"/>`,

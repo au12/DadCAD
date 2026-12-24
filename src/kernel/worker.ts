@@ -10,7 +10,10 @@ import { setJoinWasm, shareManifold } from "../mesh2solid/join";
 import { K, useKernel } from "./geom";
 import { kernelFell, loadWasmlib, restartWasmlib, wasmlibModule } from "./geom/wasmlib";
 import { loadFont } from "./font";
-import { adjustThreads, Engine, errMsg, forgetImports, importsHeld, type BodyMesh, type Detail } from "./engine";
+import { adjustThreads, Engine, errMsg, forgetImports, importsHeld, meshBody, threadedSolid, type BodyMesh, type Detail } from "./engine";
+import { gauge } from "./gauge";
+import { forgetTrials, trialEngine, trialPrint, trialSpot } from "./trialrun";
+import { minorDiameter } from "../core/threads";
 import { setTextFont } from "./text";
 import { idbShapeStore } from "./shapestore";
 
@@ -91,7 +94,7 @@ async function startAfresh(rebuild: boolean) {
   const f = engine === full;
   await restartWasmlib();
   forgetImports();
-  quick = watched(new Engine("preview")); full = watched(new Engine("full", idbShapeStore())); adjusted = null; adjustedKey = "";
+  quick = watched(new Engine("preview")); full = watched(new Engine("full", idbShapeStore())); adjusted = null; adjustedKey = ""; forgetTrials();
   engine = f ? full : quick;
   if (rebuild && lastDoc) { await engine.evaluate(lastDoc); quickShown = false; }
 }
@@ -110,7 +113,7 @@ async function serve({ id, cmd, args }: { id: number; cmd: string; args: any }) 
       if (!kernelFell()) {
         if (!why) send(answer!.result, answer!.transfer);
         // (what was made on the way, and what's no longer kept, goes now: see `alive` in geom/wasmlib)
-        K.tidy?.((function* () { for (const e of [quick, full, adjusted]) if (e) yield* e.holds(); yield* importsHeld(); })(), [...engine.state.values()].map((b) => b.shape));
+        K.tidy?.((function* () { for (const e of [quick, full, adjusted, trialEngine()]) if (e) yield* e.holds(); yield* importsHeld(); })(), [...engine.state.values()].map((b) => b.shape));
         if (why) throw why;
         // now that the view has it: keep the slow results for next time
         if (cmd === "evaluate") setTimeout(() => { engine.flushSaves().catch(() => {}); }, 30);
@@ -145,6 +148,7 @@ async function run(cmd: string, args: any, reply: (result: any, transfer?: Trans
       return reply({ ...r, bodies }, transferables([...copies.values()]));
     }
     case "faceInfo": return reply(engine.faceInfo(args.body, args.index));
+    case "about": return reply(engine.about(args.body, args.kind, args.index, args.p));
     case "edgeInfo": return reply(engine.edgeInfo(args.body, args.index));
     case "project": return reply(engine.project(args.items, args.plane));
     case "properties": return reply(engine.properties(args.ids, args.density));
@@ -153,7 +157,7 @@ async function run(cmd: string, args: any, reply: (result: any, transfer?: Trans
     case "clearance": return reply(engine.clearance(args.ids, args.gap));
     case "faceOutline": return reply(engine.faceOutline(args.body, args.index));
     case "solidCheck": return reply(engine.solidCheck(args.ids));
-    case "printIssues": return reply(engine.printIssues(args.ids, args.maxAngle));
+    case "printIssues": return reply(engine.printIssues(args.ids, args.maxAngle, args.o));
     case "prepareExport": {
       // build the full detail now (it can take a while) and say which steps came out differently
       const before = new Map(engine.chain.map((c) => [c.status.id, c.status]));
@@ -162,8 +166,16 @@ async function run(cmd: string, args: any, reply: (result: any, transfer?: Trans
       return reply({ built, ms, problems, threads });
     }
     case "exportMesh": {
-      const m = (await forExport(args.threadExtra ?? 0)).eng.exportMesh(args.ids, args.quality, args.holeComp ?? 0);
+      const m = (await forExport(args.threadExtra ?? 0)).eng.exportMesh(args.ids, args.quality, args.holeComp ?? 0, args.sideComp ?? args.holeComp ?? 0);
       return reply(m, transferables(m));
+    }
+    // a spot of the part to print on its own, in several sizes (trialrun.ts), and the prints that measure the printer (gauge.ts)
+    case "trialSpot": return reply(await trialSpot(engine, args.body, args.index, args.p, args.room));
+    case "trialPrint": { const t = await trialPrint((await forExport()).eng, args.body, args.spot, args.steps, args.adjust); return reply(t, transferables([t.mesh])); }
+    case "gauge": {
+      const g = gauge(args.kind, (major, pitch, length, offset) => threadedSolid({ major, pitch, minor: minorDiameter(major, pitch) }, length, offset));
+      const m = g.map((x) => ({ name: x.name, mesh: meshBody(x.name, { shape: x.shape, threaded: args.kind === "thread" } as any, "normal", true), volume: x.shape.volume() }));
+      return reply(m, transferables(m.map((x) => x.mesh)));
     }
     case "exportSTEP": {
       const blob = (await forExport()).eng.exportSTEP(args.items);

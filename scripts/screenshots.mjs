@@ -8,7 +8,7 @@ const url = process.argv[2] || "http://localhost:3000/";
 const only = process.argv[3] ? new Set(process.argv[3].split(",")) : null;
 const OUT = process.env.SHOTS_DIR || "docs/screenshots";
 mkdirSync(OUT, { recursive: true });
-const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+const browser = await chromium.launch({ ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}), args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 const DESK = { width: 1440, height: 900 }, PHONE = { width: 390, height: 844, isMobile: true };
 
 async function open(viewport, dark = false) {
@@ -390,7 +390,7 @@ if (want("section")) {
   // through the middle of the bolt, washer and nut: the threads engaged
   const page = await open(SMALL);
   await part(page, boltAndNut());
-  await page.evaluate(() => { const a = window.dadcad; a.sectionState.plane = "XZ"; a.sectionState.offset = 0; a.sectionState.flip = true; a.enterSection(); a.renderSection(); });
+  await page.evaluate(() => { const s = window.dadcad.sectionView; s.enter("front"); s.moveTo(0); });
   await page.waitForTimeout(1000);
   await look(page, [0.3, -1.4, 0.35], [0, 0, 25], 0.72);
   await shot(page, "desk-section");
@@ -444,27 +444,47 @@ if (want("construct")) {
   await ph.context().close();
 }
 
-// ---- printing: print check and avoid supports on the bracket
+// ---- printing: the Print check on the bracket (what could go wrong, one of them opened with its fixes, how strong it is),
+// a hole printed on its own in several sizes, and finding out what the printer does
+/** the bracket the way it hangs on the wall: its shelf up in the air, so there's something to say */
+function bracketAsUsed() {
+  const b = bracket();
+  b.features.push({ id: id("f"), name: "As it hangs", type: "orient", bodies: ["base"], axis: [1, 0, 0], angle: "180", drop: true, center: false });
+  return b;
+}
+const checked = async (page) => { await idle(page); await page.waitForFunction(() => { const c = window.dadcad.printCheck; return !!c.checked && !c.busy; }, null, { timeout: 120000 }); await page.waitForTimeout(900); };
+const tapIn = (page, sel, text) => page.evaluate(([sel, text]) => { const b = [...document.querySelectorAll(sel)].find((e) => e.textContent.includes(text)); if (!b) throw new Error(`no ${sel} "${text}"`); b.click(); }, [sel, text]);
 if (want("print")) {
-  const page = await open(SMALL);
-  await part(page, bracket());
-  // loads: a shelf pushed down (bend) and the wall leg pulled from its top (across the layers) — checked against the layer lines
-  await page.evaluate(() => {
-    const a = window.dadcad, m = a.lastResult.bodies[0];
-    const face = (want) => { for (let g = 0; g < m.faceGroups.length / 2; g++) { const t = m.faceGroups[g * 2], i = m.triangles[t * 3] * 3; const n = [m.normals[i], m.normals[i + 1], m.normals[i + 2]], p = [m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]]; if (want(n, p)) return g; } return -1; };
-    const shelf = face((n, p) => n[2] > 0.99 && p[2] > 4 && p[2] < 6 && p[1] > 30);
-    const wall = face((n, p) => n[2] > 0.99 && p[2] > 70);
-    a.doc.loads = [{ id: "l1", body: m.id, face: shelf, tri: 0, kind: "bend" }, { id: "l2", body: m.id, face: wall, tri: 0, kind: "pull" }].filter((l) => l.face >= 0);
-    a.enterPrint();
-  });
-  await page.waitForTimeout(1500); await idle(page);
-  await view(page, [-1.1, 1.4, 0.9], 1.0, [12, 0, 0]);
-  await page.evaluate(() => document.querySelector(".strength")?.scrollIntoView({ block: "center" }));
-  await shot(page, "desk-print-check");
-  await page.evaluate(() => { window.dadcad.exitMode(); window.dadcad.enterSupports(); }); await page.waitForTimeout(1500); await idle(page);
-  await view(page, [-0.6, -1.4, 0.7], 1.0, [12, 0, 0]);
-  await shot(page, "desk-avoid-supports");
-  await page.context().close();
+  for (const [ctx, name] of [[SMALL, "desk"], [PHONE, "phone"]]) {
+    const page = await open(ctx);
+    await part(page, bracketAsUsed());
+    await page.evaluate(() => window.dadcad.printCheck.enter()); await checked(page);
+    if (name === "desk") await view(page, [0.9, 1.4, -0.35], 1.0, [0, 0, 0]);
+    await page.waitForTimeout(600);
+    await shot(page, `${name}-print-check`);
+    await tapIn(page, ".pc-row", ""); await checked(page);
+    await shot(page, `${name}-print-card`);
+    if (name === "desk") {
+      // loads: a shelf pushed down (bend) and the wall leg pulled from its top (across the layers), against the layer lines
+      await page.evaluate(() => {
+        const a = window.dadcad, m = a.lastResult.bodies[0];
+        const face = (want) => { for (let g = 0; g < m.faceGroups.length / 2; g++) { const t = m.faceGroups[g * 2], i = m.triangles[t * 3] * 3; const n = [m.normals[i], m.normals[i + 1], m.normals[i + 2]], p = [m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]]; if (want(n, p)) return g; } return -1; };
+        const shelf = face((n, p) => n[2] > 0.99 && p[2] > 4 && p[2] < 6 && p[1] > 30), wall = face((n, p) => n[2] > 0.99 && p[2] > 70);
+        a.doc.loads = [{ id: "l1", body: m.id, face: shelf, tri: 0, kind: "bend" }, { id: "l2", body: m.id, face: wall, tri: 0, kind: "pull" }].filter((l) => l.face >= 0);
+        a.exitMode(); a.printCheck.enter("strength");
+      });
+      await checked(page);
+      await view(page, [-1.1, 1.4, 0.9], 1.45, [0, 0, 14]);
+      await shot(page, "desk-strength");
+      // one of its screw holes by itself, in four sizes
+      await page.evaluate(() => { const a = window.dadcad, m = a.lastResult.bodies[0], i = m.faceTypes.findIndex((t, f) => { if (t !== "CYLINDRE") return false; let r = 0; const at = m.faceGroups[2 * f], n = m.faceGroups[2 * f + 1]; let lo = Infinity, hi = -Infinity; for (let k = 3 * at; k < 3 * (at + n); k++) { const x = m.vertices[3 * m.triangles[k]]; lo = Math.min(lo, x); hi = Math.max(hi, x); } r = hi - lo; return r > 3 && r < 7; });
+        const v = m.triangles[3 * m.faceGroups[2 * i]]; a.printCheck.go("trial"); a.printCheck.trial.onPick({ kind: "face", body: m.id, index: i, faceType: "CYLINDRE", point: [m.vertices[3 * v], m.vertices[3 * v + 1], m.vertices[3 * v + 2]], normal: [0, 0, 1] }); });
+      await page.waitForFunction(() => document.querySelector(".tp-pic img") && !document.querySelector(".tp-pic.wait"), null, { timeout: 120000 }); await page.waitForTimeout(600);
+      await view(page, [-0.9, -1.4, 0.7], 1.15, [0, 0, 0]);
+      await shot(page, "desk-test-print");
+    }
+    await page.context().close();
+  }
 }
 
 // ---- exporting on a phone: tolerances adjusted for the printer, holes and threads

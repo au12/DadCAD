@@ -474,18 +474,20 @@ export interface ConstructFeature extends FeatureBase {
 
 /** make bodies bigger or smaller: about the middle of their footprint on the ground (so they stay put), or the origin */
 /**
- * Something added under an overhang so it prints without support: a pillar under the middle of a long bridge, or a
- * 45° slope under a flat overhang with no wall to grow from (down to the part below or the bed, with a post under
- * it if it's high up). `face.p` is where it goes.
+ * Something added under an overhang so it prints without support: thin walls across a long bridge, to snap off after
+ * (pillars until v0.29, which only held up what was right over them), or a 45° slope under a flat overhang with no wall
+ * to grow from (down to the part below or the bed, with a post under it if it's high up). `face.p` is where it goes.
  */
 export interface PrintAidFeature extends FeatureBase {
   type: "printAid";
-  kind: "pillar" | "slope";
+  kind: "pillar" | "slope" | "rib";
   face: FaceRef;
-  /** pillar Ø */
+  /** pillar Ø, or how thick the walls are */
   size: Expr;
-  /** where the pillars go (on the face), when there's more than one */
+  /** where they go (on the face), when there's more than one */
   at?: Vec3[];
+  /** which way the walls run (across the bridge) */
+  along?: Vec3;
 }
 /** colour on faces or whole bodies, for multi-colour prints (3MF) */
 export interface PaintFeature extends FeatureBase {
@@ -569,7 +571,18 @@ export interface BodyMeta {
 export interface Component { id: string; name: string; visible?: boolean; color?: string }
 export interface Param { name: string; expr: Expr; comment?: string }
 
-/** a load marked on a face in Print Check (how the part gets used), so its layers can be laid the strong way */
+/** something the Print check found that was looked at and left: the same thing, in the same place, the same size */
+export interface LeftAlone { kind: string; body: string | null; p: Vec3; size: number }
+/** a test print of a hole, a post or a thread that's gone out: kept until it's said which of its sizes fits (print/trial.ts) */
+export interface Trial {
+  at: number; body: string; what: "hole" | "post" | "thread"; dia: number;
+  /** a thread's size ("M8 × 1.25"), and the step it's of */ name?: string; thread?: string;
+  /** a point on it, and which way it faces there */ p: Vec3; n: Vec3;
+  round: { base: Vec3; axis: Vec3; r: number; length: number; internal: boolean; whole: number };
+  /** the sizes printed: mm across, on top of what's drawn */ steps: number[];
+  /** what the export made up for at the time: upright holes, holes on their side, threads per side */ adj: { holes: number; side: number; threads: number };
+}
+/** a load marked on a face in the Print check (how the part gets used), so its layers can be laid the strong way */
 export interface PrintLoad { id: string; body: string; face: number; /** triangle within the face that was tapped */ tri: number; kind: "pull" | "bend" | "twist" }
 
 export interface CadDoc {
@@ -593,8 +606,12 @@ export interface CadDoc {
   stampKey?: string;
   /** pictures used by sketches (photo underlays), as data URLs — kept out of undo snapshots and kernel payloads */
   assets?: Record<string, string>;
-  /** loads marked in Print Check */
+  /** how the part gets used, marked in the Print check */
   loads?: PrintLoad[];
+  /** what the Print check found and you left as it is */
+  printOk?: LeftAlone[];
+  /** a test print waiting to hear which size fits */
+  trial?: Trial;
   /** set only on the copy sent for a preview: the feature open in the panel (gets drag handles) */
   focus?: string;
   /** printed versions: a snapshot of the part at each STL / 3MF export, newest first (see core/prints.ts) */

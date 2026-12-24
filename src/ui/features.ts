@@ -372,7 +372,7 @@ export const FEATURES: Record<string, FeatureDef> = {
       { kind: "toggle", key: "variable", label: "Radius changes along the edge", onChange: (f) => { if (f.variable && !f.radius2) f.radius2 = f.radius; } },
       { kind: "expr", key: "radius2", label: "Radius at the other end", unit: "len", show: (f) => !!f.variable },
       { kind: "note", text: () => "Each edge goes evenly from the first radius at one end to this one at the other.", show: (f) => !!f.variable },
-      { kind: "toggle", key: "chamferBelow", label: "Chamfer the edges underneath", show: (f) => !f.variable, onChange: (f, app) => { if (f.chamferBelow) f.chamferBelow = app.downAt(f); else delete f.chamferBelow; } },
+      { kind: "toggle", key: "chamferBelow", label: "Chamfer the edges underneath", show: (f) => !f.variable, onChange: (f, app) => { if (f.chamferBelow) f.chamferBelow = app.printCheck.downAt(f); else delete f.chamferBelow; } },
       { kind: "note", text: () => "Edges facing down as it prints get a 45° chamfer the same size instead — a round's underside needs support, a chamfer doesn't.", show: (f) => !!f.chamferBelow && !f.variable },
     ],
   },
@@ -646,12 +646,16 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   pressPull: {
     type: "pressPull", label: "Push/Pull", icon: "pressPull",
-    help: "Move flat faces in or out. Positive adds material, negative carves it away — quick resizing without a sketch.",
-    create: (app) => ({ id: uid("f"), name: "", type: "pressPull", faces: app.selectedFaces().filter((_, i) => (app.selection.filter((p) => p.kind === "face")[i] as any)?.faceType === "PLANE"), distance: LEN(app.doc.units, 5), along: true } as Feature),
+    help: "Move a flat face in or out, or make a hole or a round post wider or narrower. Positive adds material, negative carves it away: quick resizing without a sketch.",
+    create: (app) => {
+      const kind = (i: number) => (app.selection.filter((p) => p.kind === "face")[i] as any)?.faceType, faces = app.selectedFaces().filter((_, i) => kind(i) === "PLANE" || kind(i) === "CYLINDRE");
+      // (a hole starts a touch wider, a post a touch thinner: the usual reason to be here)
+      return { id: uid("f"), name: "", type: "pressPull", faces, distance: faces.length && kind(0) === "CYLINDRE" ? LEN(app.doc.units, -0.2) : LEN(app.doc.units, 5), along: true } as Feature;
+    },
     fields: () => [
-      { kind: "pick", key: "faces", label: "Flat faces", filter: "planarFace", multi: true, what: "flat faces" },
+      { kind: "pick", key: "faces", label: "Faces", filter: "pushFace", multi: true, what: "flat faces, holes or round posts" },
       { kind: "expr", key: "distance", label: "Distance", unit: "len", signed: true, hint: "negative pushes in" },
-      { kind: "note", text: () => "Positive pulls the face out, negative pushes it in." },
+      { kind: "note", text: () => "Positive pulls the face out, negative pushes it in. A hole gets wider all round by a negative distance, so twice that on its diameter." },
     ],
   },
   draft: {
@@ -816,8 +820,8 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   orient: {
     type: "orient", label: "Print orientation", icon: "orient",
-    help: "Turns bodies for printing and sets them on the bed. Made by Print check (Inspect → Print check).",
-    create: (app) => { app.enterPrint(); return null; },
+    help: "Turns bodies for printing and sets them on the bed. Made by Inspect → Print check → Which way up.",
+    create: (app) => { app.printCheck.enter("ways"); return null; },
     fields: () => [
       { kind: "pick", key: "bodies", label: "Bodies", filter: "body", multi: true, what: "bodies" },
       { kind: "expr", key: "angle", label: "Turn by", unit: "angle", signed: true },
@@ -828,12 +832,13 @@ export const FEATURES: Record<string, FeatureDef> = {
   },
   printAid: {
     type: "printAid", label: "Print aid", icon: "supports",
-    help: "A pillar under a long bridge, or a 45° slope under a flat overhang, so it prints without support. Made by Avoid supports (Inspect → Avoid supports).",
-    create: (app) => { app.enterSupports(); return null; },
+    help: "Pillars or thin walls under a long bridge, or a 45° slope under a flat overhang, so it prints without supports. Made by Inspect → Print check.",
+    create: (app) => { app.enterPrint(); return null; },
     fields: () => [
       { kind: "expr", key: "size", label: "Pillar Ø", unit: "len", show: (f) => f.kind === "pillar" },
+      { kind: "expr", key: "size", label: "Wall thickness", unit: "len", show: (f) => f.kind === "rib" },
       { kind: "expr", key: "size", label: "Post Ø (when it's high up)", unit: "len", show: (f) => f.kind === "slope" },
-      { kind: "note", text: (f) => f.kind === "pillar" ? `${f.at?.length > 1 ? `${f.at.length} pillars` : "A pillar"} from what's below (or the bed) up to the bridge.` : "Builds up from what's below at 45°, so every layer sits on the one before." },
+      { kind: "note", text: (f) => f.kind === "pillar" ? `${f.at?.length > 1 ? `${f.at.length} pillars` : "A pillar"} from what's below (or the bed) up to the bridge.` : f.kind === "rib" ? `${f.at?.length > 1 ? `${f.at.length} thin walls` : "A thin wall"} from what's below (or the bed) up to the bridge. Snap ${f.at?.length > 1 ? "them" : "it"} off once it's printed.` : "Builds up from what's below at 45°, so every layer sits on the one before." },
     ],
   },
   paint: {

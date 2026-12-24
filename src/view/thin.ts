@@ -83,6 +83,26 @@ function cast(trees: Tree[], o: number[], d: number[], tMin: number, tMax: numbe
   return best;
 }
 
+const treeOf = new WeakMap<BodyMesh, Tree>();
+/**
+ * Where a straight line from inside a body first comes out of it, and by which face; `any`: the first thing in its way,
+ * whichever side of it the line comes from. null when it meets nothing.
+ */
+export function exitFrom(mesh: BodyMesh, o: number[], d: number[], any = false): { t: number; face: number } | null {
+  let tree = treeOf.get(mesh); if (!tree) treeOf.set(mesh, (tree = build(mesh)));
+  let from = 1e-4;
+  for (let i = 0; i < 64; i++) {
+    const hit = cast([tree], o, d, from, Infinity, null, -1); if (!hit) return null;
+    if (any || hit.back) {
+      const g = mesh.faceGroups; let lo = 0, hi = g.length / 2 - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (g[2 * m] <= hit.tri) lo = m; else hi = m - 1; }
+      return { t: hit.t, face: lo };
+    }
+    from = hit.t + 1e-6;
+  }
+  return null;
+}
+
 /** a gap narrower than this fuses shut: about half a line, and never under 0.2 mm (what a well-tuned printer holds) */
 export const gapLimit = (nozzle: number) => Math.max(0.2, nozzle / 2);
 /** what a size may fall short of a limit by and still count as meeting it (float32 corners, what `bulge` leaves) */
@@ -121,24 +141,23 @@ export interface ThinResult {
   /** per body: per triangle, the wall's thickness under it (Infinity: nothing found) and the gap in front of it */
   thick: Map<string, Float32Array>;
   gap: Map<string, Float32Array>;
+  /** …and the triangle of the same body found there (-1: none, or another body's) */
+  thickAt: Map<string, Int32Array>;
+  gapAt: Map<string, Int32Array>;
   /** area of each finding, mm² */
   area: { tooThin: number; oneLine: number; narrowGap: number };
-  /** a point on the worst spot of each kind (to look at) */
-  worst: { tooThin: [number, number, number] | null; oneLine: [number, number, number] | null; narrowGap: [number, number, number] | null };
 }
 
-/** measure every shown body: `nozzle` sets how far to look (walls over two lines and gaps over `gapLimit` are fine) */
-export function measureThin(meshes: BodyMesh[], nozzle: number): ThinResult {
+/** measure every shown body: `nozzle` and the layer height set how far to look (thicker walls and wider gaps are fine) */
+export function measureThin(meshes: BodyMesh[], nozzle: number, layer = 0.2): ThinResult {
   const trees = meshes.map(build);
-  const thick = new Map<string, Float32Array>(), gap = new Map<string, Float32Array>();
+  const thick = new Map<string, Float32Array>(), gap = new Map<string, Float32Array>(), thickAt = new Map<string, Int32Array>(), gapAt = new Map<string, Int32Array>();
   const area = { tooThin: 0, oneLine: 0, narrowGap: 0 };
-  const worst: ThinResult["worst"] = { tooThin: null, oneLine: null, narrowGap: null };
-  let wThin = Infinity, wOne = Infinity, wGap = Infinity;
-  const far = nozzle * 2.5, gapMax = gapLimit(nozzle), eps = slack(nozzle);
+  const far = Math.max(nozzle * 2.5, layer * 3.5), gapMax = gapLimit(nozzle), eps = slack(nozzle);
   const third: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
   for (const tr of trees) {
     const m = tr.mesh, v = m.vertices, ix = m.triangles, n = ix.length / 3;
-    const th = new Float32Array(n).fill(Infinity), gp = new Float32Array(n).fill(Infinity);
+    const th = new Float32Array(n).fill(Infinity), gp = new Float32Array(n).fill(Infinity), ta = new Int32Array(n).fill(-1), ga = new Int32Array(n).fill(-1);
     for (let t = 0; t < n; t++) {
       const a = ix[t * 3] * 3, b = ix[t * 3 + 1] * 3, c = ix[t * 3 + 2] * 3;
       const e1 = [v[b] - v[a], v[b + 1] - v[a + 1], v[b + 2] - v[a + 2]], e2 = [v[c] - v[a], v[c + 1] - v[a + 1], v[c + 2] - v[a + 2]];
@@ -159,40 +178,85 @@ export function measureThin(meshes: BodyMesh[], nozzle: number): ThinResult {
       // in: through the material to the far side (only surfaces seen from inside count)
       const din = [-N[0], -N[1], -N[2]];
       const hin = cast([tr], o, din, 1e-4, far, m, t);
-      if (hin && hin.back) { const f = there(hin, din); if (f.opposed) th[t] = Math.max(0, hin.t + here + f.out); }
+      if (hin && hin.back) { const f = there(hin, din); if (f.opposed) { th[t] = Math.max(0, hin.t + here + f.out); ta[t] = hin.tri; } }
       // out: across the air to the next surface of anything (seen from outside)
       const hout = cast(trees, o, N, 1e-4, gapMax * 1.5, m, t);
-      if (hout && !hout.back) { const f = there(hout, N); if (f.opposed) gp[t] = Math.max(0, hout.t - here + f.out); }
-      if (th[t] < nozzle - eps) { area.tooThin += ar; if (th[t] < wThin) { wThin = th[t]; worst.tooThin = o as [number, number, number]; } }
-      else if (th[t] < nozzle * 2 - eps) { area.oneLine += ar; if (th[t] < wOne) { wOne = th[t]; worst.oneLine = o as [number, number, number]; } }
-      if (gp[t] < gapMax - eps) { area.narrowGap += ar; if (gp[t] < wGap) { wGap = gp[t]; worst.narrowGap = o as [number, number, number]; } }
+      if (hout && !hout.back) { const f = there(hout, N); if (f.opposed) { gp[t] = Math.max(0, hout.t - here + f.out); if (hout.mesh === m) ga[t] = hout.tri; } }
+      if (th[t] < nozzle - eps) area.tooThin += ar;
+      else if (th[t] < nozzle * 2 - eps) area.oneLine += ar;
+      if (gp[t] < gapMax - eps) area.narrowGap += ar;
     }
-    thick.set(m.id, th); gap.set(m.id, gp);
+    thick.set(m.id, th); gap.set(m.id, gp); thickAt.set(m.id, ta); gapAt.set(m.id, ga);
   }
-  return { thick, gap, area, worst };
+  return { thick, gap, thickAt, gapAt, area };
 }
 
-/** vertex colours for one body: red too thin to print, orange one line wide, magenta a gap that'll close up */
-export function thinColors(m: BodyMesh, r: ThinResult, nozzle: number, base: [number, number, number]): Float32Array {
-  const col = new Float32Array(m.vertices.length);
-  for (let i = 0; i < col.length; i += 3) { col[i] = base[0]; col[i + 1] = base[1]; col[i + 2] = base[2]; }
-  const lin = (c: number[]) => c.map((x) => x ** 2.2);
-  const red = lin([0.89, 0.26, 0.22]), orange = lin([0.98, 0.62, 0.18]), magenta = lin([0.78, 0.3, 0.75]);
-  const th = r.thick.get(m.id), gp = r.gap.get(m.id);
-  if (!th || !gp) return col;
-  const gapMax = gapLimit(nozzle), eps = slack(nozzle);
-  // worst wins at a shared corner
-  const rank = new Uint8Array(m.vertices.length / 3);
-  for (let t = 0; t < th.length; t++) {
-    const k = th[t] < nozzle - eps ? 3 : gp[t] < gapMax - eps ? 2 : th[t] < nozzle * 2 - eps ? 1 : 0;
-    if (!k) continue;
-    const c = k === 3 ? red : k === 2 ? magenta : orange;
-    for (let j = 0; j < 3; j++) {
-      const vi = m.triangles[t * 3 + j];
-      if (rank[vi] >= k) continue;
-      rank[vi] = k;
-      for (let q = 0; q < 3; q++) col[vi * 3 + q] = base[q] * 0.15 + c[q] * 0.85;
+/** one thin wall, one thin floor or roof, or one narrow gap: a place on the part, not a triangle */
+export interface ThinSpot {
+  /** wall: upright, drawn as lines side by side · sheet: lying flat, made of layers · gap: between two sides of one body */
+  kind: "wall" | "sheet" | "gap";
+  body: string;
+  /** how thick it is at its thinnest (how wide, a gap), mm */
+  size: number;
+  /** the same as the printer meets it: across a layer for a wall that leans, straight up for a floor that slopes */
+  across: number;
+  at: [number, number, number];
+  /** outward there */
+  normal: [number, number, number];
+  /** one side of it, mm² */
+  area: number;
+  tris: number[];
+  /** the face most of its nearer side is on */
+  face: number;
+}
+
+/**
+ * The places a part is thin or tight, thinnest first. Triangles belong together when they share a corner, and when they
+ * are the two sides of one wall. An upright wall is judged by lines (under two), a flat floor or roof by layers (under
+ * three): 0.6 mm lying down is three layers and sound, 0.6 mm standing up is a single line.
+ */
+export function thinSpots(meshes: BodyMesh[], r: ThinResult, nozzle: number, layer: number): ThinSpot[] {
+  const out: ThinSpot[] = [], eps = slack(nozzle), gapMax = gapLimit(nozzle);
+  for (const m of meshes) {
+    const th = r.thick.get(m.id), gp = r.gap.get(m.id), ta = r.thickAt.get(m.id), ga = r.gapAt.get(m.id); if (!th || !gp || !ta || !ga) continue;
+    const v = m.vertices, ix = m.triangles, nn = m.normals, n = ix.length / 3;
+    const kind = new Uint8Array(n), wide = new Float32Array(n), area = new Float32Array(n), norm = new Float32Array(3 * n);
+    for (let t = 0; t < n; t++) {
+      if (th[t] === Infinity && gp[t] === Infinity) continue;
+      const i = [ix[t * 3] * 3, ix[t * 3 + 1] * 3, ix[t * 3 + 2] * 3], q = [0, 1, 2].map((k) => nn[i[0] + k] + nn[i[1] + k] + nn[i[2] + k]), L = Math.hypot(q[0], q[1], q[2]) || 1;
+      for (let k = 0; k < 3; k++) norm[3 * t + k] = q[k] / L;
+      const a = [0, 1, 2].map((k) => v[i[1] + k] - v[i[0] + k]), b = [0, 1, 2].map((k) => v[i[2] + k] - v[i[0] + k]);
+      area[t] = Math.hypot(a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]) / 2;
+      const up = Math.abs(q[2] / L), flat = up > 0.7071;
+      if (th[t] < Infinity) {
+        const w = flat ? th[t] / up : th[t] / Math.sqrt(1 - up * up);
+        if (w < (flat ? 3 * layer : 2 * nozzle) - eps) { kind[t] = flat ? 2 : 1; wide[t] = w; }
+      }
+      if (gp[t] < gapMax - eps && ga[t] >= 0 && !kind[t]) { kind[t] = 3; wide[t] = gp[t]; }
+    }
+    // the triangles of one place, gathered
+    const up = new Int32Array(n).map((_, i) => i), root = (i: number) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+    const join = (a: number, b: number) => { if (kind[a] && kind[a] === kind[b]) { const x = root(a), y = root(b); if (x !== y) up[x] = y; } };
+    const at = new Map<string, number>();
+    for (let t = 0; t < n; t++) {
+      if (!kind[t]) continue;
+      const o = kind[t] === 3 ? ga[t] : ta[t]; if (o >= 0) join(t, o);
+      for (let j = 0; j < 3; j++) { const i = ix[3 * t + j] * 3, k = `${kind[t]},${Math.round(v[i] * 1e3)},${Math.round(v[i + 1] * 1e3)},${Math.round(v[i + 2] * 1e3)}`, w = at.get(k); if (w === undefined) at.set(k, t); else join(t, w); }
+    }
+    const groups = new Map<number, number[]>();
+    for (let t = 0; t < n; t++) if (kind[t]) { const g = root(t), l = groups.get(g); if (l) l.push(t); else groups.set(g, [t]); }
+    const faceOf = (t: number) => { const g = m.faceGroups; for (let f = 0; f < g.length; f += 2) if (t >= g[f] && t < g[f] + g[f + 1]) return f / 2; return -1; };
+    for (const l of groups.values()) {
+      const total = l.reduce((a, t) => a + area[t], 0) / 2; if (total < 0.25) continue;                        // (a sliver at a corner)
+      const thin = l.reduce((a, t) => (wide[t] < wide[a] ? t : a)), mid = (t: number) => [0, 1, 2].map((k) => (v[ix[3 * t] * 3 + k] + v[ix[3 * t + 1] * 3 + k] + v[ix[3 * t + 2] * 3 + k]) / 3) as [number, number, number];
+      // pinned in the middle of the side the thinnest triangle is on, on the part itself
+      const N = [0, 1, 2].map((k) => norm[3 * thin + k]) as [number, number, number], side = l.filter((t) => norm[3 * t] * N[0] + norm[3 * t + 1] * N[1] + norm[3 * t + 2] * N[2] > 0.3 && wide[t] < wide[thin] * 1.15 + 0.02);
+      const c = [0, 0, 0]; let w = 0; for (const t of side) { const p = mid(t); w += area[t]; for (let k = 0; k < 3; k++) c[k] += area[t] * p[k]; }
+      const near = side.reduce((a, t) => { const d = (x: number) => { const p = mid(x); return Math.hypot(...p.map((q, k) => q - c[k] / w)); }; return d(t) < d(a) ? t : a; }, thin);
+      const shares = new Map<number, number>(); for (const t of side) { const f = faceOf(t); shares.set(f, (shares.get(f) ?? 0) + area[t]); }
+      const k = kind[thin];
+      out.push({ kind: k === 3 ? "gap" : k === 2 ? "sheet" : "wall", body: m.id, size: k === 3 ? gp[thin] : th[thin], across: wide[thin], at: mid(near), normal: N, area: total, tris: l, face: [...shares].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1 });
     }
   }
-  return col;
+  return out.sort((a, b) => a.across - b.across || b.area - a.area);
 }

@@ -31,8 +31,10 @@ for (const phone of [false, true]) {
   const shown = () => page.evaluate(() => !document.body.classList.contains("tl-hidden") && !!window.dadcad.settings.timeline);
   const tapAt = async (x, y) => { phone ? await page.touchscreen.tap(x, y) : await page.mouse.click(x, y); await page.waitForTimeout(250); };
   const tap = async (sel) => { const el = page.locator(sel).first(); phone ? await el.tap() : await el.click(); await page.waitForTimeout(250); };
-  // an empty corner of the view, clear of the model and every button
-  const empty = await page.evaluate(() => { const r = window.dadcad.el.stage.getBoundingClientRect(); return [r.left + r.width * 0.5, r.top + r.height * 0.25]; });
+  // an empty spot of the view, clear of the model and every button (once the view has come to rest: tapped while it was still being
+  // framed, a box was under the finger)
+  let at = "", still = 0; for (let k = 0; k < 60 && still < 3; k++) { const now = await page.evaluate(() => window.dadcad.vp.camera.position.toArray().map((x) => x.toFixed(3)).join()); still = now === at ? still + 1 : 0; at = now; await page.waitForTimeout(100); }
+  const empty = await page.evaluate(() => { const a = window.dadcad, r = a.el.stage.getBoundingClientRect(); for (const y of [0.25, 0.2, 0.3, 0.15]) for (const x of [0.5, 0.6, 0.4, 0.7]) { const q = [r.left + r.width * x, r.top + r.height * y]; if (!a.vp.pick(q[0], q[1], undefined, true) && !a.vp.pick(q[0] + 72, q[1] + 36, undefined, true)) return q; } return [r.left + r.width * 0.5, r.top + r.height * 0.25]; });
   const open = async () => { if (!(await shown())) await tap(".tl-toggle"); };
   const shot = async (n) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/timeline-${label}-${n}.png` }); };
 
@@ -42,6 +44,12 @@ for (const phone of [false, true]) {
   await shot("open");
   await tapAt(empty[0], empty[1]);
   check(!(await shown()), "at the end, a tap on the view puts the timeline away");
+
+  // 1b) something picked: its bar runs along the bottom, and the timeline button is still there to press
+  const face = await page.evaluate(() => { const a = window.dadcad, r = a.el.stage.getBoundingClientRect(); for (let y = 0.3; y < 0.75; y += 0.04) for (let x = 0.2; x < 0.75; x += 0.04) { const q = [r.left + r.width * x, r.top + r.height * y]; if (a.vp.pick(q[0], q[1], undefined, true)?.kind === "face" && document.elementFromPoint(q[0], q[1])?.tagName === "CANVAS") return q; } return null; });
+  await tapAt(face[0], face[1]); await page.waitForTimeout(900);
+  check(await page.evaluate(() => { const t = document.querySelector(".tl-toggle"), r = t.getBoundingClientRect(), bar = document.querySelector(".context-bar.on")?.getBoundingClientRect(); return !!bar && getComputedStyle(t).visibility === "visible" && (r.bottom <= bar.top + 1 || r.left >= bar.right - 1); }), "with a face picked, the timeline button stands clear of its bar");
+  await page.evaluate(() => window.dadcad.backStep()); await page.waitForTimeout(500);
 
   // 2) at the end: a tap inside the timeline (on its bare strip) leaves it open
   await open();

@@ -65,7 +65,7 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
 - **Easy to read.** Geist type with Geist Mono for every number, big tap targets, light and dark themes that follow your device, and four sizes for buttons and text.
 - **Icons you can read at a glance:** shaded, ink-outlined drawings — a block with its edge rounded for Fillet, a slab pulled up for Extrude, a bored block for Hole, flat front-on drawings for sketch tools and constraints — so you see what each does before you read its name.
 - **Settings in tabs:** Printer, Display, Snapping, This part and About. Pick your printer from the list (Bambu Lab, Prusa, Creality, Elegoo…) and the bed size is set for the export check, Fit to bed and the floor grid — or choose **Custom** and type in any bed's width, depth and height.
-- **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Mass & Size, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
+- **Menus where you'd look:** long-press (or right-click) a body for *Move / Copy, Pattern, Mirror, Hide, See-through, Round or Bevel all edges, Rename, Size & weight, Delete*; a sketch for *Edit, Extrude, Revolve, Hide, Rename, Delete*; a timeline step to edit, rename, suppress, delete or roll back to it.
 
 ### Start in seconds
 
@@ -181,8 +181,10 @@ References to build on, from the **Construct** button. They aren't part of the s
 ### Ready for the printer
 
 <p align="center">
-  <img src="docs/screenshots/desk-print-check.png" width="49%" alt="Print check on the shelf bracket with layer lines drawn on it: a bend on the shelf runs along the layers (green), a pull on top of the wall leg runs across them (red), with Turn it">
-  <img src="docs/screenshots/desk-avoid-supports.png" width="49%" alt="Avoid supports on the bracket: two spots need support, Fix all 2, each sideways hole with a Teardrop button, and a first-layer chamfer as a nice-to-have">
+  <img src="docs/screenshots/desk-print-check.png" width="49%" alt="Print check on the shelf bracket: 1 thing to fix first, Lay it on its back with Turn it, then three numbered lines with a Fix each; the same numbers are pinned on the part">
+  <img src="docs/screenshots/desk-print-card.png" width="49%" alt="The first line opened: Shelf hangs in the air, a small drawing of what goes wrong and what works, why, and three ways out: Lay it on its back, Fill underneath at 45°, Leave it, I'll use supports">
+  <img src="docs/screenshots/desk-test-print.png" width="49%" alt="Test print: one screw hole of the bracket cut out by itself in four sizes, each marked with its size, about 3 g of plastic">
+  <img src="docs/screenshots/desk-strength.png" width="49%" alt="Strength: the layers drawn on the bracket and a pull marked on its shelf, which pulls the layers apart, with Turn it the strong way">
 </p>
 <p align="center">
   <img src="docs/screenshots/desk-paint.png" width="74%" alt="Painting the Pi case for a multi-colour print: its front face picked and painted black from a row of filament colours, the lid's top already white">
@@ -191,16 +193,16 @@ References to build on, from the **Construct** button. They aren't part of the s
 - **Export 3MF** (best for slicers — every body its own object, with its colour), **STL** or **STEP**; draft, normal or fine. On a phone or tablet, **Send it → Share** hands the file to the share sheet — straight into the slicer app, AirDrop or Files — instead of a download you then have to find.
 - **Printed versions.** Every STL or 3MF you export keeps a snapshot of the part as it was, with a picture and a note you can add later ("too tight", "perfect"). *File → Printed versions* lists them: open one as a copy to compare, or put the part back to it (one undo).
 - **Clean thread files.** Threads are exported from the same even grid the view draws them with, stitched watertight to the faces beside them: no folded triangles, and an M8 bolt exports in under half a second.
-- **A quick check before every STL / 3MF:** a closed solid, no overlapping bodies, no walls too thin, nothing that needs support, a sensible size (a 2 mm part was probably drawn in inches), fits your bed, no text too small. All green goes straight through; otherwise each line has a *Fix* (or *Show me*), and *Export anyway* is always there. Your printer's bed, nozzle and layer height are in Settings.
+- **A quick check before every STL / 3MF:** the Print check, on its own. All good goes straight through; otherwise it says what won't come out right, with a *Fix* for each, and *Export anyway* is always there.
 - **Multi-colour 3MF:** painted faces and bodies of different colours come out as a 3MF colour group, with every triangle also painted the way PrusaSlicer, Bambu Studio and OrcaSlicer read it — each colour on its own filament, numbered in the Export dialog.
-- **Print check** (`P`): overhangs shaded amber → red, faces on the bed in teal, for the steepest overhang your printer manages (measured from straight up: 0° is an upright wall, 90° a flat ceiling); overhang area, bed contact, height, footprint and a brim hint.
-- **Layer lines and loads:** Print check draws the layer lines on the model as it sits. Mark how the part gets used — a **pull**, a **bend** or a **twist** on a face — and it says whether that runs along the layers (strong) or across them (it can split along a layer at a fraction of the plastic's strength), with *Turn it* to lay it the strong way.
-- **Avoid supports** counts the spots that would need support and fixes them in one tap — or one at a time: a **teardrop** roof for a sideways hole, a **45° fill** under a ledge, **pillars** under a long bridge (as many as it takes to get each span under 10 mm), a **45° slope** under a flat overhang with no wall to grow from, and **chamfers instead of rounds** on edges that face down. Spots only turning the part will fix are kept apart, with a way to Print check; tap any spot to see it and why. Each fix is an ordinary step.
-- **Best orientation** ranks the ways up (strength first when you've marked loads, then least support, most bed contact, lowest height), and **Lay flat on a face** turns a part onto the face you tap.
-- **Print-in-place gaps:** for hinges, chains and anything printed assembled — every pair of bodies closer than your printer's smallest gap is listed, with the faces to open up.
+- **Print check** (`P`) reads the part the way a printer will and lists what to put right, worst first: *3 things to fix first*. Each has a number, and the same number is pinned to the spot on the part. Tap one and it opens with a small picture of what goes wrong and what works, a sentence or two on why, and where DadCAD can do it, a button that does: a 45° fill under a ledge, a pillar or a thin snap-off wall under a bridge, a pointed top for a sideways hole, a thicker wall, a bevel where a round starts on the bed. Each fix is an ordinary step. *It's meant to be* takes one off the list. What it looks for: a closed solid, a part that fits your printer and stands on the bed, anything hanging in the air, walls, slots, pins, holes and text that are too small, and parts so close that they print as one.
+- **Which way up:** when the part prints better another way, the check says so at the top (*Lay it on its back. Clears 2 and 3*) and turns it for you.
+- **Strength:** a print splits most easily between its layers. Mark a **pull**, a **bend** or a **twist** on a face and the check draws the layers and says whether they run with it or across it.
+- **Test print:** tap a hole, a peg, a thread or a clip and DadCAD cuts out just that piece, in up to seven sizes, each marked with its number. A few grams and a quarter of an hour, instead of the whole part. Say which one fits and that size goes into the design, or into every export for this printer.
+- **Calibrate your printer** (Settings → Printer): three small prints find out how much tighter holes come out upright and on their side, how much room threads need, and the steepest slope and longest bridge it manages. Exports and the Print check go by what you found.
+- **One set of rules.** The check before an export is the same check, so the two never disagree. Every limit, and where it comes from, is in [What the Print check goes by](docs/printing.md).
 - **Fits that fit:** Hole → Fit adds the right room for what goes in it; threads carry a print clearance; heat-set insert and nut-trap holes are sized for the real hardware.
-- **Calibrated for your printer:** turn on *Automatically Adjust Tolerances for My Printer* when exporting. Every round hole in the STL or 3MF is widened by the *Tolerance Adjustment* you measured from a test print, and every thread (Thread steps and tapped holes) gets the *Thread Tolerance Adjustment* added to its clearance on each side. Your design keeps its true sizes, and STEP stays exact.
-- **Thin walls & small details** (Inspect): paints walls too thin to print red (under one line of your nozzle), walls only one line wide orange and gaps that will fuse magenta (under about half a line, never under 0.2 mm), with the area of each and a tap to look at the worst spot. A wall is measured to its true surface, so a round 0.8 mm wall reads 0.8; sharp edges — a thread's crests, a chamfer's tip — aren't walls and aren't flagged.
+- **Adjust for my printer**, when you export: every round hole in the STL or 3MF is made wider, and every thread looser, by what your printer needs. Your design keeps its true sizes, and STEP stays exact.
 - **Reference bodies** are drawn ghosted and never exported — a board, a motor or the thing your part clips onto, there to design round. Any body can be made one (long-press → *Reference*).
 
 ### Threads, gears, hinges and more
@@ -233,14 +235,15 @@ References to build on, from the **Construct** button. They aren't part of the s
 
 ### Inspect
 
+Three tools: **Measure**, **Section** and the [Print check](#ready-for-the-printer).
+
 <p align="center">
   <img src="docs/screenshots/desk-section.png" width="74%" alt="A section through the M10 bolt, washer and nut: the cut faces hatched in each body's colour, showing the threads engaged, and the cut's tab on the model to drag it through the part">
 </p>
 
-- **Measure** distances, diameters, lengths, areas and angles: tap two faces, edges or bodies for the shortest distance between them, drawn on the model where it is, with how far that runs along X, Y and Z. Two holes (or a hole and a rim) give center to center — hole spacing; flat faces and straight edges give the angle between them.
-- **Section view** with a live slider; the cut faces are hatched in each body's colour.
-- **Mass & Size:** volume, area, bounding box, centre of mass and **print weight** by material.
-- **Overlaps** between bodies; **see-through** bodies and **X-ray** (`X`) to look inside.
+- **Measure** (`M`) starts with the whole part: its size and what it weighs in your plastic. Tap one thing and it says what it is: *Round hole Ø5.2 mm, 12 deep*, *Wall 2 mm thick here*. Tap two for how far apart they are, drawn on the part, with how far that runs along X, Y and Z; two holes give centre to centre, two flat faces the angle between them.
+- **Section** cuts the part open from the front, the side or the top. Drag the slider, or tap the part to cut there; a hole is cut through its middle. The cut is hatched in each body's colour, with its area.
+- **See-through** bodies and **X-ray** (`X`) to look inside without cutting.
 
 ### Meshes become editable parts
 
@@ -503,7 +506,7 @@ unraid/         Unraid container template
 
 ## Honest limitations
 
-- **The print checks are rules of thumb, and Section's area comes from the drawn mesh.** Thin walls counts lines as wide as the nozzle (slicers draw a 0.4 mm nozzle's line 0.42–0.45 mm wide), Avoid supports lists every sideways hole from Ø2 mm though small ones usually print round, and a section's area on a round part reads up to about 0.3% under.
+- **The Print check goes by rules of thumb**, for ordinary plastic on an ordinary printer ([the list](docs/printing.md)). It counts lines as wide as the nozzle (slicers draw a 0.4 mm nozzle's line 0.42–0.45 mm wide), and *Strength* says which way is stronger, not how much it holds. A section's area on a round part reads up to about 0.3% under.
 - **Edge/face references are geometric, not topological.** Big upstream changes can make a fillet or shell lose its selection; DadCAD warns you and you re-pick.
 - **Threads are heavy geometry.** An M8 bolt's thread builds in a few hundredths of a second on a laptop and exports in under half a second, but a long fine thread's STL can be large. They're cached, so it only happens when something upstream changes.
 - **Linked projections match by position and type.** If an upstream change turns the edge you projected into a different kind of curve (or removes it), the link is marked broken rather than guessed — re-project it.

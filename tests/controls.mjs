@@ -173,14 +173,14 @@ async function run(R) {
       await page.evaluate(() => { const a = window.dadcad; if (a.mode !== "model") a.exitMode(false); a.newProject(); });
       await idle();
       await page.evaluate((b) => { const a = window.dadcad; a.doc.features.push(b); a.commit("setup"); }, BOX("b1", 40, 30, 20)); await idle();
-      await page.evaluate(() => window.dadcad.enterSection()); await page.waitForTimeout(700);
+      await page.evaluate(() => window.dadcad.sectionView.enter()); await page.waitForTimeout(700);
       const t = (await probe()).find((c) => c.key === "section.offset");
       if (!t) fail("section: no plane tab");
       else {
         const who = await whoAt([t.x, t.y]);
         if (!who.startsWith(t.id)) fail(`section: a finger on the tab gets ${who}`);
         await drag([t.x, t.y], [t.x + t.u[0] * 36, t.y + t.u[1] * 36]); await page.waitForTimeout(400);
-        const v = await page.evaluate(() => window.dadcad.sectionState.offset);
+        const v = await page.evaluate(() => window.dadcad.sectionView.offset);
         if (!(v > t.value)) fail(`section: dragging the tab didn't move the plane (${t.value} → ${v})`);
         else console.log(`  ok   ${R.label}: section — tab moves the plane`);
       }

@@ -16,7 +16,8 @@ import { capture } from "../ui/dom";
 
 /** "surface": like "plane", but round (cylindrical) faces count too — for things that can wrap round them */
 /** `line`: straight / round edges, round faces and construction axes; `point`: corners, edges and construction points */
-export type PickFilter = "none" | "any" | "face" | "planarFace" | "edge" | "body" | "plane" | "surface" | "profile" | "cylFace" | "line" | "point";
+/** "pushFace": a face Push/Pull can move, flat or round */
+export type PickFilter = "none" | "any" | "face" | "planarFace" | "pushFace" | "edge" | "body" | "plane" | "surface" | "profile" | "cylFace" | "line" | "point";
 
 export type Pick =
   | { kind: "face"; body: string; index: number; point: Vec3; normal: Vec3; faceType: string }
@@ -30,6 +31,19 @@ export type Pick =
   | { kind: "construct"; id: string; shape: "plane" | "axis" | "point"; point: Vec3 }
   /** a corner of a body */
   | { kind: "vertex"; body: string; point: Vec3 };
+
+/** do two picks name one thing? */
+export function samePick(a: Pick, b: Pick) {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "profile") return a.sketch === (b as any).sketch && Math.hypot(a.seed[0] - (b as any).seed[0], a.seed[1] - (b as any).seed[1]) < 1e-6;
+  if (a.kind === "face" || a.kind === "edge") return a.body === (b as any).body && a.index === (b as any).index;
+  if (a.kind === "body") return a.body === (b as any).body;
+  if (a.kind === "stdPlane") return a.name === (b as any).name;
+  if (a.kind === "sketch") return a.sketch === (b as any).sketch;
+  if (a.kind === "construct") return a.id === (b as any).id;
+  if (a.kind === "vertex") return a.body === (b as any).body && Math.hypot(a.point[0] - (b as any).point[0], a.point[1] - (b as any).point[1], a.point[2] - (b as any).point[2]) < 1e-6;
+  return false;
+}
 
 export interface InputHandler {
   /** return true to consume the gesture */
@@ -440,7 +454,7 @@ export class Viewport {
       this.applyVisual(b, visual(m.id));
     }
     this.rankDepth(meshes.map((m) => m.id));
-    if (this.overhang != null || this.tint || meshes.some((m) => m.faceColors)) this.applyOverhang();
+    if (this.overhang != null || meshes.some((m) => m.faceColors)) this.applyOverhang();
     this.clearHighlights();
     if (this.markObjs.length) this.setMarks([]); // they'd point at the old meshes
     this.updateGridForScene();
@@ -523,14 +537,14 @@ export class Viewport {
   }
   refreshVisuals(visual: (id: string) => BodyVisual) {
     for (const b of this.bodies.values()) this.applyVisual(b, visual(b.id));
-    if (this.overhang != null || this.tint || [...this.bodies.values()].some((b) => b.mesh.faceColors)) this.applyOverhang();
+    if (this.overhang != null || [...this.bodies.values()].some((b) => b.mesh.faceColors)) this.applyOverhang();
     this.requestRender();
   }
   private applyVisual(b: BodyObj, v: BodyVisual) {
     b.group.visible = v.visible;
     const mat = b.solid.material as THREE.MeshStandardMaterial;
     b.solid.userData.baseColor = v.color;
-    mat.color.set(this.overhang != null || this.tint || b.mesh.faceColors ? 0xffffff : v.color);
+    mat.color.set(this.overhang != null || b.mesh.faceColors ? 0xffffff : v.color);
     if (b.zebra) { (b.zebra.material as THREE.MeshStandardMaterial).color.set(v.color); b.zebra.visible = !v.ghost && this.overhang == null; }
     mat.transparent = !!v.ghost; mat.opacity = v.reference ? 0.32 : v.ghost ? 0.25 : 1; mat.depthWrite = !v.ghost;
     const em = b.edges.material as THREE.LineBasicMaterial;
@@ -596,6 +610,17 @@ export class Viewport {
   }
   bodyIds() { return [...this.bodies.keys()]; }
   getBodyMesh(id: string) { return this.bodies.get(id)?.mesh; }
+  /** the face of a body that's at a point on it (-1: none is) */
+  faceAt(id: string, p: Vec3): number {
+    const m = this.getBodyMesh(id); if (!m) return -1;
+    const t = new THREE.Triangle(), at = new THREE.Vector3(...p), q = new THREE.Vector3(), V = (v: THREE.Vector3, i: number) => v.set(m.vertices[3 * i], m.vertices[3 * i + 1], m.vertices[3 * i + 2]);
+    let best = -1, near = 1 + 0.02 * Math.hypot(...[0, 1, 2].map((k) => m.bbox[1][k] - m.bbox[0][k]));
+    for (let f = 0; f < m.faceGroups.length / 2; f++) for (let k = m.faceGroups[2 * f]; k < m.faceGroups[2 * f] + m.faceGroups[2 * f + 1]; k++) {
+      V(t.a, m.triangles[3 * k]); V(t.b, m.triangles[3 * k + 1]); V(t.c, m.triangles[3 * k + 2]);
+      const d = t.closestPointToPoint(at, q).distanceTo(at); if (d < near) { near = d; best = f; }
+    }
+    return best;
+  }
 
   sceneBox(): THREE.Box3 {
     const box = new THREE.Box3();
@@ -676,17 +701,14 @@ export class Viewport {
   private overhang: number | null = null;
   /** shade down-facing surfaces steeper than `maxAngle` (deg from vertical); null turns it off */
   setOverhang(maxAngle: number | null) { this.overhang = maxAngle; this.applyOverhang(); }
-  /** per-body vertex colours worked out elsewhere (the thin-wall check); null puts the bodies' own colours back */
-  private tint: ((m: BodyMesh, base: [number, number, number]) => Float32Array) | null = null;
-  setTint(fn: ((m: BodyMesh, base: [number, number, number]) => Float32Array) | null) { this.tint = fn; this.applyOverhang(); }
   private applyOverhang() {
     const all = [...this.bodies.values()].filter((b) => b.group.visible).map((b) => b.mesh);
     for (const b of this.bodies.values()) {
       const mat = b.solid.material as THREE.MeshStandardMaterial;
       const g = b.solid.geometry;
       const base = String(b.solid.userData.baseColor ?? "#7aa2c9");
-      if (b.zebra) b.zebra.visible = this.overhang == null && !this.tint; // stripes would hide the shading
-      if ((this.overhang == null && !this.tint) || !b.group.visible) {
+      if (b.zebra) b.zebra.visible = this.overhang == null; // stripes would hide the shading
+      if (this.overhang == null || !b.group.visible) {
         if (b.mesh.faceColors) {
           // painted faces: a colour per face, the body's own on the rest
           g.setAttribute("color", new THREE.BufferAttribute(paintColors(b.mesh, base), 3));
@@ -700,7 +722,7 @@ export class Viewport {
         continue;
       }
       const c = new THREE.Color(base);
-      g.setAttribute("color", new THREE.BufferAttribute(this.tint ? this.tint(b.mesh, [c.r, c.g, c.b]) : overhangColors(b.mesh, all, [c.r, c.g, c.b], this.overhang!), 3));
+      g.setAttribute("color", new THREE.BufferAttribute(overhangColors(b.mesh, all, [c.r, c.g, c.b], this.overhang), 3));
       if (!mat.vertexColors) { mat.vertexColors = true; mat.needsUpdate = true; }
       mat.color.set(0xffffff);
     }
@@ -843,11 +865,38 @@ export class Viewport {
   clearHighlights() { this.setHover(null); this.setSelection([]); }
   /** findings painted on the model (too-close faces, overhangs to fix): they stay while the selection changes */
   private markObjs: THREE.Object3D[] = [];
-  setMarks(marks: { pick: Pick; color: string; strong?: boolean }[]) {
+  setMarks(marks: { pick: Pick; color: string; strong?: boolean; /** only these triangles of the body */ tris?: number[] }[]) {
     for (const o of this.markObjs) { this.overlayGroup.remove(o); disposeObj(o); }
     this.markObjs = [];
-    for (const m of marks) { const o = this.highlightObj(m.pick, new THREE.Color(m.color), m.strong); if (o) { this.markObjs.push(o); this.overlayGroup.add(o); } }
+    for (const m of marks) {
+      const color = new THREE.Color(m.color), o = m.tris ? this.trisObj((m.pick as { body: string }).body, m.tris, color, m.strong) : this.highlightObj(m.pick, color, m.strong);
+      if (o) { this.markObjs.push(o); this.overlayGroup.add(o); }
+    }
     this.requestRender();
+  }
+  /** some of a body's triangles, lit like a face (a thin wall is a place, not a face) */
+  private trisObj(body: string, tris: number[], color: THREE.Color, strong = false): THREE.Object3D | null {
+    const b = this.bodies.get(body); if (!b) return null;
+    const o = this.faceObj(b, 0, color, strong ? 0.6 : 0.35), ix = new Uint32Array(tris.length * 3), t = b.mesh.triangles;
+    tris.forEach((k, i) => { ix[3 * i] = t[3 * k]; ix[3 * i + 1] = t[3 * k + 1]; ix[3 * i + 2] = t[3 * k + 2]; });
+    o.geometry.setIndex(new THREE.BufferAttribute(ix, 1));
+    return o;
+  }
+  /**
+   * Is the part itself in the way of seeing `p` when looking from the direction `from`? What `p` is just under (a spot
+   * inside a thin post, the far side of a thin wall) doesn't count: `skin` mm of it.
+   */
+  blocked(p: Vec3, from: Vec3, skin = 1.5): boolean {
+    const solids = [...this.bodies.values()].filter((b) => b.group.visible && !(b.solid.material as THREE.Material).transparent).map((b) => b.solid);
+    if (!solids.length) return false;
+    const d = new THREE.Vector3(...from).normalize(), size = this.sceneBox().getSize(new THREE.Vector3()).length() || 1;
+    const rc = new THREE.Raycaster(new THREE.Vector3(...p).addScaledVector(d, size * 1e-4), d, size * 1e-3, size * 4);
+    return rc.intersectObjects(solids, false).some((h) => ((h.face?.normal.dot(d) ?? 0) <= 0 || h.distance > skin) && (!this.section || this.clip.distanceToPoint(h.point) >= -1e-6));
+  }
+  /** is `p` hidden behind the part as you look at it now? */
+  behind(p: Vec3): boolean {
+    const c = this.camera.position, v: Vec3 = this.isOrtho ? this.viewDir() : [c.x - p[0], c.y - p[1], c.z - p[2]];
+    return this.blocked(p, v);
   }
 
   /** a measured span drawn over the model: a line from one point to another, a dot at each end (Measure) */
@@ -864,6 +913,24 @@ export class Viewport {
       l.renderOrder = 6; dots.renderOrder = 6;
       l.add(dots);
       this.spanObj = l; this.overlayGroup.add(l);
+    }
+    this.requestRender();
+  }
+
+  private spotObj: LineSegments2 | null = null;
+  /** a box round the spot a test print is cut out of (null: none), seen through the part */
+  setSpot(lo: Vec3 | null, hi?: Vec3) {
+    if (this.spotObj) { this.overlayGroup.remove(this.spotObj); disposeObj(this.spotObj); this.spotObj = null; }
+    if (lo && hi) {
+      const g = 1e-3 * Math.hypot(...[0, 1, 2].map((i) => hi[i] - lo[i])), c = (i: number): number[] => [i & 1 ? hi[0] + g : lo[0] - g, i & 2 ? hi[1] + g : lo[1] - g, i & 4 ? hi[2] + g : lo[2] - g];
+      const mat = new LineMaterial({ color: C.guide.getHex(), linewidth: 2.5, depthTest: false, transparent: true });
+      mat.resolution.set(this.cssW, this.cssH);
+      const l = new LineSegments2(new LineSegmentsGeometry().setPositions([[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]].flatMap(([a, b]) => [...c(a), ...c(b)])), mat);
+      const box = new THREE.BoxGeometry(...([0, 1, 2].map((i) => hi[i] - lo[i] + 2 * g) as Vec3)).translate(...([0, 1, 2].map((i) => (lo[i] + hi[i]) / 2) as Vec3));
+      const fill = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: C.guide, transparent: true, opacity: 0.14, depthTest: false, depthWrite: false }));
+      l.raycast = () => {}; fill.raycast = () => {};
+      fill.renderOrder = 5; l.renderOrder = 6;
+      l.add(fill); this.spotObj = l; this.overlayGroup.add(l);
     }
     this.requestRender();
   }
@@ -1495,7 +1562,7 @@ export class Viewport {
       }
       if (filter === "edge") return null;
     }
-    let fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : "any");
+    let fh = this.pickFace(rc, filter === "body" ? "any" : filter === "planarFace" ? "planarFace" : filter === "cylFace" ? "cylFace" : filter === "pushFace" ? "surface" : "any");
     if (!fh && filter === "cylFace") {
       // a tap on a hole's rim lands on the flat face round it: look a few pixels about for the hole's wall
       const r2 = new THREE.Raycaster();
@@ -1941,6 +2008,41 @@ export class Viewport {
     for (const o of hide) o.visible = false;
     const layerH = LAYERS.h.value; LAYERS.h.value = 0;
     const bg = this.scene.background; this.scene.background = null;
+    try { return this.shoot(this.scene, cam, w, h, type); }
+    finally {
+      this.scene.background = bg;
+      for (const o of hide) o.visible = true;
+      LAYERS.h.value = layerH;
+      this.scene.remove(cam);
+      this.requestRender();
+    }
+  }
+  /**
+   * A picture of something that isn't in the view (a test print, a gauge): its meshes with their outlines, as big as they
+   * fit. `from`: where it's looked at from.
+   */
+  pictureOf(meshes: BodyMesh[], w = 320, h = 200, from: Vec3 = [0.3, -1, 0.95], color = "#7aa2c9"): string | null {
+    if (!meshes.length) return null;
+    const scene = new THREE.Scene(), made: { dispose(): void }[] = [], look = new THREE.Vector3(...from).normalize(), cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+    const right = new THREE.Vector3(0, 0, 1).cross(look).normalize(), up = look.clone().cross(right), box = [Infinity, Infinity, -Infinity, -Infinity], all = new THREE.Box3(), v = new THREE.Vector3();
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8c9aa6, 1.6));
+    const light = new THREE.DirectionalLight(0xffffff, 1.6); light.position.copy(look).addScaledVector(right, -0.5).addScaledVector(up, 0.7); scene.add(light);
+    for (const m of meshes) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(m.vertices, 3)); g.setAttribute("normal", new THREE.BufferAttribute(m.normals, 3)); g.setIndex(new THREE.BufferAttribute(m.triangles, 1));
+      const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 }), edges = m.edges.length ? new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(m.edges, 3)) : new THREE.EdgesGeometry(g, 35), line = new THREE.LineBasicMaterial({ color: C.edge, transparent: true, opacity: 0.8 });
+      made.push(g, mat, edges, line); scene.add(new THREE.Mesh(g, mat), new THREE.LineSegments(edges, line));
+      for (let i = 0; i < m.vertices.length; i += 3) { v.set(m.vertices[i], m.vertices[i + 1], m.vertices[i + 2]); all.expandByPoint(v); const x = v.dot(right), y = v.dot(up); box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y); }
+    }
+    const mid = all.getCenter(new THREE.Vector3()), r = all.getSize(new THREE.Vector3()).length(), half = Math.max((box[2] - box[0]) / 2, ((box[3] - box[1]) / 2) * (w / h)) * 1.06;
+    // (looked at along `look`, the middle of what's seen in the middle of the picture)
+    mid.addScaledVector(right, (box[0] + box[2]) / 2 - mid.dot(right)).addScaledVector(up, (box[1] + box[3]) / 2 - mid.dot(up));
+    cam.left = -half; cam.right = half; cam.top = (half * h) / w; cam.bottom = (-half * h) / w; cam.near = 0.01; cam.far = 4 * r;
+    cam.up.set(0, 0, 1); cam.position.copy(mid).addScaledVector(look, 2 * r); cam.lookAt(mid); cam.updateProjectionMatrix();
+    try { return this.shoot(scene, cam, w, h, "image/png"); } finally { for (const x of made) x.dispose(); }
+  }
+  /** a scene drawn off screen, at twice the size and scaled down */
+  private shoot(scene: THREE.Scene, cam: THREE.Camera, w: number, h: number, type: "image/webp" | "image/png"): string {
     const clip = this.renderer.localClippingEnabled; this.renderer.localClippingEnabled = false;
     const prevColor = this.renderer.getClearColor(new THREE.Color()), prevAlpha = this.renderer.getClearAlpha();
     const S = 2, W = w * S, H = h * S;
@@ -1951,16 +2053,12 @@ export class Viewport {
       this.renderer.setClearColor(0x000000, 0);
       this.renderer.setRenderTarget(rt);
       this.renderer.clear();
-      this.renderer.render(this.scene, cam);
+      this.renderer.render(scene, cam);
       this.renderer.readRenderTargetPixels(rt, 0, 0, W, H, px);
     } finally {
       this.renderer.setRenderTarget(null);
       this.renderer.setClearColor(prevColor, prevAlpha);
       this.renderer.localClippingEnabled = clip;
-      this.scene.background = bg;
-      for (const o of hide) o.visible = true;
-      LAYERS.h.value = layerH;
-      this.scene.remove(cam);
       rt.dispose();
       this.requestRender();
     }

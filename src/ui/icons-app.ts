@@ -274,3 +274,19 @@ I.fit = () => {
   shape(b, rr(6.5, 6.5, 13.5, 13.5, 1.4), "l");
   return b;
 };
+
+// ---------------------------------------------------------------- the Print check's test print
+I.testPrint = () => {
+  // one spot on its own, in three sizes side by side: the holes a little bigger each time
+  const b = ic();
+  [0.6, 7.2, 13.8].forEach((x, k) => { shape(b, rr(x, 6, x + 5.6, 15.4, 1.1), "l"); shape(b, ring(x + 2.8, 10.4, 1 + 0.42 * k, 20), "p"); });
+  line(b, [[1, 18.4], [19, 18.4]]);
+  return b;
+};
+I.tap = () => {
+  // a fingertip on a surface, and the ring it leaves
+  const b = ic();
+  thin(b, circ(8, 6.6, 4.6, 30).slice(3, 28));
+  shape(b, round([[6.4, 6.6], [6.4, 5.2], [9.4, 5.2], [9.4, 10], [15.8, 11.4], [16.4, 13.2], [14.8, 19], [8.4, 19], [3.6, 13.6], [4.6, 12.2], [6.4, 13.2]], 1.4), "l");
+  return b;
+};

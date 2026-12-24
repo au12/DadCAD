@@ -25,16 +25,18 @@ const kinds = (l: any[]) => l.map((i) => i.kind).sort().join(",");
   }
 }
 {
-  // a 30 mm bridge between two posts: pillars under it, then nothing left to bridge
+  // a 30 mm bridge between two posts: walls under it, then nothing left to bridge; and the pillars of v0.28 still build
   const base = [box("a", 10, 10, 20, { at: [-20, 0, 0] }), box("b", 10, 10, 20, { at: [20, 0, 0], op: "join", targets: ["a"] }), box("beam", 50, 10, 5, { at: [0, 0, 20], op: "join", targets: ["a"] })];
   const t = await build(base);
   const br = issues(t, ["a"]).find((i) => i.kind === "bridge");
-  check("a long bridge is found with a pillar fix", !!br && Math.abs(br.size - 30) < 0.1 && br.fix?.kind === "pillar" && br.fix.at.length === 2, JSON.stringify(br?.fix));
+  check("a long bridge is found with a fix", !!br && Math.abs(br.size - 30) < 0.1 && br.fix?.kind === "rib" && br.fix.at.length === 2, JSON.stringify(br?.fix));
   if (br) {
-    const aid = { id: "pa", name: "Pillar", type: "printAid", kind: "pillar", face: br.fix.face, size: String(br.fix.size), at: br.fix.at };
+    const aid = { id: "pa", name: "Walls", type: "printAid", kind: "rib", face: br.fix.face, size: String(br.fix.size), at: br.fix.at, along: br.fix.along };
     const t2 = await build([...base, aid]);
     const left = issues(t2, ["a"]).filter((i) => i.kind === "bridge");
-    check("pillars break the bridge into short spans", !t2.problems.length && !left.length && t2.volume("a") > t.volume("a"), kinds(left) + t2.problems.join(";"));
+    check("walls break the bridge into short spans", !t2.problems.length && !left.length && t2.volume("a") > t.volume("a"), kinds(left) + t2.problems.join(";"));
+    const old = await build([...base, { id: "pp", name: "Pillar", type: "printAid", kind: "pillar", face: br.fix.face, size: "4", at: br.fix.at }]);
+    check("a part with pillars from before still builds", !old.problems.length && Math.abs(old.volume("a") - t.volume("a") - 2 * Math.PI * 4 * 20) < 0.01, `${old.volume("a") - t.volume("a")} ${old.problems.join(";")}`);
   }
 }
 {

@@ -13,7 +13,8 @@ import type {
   BoolOp, CadDoc, ConstructGeom, EdgeRef, FaceRef, Feature, PlaneDef, ProjLink, SketchFeature, ThreadSpec, Vec3,
 } from "../core/types";
 import { activeFeatures, fillStamp, isConstructId } from "../core/types";
-import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, yDir } from "../core/vec";
+import { add, angleInArc, cross, dot, norm, scale, sub, toLocal, toWorld, turnAbout, yDir } from "../core/vec";
+import { rotationTo } from "../view/print";
 import { chainFrom, primPts, primSig, projectConstruct, syncSplineEnds, type ProjPrim } from "../sketcher/ops";
 import { curveBeziers } from "../core/spline";
 import { around, sector } from "./around";
@@ -25,11 +26,17 @@ import { constructPoint, namedOrConstructAxis, namedOrConstructPlane, resolveCon
 import { librarySolid } from "./library";
 import { scadSolid } from "./scadbuild";
 import { runScad, scadParams } from "../core/scad";
+import { nearByMesh } from "./pairs";
 import { fastCombine, fastReady, moveMesh, shiftMat, turnMat, type FaceMesh, type FastOp, type Mat34 } from "./fastbool";
 import { hollow } from "./hollow";
+import { printSpots, type PrintIssue, type Reading } from "./printspots";
+export type { PrintIssue } from "./printspots";
 import { pushedAlong } from "./push";
 import { taper } from "./taper";
 import { weigh } from "./verify";
+import { aboutEdge, aboutFace } from "./about";
+import { pushRound, roundOf, type Round } from "./round";
+import type { About } from "../core/measure";
 import { again, blend, blendMany, careful, edgesGone, mostFor, notSmooth, roundedOnly, type BlendKind } from "./blend";
 import { stripBeside } from "./narrow";
 
@@ -368,6 +375,7 @@ export function cylOf(face: Face): Cylinder {
 /** true when the material surrounds the cylinder (a hole), false for a shaft/boss */
 export const cylinderIsInternal = (face: Face): boolean => cylOf(face).internal;
 
+const near3 = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-6;
 /** outward normal (the face's orientation counted) */
 export function faceNormal(f: Face, at?: Vec3): Vec3 {
   return norm(at ? f.normalAt(at) : f.normalAt());
@@ -491,6 +499,8 @@ export class Engine {
   static recentFaces = 20_000;
   /** draw the bodies (their meshes for the view) at the end of each evaluate — off for an engine that only checks */
   meshes = true;
+  /** a size as typed in a step, worked out (mm) */
+  number(e: string): number { return evaluate(e, this.ctx); }
   /** told which step is being built, or drawn, as each begins: if it never ends, that's the one to leave out */
   onStep: ((id: string) => void) | null = null;
   /** steps not worth trying hard: the first no is taken for an answer (mesh import, for a round it's seen refused before) */
@@ -1892,13 +1902,24 @@ export class Engine {
         const d = E(f.distance);
         if (Math.abs(d) < 1e-6) throw new Error("Distance can't be zero");
         const byBody = groupRefs(f.faces);
-        if (!byBody.size) throw new Error("Tap at least one flat face");
+        if (!byBody.size) throw new Error("Tap a flat face, a hole or a round post");
         for (const [bid, refs] of byBody) {
           let b = this.body(state, bid);
+          const was = b.shape, rounds: Round[] = [];
           for (const r of refs) {
             const face = nearestFace(b.shape, r.p);
             if (!face) throw new Error("A selected face was not found (geometry changed?)");
-            if (face.geomType !== "PLANE") throw new Error("Push/Pull works on flat faces");
+            // a hole or a round post: wider or narrower (once, however many of its faces were picked)
+            const w = face.geomType === "CYLINDRE" ? roundOf(was, nearestFace(was, r.p) ?? face) : null;
+            if (w) {
+              if (rounds.some((x) => near3(x.base, w.base) && Math.abs(x.r - w.r) < 1e-6 && Math.abs(x.length - w.length) < 1e-6)) continue;
+              rounds.push(w);
+              const res = pushRound(b.shape, w, d);
+              if (isEmpty(res)) throw new Error("That leaves nothing of the body");
+              b = { ...b, shape: res };
+              continue;
+            }
+            if (face.geomType !== "PLANE") throw new Error("Push/Pull works on flat faces, holes and round posts");
             const n = faceNormal(face);
             const res = (d < 0 && f.along ? pushedAlong(b.shape, face, n, -d) : null) ?? (d > 0 ? b.shape.fuse(face.extrude(scale(n, d))) : b.shape.cut(face.extrude(scale(n, d)))) as Shape;
             if (isEmpty(res)) throw new Error("That pushes all the way through the body");
@@ -2000,6 +2021,24 @@ export class Engine {
             const fl = floorAt(p);
             if (p[2] - fl < 0.3) throw new Error("There's no room under it for a pillar");
             const one = post(p, d, fl, p[2]);
+            t0 = t0 ? (t0.fuse(one) as Shape) : one;
+          }
+          tool = t0!;
+        } else if (f.kind === "rib") {
+          // walls across the bridge, each as long as the face is there: what's under the face, a slab of it
+          const t = E(f.size || "0.9"), al = norm([f.along?.[0] ?? 1, f.along?.[1] ?? 0, 0]);
+          if (!(t > 0.1)) throw new Error("Make the wall at least 0.1 mm thick");
+          const bb = bboxOf(face), far = Math.hypot(bb[1][0] - bb[0][0], bb[1][1] - bb[0][1]) + 2, spots = f.at?.length ? f.at : [f.face.p];
+          let t0: Shape | null = null;
+          for (const p of spots) {
+            // (down to the lowest there is below it along its length: what stands higher takes it in)
+            const under = [-0.4, -0.2, 0, 0.2, 0.4].map((k) => add(p, scale(al, k * far))).filter((q) => { return K.distance(q, face) < 0.02; });
+            const fl = Math.min(floorAt(p), ...under.map(floorAt));
+            if (p[2] - fl < 0.3) throw new Error("There's no room under it for a wall");
+            // (a hair into what it stands on and what it holds up, so they fuse)
+            const lo = fl > bed + 1e-6 ? fl - 0.05 : fl, col = (face.extrude([0, 0, lo - p[2] - 0.02]) as Shape).translate([0, 0, 0.02]) as Shape;
+            const slab = (K.boxBetween([-far, -t / 2, lo - 1], [far, t / 2, p[2] + 1]) as Shape).rotate((Math.atan2(al[1], al[0]) * 180) / Math.PI, [0, 0, 0], [0, 0, 1]).translate([p[0], p[1], 0]) as Shape;
+            const one = col.intersect(slab) as Shape;
             t0 = t0 ? (t0.fuse(one) as Shape) : one;
           }
           tool = t0!;
@@ -2219,6 +2258,15 @@ export class Engine {
     return { type, center, normal, origin, radius, axis, xDir, area, internal };
   }
 
+  /** what Measure says about a face or an edge, `p` where it was tapped (kernel/about.ts) */
+  about(bodyId: string, kind: "face" | "edge", index: number, p: Vec3 | null): About | null {
+    const b = this.state.get(bodyId); if (!b) return null;
+    if (kind === "edge") { const e = b.shape.edges[index]; return e ? aboutEdge(e, this.edgeInfo(bodyId, index)!.length) : null; }
+    const f = b.shape.faces[index]; if (!f) return null;
+    let m = meshCache.get(b.shape); if (!m) { m = meshBody("", b); meshCache.set(b.shape, m); }
+    return aboutFace(b.shape, m, f, p);
+  }
+
   edgeInfo(bodyId: string, index: number) {
     const b = this.state.get(bodyId); if (!b) return null;
     const e = b.shape.edges[index]; if (!e) return null;
@@ -2292,11 +2340,18 @@ export class Engine {
     return b.shape;
   }
 
+  /** a body's triangles for telling how close it comes to another, kept for the length of one request */
+  private meshFor(kept: Map<string, BodyMesh>, id: string): BodyMesh { let m = kept.get(id); if (!m) kept.set(id, (m = meshBody(id, this.state.get(id)!, "draft", false))); return m; }
+  /** thousands of facets between them: told apart by their triangles (pairs.ts), or the kernel takes minutes */
+  private crowded(a: BodyState, b: BodyState) { return a.shape.faces.length + b.shape.faces.length > 1200; }
+
+  /** bodies that share space, and how much (`volume` −1: thousands of facets, where only whether is told) */
   interference(ids: string[]) {
-    const out: { a: string; b: string; volume: number }[] = [];
+    const out: { a: string; b: string; volume: number }[] = [], kept = new Map<string, BodyMesh>();
     for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
       const A = this.state.get(ids[i]), B = this.state.get(ids[j]);
       if (!A || !B || !bboxOverlap(bboxOf(A.shape), bboxOf(B.shape))) continue;
+      if (this.crowded(A, B)) { if (nearByMesh(this.meshFor(kept, ids[i]), this.meshFor(kept, ids[j]), 0.05)?.overlap) out.push({ a: ids[i], b: ids[j], volume: -1 }); continue; }
       try {
         const x = A.shape.intersect(B.shape) as Shape;
         if (!isEmpty(x)) { const v = weigh(x).volume; if (v > 1e-6) out.push({ a: ids[i], b: ids[j], volume: v }); }
@@ -2362,7 +2417,7 @@ export class Engine {
    * show exactly what to open up. Bodies that already overlap are reported as overlapping (distance 0).
    */
   clearance(ids: string[], gap: number) {
-    const out: { a: string; b: string; distance: number; overlap: boolean; pa: Vec3; pb: Vec3; facesA: number[]; facesB: number[] }[] = [];
+    const out: { a: string; b: string; distance: number; overlap: boolean; pa: Vec3; pb: Vec3; facesA: number[]; facesB: number[] }[] = [], kept = new Map<string, BodyMesh>();
     const dist = (s1: Topo, s2: Topo) => K.closest(s1, s2);
     const grow = (bb: [Vec3, Vec3], g: number): [Vec3, Vec3] => [bb[0].map((v) => v - g) as Vec3, bb[1].map((v) => v + g) as Vec3];
     // the faces of one body that come within the gap of the other body
@@ -2404,6 +2459,11 @@ export class Engine {
         if (!A || !B) continue;
         const ba = bboxOf(A.shape), bb = bboxOf(B.shape);
         if (!bboxOverlap(grow(ba, gap), bb)) continue;
+        if (this.crowded(A, B)) {
+          const n = nearByMesh(this.meshFor(kept, ids[i]), this.meshFor(kept, ids[j]), gap);
+          if (n) out.push({ a: ids[i], b: ids[j], distance: n.d, overlap: n.overlap, pa: n.pa, pb: n.pb, facesA: n.facesA, facesB: n.facesB });
+          continue;
+        }
         const r = dist(A.shape, B.shape); if (!r || r.d >= gap - 1e-6) continue;
         let overlap = false;
         if (r.d < 1e-6 && bboxOverlap(ba, bb)) {
@@ -2416,204 +2476,31 @@ export class Engine {
   }
 
   /**
-   * What would need support when printed as it stands (Z up, on the lowest point of what's shown), with a fix for
-   * each where there's a good one: sideways holes → a teardrop roof; a ledge sticking out from a wall → filled
-   * underneath at 45° (a chamfer on the inside corner); the bottom outline → a small chamfer against the first
-   * layer's flare (elephant's foot). Bridges short enough to print across are left alone. Curved undersides
-   * have no local fix — turning the part is the answer, so they point to the orientation tools.
+   * What a printer would have trouble with on these bodies (printspots.ts), as they stand on the bed or, given which way
+   * `down` is, as they'd stand turned that way up (the points stay where they are on the part as it stands now).
    */
-  printIssues(ids: string[], maxAngle: number, bridge = 10): PrintIssue[] {
-    const out: PrintIssue[] = [];
-    // (a broken body is skipped: one bad body shouldn't stop the check for the rest)
-    const sound = (b: BodyState) => { try { return b.shape.volume() > 0 && bboxOf(b.shape).flat().every(Number.isFinite); } catch { return false; } };
-    const bodies = ids.map((id) => [id, this.state.get(id)] as const).filter((x) => !!x[1] && sound(x[1])) as [string, BodyState][];
-    if (!bodies.length) return out;
-    const bed = Math.min(...bodies.map(([, b]) => bboxOf(b.shape)[0][2]));
-    const sinMax = Math.sin((maxAngle * Math.PI) / 180);
-    const dist = (a: Topo, b: Topo) => K.closest(a, b)?.d ?? Infinity;
-    const area = (f: Face) => { try { return f.area(); } catch { return 0; } };
-    {
-      for (const [id, b] of bodies) {
-        const faces = b.shape.faces;
-        // which faces meet along each edge
-        const around = new Map<number, { e: Edge; faces: number[] }[]>();
-        const rec = (e: Edge) => { const h = e.hashCode, l = around.get(h) ?? []; let r = l.find((x) => x.e.isSame(e)); if (!r) { r = { e, faces: [] }; l.push(r); around.set(h, l); } return r; };
-        faces.forEach((f, i) => { for (const e of f.edges) { const r = rec(e); if (!r.faces.includes(i)) r.faces.push(i); } });
-        const other = (e: Edge, i: number) => rec(e).faces.find((j) => j !== i);
-        let foot: { i: number; a: number } | null = null;
-        const curved: number[] = [], rounded: number[] = [];
-        let curvedArea = 0, roundedArea = 0;
-        faces.forEach((f, i) => {
-          const bb = bboxOf(f), above = bb[0][2] - bed > 0.05, t = f.geomType;
-          const c = f.center;
-          if (t === "PLANE") {
-            const n = faceNormal(f, c);
-            if (n[2] < -0.985 && !above) { const a = area(f); if (!foot || a > foot.a) foot = { i, a }; return; }
-            if (!(-n[2] > sinMax + 1e-6) || !above) return;
-            const a = area(f); if (a < 1) return;
-            // a strip this narrow prints fine (printers reach out half a millimetre or so on their own): narrow across
-            // its box, or a thin ring or sliver (twice its area over its outline is about its width)
-            if (Math.abs(n[2]) > 0.9 && Math.min(bb[1][0] - bb[0][0], bb[1][1] - bb[0][1]) < 0.6) return;
-            const perim = f.edges.reduce((t, e) => { try { return t + e.length; } catch { return t; } }, 0);
-            if (perim > 0 && (2 * a) / perim < 0.6) return;
-            // the walls it hangs from: steep faces meeting it along an inside corner (the wall's outward side faces
-            // across the overhang — round stems and odd outlines included)
-            const walls: Edge[] = [];
-            for (const e of f.edges) {
-              const j = other(e, i); if (j == null) continue;
-              const m = e.pointAt(0.5);
-              let ng: Vec3; try { ng = faceNormal(faces[j], m); } catch { continue; }
-              if (Math.abs(ng[2]) >= 0.6) continue;
-              const into = intoFace(f, e, n, m, dist);
-              if (into ? dot(ng, into) > 0.2 : dot(ng, sub(c, m)) > 1e-6) walls.push(e);
-            }
-            // walls on opposite sides of its outline: a bridge, which prints across if it isn't too long
-            let span = Infinity, pair: [Edge, Edge] | null = null;
-            const ow = (() => { try { return f.outerWire(); } catch { return null; } })();
-            const inOuter = (e: Edge) => !!ow && ow.edges.some((x) => x.isSame(e));
-            try {
-              const outer = walls.filter((e) => inOuter(e) && e.geomType === "LINE");
-              for (let x = 0; x < outer.length; x++) for (let y = x + 1; y < outer.length; y++) {
-                const d1 = norm(sub(outer[x].endPoint, outer[x].startPoint)), d2 = norm(sub(outer[y].endPoint, outer[y].startPoint));
-                if (Math.abs(dot(d1, d2)) < 0.97) continue;
-                const d = dist(outer[x], outer[y]); if (d > 0.5 && d < span) { span = d; pair = [outer[x], outer[y]]; }
-              }
-            } catch { /* */ }
-            // the middle of the face, if it's on the face (an L-shaped face's centre isn't)
-            const on = (p: Vec3) => { const v = K.vertex(p); try { return dist(v, f) < 0.02; } finally { v.delete(); } };
-            const onFace = on(c);
-            // a point that is on it: the middle, else somewhere across it
-            const spot = (): Vec3 | null => {
-              if (onFace) return c;
-              // a grid across its parameter box, outer rows too (a ring's material can be all near its rim)
-              const ts = [0.5, 0.3, 0.7, 0.15, 0.85, 0.04, 0.96];
-              for (const u of ts) for (const v of ts) {
-                try { const p = f.pointOnSurface(u, v); if (on(p)) return p; } catch { /* */ }
-              }
-              return null;
-            };
-            if (span < Infinity && pair) {
-              // across the gap: where each wall is, and what already stands in between (pillars, ribs: inner walls)
-              const p0 = pair[0].pointAt(0.5), dl = norm(sub(pair[0].endPoint, pair[0].startPoint));
-              const q = pair[1].pointAt(0.5), w = sub(q, p0);
-              const ax = norm(sub(w, scale(dl, dot(w, dl))));
-              const at = (p: Vec3) => dot(p, ax);
-              const w1 = Math.min(at(p0), at(q)), w2 = Math.max(at(p0), at(q));
-              const held: [number, number][] = [];
-              for (const e of walls) {
-                if (inOuter(e)) continue;
-                const pts = [0, 0.25, 0.5, 0.75, 1].map((t) => at(e.pointAt(t)));
-                held.push([Math.min(...pts), Math.max(...pts)]);
-              }
-              held.sort((a, b) => a[0] - b[0]);
-              const gaps: [number, number][] = [];
-              let from = w1;
-              for (const [lo, hi] of held) { if (hi <= from) continue; if (lo > from) gaps.push([from, Math.min(lo, w2)]); from = Math.max(from, hi); if (from >= w2) break; }
-              if (from < w2) gaps.push([from, w2]);
-              const long = gaps.filter(([lo, hi]) => hi - lo > bridge);
-              if (!long.length) return;
-              span = Math.max(...long.map(([lo, hi]) => hi - lo));
-              // pillars: enough in each long gap that what's left between them is short enough to bridge
-              const d = Math.max(3, Math.min(6, Math.round(span * 0.12 * 2) / 2));
-              const posts: Vec3[] = [];
-              for (const [lo, hi] of long) {
-                const g = hi - lo, k = Math.max(1, Math.ceil((g - bridge) / (bridge + d)));
-                for (let m = 1; m <= k; m++) { const t = lo + (g * m) / (k + 1); posts.push(add(c, scale(ax, t - at(c)))); }
-              }
-              const ok = posts.length && posts.every(on);
-              out.push({ kind: "bridge", body: id, faces: [i], point: c, size: span, area: a, fix: ok ? { kind: "pillar", face: { body: id, p: posts[0], n }, size: d, at: posts } : undefined });
-              return;
-            }
-            if (!walls.length) { out.push({ kind: "ceiling", body: id, faces: [i], point: c, size: Math.sqrt(a), area: a, fix: ((p) => (p ? { kind: "slope" as const, face: { body: id, p, n } } : { kind: "orient" as const }))(spot()) }); return; }
-            // a ledge: how far it reaches out from its walls (the farthest corner from the nearest wall)
-            let reach = 0;
-            for (const e of f.edges) for (const p of [e.startPoint, e.endPoint]) {
-              const v = K.vertex(p);
-              try { reach = Math.max(reach, Math.min(...walls.map((w) => dist(v, w)))); } finally { v.delete(); }
-            }
-            // and no further than the nearest of its far edges (the ones not touching a wall): a square cap on a round
-            // stem reaches furthest at its corners, but a fill can only go as far as its sides
-            for (const e of f.edges) {
-              if (walls.some((w) => w.isSame(e))) continue;
-              const dw = Math.min(...walls.map((w) => dist(e, w)));
-              if (dw > 0.05) reach = Math.min(reach, dw);
-            }
-            if (reach <= 0.6) return; // a lip this small prints fine
-            // (a hair short of the edge: a chamfer the whole width of the face would swallow it and fail)
-            const L = Math.max(0.5, Math.floor((reach - 0.1) * 10) / 10);
-            out.push({ kind: "ledge", body: id, faces: [i], point: c, size: L, area: a,
-              fix: { kind: "fill", edges: walls.map((e) => ({ body: id, p: e.pointAt(0.5) })), distance: L } });
-            return;
-          }
-          if (t === "CYLINDRE") {
-            const cyl = cylOf(f);
-            const a: Vec3 = norm(cyl.axis), r = cyl.radius;
-            if (Math.abs(a[2]) > 0.26) return; // upright, or near enough
-            const loc: Vec3 = cyl.origin;
-            const vMin = cyl.axialMin, vMax = cyl.axialMax;
-            const mid = add(loc, scale(a, (vMin + vMax) / 2));
-            if (cylinderIsInternal(f)) {
-              // a sideways hole whose top is still round (not given a roof yet)
-              if (r < 1 || bb[1][2] < mid[2] + 0.9 * r) return;
-              const up = norm(sub([0, 0, 1], scale(a, a[2])));
-              out.push({ kind: "hole", body: id, faces: [i], point: add(mid, scale(up, r)), size: 2 * r, area: area(f) / 2,
-                fix: { kind: "teardrop", face: { body: id, p: add(mid, scale(up, r)) } } });
-              return;
-            }
-            // round outside, lying on its side: only the part of it that faces down overhangs (a round along a top
-            // edge faces up and sideways, and is fine)
-            let down = 0;
-            try {
-              for (let k = 0; k <= 8; k++) if (-faceNormal(f, f.pointOnSurface(k / 8, 0.5))[2] > sinMax + 1e-6) down++;
-            } catch { down = 1; }
-            if (!down) return;
-            const share = Math.max(0.15, down / 9);
-            // along the bottom (a fillet on an edge on the bed, a rod lying down): its lower half flares out from the bed
-            if (bb[0][2] - bed < r + 0.05 && r <= 6) { rounded.push(i); roundedArea += area(f) * share; }
-            else { curved.push(i); curvedArea += area(f) * share; }
-            return;
-          }
-          // anything else curved (a ball, a cone, a dome, a swept face): the share of it that faces down past the
-          // limit, looked at across the face — its middle alone says nothing of a ball, whose underside overhangs
-          // whether it floats or sits on the bed (Print Check counts that; until v0.26.1 this didn't)
-          if (bb[1][2] - bed <= 0.05) return;
-          let down = 0, seen = 0;
-          const ts = [0.1, 0.3, 0.5, 0.7, 0.9];
-          for (const u of ts) for (const v of ts) {
-            try { const q = f.pointOnSurface(u, v); if (!q.every(Number.isFinite)) continue; const n = faceNormal(f, q); seen++; if (-n[2] > sinMax + 1e-6) down++; } catch { /* */ }
-          }
-          if (!seen) { try { if (above && -faceNormal(f, c)[2] > sinMax + 1e-6) { curved.push(i); curvedArea += area(f); } } catch { /* */ } return; }
-          // (one sample in twenty-five is a sliver at the limit: a cone at 45° on a printer that manages 45°)
-          if (down >= 2) { curved.push(i); curvedArea += area(f) * (down / seen); }
-        });
-        if (rounded.length) out.push({ kind: "roundEdge", body: id, faces: rounded, point: faces[rounded[0]].center, size: 0, area: roundedArea, fix: { kind: "chamferRounds" } });
-        if (curved.length) out.push({ kind: "curved", body: id, faces: curved, point: faces[curved[0]].center, size: 0, area: curvedArea, fix: { kind: "orient" } });
-        const ft = foot as { i: number; a: number } | null;
-        if (ft && ft.a > 20) {
-          // already bevelled along the bottom? (the faces round it lean outwards-down)
-          const bf = faces[ft.i];
-          const bevelled = bf.edges.every((e) => { const j = other(e, ft.i); if (j == null) return false; try { const n = faceNormal(faces[j], e.pointAt(0.5)); return n[2] < -0.3 && n[2] > -0.95; } catch { return false; } });
-          if (!bevelled) {
-            const c = bf.center;
-            out.push({ kind: "foot", body: id, faces: [ft.i], point: c, size: 0.4, area: ft.a, fix: { kind: "foot", face: { body: id, p: c, n: [0, 0, -1] }, distance: 0.4 } });
-          }
-        }
-      }
-    }
-    return out;
+  printIssues(ids: string[], maxAngle: number, o: { bridge?: number; line?: number; down?: Vec3 } = {}): PrintIssue[] {
+    const bodies = ids.map((id) => [id, this.state.get(id)?.shape] as const).filter((x): x is [string, Shape] => !!x[1]);
+    const reading: Reading = { bbox: (s) => bboxOf(s as Shape), normal: faceNormal, cylinder: cylOf, internal: cylinderIsInternal };
+    const turn = o.down ? rotationTo(o.down) : null;
+    if (!turn || turn.angle < 1e-6) return printSpots(bodies, { maxAngle, bridge: o.bridge, line: o.line }, reading);
+    const turned = bodies.map(([id, s]) => [id, s.clone().rotate(turn.angle, [0, 0, 0], turn.axis) as Shape] as [string, Shape]);
+    const a = (-turn.angle * Math.PI) / 180, back = (p: Vec3) => turnAbout(p, turn.axis, a);
+    try { return printSpots(turned, { maxAngle, bridge: o.bridge, line: o.line }, reading).map((x) => ({ ...x, point: back(x.point), fix: undefined })); }
+    finally { for (const [, s] of turned) s.delete(); }
   }
 
   /**
-   * `holeComp`: widen every round hole by this much (on the diameter, mm) — printers print holes small, so the
-   * exported mesh is compensated while the design keeps its true sizes
+   * `holeComp`: widen every round hole by this much (on the diameter, mm; `sideComp`: those lying on their side) — printers
+   * print holes small, so the exported mesh is compensated while the design keeps its true sizes
    */
-  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0) {
+  exportMesh(ids: string[], quality: "draft" | "normal" | "fine", holeComp = 0, sideComp = holeComp) {
     return ids.filter((id) => this.state.has(id)).map((id) => {
       const b = this.state.get(id)!;
       // (a file with a fold or a hole in it isn't given out as if nothing was the matter)
       const painted = (m: BodyMesh): BodyMesh => { if (m.wrong) throw new Error("One face of this body won't turn into triangles properly, so the file would come out wrong. Try another quality, or save it as STEP."); return b.paint?.length ? { ...m, faceColors: paintFaces(m, b.paint) } : m; };
-      if (!(holeComp > 0)) return painted(meshBody(id, b, quality, false));
-      const w = widenHoles(b.shape, holeComp);
+      if (!(holeComp > 0 || sideComp > 0)) return painted(meshBody(id, b, quality, false));
+      const w = widenHoles(b.shape, holeComp, sideComp);
       return { ...painted(meshBody(id, { ...b, shape: w.shape }, quality, false)), widened: w.count };
     });
   }
@@ -2623,21 +2510,6 @@ export class Engine {
     if (!shapes.length) throw new Error("Nothing to export");
     return K.exportStep(shapes);
   }
-}
-
-/** something that would need support when printed, and how to fix it (see Engine.printIssues) */
-export interface PrintIssue {
-  kind: "hole" | "ledge" | "bridge" | "ceiling" | "curved" | "roundEdge" | "foot";
-  body: string;
-  faces: number[];
-  point: Vec3;
-  /** hole Ø, how far a ledge reaches, a bridge's span; the chamfer for a foot */
-  size: number;
-  area: number;
-  fix?: { kind: "teardrop"; face: FaceRef } | { kind: "fill"; edges: EdgeRef[]; distance: number } | { kind: "foot"; face: FaceRef; distance: number } | { kind: "orient" }
-    | { kind: "pillar"; face: FaceRef; size: number; at: Vec3[] } | { kind: "slope"; face: FaceRef }
-    /** rounds that come from fillet steps: chamfer the ones facing down instead */
-    | { kind: "chamferRounds" };
 }
 
 export type MeasureRef =
@@ -2899,12 +2771,12 @@ function roundEdges(shape: Shape, list: Edge[], kind: BlendKind, size: number): 
   return blendMany(shape, [], list, kind, size) ?? { shape, skipped: list.length };
 }
 /**
- * Widen the round holes of a solid by `delta` on the diameter: each inward-facing cylinder that goes (nearly) all
- * the way round — a real hole, not a concave fillet — gets a cylinder `delta / 2` bigger cut over exactly its own
- * length, so floors, counterbore steps and countersinks stay where they are. Holes split into several faces count
- * together. Threads (not plain cylinders) are left alone.
+ * Widen the round holes of a solid by `delta` on the diameter (`side`: holes lying on their side, as they're printed): each
+ * inward-facing cylinder that goes (nearly) all the way round — a real hole, not a concave fillet — gets a cylinder half as
+ * much bigger cut over exactly its own length, so floors, counterbore steps and countersinks stay where they are. Holes split
+ * into several faces count together. Threads (not plain cylinders) are left alone.
  */
-export function widenHoles(shape: Shape, delta: number): { shape: Shape; count: number } {
+export function widenHoles(shape: Shape, delta: number, side = delta): { shape: Shape; count: number } {
   type G = { o: Vec3; d: Vec3; r: number; area: number; lo: number; hi: number };
   const groups: G[] = [];
   for (const f of shape.faces) {
@@ -2934,7 +2806,8 @@ export function widenHoles(shape: Shape, delta: number): { shape: Shape; count: 
     const h = g.hi - g.lo;
     // most of the way round (a full hole; a slot's rounded ends or a fillet are only part of a turn)
     if (g.area / (2 * Math.PI * g.r * h) < 0.85) continue;
-    try { tools.push(K.cylinder(g.r + delta / 2, h, add(g.o, scale(g.d, g.lo)), g.d) as Shape); } catch { /* */ }
+    const by = Math.abs(g.d[2]) > Math.SQRT1_2 ? delta : side; if (!(by > 0)) continue;
+    try { tools.push(K.cylinder(g.r + by / 2, h, add(g.o, scale(g.d, g.lo)), g.d) as Shape); } catch { /* */ }
   }
   if (!tools.length) return { shape, count: 0 };
   try { return { shape: cutTogether(shape, tools), count: tools.length }; } catch { return { shape, count: 0 }; }
@@ -3550,20 +3423,6 @@ export function adjustThreads(doc: CadDoc, extra: number): { doc: CadDoc; count:
 }
 
 // ---------------------------------------------------------------- print aids
-/** the direction from an edge into a flat face (across the edge, in the face), found by testing a point each side */
-function intoFace(f: Face, e: Edge, n: Vec3, m: Vec3, dist: (a: Topo, b: Topo) => number): Vec3 | null {
-  try {
-    const tg = norm(e.tangentAt(0.5));
-    const side = norm(cross(n, tg));
-    const eps = Math.max(0.02, Math.min(0.2, e.length * 0.05));
-    for (const sgn of [1, -1]) {
-      const v = K.vertex(add(m, scale(side, sgn * eps)));
-      const d = dist(v, f); v.delete();
-      if (d < eps * 0.2) return scale(side, sgn);
-    }
-  } catch { /* */ }
-  return null;
-}
 /** the highest material straight below `p` (the bed if there's none) */
 function floorBelow(shapes: Shape[], p: Vec3, bed: number): number {
   const top = p[2] - 0.05;
