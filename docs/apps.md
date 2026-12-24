@@ -33,8 +33,7 @@ every step in it.
 
 ## Not yet
 
-- The modeling runs in the web view, as in a browser. Building it into the apps natively, then the 3D view, comes next: it's
-  about a sixth quicker for a shell and a third for many holes, in tests.
+- The modeling runs in the web view, as in a browser. Building it into the apps natively, then the 3D view, comes next.
 - iPhones and iPads draw web pages at 60 frames a second, also the ones with a 120 Hz screen.
 - On an iPhone, an app's web page may use about 2 GB. A very big import can go over it; DadCAD then starts again where it was.
 
@@ -48,6 +47,8 @@ every step in it.
 | `npm run test:apps` | the screens as they run inside the apps, with the phone's side played by the test and a real server |
 | `gradle :app:testDebugUnitTest` | Android's own logic, against the real server |
 | `apps/ios/tools/check-core.sh` | the same for iPhone, on Linux or a Mac |
+| `apps/android/tools/emulator.sh` | the whole Android app on an emulator or a phone, used by touch: a part made, turned and zoomed, sent out and brought in, a real server, the page's process gone. A picture of each step in `shots/android` |
+| `apps/ios/tools/simulator.sh` | the same for an iPhone and an iPad in the simulator, on a Mac. Pictures in `shots/ios` |
 
 An app and the server have the same version, and every release has both apps' packages on it: the `.apk` to install, the
 unsigned `.ipa` for sideloading. TestFlight gets the signed one.

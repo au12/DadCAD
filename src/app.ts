@@ -238,7 +238,7 @@ export class App {
       void host?.opened((f) => void this.openFile(f, { asNewPart: true }));
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
-    this.el.splash?.classList.add("gone");
+    this.el.splash?.classList.add("gone"); this.warm = true; if (host) this.applyTheme();
     // a tutorial left part-way through carries on where it was (while they're paused, it waits)
     if (!this.readOnly && !TUTORIALS_PAUSED) this.tutorial.resumeIfAny();
     setTimeout(() => this.el.splash?.remove(), 600);
@@ -4253,11 +4253,14 @@ export class App {
     this.closeTray(); if (this.pop) this.closePopMenu(false);
     requestAnimationFrame(() => { this.vp.resize?.(); this.updateInsets(); });
   }
+  /** the kernel is ready and the splash gone */
+  private warm = false;
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1f2933" : "#f2f4f1");
-    host?.bars(dark, dark ? "#1f2933" : "#f2f4f1");
+    // (the app's bars go with the splash while it's up: dark, as its launch screen is)
+    const up = !this.warm; host?.bars(dark || up, dark || up ? "#1f2933" : "#f2f4f1");
     this.vp?.setDark(dark);
     if (this.mode === "sketch") this.sketcher.render();
     this.renderSketchDisplays?.();
@@ -4382,6 +4385,10 @@ export class App {
     requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); if (on) { this.scrollTimelineToNow(); requestAnimationFrame(() => this.scrollTimelineToNow()); } });
   }
   updateInsets(fit = false) {
+    // (a phone on its side: there isn't the height for Fit, Home and the build volume under the view cube with the timeline's button below
+    // them. They go in a row beside it)
+    const banner = parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0, short = this.el.stage.clientHeight < 316 + banner;
+    this.el.stage.classList.toggle("short", short);
     this.placeHist();
     if (this.mode === "sketch" || this.mode === "feature") this.fitToolTitle();
     const desktop = window.matchMedia("(min-width: 820px)").matches;
@@ -4392,7 +4399,8 @@ export class App {
     // tags are framed clear of it (they landed under it, where a tap hits the buttons instead)
     if (!desktop && (this.mode === "feature" || this.mode === "print")) {
       const st = this.el.stage.getBoundingClientRect();
-      const lefts = [this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
+      // (in a row along the top they're no column: only the cube is)
+      const lefts = [short ? null : this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
       if (lefts.length) right = Math.max(right, st.right - Math.min(...lefts) + 8);
     }
     // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
@@ -4405,7 +4413,7 @@ export class App {
     const skH = skt ? Math.max(0, stage.bottom - skt.getBoundingClientRect().top) : 0;
     const bottom = Math.max(!desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0, skH);
     // (and the banner across the top: what's framed sits below it)
-    const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * z;
+    const top = banner * z;
     // (what was fully in view a moment ago, measured before the panels' new cover is set)
     const was = this.lookSize ?? this.vp.visibleSize();
     this.vp.setInsets(right, bottom, top);

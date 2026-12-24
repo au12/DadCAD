@@ -1460,11 +1460,17 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* the Fit and Home buttons stay centred under the view cube, just below it, at every UI size: the cube itself
    isn't scaled, so their offsets are worked out in screen pixels and divided back by the zoom they're drawn at */
 .view-btns { top: calc(100px / var(--ui) + var(--banner-h)); right: calc(50px / var(--ui) - 26px); }
+/* a phone on its side: a row beside the cube, not a column under it that runs into the timeline's button and the dock */
+.stage.short > .view-btns { flex-direction: row-reverse; top: calc(8px / var(--ui) + var(--banner-h)); right: calc(100px / var(--ui)); }
+.stage.short > .hint:not(.banner) { left: calc((100% - 194px) / 2); max-width: calc(100% - 330px); }
+/* …and an empty part's start page has the whole view: there's nothing to look at yet */
+.stage.short:has(> .empty-state.on) > :is(.view-btns, .viewcube) { display: none; }
 /* a panel open along the right (a tool's Parameters, Print check, a check's list): the cube and its buttons move
    left of it — only while one is actually showing, whatever the mode */
 @media (min-width: 820px) {
   body.side-open .viewcube { right: calc(384px * var(--ui)); }
   body.side-open .view-btns { right: calc(358px + 42px / var(--ui)); }
+  body.side-open .stage.short > .view-btns { right: calc(384px + 92px / var(--ui)); }
 }
 @media (min-width: 820px) {
 }

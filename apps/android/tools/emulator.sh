@@ -9,6 +9,8 @@ trap 'kill $SRV' EXIT
 (cd apps/android && gradle --no-daemon -q :app:assembleDebug :app:assembleDebugAndroidTest) || exit 1
 adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk && adb install -r apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
 adb shell settings put secure show_ime_with_hard_keyboard 1
+# (an emulator is slow to begin with, and then puts "Pixel Launcher isn't responding" over everything, where it catches the touches)
+adb shell settings put global hide_error_dialogs 1
 run() { adb shell am instrument -w -e server "$SERVER" $P.test/androidx.test.runner.AndroidJUnitRunner | tee "$OUT/said.txt"; grep -q "^OK (" "$OUT/said.txt"; }
 run; ok=$?
 # (once more if it didn't: an emulator that's just started is slow, and now and then puts a box of its own in the way)

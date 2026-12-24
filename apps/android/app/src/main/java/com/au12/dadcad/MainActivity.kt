@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
         trace = Trace(File(filesDir, "record")); trace.catchCrashes(version()); trace.line("start ${version()}")
         opened = Opened(contentResolver); bridge = Bridge(this, Vault(this), Parts(File(filesDir, "parts")), trace)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        root = FrameLayout(this); setContentView(root)
+        root = FrameLayout(this); setContentView(root); bars(true, "#1f2933") // (the splash's, until the page says)
         // the page stays clear of the bars, the camera's hole and the keyboard; what's round it takes the page's colour
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, i -> val s = i.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()); v.setPadding(s.left, s.top, s.right, s.bottom); WindowInsetsCompat.CONSUMED }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {

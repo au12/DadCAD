@@ -65,7 +65,7 @@ await step("by itself: starts with no server and says nothing of one", async () 
   await settings(); ok(/DadCAD works by itself/.test(await text()), await text());
 });
 await step("a part is kept among the app's own files as well", async () => {
-  await page.evaluate(() => { const a = window.dadcad; a.closeModal(); a.newProject(); a.doc.name = "Spacer"; a.doc.features.push({ id: "b", name: "b", type: "primitive", shape: "box", params: { width: "40", depth: "30", height: "20" }, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] }, offset: ["0", "0", "0"], rotate: "0", centered: false, op: "new", targets: [] }); a.commit("box"); });
+  await page.evaluate(async () => { const a = window.dadcad; a.closeModal(); await a.newProject(); a.doc.name = "Spacer"; a.doc.features.push({ id: "b", name: "b", type: "primitive", shape: "box", params: { width: "40", depth: "30", height: "20" }, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] }, offset: ["0", "0", "0"], rotate: "0", centered: false, op: "new", targets: [] }); a.commit("box"); });
   await idle(600); await until("it wasn't kept", () => [...phone.parts.values()].some((j) => JSON.parse(j).name === "Spacer"));
 });
 await step("Settings → Server: asks for the password only when the server does, then connects", async () => {

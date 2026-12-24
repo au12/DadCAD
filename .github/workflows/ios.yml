@@ -17,18 +17,18 @@ permissions:
 
 jobs:
   build:
-    name: Test, and build the unsigned IPA
+    name: Test, build and sign
+    # (one Mac for all of it: GitHub often has none free, and gives a job that waits a quarter of an hour up)
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
-      - uses: maxim-lobanov/setup-xcode@60606e260d2fc5762a71e64e74b2174e8ea3c8bd # v1.6.0
-        with:
-          xcode-version: latest-stable
+      - name: The newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)" && xcodebuild -version
       - name: The screens
         run: |
           npm ci --ignore-scripts && npm run build && apps/ios/tools/web.sh
@@ -39,7 +39,7 @@ jobs:
       # (from inside, then by touch on an iPhone and an iPad: a picture of each step is kept with the run)
       - name: Use it in the simulator
         run: apps/ios/tools/simulator.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: DadCAD-ios-simulator
@@ -59,47 +59,34 @@ jobs:
         if: failure()
         working-directory: apps/ios
         run: grep -hE "error:|failed|Fatal" -A3 build.log ../../shots/ios/*.log 2>/dev/null | head -120 || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: DadCAD-ios
           path: DadCAD-*-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
-
-  # Signed by Apple's own cloud certificate at the export, with the App Store Connect key (it needs the Admin role). From main (or a release
-  # branch) it goes to TestFlight; from any other branch it's signed and looked over, and nothing is sent.
-  testflight:
-    name: Sign it, and send it to TestFlight
-    if: github.event_name != 'workflow_dispatch' || inputs.testflight
-    # (a failed upload warns; it never blocks a release)
-    continue-on-error: true
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
-      APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
-      SEND: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-') }}
-    steps:
-      - uses: actions/checkout@v5
-        if: env.APPLE_API_KEY_P8 != ''
-      - uses: actions/setup-node@v5
-        if: env.APPLE_API_KEY_P8 != ''
-        with:
-          node-version: 22
-          cache: npm
-      - uses: maxim-lobanov/setup-xcode@60606e260d2fc5762a71e64e74b2174e8ea3c8bd # v1.6.0
-        if: env.APPLE_API_KEY_P8 != ''
-        with:
-          xcode-version: latest-stable
-      - name: Archive, sign and upload
-        if: env.APPLE_API_KEY_P8 != ''
+      - name: Is there a key to sign with?
+        id: key
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: if [ -n "$APPLE_API_KEY_P8" ]; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "::notice::No APPLE_* secrets, so nothing goes to TestFlight."; fi
+      # Signed by Apple's own cloud certificate at the export, with the App Store Connect key (it needs the Admin role). From main (or a
+      # release branch) it goes to TestFlight; from any other branch it's signed and looked over, and nothing is sent.
+      - name: Sign it, and send it to TestFlight
+        id: sign
+        if: steps.key.outputs.there == 'yes' && (github.event_name != 'workflow_dispatch' || inputs.testflight)
+        # (a failed upload warns; it never holds a release up)
+        continue-on-error: true
+        working-directory: apps/ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+          SEND: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-') }}
         run: |
           set -euo pipefail
-          npm ci --ignore-scripts && npm run build && apps/ios/tools/web.sh
-          V=$(jq -r .version package.json); cd apps/ios; brew install xcodegen; xcodegen generate
           for n in APPLE_TEAM_ID APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do if [ -z "${!n}" ]; then echo "::error::There's an App Store Connect key but no $n secret."; exit 1; fi; done
           keys="$RUNNER_TEMP/private_keys"; mkdir -p "$keys"; key="$keys/AuthKey_$APPLE_API_KEY_ID.p8"
           # (the key as it came from Apple, or in base64)
@@ -135,11 +122,8 @@ jobs:
           (cd "$RUNNER_TEMP" && xcrun altool --validate-app -f "$ipa" -t ios --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER_ID" > validate.log 2>&1) || true
           grep -vE "^[[:space:]]*$" "$RUNNER_TEMP/validate.log" | tail -30 | hide
           if grep -qi "No errors validating\|VERIFY SUCCEEDED" "$RUNNER_TEMP/validate.log"; then echo "::notice::The App Store would take it."; else echo "::warning::The App Store wouldn't take it yet: see the log."; fi
-      - name: Why it failed
-        if: failure()
+      - name: Why it wasn't sent
+        if: steps.sign.outcome == 'failure'
         run: |
           grep -hE "error:|No profiles|No Accounts|Provisioning|bundle identifier|App Store Connect" apps/ios/archive.log apps/ios/export.log 2>/dev/null | sort -u | head -40 | perl -pe 's/team "[^"]*"/team (yours)/gi; s/(Distribution|Development|Application): [^()]* \(/$1: (yours) (/g' || true
-          echo "::error::If the app record can't be found, create DadCAD in App Store Connect (bundle ID com.au12.dadcad). If no certificate or profile can be made, the API key needs the Admin role. If it finds no profiles, register an iPhone or iPad under Devices."
-      - name: No signing secrets
-        if: env.APPLE_API_KEY_P8 == ''
-        run: echo "No APPLE_* secrets, so nothing goes to TestFlight."
+          echo "::warning::DadCAD wasn't signed or sent. If the app record can't be found, create DadCAD in App Store Connect (bundle ID com.au12.dadcad). If no certificate or profile can be made, the API key needs the Admin role. If it finds no profiles, register an iPhone or iPad under Devices."

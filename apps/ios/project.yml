@@ -29,7 +29,8 @@ targets:
         CFBundleDisplayName: DadCAD
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: { UIColorName: Paper }
+        # (the page's own splash, so that starting is one screen and not two)
+        UILaunchScreen: { UIColorName: Splash, UIImageName: Mark }
         # The traditional look on iOS 26 (no Liquid Glass), as Adam's other apps.
         UIDesignRequiresCompatibility: true
         ITSAppUsesNonExemptEncryption: false

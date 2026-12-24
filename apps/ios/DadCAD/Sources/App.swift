@@ -26,14 +26,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 /// One screen: the web app's own, from the app's own files. What a page can't do goes through `Bridge`.
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
     let pages = Pages(); private let trace = AppDelegate.record
-    private var web: WKWebView!, bridge: Bridge!, dark = false, restarts = 0, saved: ((Bool) -> Void)?
+    private var web: WKWebView!, bridge: Bridge!, dark = true, restarts = 0, saved: ((Bool) -> Void)?
     override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
     // (the first swipe up from the bottom is a pan of the part, more often than going home)
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(named: "Paper")
+        view.backgroundColor = UIColor(named: "Splash") // (until the page says)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         bridge = Bridge(app: self, vault: Vault(), parts: Parts(support.appendingPathComponent("parts", isDirectory: true)), trace: trace, pages: pages)
         let c = WKWebViewConfiguration()
