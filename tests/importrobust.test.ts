@@ -164,3 +164,15 @@ await withWasmlib(async () => {
     a.choices[a.pick].label === "Inches" && near(span(a.bytes(a.choices[a.pick].scale)), 25.4, 1e-6) && b.choices[b.pick].label === "Metres" && near(span(b.bytes(b.choices[b.pick].scale)), 50, 1e-4) && c.choices[c.pick].scale === 1,
     `${a.choices[a.pick].label} ${b.choices[b.pick].label} ${c.choices[c.pick].label}`);
 }
+
+// v0.29: every triangle a few thousandths off its neighbours (each corner moved by itself): hundreds of scraps that touch. It's a mesh, said at
+// once; v0.28.0 fused them one by one, for minutes and gigabytes
+await withWasmlib(async () => {
+  let q = 7; const rnd = () => (q = (q * 16807) % 2147483647) / 2147483647 - 0.5, tris: P[][] = [], n = 9, c = 20;
+  for (let f = 0; f < 6; f++) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+    const at = (u: number, v: number): P => { const a = (u / n) * c, b = (v / n) * c, k = f >> 1, w = f & 1 ? c : 0, p = [0, 0, 0]; p[k] = w; p[(k + 1) % 3] = f & 1 ? a : b; p[(k + 2) % 3] = f & 1 ? b : a; return p as unknown as P; };
+    tris.push([at(i, j), at(i + 1, j), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i, j + 1)]);
+  }
+  const r: any = await convert(binary(tris.map((t) => t.map((p) => p.map((x) => x + 0.0096 * rnd())) as P[])), "noise.stl", { units: "mm" });
+  check("a mesh whose triangles don't meet stays a mesh, or closes as one solid", r.kind === "mesh" || (r.kind === "solid" && near(r.report.volume ?? 8000, 8000, 0.01)), `${r.kind} ${r.reason ?? ""}`);
+});

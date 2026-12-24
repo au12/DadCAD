@@ -23,13 +23,12 @@ final class CoreTests: XCTestCase {
           out.files = performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.duration)).slice(0, 40);
           out.record = JSON.parse(localStorage.getItem('dadcad-record') || '[]').slice(-12); return JSON.stringify(out);
         """) as? String
-        print("HOW: \(how ?? "nothing")")
         let vol = try await js("""
           const a = window.dadcad; a.newProject(); const xy = { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] };
           a.doc.features.push({ id: 'b', name: 'b', type: 'primitive', shape: 'box', params: { width: '40', depth: '30', height: '20' }, plane: xy, offset: ['0', '0', '0'], rotate: '0', centered: false, op: 'new', targets: [] });
           a.commit('box'); for (let k = 0; k < 600; k++) { await new Promise((r) => setTimeout(r, 100)); if (a.lastResult && a.lastResult.bodies.length && a.kernel.busy === 0) break; }
-          const b = a.lastResult.bodies[0]; return b.volume ?? (b.bbox[1][0] - b.bbox[0][0]) * (b.bbox[1][1] - b.bbox[0][1]) * (b.bbox[1][2] - b.bbox[0][2]);
+          const b = a.lastResult && a.lastResult.bodies[0]; if (!b) return 0; return b.volume ?? (b.bbox[1][0] - b.bbox[0][0]) * (b.bbox[1][1] - b.bbox[0][1]) * (b.bbox[1][2] - b.bbox[0][2]);
         """) as? Double
-        XCTAssertEqual(vol ?? 0, 24000, accuracy: 1)
+        XCTAssertEqual(vol ?? 0, 24000, accuracy: 1, how ?? "it said nothing")
     }
 }

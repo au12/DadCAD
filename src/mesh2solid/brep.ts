@@ -696,6 +696,7 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
   const trisOf = new Map<number, number[]>();
   if (solidsOut.length > 1) for (let t = 0; t < nt; t++) (trisOf.get(inp.solidOf[t]) ?? trisOf.set(inp.solidOf[t], []).get(inp.solidOf[t])!).push(t);
   const solids = solidsOut.length > 1 ? joinTouching(solidsOut, stitch, made, (i, j) => piecesMeet({ V, F }, trisOf.get(solidIds[i])!, trisOf.get(solidIds[j])!, stitch)) : solidsOut;
+  if (!solids) { free(); return { shape: null, failed, solids: 0, open, valid: false, patched, facets, split, curveFailed }; }
   // (pieces fused here overlapped: the mesh's volume counts their overlap twice, so it isn't the solid's to match)
   const fused = solids.length < solidsOut.length;
   const all = [...solids, ...shellsOut];
@@ -712,13 +713,16 @@ function buildOnce(inp: BuildInput, discarded: Set<number>, cache: Map<string, a
 /** solids that meet, joined (a join that fails leaves them as they were); new shapes go in `made`. (`meet`: does this one
  *  meet that one, asked where their boxes do. A pin loose in its hole is no part of what it's in: the kernel took 4 s to
  *  say so for each of a clearance test's five) */
-function joinTouching(ss: Shape[], gap: number, made: Shape[], meet: (i: number, j: number) => boolean): Shape[] {
+function joinTouching(ss: Shape[], gap: number, made: Shape[], meet: (i: number, j: number) => boolean): Shape[] | null {
   const box = ss.map((s) => s.bbox());
   const up = ss.map((_, i) => i), find = (i: number): number => { while (up[i] !== i) { up[i] = up[up[i]]; i = up[i]; } return i; };
   for (let i = 0; i < ss.length; i++) for (let j = i + 1; j < ss.length; j++)
     if (find(i) !== find(j) && [0, 1, 2].every((k) => box[i][0][k] <= box[j][1][k] + gap && box[j][0][k] <= box[i][1][k] + gap) && meet(i, j)) up[find(j)] = find(i);
   const groups = new Map<number, Shape[]>();
   ss.forEach((s, i) => (groups.get(find(i)) ?? groups.set(find(i), []).get(find(i))!).push(s));
+  // (a part is never drawn as that many pieces against one another: it's a mesh whose triangles don't meet at their corners, come out as
+  // hundreds of scraps. Each fuse takes longer than the last, and the memory with it: 4 GB in two minutes, v0.28.0)
+  if ([...groups.values()].some((g) => g.length > 60)) return null;
   const out: Shape[] = [];
   for (const g of groups.values()) {
     let acc = g[0];

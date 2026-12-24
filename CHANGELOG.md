@@ -22,6 +22,7 @@ Inspect is three tools now, not eight: Measure, Section and the Print check. The
 ### Fixed
 - **Two tools that disagreed.** An 8 mm tunnel was red in Print Check and fine in Avoid supports. A 0.6 mm sheet lying on the bed was called "one line wide": lying down it's three layers, and prints well.
 - **Overhangs read short.** They were measured on the drawn triangles: a 10 mm ledge read 9.9, and a 33 mm shelf with rounded corners 26.8. They're measured on the faces now.
+- **A mesh whose triangles don't meet** (each corner a few thousandths of a millimetre off) sent v0.28.0's import into minutes of work and gigabytes of memory. It's known for what it is in seconds, and comes in as a mesh.
 - **The timeline button went missing** on a desktop while something was picked, when the bar along the bottom was a wide one.
 - **Nothing was said** about a Ø1 pin, a Ø1 hole, a tower 5 mm wide and 100 tall, or a bar longer than the bed.
 
