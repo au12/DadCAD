@@ -70,8 +70,9 @@ await step("a part is kept among the app's own files as well", async () => {
 });
 await step("Settings → Server: asks for the password only when the server does, then connects", async () => {
   await settings(); ok(!/Password/.test(await text()), "it asks for a password at once");
-  await page.locator(".modal input").first().fill(`127.0.0.1:${PORT}`); await press("Connect"); await until("no password asked", async () => /Password/.test(await text()));
-  await page.locator(".modal input").nth(1).fill("adam"); await page.locator(".modal input").nth(2).fill("nope"); await press("Connect"); await until("a wrong password not said", async () => /not the user name and password/.test(await text()));
+  // (typed and Return pressed, as on a phone: Return is Connect, and doesn't close the page while it connects)
+  await page.locator(".modal input").first().fill(`127.0.0.1:${PORT}`); await page.keyboard.press("Enter"); await until("no password asked", async () => /Password/.test(await text()));
+  await page.locator(".modal input").nth(1).fill("adam"); await page.locator(".modal input").nth(2).fill("nope"); await page.keyboard.press("Enter"); await until("a wrong password not said", async () => /not the user name and password/.test(await text()));
   // (the phone's keyboard up: the box it's typed into and the button under it both in sight)
   await page.locator(".modal input").nth(2).tap(); await page.setViewportSize({ width: 390, height: 430 }); await page.waitForTimeout(500);
   const seen = await page.evaluate(() => { const at = (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }; return [at(document.activeElement), at([...document.querySelectorAll(".modal button")].find((b) => b.textContent.trim() === "Connect")), document.body.classList.contains("kb")]; });

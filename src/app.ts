@@ -1575,7 +1575,8 @@ export class App {
           // Enter presses the dialog's primary button; dialogs without one (info, delete confirms) just close safely
           const primary = modal.querySelector<HTMLButtonElement>(".btn.primary:not(:disabled)");
           if (t?.tagName === "TEXTAREA") return;
-          if (primary) primary.click(); else this.closeModal();
+          // (one that's busy for now — Connect, while it connects — waits; it doesn't close the dialog)
+          if (primary) primary.click(); else if (!modal.querySelector(".btn.primary")) this.closeModal();
         }
         e.preventDefault(); e.stopImmediatePropagation(); return;
       }

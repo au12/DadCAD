@@ -47,6 +47,7 @@
   --chip: #2f3d48;
   --chip-on: var(--marigold);
   --chip-on-fg: var(--marigold-ink);
+  --ink-2: #c5cdd2;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
   color-scheme: dark;
 }
@@ -1614,7 +1615,7 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 /* ---------- Settings → Server (the apps), and the phones connected to a server ---------- */
 .srv-state { display: flex; gap: 12px; align-items: flex-start; }
 .srv-state > div { display: grid; gap: 4px; }
-.srv-state span, .srv-row span { color: var(--ink-2); font-size: 14px; line-height: 1.4; }
+.srv-state span, .srv-row span { color: var(--muted); font-size: 14px; line-height: 1.4; }
 .srv-dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 6px; flex: none; background: var(--ink-3); }
 .srv-dot.ok { background: var(--teal); } .srv-dot.warn { background: var(--amber); }
 .srv-sure { display: grid; gap: 10px; }
@@ -1623,6 +1624,7 @@ body[data-mode="feature"] .topbar .search-btn { display: none; }
 .srv-row > div { flex: 1; display: grid; gap: 2px; min-width: 0; }
 .srv > .btn { justify-content: center; }
 .srv > .btn.ghost { background: var(--chip, color-mix(in srgb, var(--ink) 8%, transparent)); }
+.settings-tabs.six { grid-template-columns: repeat(6, minmax(0, 1fr)); } /* (the apps' have Server as well) */
 @media (max-width: 600px) { .settings-tabs.six { grid-template-columns: repeat(3, 1fr); } }
 
 /* ---------------------------------------------------------------- a phone on its side: every bit of height counts */

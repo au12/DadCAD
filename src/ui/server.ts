@@ -30,7 +30,7 @@ export function serverPage(app: App, again: () => void): HTMLElement[] {
     busy = false; again();
   };
   const field = (label: string, key: keyof typeof form, more: Record<string, unknown>) => h("label", { class: "field" }, h("span", { class: "field-label" }, label),
-    h("input", { class: "input", value: form[key], autocapitalize: "none", autocorrect: "off", spellcheck: "false", oninput: (e: Event) => { form[key] = (e.target as HTMLInputElement).value; }, onkeydown: (e: KeyboardEvent) => { if (e.key === "Enter") void connect(); }, ...more }));
+    h("input", { class: "input", value: form[key], autocapitalize: "none", autocorrect: "off", spellcheck: "false", oninput: (e: Event) => { form[key] = (e.target as HTMLInputElement).value; }, ...more })); // (Return presses Connect: App.onKey)
   return [
     card(null, state("off", "DadCAD works by itself", "Your parts are kept on this device. You don't need a server.")),
     card("Connect to your server", h("p", { class: "note" }, "If you run DadCAD at home, put its address in and your parts are the same on every device. Everything still works when it can't be reached."),

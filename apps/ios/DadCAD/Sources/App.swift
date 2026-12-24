@@ -27,6 +27,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
     let pages = Pages(); private let trace = AppDelegate.record
     private var web: WKWebView!, bridge: Bridge!, dark = true, restarts = 0, saved: ((Bool) -> Void)?
+    private let mark = UIImageView(image: UIImage(named: "Mark")) // the launch screen's, kept up under the page until the page is there
     override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
     // (the first swipe up from the bottom is a pan of the part, more often than going home)
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { .bottom }
@@ -34,13 +35,14 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = UIColor(named: "Splash") // (until the page says)
+        mark.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY); mark.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]; view.addSubview(mark)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         bridge = Bridge(app: self, vault: Vault(), parts: Parts(support.appendingPathComponent("parts", isDirectory: true)), trace: trace, pages: pages)
         let c = WKWebViewConfiguration()
         c.setURLSchemeHandler(pages, forURLScheme: Pages.scheme)
         c.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "dadcad")
         c.userContentController.addUserScript(WKUserScript(source: "window.__DADCAD_HOST__ = \(info());", injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        c.preferences.isElementFullscreenEnabled = false; c.suppressesIncrementalRendering = true; c.dataDetectorTypes = []
+        c.preferences.isElementFullscreenEnabled = false; c.dataDetectorTypes = []
         web = WKWebView(frame: view.bounds, configuration: c); web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.navigationDelegate = self; web.uiDelegate = self; web.isOpaque = false; web.backgroundColor = .clear; web.allowsLinkPreview = false; web.allowsBackForwardNavigationGestures = false
         web.scrollView.contentInsetAdjustmentBehavior = .never; web.scrollView.isScrollEnabled = false; web.scrollView.bounces = false; web.scrollView.delaysContentTouches = false
@@ -78,7 +80,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     // ---- what the bridge asks for
     func bars(dark d: Bool, color: String) {
-        dark = d; overrideUserInterfaceStyle = d ? .dark : .light
+        dark = d; mark.removeFromSuperview(); overrideUserInterfaceStyle = d ? .dark : .light
         if let n = Int(color.dropFirst(), radix: 16) { view.backgroundColor = UIColor(red: CGFloat(n >> 16 & 255) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
         setNeedsStatusBarAppearanceUpdate()
     }

@@ -4,6 +4,13 @@ The apps show the web app's own screens, from files inside the app, so they alwa
 can't do goes through a small bridge to the phone. Nothing is loaded from a network: the apps work in airplane mode from the
 first start.
 
+## Installing
+
+- **Android** (10 or newer): get `DadCAD-….apk` from the [latest release](https://github.com/au12/dadcad/releases/latest) and open it. Android asks once
+  whether your browser may install apps. A newer one goes on over the old one, and your parts stay. [Obtainium](https://github.com/ImranR98/Obtainium)
+  can watch for new releases for you.
+- **iPhone and iPad** (iOS 17 or newer): the release has an unsigned `DadCAD-…-unsigned.ipa`, for a sideloading tool that signs it with your own Apple ID.
+
 ## Without a server, or with one
 
 By itself, a part is kept in the app's storage, with a second copy among the app's own files. That copy is what your phone's

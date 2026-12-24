@@ -4,6 +4,11 @@ import XCTest
 
 final class CoreTests: XCTestCase {
     func testPartsWithNoScreen() { XCTAssertEqual(Core.wrong(), []) }
+    /// (an opacity written as "1" in the file is one out of 255: the app started black)
+    func testTheLaunchScreen() throws {
+        XCTAssertNotNil(UIImage(named: "Mark")); let c = try XCTUnwrap(UIColor(named: "Splash")); var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0; XCTAssertTrue(c.getRed(&r, green: &g, blue: &b, alpha: &a))
+        XCTAssertEqual([r, g, b, a].map { Int(($0 * 255).rounded()) }, [31, 41, 51, 255])
+    }
     func testFileNames() { XCTAssertEqual(Bridge.safe("a/b:c.stl"), "a b c.stl"); XCTAssertEqual(Bridge.safe(".."), "DadCAD") }
 
     // ---- the whole app, in the simulator, spoken to from inside (its touches are tried in DadCADUITests)
