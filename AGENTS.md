@@ -740,6 +740,19 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 
 ---
 
+### The phone apps (`apps/ios`, `apps/android`; v0.30)
+- **Shared screens, native core** (Adam's pick, December 2026): the apps show the web app's own build in a web view, so they always match; the kernel, then the 3D view, become native
+  behind the same interfaces. Never a second set of screens.
+- **No server by default.** With none connected nothing speaks of one: no sync sign, no "not reachable". *Settings → Server* connects one.
+- **The bridge is `src/native/host.ts`**, one message each way; both phones answer the same names, and `docs/apps.md` says what for. `host` is null in a browser: ask it, never the user agent.
+  The page never asks a server itself (`tests/apps.mjs` fails if it does), and never sees the key.
+- **A key for each phone** (`/api/devices`): the password is used once and not kept. The server keeps the key's hash. Plain http goes to home addresses only (`Address.swift` / `Address.kt`, the same
+  tests in both).
+- **Anything saved is kept twice**, in the web view's storage and among the app's files (`keep`), which is what the phone backs up.
+- **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
+  in every message, so that it can be taken out.
+- **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. `ios.yml` and `android.yml` can be started by hand.
+
 ## 5. Releases, commits and docs
 
 Releases are cut straight from `main`. CI (`docker.yml`) builds amd64 + arm64 images to
@@ -811,6 +824,8 @@ in the README. Don't remove or let any of them go stale.
 | `node bench/run-ts.mjs bench/addup.ts` | Every edge, every inside corner and every outside edge at once of each part in `tests/everyday.ts` and `bench/parts.ts`, held to the edges and corners one by one (`PART=`, `TYPE=`, `R=`, `SAY=1`); four of them run in `npm test` (`everyedge.test.ts`) | A change to rounds or bevels |
 | `node bench/monkey.mjs <url>` | Random use of the whole app in a browser (`N=`, `SEED=`, `PHONE=1`): nothing on the console, nothing that grows without end, the part still builds | Before a release |
 | `node bench/run-ts.mjs bench/shapes.ts` (`sketches.ts`) | Which closed shapes a random sketch has, against counting on a grid; random outlines pushed, turned, swept and lofted, against the exact volume | A change to `crossings.ts`, `regions.ts` or how a sketch becomes a solid |
+| `npm run test:apps` | The screens as they run inside the phone apps, the phone's side played by the test, against a real server with a password: by itself, connected, a part sent up, files out and in, the storage cleared, a kernel fall named in the report, signed out | CI runs it |
+| `gradle :app:testDebugUnitTest` in `apps/android`, `apps/ios/tools/check-core.sh` | The apps' own logic: addresses, kept parts, the record, connecting to the real server | A change to an app or to the server's API; CI runs them for a release |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
@@ -864,7 +879,6 @@ in the README. Don't remove or let any of them go stale.
 | Idea | Where it stands |
 |---|---|
 | **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | **Paused** (Adam, November 2026) — don't design or build it until he brings it back |
-| **Native apps** (Mac, Windows, Android, iOS), local-first, possibly sold direct with licensing | Being weighed — keep the code portable (client-side engine, no server-only logic) so the door stays open |
 | **Slicer hand-off** (open in slicer, OctoPrint / Moonraker / Bambu) and **printer bed profiles** | Deferred to a later version; start with "open in slicer" links when it comes |
 | **Tutorials** | Paused until further notice |
 

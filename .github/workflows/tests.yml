@@ -5,6 +5,7 @@ name: Tests
 # failed (as long as the app built), so one failure can't hide how the rest went.
 on:
   push:
+    branches-ignore: [apps]
   pull_request:
   workflow_dispatch:
 
@@ -103,6 +104,9 @@ jobs:
       - name: "Something that never ends: said, stopped, left out"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:stop
+      - name: The screens inside the phone apps
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:apps
 
       - name: Keep the smoke test's pictures
         if: failure()

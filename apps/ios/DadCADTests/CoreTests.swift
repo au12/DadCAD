@@ -14,6 +14,16 @@ final class CoreTests: XCTestCase {
         var up = false
         for _ in 0..<120 { up = ((try? await js("return !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))")) as? Bool) ?? false; if up { break }; try await Task.sleep(nanoseconds: 1_000_000_000) }
         XCTAssertTrue(up, "the app never came up")
+        let how = try await js("""
+          const out = {}, w = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('nothing after ' + ms + ' ms'), ms))]), t = async (k, f) => { try { out[k] = await w(f(), 20000); } catch (e) { out[k] = 'ERR ' + (e && e.message || e); } };
+          out.secure = window.isSecureContext; out.isolated = !!window.crossOriginIsolated; out.busy = window.dadcad.kernel.busy; out.origin = location.origin;
+          await t('index', async () => { const r = await fetch('index.html'); return r.status + ' ' + r.headers.get('content-type'); });
+          await t('blobWorker', () => new Promise((ok) => { const x = new Worker(URL.createObjectURL(new Blob(['postMessage(1 + 1)'], { type: 'text/javascript' }))); x.onmessage = (e) => ok('says ' + e.data); x.onerror = (e) => ok('error ' + e.message); }));
+          await t('selftest', () => window.dadcad.kernel.call('selftest', {}));
+          out.files = performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.duration)).slice(0, 40);
+          out.record = JSON.parse(localStorage.getItem('dadcad-record') || '[]').slice(-12); return JSON.stringify(out);
+        """) as? String
+        print("HOW: \(how ?? "nothing")")
         let vol = try await js("""
           const a = window.dadcad; a.newProject(); const xy = { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] };
           a.doc.features.push({ id: 'b', name: 'b', type: 'primitive', shape: 'box', params: { width: '40', depth: '30', height: '20' }, plane: xy, offset: ['0', '0', '0'], rotate: '0', centered: false, op: 'new', targets: [] });

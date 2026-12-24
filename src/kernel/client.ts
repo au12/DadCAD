@@ -53,7 +53,7 @@ export class Kernel {
       this.setBusy(-1);
       ok ? p.resolve(result) : p.reject(new Error(error));
     };
-    this.worker.onerror = (e) => console.error("kernel worker error", e);
+    this.worker.onerror = (e) => { note("kernel", `the worker failed: ${e.message ?? "it couldn't be loaded"} ${e.filename ?? ""}:${e.lineno ?? ""}`); console.error("kernel worker error", e); };
     return this.call("init", {});
   }
 

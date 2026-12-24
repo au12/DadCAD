@@ -25,7 +25,7 @@ Free time shrinks fast once kids show up. The part you need is usually simple �
 
 DadCAD is the opposite:
 
-- **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
+- **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. There are [apps for iPhone, iPad and Android](docs/apps.md) that need no server, or just open the URL.
 - **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or start from a template — a box with lid, an enclosure, a bracket, a wall hook, a knob — and just change its sizes.
 - **Grab it and pull.** Every size has an arrow on the model while you edit — drag it to resize live, or tap its value to type an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named variables (`wall = 2.4`, then type `wall*2` into any size).
@@ -315,6 +315,10 @@ Import a `.scad` file and DadCAD **runs it itself** — variables, modules, func
 
 ## Install
 
+### iPhone, iPad and Android
+
+DadCAD as an app needs no server and no network: get `DadCAD-….apk` for Android from the [latest release](https://github.com/au12/dadcad/releases/latest). For iPhone and iPad there's an unsigned `.ipa` there to sideload. It's the same DadCAD as in a browser. If you do run a server (below), connect the app to it under *Settings → Server*, and your parts are on both. [More about the apps](docs/apps.md).
+
 ### Docker (one line)
 
 ```bash
@@ -457,6 +461,8 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 | `PUT` | `/api/projects/:id` | save. With `X-DadCAD-Base: <modified>` (the version it was made from), a save made from an older version than the server's is refused with `409` and `conflict: true`; without it, an older copy is refused with `409`. `X-DadCAD-Force: 1` saves regardless |
 | `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` (and turns off its share links) |
 | `GET` / `POST` / `DELETE` | `/api/projects/:id/share` | the part's share token / make one / turn sharing off |
+| `POST` | `/api/devices` | connect a phone: `{ name }` with the password gives `{ id, token }`; the token then stands in for the password (`Authorization: Bearer …`) |
+| `GET` / `DELETE` | `/api/devices`, `/api/devices/:id` | the phones connected / sign one out (`me`: the one asking) |
 | `GET` | `/api/shared/:token` | the shared part, read-only — **no auth** |
 
 ---
