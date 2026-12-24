@@ -58,3 +58,50 @@ jobs:
           path: DadCAD-*.apk
           if-no-files-found: error
           retention-days: 30
+
+  # The whole app on an emulator: it starts from its own files, builds a part, keeps it, and has it after a restart.
+  emulator:
+    name: Run it on an emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - name: The screens
+        run: npm ci --ignore-scripts && npm run build
+      - name: Let the emulator use the processor's virtualization
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          script: |
+            cd apps/android && gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
+            adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
+            adb install -r apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            adb shell am instrument -w com.au12.dadcad.debug.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.txt
+            adb logcat -d -s chromium:* DadCAD:* AndroidRuntime:E | tail -60 || true
+            mkdir -p shots && adb pull /sdcard/Android/data/com.au12.dadcad.debug/files shots || true
+            grep -q "^OK (" instrument.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: DadCAD-android-emulator
+          path: shots
+          retention-days: 14
