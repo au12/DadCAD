@@ -123,7 +123,8 @@ class RunsTest {
         tap(w, "Templates"); until("no templates") { yes(w, "document.querySelector('.make-grid')") }; picture("03-templates")
         tap(w, "Box with lid"); until("the template wasn't built", 90) { yes(w, "window.dadcad.lastResult?.bodies.length === 2") }; quiet(w); SystemClock.sleep(900); picture("04-template")
         val cam = { js(w, "const c = window.dadcad.vp.camera; return [...c.position.toArray(), ...c.quaternion.toArray(), c.zoom].map((v) => v.toFixed(3)).join()").split(',').map { it.toFloat() } }
-        val mid = js(w, "const r = document.querySelector('canvas').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2].join()").split(',').map { it.toFloat() }; val c = screen(w, mid[0], mid[1])
+        // (in the part of the view the template's sizes leave uncovered)
+        val mid = js(w, "const r = document.querySelector('.vp-canvas').getBoundingClientRect(), q = document.querySelector('.panel.open')?.getBoundingClientRect(); return [r.x + r.width / 2, (r.y + (q ? q.top : r.bottom)) / 2].join()").split(',').map { it.toFloat() }; val c = screen(w, mid[0], mid[1])
         val before = cam(); fingers(PointF(c.x - 200, c.y) to PointF(c.x + 200, c.y + 60)); SystemClock.sleep(500); val turned = cam()
         assertTrue("one finger didn't turn the view: $before → $turned", (3..6).sumOf { abs(turned[it] - before[it]).toDouble() } > 0.1); picture("05-turned")
         fingers(PointF(c.x - 100, c.y) to PointF(c.x - 330, c.y), PointF(c.x + 100, c.y) to PointF(c.x + 330, c.y)); SystemClock.sleep(500); val near = cam()
@@ -157,7 +158,7 @@ class RunsTest {
     @Test fun e_aFileGoesOut() = ActivityScenario.launch(MainActivity::class.java).use { s ->
         val w = page(s); up(w); newPart(w, "Sent", box)
         js(w, "void window.dadcad.exportDialog(); return 0"); tap(w, "Share…"); picture("10-export"); tap(w, "3MF")
-        until("the share sheet didn't open", 60) { front().let { it.isNotEmpty() && it != app.packageName } }; SystemClock.sleep(1500); picture("11-share"); say("shared through ${front()}")
+        until("the share sheet didn't open", 60) { front().let { it.isNotEmpty() && it != app.packageName } }; SystemClock.sleep(1500); picture("11-share"); say("shared through ${front()}"); assertTrue("DadCAD offers to send it to itself", node("DadCAD") == null)
         val sent = File(app.cacheDir, "out").walk().filter { it.name == "Sent.3mf" }.toList(); assertTrue("no whole file", sent.any { it.length() > 500 && it.inputStream().use { i -> i.read() == 'P'.code && i.read() == 'K'.code } })
         back(); until("it didn't come back from the share sheet") { front() == app.packageName }; quiet(w)
         js(w, "window.dadcad.closeModal(); void window.dadcad.exportDialog(); return 0"); tap(w, "Save it"); tap(w, "STEP"); until("nowhere to save it was offered", 60) { front().let { it.isNotEmpty() && it != app.packageName } }; SystemClock.sleep(1500); picture("12-save")

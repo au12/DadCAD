@@ -3862,7 +3862,7 @@ export class App {
       panel.append(
         h("header", { class: "panel-head" }, h("span", { class: "sheet-icon" }, icon(t.icon, 22)), h("h2", null, t.name), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode(false) }, icon("close", 20))),
         status,
-        h("p", { class: "note" }, "Change any size and the whole part follows. They're kept as this part's variables (Settings → Variables), so you can come back and change them any time."),
+        h("p", { class: "note" }, "Change any size and the whole part follows. They're kept as this part's variables (Settings → This part), so you can come back and change them any time."),
         ...rows.filter(Boolean) as HTMLElement[],
         h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.exitMode(false) }, icon("check", 18), "Done")));
     };
@@ -4402,7 +4402,7 @@ export class App {
     let right = desktop && el ? (el.offsetWidth + 24) * z : 0;
     // on a phone, with a tool open: the column of view buttons down the right is a panel too — the tool's handles and
     // tags are framed clear of it (they landed under it, where a tap hits the buttons instead)
-    if (!desktop && (this.mode === "feature" || this.mode === "print")) {
+    if (!desktop && (this.mode === "feature" || this.mode === "print" || this.mode === "template")) {
       const st = this.el.stage.getBoundingClientRect();
       // (in a row along the top they're no column: only the cube is)
       const lefts = [short ? null : this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
@@ -5029,7 +5029,12 @@ export class App {
       if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
       return el.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "file", "color"].includes((el as HTMLInputElement).type);
     };
-    let raf = 0, poll = 0, fullH = 0, fullW = 0;
+    let raf = 0, poll = 0, fullH = 0, fullW = 0, lastH = 0;
+    /** what's typed into, in the middle of the panel it's in: the keyboard left a box at the bottom cut in half, and the button under it out of sight */
+    const centre = () => {
+      const el = document.activeElement, box = el?.closest<HTMLElement>(".modal-card, .sheet, .panel, .params-body"); if (!el || !box) return;
+      const a = el.getBoundingClientRect(), b = box.getBoundingClientRect(); box.scrollTop += a.top + a.height / 2 - b.top - b.height / 2;
+    };
     const update = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -5045,6 +5050,8 @@ export class App {
         if (vv && typing) { document.documentElement.style.setProperty("--app-h", `${Math.round(vv.height)}px`); if (vv.offsetTop) window.scrollTo(0, 0); }
         else document.documentElement.style.removeProperty("--app-h");
         if (was !== typing) setTimeout(() => this.updateInsets(), 30);
+        if (typing && Math.abs(vh - lastH) > 1) setTimeout(centre, 60);
+        lastH = typing ? vh : 0;
         // a focused box that's removed from the page (a panel redrawn, a window closed) never says it lost focus:
         // keep checking while the keyboard is thought to be up
         clearInterval(poll);

@@ -419,6 +419,7 @@ body[data-mode="sketch"] .view-btns .home-btn, body[data-mode="sketch"] .view-bt
 .sheet-title { flex: 1; min-width: 0; border: 0; background: transparent; font-size: 18px; font-weight: 700; padding: 6px; border-radius: var(--r-sm); }
 .sheet-title:focus { background: var(--chip); outline: none; }
 .sheet-status { display: flex; align-items: center; gap: 6px; padding: 0 16px 6px; font-size: 13px; color: var(--muted); min-height: 22px; flex: none; }
+.panel > .sheet-status:empty { display: none; }
 .sheet-status.err { color: var(--red); font-weight: 700; }
 .sheet-status.warn { color: var(--amber); font-weight: 700; }
 .ok-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--teal); }
@@ -677,7 +678,8 @@ button.tl-gap:active i { transform: scale(1.9); }
 @media (max-width: 420px) { .set-tab { font-size: 11.5px; min-height: 54px; } .set-tab svg { width: 20px; height: 20px; } .set-card { padding: 12px; } }
 
 /* ---------------------------------------------------------------- modal, toasts, splash */
-.modal { position: fixed; inset: 0; z-index: 100; background: rgba(15, 22, 28, 0.45); display: grid; place-items: end center; animation: fade 0.15s; }
+/* (as tall as what the keyboard leaves: --app-h) */
+.modal { position: fixed; inset: 0 0 auto; height: var(--app-h, 100%); z-index: 100; background: rgba(15, 22, 28, 0.45); display: grid; place-items: end center; animation: fade 0.15s; }
 @keyframes fade { from { opacity: 0; } }
 .modal-card {
   width: 100%; max-height: calc(86vh / var(--ui, 1)); overflow-y: auto; background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; padding: 14px 16px calc(18px + var(--safe-b));

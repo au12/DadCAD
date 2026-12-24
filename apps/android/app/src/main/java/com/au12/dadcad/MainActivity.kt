@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
@@ -166,9 +167,10 @@ class MainActivity : ComponentActivity() {
     fun share(f: File, type: String) {
         val u = FileProvider.getUriForFile(this, "$packageName.files", f)
         val i = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, u).putExtra(Intent.EXTRA_TITLE, f.name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); i.clipData = ClipData.newRawUri(f.name, u)
-        // (slicers take a file to open more often than one that's sent: both are offered)
+        // (slicers take a file to open more often than one that's sent: each app that would open it is offered as well, all but DadCAD)
         val open = Intent(Intent.ACTION_VIEW).setDataAndType(u, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(i, null).putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(open)).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName)))
+        val openers = packageManager.queryIntentActivities(open, PackageManager.MATCH_DEFAULT_ONLY).map { it.activityInfo }.filter { it.packageName != packageName }.map { Intent(open).setClassName(it.packageName, it.name) }
+        startActivity(Intent.createChooser(i, null).putExtra(Intent.EXTRA_INITIAL_INTENTS, openers.toTypedArray()).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName)))
     }
     fun shareText(text: String, title: String) = startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_TITLE, title), null))
     fun copy(text: String) = getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("DadCAD", text))

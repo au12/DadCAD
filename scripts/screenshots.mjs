@@ -551,23 +551,23 @@ if (want("dof")) {
   await page.context().close();
 }
 
+const sketchPlate = () => {
+  const a = window.dadcad; a.doc.name = "Fan grille";
+  a.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" });
+  const s = a.sketcher;
+  s.setTool("rect3Center");
+  s.pts = [[0, 0], [0, 25], [30, 10]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [0, 25], kind: "free" }, { p: [30, 10], kind: "free" }];
+  s.commitShape({});
+  s.setTool("ellipse");
+  s.pts = [[0, 0], [16, 0], [0, 9]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [16, 0], kind: "free" }, { p: [0, 9], kind: "free" }];
+  s.commitShape({});
+  s.setTool("slotArc3");
+  s.pts = [[-22, -16], [22, -16], [0, -21], [0, -19]]; s.ptSnaps = s.pts.map((p) => ({ p, kind: "free" }));
+  s.commitShape({});
+  s.setTool("select");
+};
 // ---- the sketch tools: the phone's Draw menu on a family, the desktop's list of a family's shapes
 if (want("sketchmenus")) {
-  const sketchPlate = () => {
-    const a = window.dadcad; a.doc.name = "Fan grille";
-    a.createSketch({ origin: [0, 0, 0], xDir: [1, 0, 0], normal: [0, 0, 1], label: "Top (XY)" });
-    const s = a.sketcher;
-    s.setTool("rect3Center");
-    s.pts = [[0, 0], [0, 25], [30, 10]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [0, 25], kind: "free" }, { p: [30, 10], kind: "free" }];
-    s.commitShape({});
-    s.setTool("ellipse");
-    s.pts = [[0, 0], [16, 0], [0, 9]]; s.ptSnaps = [{ p: [0, 0], kind: "point", ref: "o" }, { p: [16, 0], kind: "free" }, { p: [0, 9], kind: "free" }];
-    s.commitShape({});
-    s.setTool("slotArc3");
-    s.pts = [[-22, -16], [22, -16], [0, -21], [0, -19]]; s.ptSnaps = s.pts.map((p) => ({ p, kind: "free" }));
-    s.commitShape({});
-    s.setTool("select");
-  };
   {
     const page = await open(PHONE);
     await page.evaluate(() => window.dadcad.newProject()); await idle(page);
@@ -674,6 +674,33 @@ if (only?.has("tutorial")) {
     await shot(p, phone ? "phone-tutorial" : "desk-tutorial");
     await p.context().close();
   }
+}
+
+// ---- a phone on its side: a tool's sizes beside the part, and a sketch with its buttons down the left
+if (want("sideways")) {
+  const page = await open({ width: 844, height: 390, isMobile: true });
+  await page.evaluate(() => window.dadcad.setTimelineShown(false, false));
+  await part(page, bracket());
+  await page.evaluate(() => { const a = window.dadcad, f = a.doc.features.filter((x) => x.type === "fillet").at(-1); a.editFeature(f); }); await idle(page); await page.waitForTimeout(900);
+  await shot(page, "phone-sideways-tool");
+  await page.evaluate(() => { for (let k = 0; k < 6; k++) window.dadcad.backStep(); }); await idle(page);
+  await page.evaluate(() => window.dadcad.newProject()); await idle(page); await page.evaluate(sketchPlate); await page.waitForTimeout(600);
+  await page.evaluate(() => { const a = window.dadcad; a.vp.fit(false); a.sketcher.setTool("circle"); a["openSkTray"]("draw"); }); await page.waitForTimeout(700);
+  await shot(page, "phone-sideways-sketch");
+  await page.context().close();
+}
+// ---- the apps: Settings → Server (the phone's side of the bridge played here, as in tests/apps.mjs)
+if (want("apps")) {
+  const ctx = await browser.newContext({ viewport: PHONE, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  await ctx.addInitScript(() => {
+    window.__DADCAD_HOST__ = { platform: "ios", version: "0", device: "iPhone", system: "iOS", server: null };
+    window.DadCADHost = { onmessage: null, postMessage(m) { const { id, name } = JSON.parse(m); setTimeout(() => this.onmessage?.({ data: JSON.stringify({ id, value: name === "kept" || name === "opened" ? [] : null }) }), 0); } };
+  });
+  const page = await ctx.newPage(); await page.goto(url); await page.waitForFunction(() => document.querySelector(".splash") == null, null, { timeout: 120000 });
+  await part(page, bracket());
+  await page.evaluate(() => { window.dadcad.settingsDialog(); [...document.querySelectorAll(".set-tab")].find((b) => b.textContent === "Server").click(); }); await page.waitForTimeout(600);
+  await shot(page, "phone-app-server");
+  await ctx.close();
 }
 
 await browser.close();

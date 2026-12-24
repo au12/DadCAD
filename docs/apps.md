@@ -14,6 +14,8 @@ backup saves, and what the parts come back from if the phone ever clears the web
 own and forgets the password. In the web app, *Settings → About → Phones and tablets* lists what's connected, and signs a lost
 phone out without changing anything else.
 
+<img src="screenshots/phone-app-server.png" width="260" alt="Settings, Server: DadCAD works by itself, and a box for your server's address">
+
 - Plain `http` is used only for addresses at home (`192.168.…`, `10.…`, `172.16–31.…`, Tailscale's `100.64–127.…`, `.local`,
   `.lan` and bare names). Anything else is spoken to in `https`.
 - A server from before v0.30 has no keys to give. Without a password it works all the same; with one, update it first.
@@ -33,7 +35,8 @@ every step in it.
 
 ## Not yet
 
-- The modeling runs in the web view, as in a browser. Building it into the apps natively, then the 3D view, comes next.
+- The modeling runs in the web view, as in a browser. The kernel by itself would take about two thirds of the time built into the
+  app, but it can't move alone: see the [roadmap](../ROADMAP.md#next-up).
 - iPhones and iPads draw web pages at 60 frames a second, also the ones with a 120 Hz screen.
 - On an iPhone, an app's web page may use about 2 GB. A very big import can go over it; DadCAD then starts again where it was.
 

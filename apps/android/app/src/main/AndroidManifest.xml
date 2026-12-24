@@ -5,6 +5,10 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
     <queries>
         <intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>
+        <!-- (the slicers that would open what's exported) -->
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" android:mimeType="model/3mf" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" android:mimeType="model/stl" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="content" android:mimeType="model/step" /></intent>
     </queries>
     <application
         android:label="DadCAD" android:icon="@mipmap/ic_launcher" android:theme="@style/App"

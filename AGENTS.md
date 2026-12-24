@@ -99,6 +99,10 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   from it until v0.23.1). `tests/back.mjs` checks it.
 - **The screen stays awake** (`src/ui/wakelock.ts`, by reason) while the keypad is open, an import runs, or a build takes
   over 2 s — never otherwise.
+- **A phone on its side gets the wide layout** (`WIDE` / `LYING` in `src/ui/dom.ts`, the same words in `styles.css`; v0.30): from 820 px, or from 600 px when there's under
+  480 px of height. Panels stand down the right, never along the bottom: under 820 px a tool left a strip of the part 40 px high until v0.30. The rail is slimmer there (names go under 350 px),
+  and in a sketch it holds the phone's five buttons, their menus beside them. Fit, Home and the build volume are a row beside the cube when the view's too short for the column (`.stage.short`).
+  Ask `wide()` / `lying()`, never `matchMedia` with a number. `tests/sideways.mjs` checks it.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
 - **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
@@ -826,6 +830,8 @@ in the README. Don't remove or let any of them go stale.
 | `node bench/run-ts.mjs bench/shapes.ts` (`sketches.ts`) | Which closed shapes a random sketch has, against counting on a grid; random outlines pushed, turned, swept and lofted, against the exact volume | A change to `crossings.ts`, `regions.ts` or how a sketch becomes a solid |
 | `npm run test:apps` | The screens as they run inside the phone apps, the phone's side played by the test, against a real server with a password: by itself, connected, a part sent up, files out and in, the storage cleared, a kernel fall named in the report, signed out | CI runs it |
 | `gradle :app:testDebugUnitTest` in `apps/android`, `apps/ios/tools/check-core.sh` | The apps' own logic: addresses, kept parts, the record, connecting to the real server | A change to an app or to the server's API; CI runs them for a release |
+| `npm run test:sideways` | A phone on its side, three sizes: nothing over anything else, room left to see the part in a tool, the keypad whole, the sketch's buttons in the rail, turned upright and back in the middle of a sketch | CI runs it |
+| `apps/android/tools/emulator.sh`, `apps/ios/tools/simulator.sh` | The apps themselves, used by touch, against a real server; a picture of each step in `shots/` | A change to an app; CI runs them for a release |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
