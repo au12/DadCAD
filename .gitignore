@@ -15,3 +15,4 @@ apps/android/.kotlin/
 apps/ios/*.xcodeproj/
 apps/ios/DadCAD/Info.plist
 apps/ios/web/
+/shots/

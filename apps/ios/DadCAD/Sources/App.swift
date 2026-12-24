@@ -25,7 +25,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
 /// One screen: the web app's own, from the app's own files. What a page can't do goes through `Bridge`.
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
-    private let pages = Pages(), trace = AppDelegate.record
+    let pages = Pages(); private let trace = AppDelegate.record
     private var web: WKWebView!, bridge: Bridge!, dark = false, restarts = 0, saved: ((Bool) -> Void)?
     override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
     // (the first swipe up from the bottom is a pan of the part, more often than going home)

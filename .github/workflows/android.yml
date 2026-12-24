@@ -33,6 +33,8 @@ jobs:
       - name: Signing key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -40,6 +42,7 @@ jobs:
           else
             echo "::warning::No ANDROID_KEYSTORE_BASE64 secret, so this APK is signed with a throwaway key and can't update an installed copy."
           fi
+          for n in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS; do if [ -n "$KEYSTORE_B64" ] && [ -z "${!n}" ]; then echo "::error::There's a key but no $n secret."; exit 1; fi; done
       - name: Test
         working-directory: apps/android
         run: gradle --no-daemon :app:testDebugUnitTest :app:lintRelease
@@ -52,6 +55,12 @@ jobs:
         run: |
           gradle --no-daemon :app:assembleRelease
           cp app/build/outputs/apk/release/app-release.apk "../../DadCAD-$(jq -r .version ../../package.json).apk"
+      - name: Whose key it carries
+        run: |
+          who=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs DadCAD-*.apk | grep -m1 "certificate DN\|Signer #1 certificate DN" || true)
+          # (whose it is isn't printed: this log is public)
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ] && echo "$who" | grep -q "CN=Android Debug"; then echo "::error::There's a signing key, and the APK wasn't signed with it."; exit 1; fi
+          if [ -n "${ANDROID_KEYSTORE_PATH:-}" ]; then echo "::notice::Signed with your own key."; fi
       - uses: actions/upload-artifact@v4
         with:
           name: DadCAD-android
@@ -59,9 +68,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # The whole app on an emulator: it starts from its own files, builds a part, keeps it, and has it after a restart.
+  # The whole app on an emulator, used by touch (apps/android/tools/emulator.sh): a picture of each step is kept with the run.
   emulator:
-    name: Run it on an emulator
+    name: Use it on an emulator
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -91,17 +100,10 @@ jobs:
           profile: pixel_7
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
-          script: |
-            cd apps/android && gradle --no-daemon :app:assembleDebug :app:assembleDebugAndroidTest
-            adb install -r apps/android/app/build/outputs/apk/debug/app-debug.apk
-            adb install -r apps/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w com.au12.dadcad.debug.test/androidx.test.runner.AndroidJUnitRunner | tee instrument.txt
-            adb logcat -d -s chromium:* DadCAD:* AndroidRuntime:E | tail -60 || true
-            mkdir -p shots && adb pull /sdcard/Android/data/com.au12.dadcad.debug/files shots || true
-            grep -q "^OK (" instrument.txt
+          script: apps/android/tools/emulator.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: DadCAD-android-emulator
-          path: shots
+          path: shots/android
           retention-days: 14

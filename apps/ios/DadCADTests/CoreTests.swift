@@ -6,29 +6,65 @@ final class CoreTests: XCTestCase {
     func testPartsWithNoScreen() { XCTAssertEqual(Core.wrong(), []) }
     func testFileNames() { XCTAssertEqual(Bridge.safe("a/b:c.stl"), "a b c.stl"); XCTAssertEqual(Bridge.safe(".."), "DadCAD") }
 
-    /// the whole app, in the simulator: the page starts, the kernel builds a part, a file goes out and one comes in
-    @MainActor func testItRuns() async throws {
+    // ---- the whole app, in the simulator, spoken to from inside (its touches are tried in DadCADUITests)
+    @MainActor private func app() async throws -> (WebViewController, WKWebView) {
         let c = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first?.rootViewController as? WebViewController }.first)
         let web = try XCTUnwrap(c.view.subviews.compactMap { $0 as? WKWebView }.first)
-        func js(_ s: String) async throws -> Any? { try await web.callAsyncJavaScript(s, contentWorld: .page) }
-        var up = false
-        for _ in 0..<120 { up = ((try? await js("return !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))")) as? Bool) ?? false; if up { break }; try await Task.sleep(nanoseconds: 1_000_000_000) }
-        XCTAssertTrue(up, "the app never came up")
-        let how = try await js("""
-          const out = {}, w = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r('nothing after ' + ms + ' ms'), ms))]), t = async (k, f) => { try { out[k] = await w(f(), 20000); } catch (e) { out[k] = 'ERR ' + (e && e.message || e); } };
-          out.secure = window.isSecureContext; out.isolated = !!window.crossOriginIsolated; out.busy = window.dadcad.kernel.busy; out.origin = location.origin;
-          await t('index', async () => { const r = await fetch('index.html'); return r.status + ' ' + r.headers.get('content-type'); });
-          await t('blobWorker', () => new Promise((ok) => { const x = new Worker(URL.createObjectURL(new Blob(['postMessage(1 + 1)'], { type: 'text/javascript' }))); x.onmessage = (e) => ok('says ' + e.data); x.onerror = (e) => ok('error ' + e.message); }));
-          await t('selftest', () => window.dadcad.kernel.call('selftest', {}));
-          out.files = performance.getEntriesByType('resource').map((r) => r.name.split('/').pop() + ' ' + Math.round(r.duration)).slice(0, 40);
-          out.record = JSON.parse(localStorage.getItem('dadcad-record') || '[]').slice(-12); return JSON.stringify(out);
-        """) as? String
-        let vol = try await js("""
-          const a = window.dadcad; a.newProject(); const xy = { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] };
-          a.doc.features.push({ id: 'b', name: 'b', type: 'primitive', shape: 'box', params: { width: '40', depth: '30', height: '20' }, plane: xy, offset: ['0', '0', '0'], rotate: '0', centered: false, op: 'new', targets: [] });
+        try await until("the app never came up", 120) { try await self.js(web, "return !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
+        return (c, web)
+    }
+    @MainActor @discardableResult private func js(_ w: WKWebView, _ s: String) async throws -> Any? { try await w.callAsyncJavaScript(s, contentWorld: .page) }
+    @MainActor private func until(_ what: String, _ wait: Int = 30, _ f: @MainActor () async throws -> Bool) async throws {
+        for _ in 0..<(wait * 4) { if (try? await f()) == true { return }; try await Task.sleep(nanoseconds: 250_000_000) }
+        XCTFail(what); throw Address.Bad(why: what)
+    }
+    @MainActor private func box(_ w: WKWebView, _ name: String) async throws {
+        try await js(w, """
+          const a = window.dadcad; a.closeModal(); await a.newProject(); a.doc.name = '\(name)'; a.doc.features.push({ id: 'b', name: 'b', type: 'primitive', shape: 'box', params: { width: '40', depth: '30', height: '20' }, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xDir: [1, 0, 0] }, offset: ['0', '0', '0'], rotate: '0', centered: false, op: 'new', targets: [] });
           a.commit('box'); for (let k = 0; k < 600; k++) { await new Promise((r) => setTimeout(r, 100)); if (a.lastResult && a.lastResult.bodies.length && a.kernel.busy === 0) break; }
-          const b = a.lastResult && a.lastResult.bodies[0]; if (!b) return 0; return b.volume ?? (b.bbox[1][0] - b.bbox[0][0]) * (b.bbox[1][1] - b.bbox[0][1]) * (b.bbox[1][2] - b.bbox[0][2]);
-        """) as? Double
-        XCTAssertEqual(vol ?? 0, 24000, accuracy: 1, how ?? "it said nothing")
+          return 0;
+        """)
+    }
+    private let size = "return window.dadcad.lastResult.bodies.map((b) => [0, 1, 2].map((k) => (b.bbox[1][k] - b.bbox[0][k]).toFixed(2)).join(' × ')).join(', ')"
+
+    @MainActor func testItBuildsAPart() async throws {
+        let (_, w) = try await app(); let v = try await js(w, "return await window.dadcad.kernel.call('selftest', {})") as? Double; XCTAssertEqual(v ?? 0, 24000, accuracy: 1)
+        try await box(w, "Simulator"); let s = try await js(w, size) as? String; XCTAssertEqual(s, "40.00 × 30.00 × 20.00")
+        print("TIMES:", try await js(w, "return JSON.parse(localStorage.getItem('dadcad-record') || '[]').filter((l) => /kernel|start/.test(l)).slice(-6).join(' | ')") as? String ?? "")
+    }
+    @MainActor func testAFileComesIn() async throws {
+        let (c, w) = try await app(); try await js(w, "window.dadcad.closeModal(); await window.dadcad.newProject(); return 0")
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("Cube.stl"); try cube().write(to: f); c.pages.opened(f); try await js(w, "window.dispatchEvent(new Event('dadcad-opened')); return 0")
+        try await until("the import didn't open", 60) { try await js(w, "return window.dadcad.mode === 'import'") as? Bool == true }
+        try await until("nothing to confirm", 90) { try await js(w, "const b = document.querySelector('.confirm'); return !!(b && !b.disabled && b.getClientRects().length)") as? Bool == true }
+        try await js(w, "document.querySelector('.confirm').click(); return 0")
+        try await until("the cube isn't in the part", 60) { try await js(w, "return window.dadcad.mode === 'model' && window.dadcad.lastResult?.bodies.length === 1") as? Bool == true }
+        let s = try await js(w, size) as? String; XCTAssertEqual(s, "20.00 × 20.00 × 20.00"); XCTAssertFalse(FileManager.default.fileExists(atPath: f.path), "the copy is left behind")
+    }
+    @MainActor func testAFileGoesOut() async throws {
+        let (c, w) = try await app(); try await js(w, "await window.dadcad.deliver(new Uint8Array(1500000).map((_, i) => (i * 7) & 255), 'Spacer.stl', 'model/stl', 'share'); return 0")
+        try await until("no share sheet") { c.presentedViewController is UIActivityViewController }
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("out"), f = try XCTUnwrap(FileManager.default.enumerator(at: out, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.first { $0.lastPathComponent == "Spacer.stl" })
+        let d = try Data(contentsOf: f); XCTAssertEqual(d.count, 1_500_000); XCTAssertEqual(d[1_234_567], UInt8((1_234_567 * 7) & 255)); c.dismiss(animated: false)
+    }
+    /// (the phone takes the page's memory back while the app is away: it comes back where it was)
+    @MainActor func testThePagesProcessGoes() async throws {
+        let (_, w) = try await app(); try await box(w, "Still here"); try await Task.sleep(nanoseconds: 2_000_000_000)
+        try await js(w, "window.__same = 1; return 0"); let kill = Selector(("_killWebContentProcessAndResetState")); try XCTSkipUnless(w.responds(to: kill)); w.perform(kill)
+        try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
+        try await until("the part isn't back", 60) { try await js(w, "return window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") as? Bool == true }
+    }
+    @MainActor func testZItsStorageIsCleared() async throws {
+        let (_, w) = try await app(); try await box(w, "From the files"); try await Task.sleep(nanoseconds: 2_000_000_000)
+        try await js(w, "window.__same = 1; return 0"); w.load(URLRequest(url: URL(string: "about:blank")!)); try await Task.sleep(nanoseconds: 500_000_000)
+        await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast); w.load(URLRequest(url: Pages.home))
+        try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
+        let names = try await js(w, "return (await window.dadcad.store.list()).map((p) => p.name).join('|')") as? String ?? ""; XCTAssertTrue(names.contains("From the files"), names)
+    }
+    /// a 20 mm cube
+    private func cube() -> Data {
+        var d = Data(count: 80); func put<T>(_ v: T) { withUnsafeBytes(of: v) { d.append(contentsOf: $0) } }
+        let v = (0..<8).map { i in [Float32(i & 1 != 0 ? 20 : 0), Float32(i & 2 != 0 ? 20 : 0), Float32(i & 4 != 0 ? 20 : 0)] }, f = [0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5]
+        put(UInt32(12)); for t in 0..<12 { for _ in 0..<3 { put(Float32(0)) }; for k in 0..<3 { for x in v[f[3 * t + k]] { put(x) } }; put(UInt16(0)) }; return d
     }
 }

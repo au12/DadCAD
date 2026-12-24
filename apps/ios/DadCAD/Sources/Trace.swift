@@ -10,9 +10,12 @@ final class Trace {
     func line(_ what: String) {
         let l = "\(Trace.now()) \(Trace.clean(what))\n"
         io.async { [file] in
-            var s = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
-            if s.utf8.count > Trace.most { s = String(s.suffix(Trace.most / 2)); if let n = s.firstIndex(of: "\n") { s = String(s[s.index(after: n)...]) }; try? (s + l).write(to: file, atomically: true, encoding: .utf8); return }
-            if let h = try? FileHandle(forWritingTo: file) { _ = try? h.seekToEnd(); try? h.write(contentsOf: Data(l.utf8)); try? h.close() } else { try? l.write(to: file, atomically: true, encoding: .utf8) }
+            guard let h = try? FileHandle(forWritingTo: file) else { try? Data(l.utf8).write(to: file, options: .atomic); return }
+            let size = (try? h.seekToEnd()) ?? 0
+            if size < Trace.most { try? h.write(contentsOf: Data(l.utf8)); try? h.close(); return }
+            // (full: the older half goes)
+            try? h.close(); var s = String((try? String(contentsOf: file, encoding: .utf8))?.suffix(Trace.most / 2) ?? "")
+            if let n = s.firstIndex(of: "\n") { s = String(s[s.index(after: n)...]) }; try? Data((s + l).utf8).write(to: file, options: .atomic)
         }
     }
     func lines() -> String { io.sync { (try? String(contentsOf: file, encoding: .utf8)) ?? "" } }

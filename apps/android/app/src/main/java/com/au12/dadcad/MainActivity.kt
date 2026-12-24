@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun start() {
         val pkg = WebViewCompat.getCurrentWebViewPackage(this)
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return old(pkg?.versionName)
+        if ((pkg?.versionName?.substringBefore('.')?.toIntOrNull() ?: 999) < NEEDS || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return old(pkg?.versionName)
         val w = WebView(this); web = w
         w.setBackgroundColor(Color.TRANSPARENT); w.overScrollMode = View.OVER_SCROLL_NEVER; w.isVerticalScrollBarEnabled = false; w.isHapticFeedbackEnabled = false
         w.settings.apply {
@@ -172,6 +172,8 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val HOST = "appassets.androidplatform.net"; const val HOME = "https://$HOST/"
+        /** the oldest web view the screens are right in (their colours are mixed with color-mix) */
+        private const val NEEDS = 111
         private val TYPES = mapOf("html" to "text/html", "js" to "text/javascript", "mjs" to "text/javascript", "css" to "text/css", "json" to "application/json", "wasm" to "application/wasm", "png" to "image/png", "svg" to "image/svg+xml", "woff" to "font/woff", "woff2" to "font/woff2", "ttf" to "font/ttf", "ico" to "image/x-icon", "txt" to "text/plain")
     }
 }

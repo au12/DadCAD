@@ -100,7 +100,19 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.au12.dadcad.tests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DadCAD.app/DadCAD"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  # Real touches, from outside the app.
+  DadCADUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DadCADUITests]
+    dependencies: [{ target: DadCAD }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.au12.dadcad.uitests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        TEST_TARGET_NAME: DadCAD
 schemes:
   DadCAD:
     build: { targets: { DadCAD: all } }
-    test: { targets: [DadCADTests] }
+    test: { targets: [DadCADTests, DadCADUITests] }
