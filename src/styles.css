@@ -842,6 +842,8 @@ button.imp-chip-step:hover { filter: brightness(0.97); }
 body[data-mode="sketch"] .tl-section, body[data-mode="sketch"] .context-bar { display: none; }
 body[data-mode="sketch"] .bottom { display: none; }
 body[data-mode="feature"] .context-bar { display: none; }
+/* (Inspect has a panel of its own to say what can be done: "what next?" for a sketch waits underneath) */
+body:is([data-mode="print"], [data-mode="measure"], [data-mode="section"]) .context-bar { display: none; }
 /* a phone with a tool open: the timeline steps aside for the model and Parameters */
 @media (max-width: 599.98px), (max-width: 819.98px) and (min-height: 480.02px) { body[data-mode="feature"] .tl-section { display: none; } }
 

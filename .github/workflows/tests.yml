@@ -97,7 +97,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sketchtools
 
-      - name: "Inspect menu: Measure, Mass & Size, Section, gaps, thin walls, Print Check, Avoid supports (desktop + phone)"
+      - name: "Inspect: Measure, Section, the Print check, a test print, calibration (desktop + phone)"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:inspect
 
@@ -107,6 +107,10 @@ jobs:
       - name: The screens inside the phone apps
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:apps
+
+      - name: A phone on its side
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:sideways
 
       - name: Keep the smoke test's pictures
         if: failure()

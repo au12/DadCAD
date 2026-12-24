@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,7 @@ import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -58,7 +60,13 @@ class MainActivity : ComponentActivity() {
             override fun handleOnBackPressed() { val w = web ?: return finish(); w.evaluateJavascript("!!(window.dadcad && window.dadcad.backStep())") { if (it != "true") moveTaskToBack(true) } }
         })
         if (saved == null) take(intent)
-        start()
+        side(); start()
+    }
+    override fun onConfigurationChanged(now: Configuration) { super.onConfigurationChanged(now); side() }
+    /** a phone on its side has no height to spare: the clock goes, as it does on an iPhone (a swipe from the top brings it for a moment) */
+    private fun side() {
+        val c = resources.configuration; val bars = WindowCompat.getInsetsController(window, root); bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (c.orientation == Configuration.ORIENTATION_LANDSCAPE && c.screenHeightDp < 480) bars.hide(WindowInsetsCompat.Type.statusBars()) else bars.show(WindowInsetsCompat.Type.statusBars())
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent); web?.evaluateJavascript("window.dispatchEvent(new Event('dadcad-opened'))", null) }
     override fun onPause() { super.onPause(); web?.onPause() }

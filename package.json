@@ -25,7 +25,8 @@
     "test:sketchtools": "node tests/sketchtools.mjs",
     "test:inspect": "node tests/inspect.mjs",
     "test:stop": "node tests/stop.mjs",
-    "test:apps": "node tests/apps.mjs"
+    "test:apps": "node tests/apps.mjs",
+    "test:sideways": "node tests/sideways.mjs"
   },
   "keywords": [],
   "author": "",

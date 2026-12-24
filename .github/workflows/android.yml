@@ -73,6 +73,10 @@ jobs:
     name: Use it on an emulator
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        gpu: [swiftshader_indirect, swangle_indirect, "off"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -99,11 +103,11 @@ jobs:
           arch: x86_64
           profile: pixel_7
           disable-animations: true
-          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          emulator-options: -no-snapshot -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -memory 4096
           script: apps/android/tools/emulator.sh
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: DadCAD-android-emulator
+          name: DadCAD-android-emulator-${{ matrix.gpu }}
           path: shots/android
           retention-days: 14
