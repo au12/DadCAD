@@ -774,6 +774,8 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   in every message, so that it can be taken out; `App.nameless` takes out what the open part, its steps and its bodies are called wherever else it stands.
 - **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. It fetches each package by its name: everything the run left is more
   than can be unpacked (v0.30.0's first try stopped there). `ios.yml` and `android.yml` can be started by hand.
+- **The iPhone job asks for one of GitHub's newer Macs, and `docker.yml` for an Intel one when none took it** (`ios-intel`; v0.30.1): GitHub gives a job that has waited a quarter of an hour up. On an Intel one the simulator
+  takes two to four times as long, so it isn't the first choice. The job says that a Mac has it (`began`): one that failed its tests gets no second try there.
 
 ## 5. Releases, commits and docs
 

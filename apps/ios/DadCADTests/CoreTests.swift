@@ -77,12 +77,13 @@ final class CoreTests: XCTestCase {
           window.__same = 1; void a.kernel.call('hang', { at: 'h' }).catch(() => {}); a.doc.features[0].params.height = '12'; a.commit('lower'); return 0;
         """)
         try await until("nothing was written down") { try await js(w, "const a = window.dadcad, d = await a.store.here(a.doc.id); return (localStorage.getItem('dadcad-building') ?? '').includes('\"at\":\"h\"') && d?.features[0].params.height === '12'") as? Bool == true }
-        w.perform(kill)
+        try await until("a long build doesn't keep the screen on") { UIApplication.shared.isIdleTimerDisabled }; w.perform(kill)
         try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
         do { try await until("the part isn't there without the step", 60) { try await js(w, "const a = window.dadcad; return a.doc.name === 'Too much' && a.lastResult?.bodies.length === 1 && a.status.get('h')?.out === true && !a.status.get('b')?.error") as? Bool == true } } catch {
             print("TIMES: instead:", try await js(w, "const a = window.dadcad; return [a.doc.name, a.lastResult?.bodies.length, JSON.stringify([...a.status]), localStorage.getItem('dadcad-record')?.slice(-900)].join(', ')") as? String ?? "nothing"); throw error
         }
         let said = try await js(w, "return document.querySelector('.toasts')?.innerText.replace(/\\s+/g, ' ')") as? String ?? ""; XCTAssertTrue(said.contains("“Bore” brought DadCAD down"), said)
+        try await until("the screen is kept on for good") { !UIApplication.shared.isIdleTimerDisabled }
     }
     /// (connected, then the page starts again: it still knows its server, and the key is in the keychain)
     @MainActor func testItKnowsItsServer() async throws {

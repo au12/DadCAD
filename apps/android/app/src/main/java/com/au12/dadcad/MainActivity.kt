@@ -91,7 +91,8 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         val pkg = WebViewCompat.getCurrentWebViewPackage(this)
         if ((pkg?.versionName?.substringBefore('.')?.toIntOrNull() ?: 999) < NEEDS || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return old(pkg?.versionName)
-        val w = WebView(this); web = w; gone = false; restarts.started(SystemClock.elapsedRealtime())
+        // (a page that went down in the middle of a build had the screen kept on: the new one asks for that itself)
+        val w = WebView(this); web = w; gone = false; restarts.started(SystemClock.elapsedRealtime()); awake(false)
         w.setBackgroundColor(Color.TRANSPARENT); w.overScrollMode = View.OVER_SCROLL_NEVER; w.isVerticalScrollBarEnabled = false; w.isHapticFeedbackEnabled = false
         w.settings.apply {
             javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false; setSupportZoom(false); textZoom = 100

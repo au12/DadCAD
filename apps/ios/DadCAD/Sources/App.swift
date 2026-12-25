@@ -53,7 +53,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
     @objc private func putAway() { restarts.away() }
-    private func start() { gone = false; restarts.started(); web.load(URLRequest(url: Pages.home)) }
+    /// (a page that went down in the middle of a build had the screen kept on: the new one asks for that itself)
+    private func start() { gone = false; restarts.started(); UIApplication.shared.isIdleTimerDisabled = false; web.load(URLRequest(url: Pages.home)) }
     /// back on screen: a page that went down meanwhile starts again now (the phone doesn't always say that it did: then it doesn't answer)
     @objc private func back() { if gone { start() } else { web.evaluateJavaScript("1") { [weak self] _, e in if let s = self, e != nil, !s.web.isLoading { s.trace.line("the page was gone"); s.start() } } } }
     /// what the page knows of the phone from its first line on. Said again when the server changes: a page that starts again goes by it
