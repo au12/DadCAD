@@ -133,6 +133,8 @@ async function run(cmd: string, args: any, reply: (result: any, transfer?: Trans
   if (quickShown && cmd !== "evaluate" && lastDoc) { await engine.evaluate(lastDoc); quickShown = false; }
   switch (cmd) {
     case "init": return reply(true);
+    // (Check everything: a part whose size is known)
+    case "selftest": { const b = K.box(40, 30, 20), v = b.volume(); b.delete(); return reply(v); }
     case "evaluate": {
       engine = (args.detail as Detail) === "full" ? full : quick;
       lastDoc = args.doc;

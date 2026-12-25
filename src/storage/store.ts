@@ -5,13 +5,12 @@
 // changed the part. Then nobody's work is thrown away: the app is told (`onConflict`) and asks which to keep.
 import { createStore, get, getMany, set, del, keys } from "idb-keyval";
 import { uid, type CadDoc } from "../core/types";
+import { api, host } from "../native/host";
 
 const db = createStore("dadcad", "projects");
 const meta = createStore("dadcad-meta", "kv");
 
 export interface ProjectInfo { id: string; name: string; modified: number; thumbnail?: string; location: "local" | "server" | "both"; deleted?: boolean }
-
-const API = (p: string) => new URL(`api/${p}`, document.baseURI).toString();
 
 export interface SyncStatus { online: boolean; syncing: boolean; error?: string; /** parts on this device only (the server hasn't the latest) */ localOnly?: number; persisted?: boolean | null }
 
@@ -42,9 +41,16 @@ export class Store {
     this.emit();
   }
 
+  /** in the app: the web view's storage was cleared (the phone may, when it runs low), and the app's own files have the parts */
+  async restore() {
+    if (!host || (await keys(db)).length) return;
+    for (const id of await host.kept().catch(() => [])) { try { const d = JSON.parse(await host.keptOne(id)) as CadDoc; if (d?.format === "dadcad") await this.put(d); } catch { /* not a part */ } }
+  }
+
   async probe(): Promise<boolean> {
+    if (host && !host.server) { this.serverOk = false; this.emit(); return false; }
     try {
-      const r = await fetch(API("health"), { cache: "no-store" });
+      const r = await api("health", { cache: "no-store" });
       this.serverOk = r.ok;
     } catch { this.serverOk = false; }
     this.emit();
@@ -85,7 +91,7 @@ export class Store {
     const tomb = ((await get("tombstones", meta)) as string[] | undefined) ?? [];
     if (this.serverOk || (await this.probe())) {
       try {
-        const r = await fetch(API("projects"), { cache: "no-store" });
+        const r = await api("projects", { cache: "no-store" });
         if (r.ok) {
           const list = (await r.json()) as { id: string; name: string; modified: number; thumbnail?: string }[];
           for (const p of list) {
@@ -110,7 +116,7 @@ export class Store {
     this.kept = null;
     if (this.serverOk) {
       try {
-        const r = await fetch(API(`projects/${encodeURIComponent(id)}`), { cache: "no-store" });
+        const r = await api(`projects/${encodeURIComponent(id)}`, { cache: "no-store" });
         if (r.ok) {
           const remote = (await r.json()) as CadDoc;
           const take = async () => { await this.put(remote); await this.setBase(id, remote.modified); this.unsynced.delete(id); this.emit(); return remote; };
@@ -147,6 +153,7 @@ export class Store {
   /** Save locally right away; push to the server in the background. */
   async save(doc: CadDoc): Promise<void> {
     await this.put(doc);
+    if (host) void host.keep(doc.id, JSON.stringify(doc));
     await set("lastOpen", doc.id, meta);
     void this.keepStorage();
     // The version the server already has, saved again for its picture in the parts list (every rebuild does that):
@@ -200,7 +207,7 @@ export class Store {
       if (force) headers["X-DadCAD-Force"] = "1";
       const body = JSON.stringify(doc);
       // (small enough, it's sent even if the page is put away mid-way)
-      const r = await fetch(API(`projects/${encodeURIComponent(id)}`), { method: "PUT", headers, body, keepalive: body.length < 60000 });
+      const r = await api(`projects/${encodeURIComponent(id)}`, { method: "PUT", headers, body, keepalive: body.length < 60000 });
       if (r.ok) {
         await this.setBase(id, doc.modified);
         this.sentThumb.set(id, doc.thumbnail);
@@ -233,7 +240,7 @@ export class Store {
   async fetchRemote(id: string): Promise<CadDoc | null> {
     await this.settled(id);
     try {
-      const r = await fetch(API(`projects/${encodeURIComponent(id)}`), { cache: "no-store" });
+      const r = await api(`projects/${encodeURIComponent(id)}`, { cache: "no-store" });
       if (!r.ok) return null;
       const remote = (await r.json()) as CadDoc;
       await this.put(remote);
@@ -250,7 +257,7 @@ export class Store {
   async keepBoth(id: string): Promise<CadDoc | null> {
     await this.settled(id);
     let remote: CadDoc | null = null;
-    try { const r = await fetch(API(`projects/${encodeURIComponent(id)}`), { cache: "no-store" }); if (r.ok) remote = (await r.json()) as CadDoc; } catch { /* offline */ }
+    try { const r = await api(`projects/${encodeURIComponent(id)}`, { cache: "no-store" }); if (r.ok) remote = (await r.json()) as CadDoc; } catch { /* offline */ }
     if (!remote) return null;
     const copy: CadDoc = { ...remote, id: uid("d"), name: `${remote.name} (other device)`, modified: Date.now() };
     await this.put(copy);
@@ -263,7 +270,7 @@ export class Store {
   async remoteVersion(id: string): Promise<number | null> {
     if (!this.serverOk && !(await this.probe())) return null;
     try {
-      const r = await fetch(API(`projects/${encodeURIComponent(id)}?meta=1`), { cache: "no-store" });
+      const r = await api(`projects/${encodeURIComponent(id)}?meta=1`, { cache: "no-store" });
       if (!r.ok) return null;
       const j = await r.json();
       return typeof j?.modified === "number" ? j.modified : null;
@@ -272,7 +279,7 @@ export class Store {
 
   // ---- share links (need the server)
   private async shareCall(id: string, method: "GET" | "POST" | "DELETE"): Promise<string | null> {
-    const r = await fetch(API(`projects/${encodeURIComponent(id)}/share`), { method, cache: "no-store" });
+    const r = await api(`projects/${encodeURIComponent(id)}/share`, { method, cache: "no-store" });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error ?? `Server said ${r.status}`);
     const j = await r.json();
     return j.token ?? null;
@@ -282,7 +289,7 @@ export class Store {
   async stopSharing(id: string) { await this.shareCall(id, "DELETE"); }
   /** the read-only part behind a share link */
   async fetchShared(token: string): Promise<CadDoc> {
-    const r = await fetch(API(`shared/${encodeURIComponent(token)}`), { cache: "no-store" });
+    const r = await api(`shared/${encodeURIComponent(token)}`, { cache: "no-store" });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error ?? "That link doesn't work any more");
     return (await r.json()) as CadDoc;
   }
@@ -292,11 +299,12 @@ export class Store {
     const t = this.pushTimers.get(id); if (t) { clearTimeout(t); this.pushTimers.delete(id); }
     await this.settled(id);
     await del(id, db);
+    if (host) void host.drop(id);
     this.unsynced.delete(id); this.bases.delete(id);
     try { await del("base:" + id, meta); await del("idx:" + id, meta); } catch { /* */ }
     const tomb = ((await get("tombstones", meta)) as string[] | undefined) ?? [];
     if (this.serverOk) {
-      try { const r = await fetch(API(`projects/${encodeURIComponent(id)}`), { method: "DELETE" }); if (r.ok) { this.emit(); return; } } catch { /* fallthrough */ }
+      try { const r = await api(`projects/${encodeURIComponent(id)}`, { method: "DELETE" }); if (r.ok) { this.emit(); return; } } catch { /* fallthrough */ }
     }
     tomb.push(id); await set("tombstones", tomb, meta);
     this.emit();
@@ -319,7 +327,7 @@ export class Store {
       if (this.unsynced.has(d.id) || base == null || base !== d.modified) { this.unsynced.add(d.id); this.push(d.id, 0); }
     }
     const tomb = ((await get("tombstones", meta)) as string[] | undefined) ?? [];
-    for (const id of tomb) { try { await fetch(API(`projects/${encodeURIComponent(id)}`), { method: "DELETE" }); } catch { /* */ } }
+    for (const id of tomb) { try { await api(`projects/${encodeURIComponent(id)}`, { method: "DELETE" }); } catch { /* */ } }
     await set("tombstones", [], meta);
     this.emit();
   }

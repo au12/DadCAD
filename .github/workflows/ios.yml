@@ -1,0 +1,127 @@
+name: iPhone and iPad app
+
+# For releases (called by docker.yml) and by hand, never on an ordinary push or a pull request.
+on:
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: Also upload to TestFlight
+        type: boolean
+        default: true
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test, build and sign
+    # (one Mac for all of it: GitHub often has none free, and gives a job that waits a quarter of an hour up)
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - name: The newest Xcode
+        run: sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -vi beta | sort -V | tail -1)" && xcodebuild -version
+      - name: The screens
+        run: |
+          npm ci --ignore-scripts && npm run build && apps/ios/tools/web.sh
+          echo "V=$(jq -r .version package.json)" >> "$GITHUB_ENV"
+      - name: Project
+        working-directory: apps/ios
+        run: brew install xcodegen && xcodegen generate
+      # (from inside, then by touch on an iPhone and an iPad: a picture of each step is kept with the run)
+      - name: Use it in the simulator
+        run: apps/ios/tools/simulator.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: DadCAD-ios-simulator
+          path: |
+            shots/ios
+            !shots/ios/**/*.xcresult
+          retention-days: 14
+      - name: Build
+        working-directory: apps/ios
+        run: |
+          set -o pipefail
+          xcodebuild build -project DadCAD.xcodeproj -scheme DadCAD -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" MARKETING_VERSION="$V" 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+          mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/DadCAD.app Payload/ && zip -qr "../../DadCAD-$V-unsigned.ipa" Payload
+      - name: What went wrong
+        if: failure()
+        working-directory: apps/ios
+        run: grep -hE "error:|failed|Fatal" -A3 build.log ../../shots/ios/*.log 2>/dev/null | head -120 || true
+      - uses: actions/upload-artifact@v6
+        with:
+          name: DadCAD-ios
+          path: DadCAD-*-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+      - name: Is there a key to sign with?
+        id: key
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: if [ -n "$APPLE_API_KEY_P8" ]; then echo "there=yes" >> "$GITHUB_OUTPUT"; else echo "::notice::No APPLE_* secrets, so nothing goes to TestFlight."; fi
+      # Signed by Apple's own cloud certificate at the export, with the App Store Connect key (it needs the Admin role). From main (or a
+      # release branch) it goes to TestFlight; from any other branch it's signed and looked over, and nothing is sent.
+      - name: Sign it, and send it to TestFlight
+        id: sign
+        if: steps.key.outputs.there == 'yes' && (github.event_name != 'workflow_dispatch' || inputs.testflight)
+        # (a failed upload warns; it never holds a release up)
+        continue-on-error: true
+        working-directory: apps/ios
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+          SEND: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release-') }}
+        run: |
+          set -euo pipefail
+          for n in APPLE_TEAM_ID APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do if [ -z "${!n}" ]; then echo "::error::There's an App Store Connect key but no $n secret."; exit 1; fi; done
+          keys="$RUNNER_TEMP/private_keys"; mkdir -p "$keys"; key="$keys/AuthKey_$APPLE_API_KEY_ID.p8"
+          # (the key as it came from Apple, or in base64)
+          if [[ "$APPLE_API_KEY_P8" == *"PRIVATE KEY"* ]]; then printf '%s\n' "$APPLE_API_KEY_P8" > "$key"; else printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$key"; fi
+          grep -q "PRIVATE KEY" "$key" || { echo "::error::APPLE_API_KEY_P8 isn't a key: it should be the .p8 file's text, or that in base64."; exit 1; }
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$APPLE_API_KEY_ID" -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID")
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>$([ "$SEND" = true ] && echo upload || echo export)</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          # Archived unsigned (the app has no entitlements to lose), then signed at the export: signing the archive makes a new
+          # development certificate on every fresh runner, until Apple refuses.
+          xcodebuild archive -project DadCAD.xcodeproj -scheme DadCAD -configuration Release -destination generic/platform=iOS -archivePath "$RUNNER_TEMP/DadCAD.xcarchive" DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" MARKETING_VERSION="$V" 2>&1 | tee archive.log | grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" || true
+          grep -q "ARCHIVE SUCCEEDED" archive.log
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/DadCAD.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" "${auth[@]}" > export.log 2>&1 || true
+          # (this log is public: whose account it is stays out of it)
+          hide() { perl -pe 's/team "[^"]*"/team (yours)/gi; s/(Distribution|Development|Application): [^()]* \(/$1: (yours) (/g'; }
+          grep -E "error:|warning:|SUCCEEDED|FAILED|succeeded" export.log | sort -u | head -30 | hide || true
+          grep -qE "Upload succeeded|EXPORT SUCCEEDED" export.log
+          if [ "$SEND" = true ]; then echo "::notice::DadCAD $V (build $BUILD_NUMBER) is uploaded. TestFlight shows it once Apple has processed it."; exit 0; fi
+          ipa=$(ls "$RUNNER_TEMP"/export/*.ipa); unzip -q "$ipa" -d "$RUNNER_TEMP/look"; app="$RUNNER_TEMP/look/Payload/DadCAD.app"
+          codesign --verify --deep --strict "$app"; codesign -dvv "$app" 2>&1 | grep -q "Authority=Apple Distribution" || { echo "::error::It isn't signed for the App Store."; exit 1; }
+          echo "::notice::DadCAD $V is signed for the App Store. (Not sent: this isn't main.)"
+          # what the App Store would say of it
+          (cd "$RUNNER_TEMP" && xcrun altool --validate-app -f "$ipa" -t ios --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER_ID" > validate.log 2>&1) || true
+          grep -vE "^[[:space:]]*$" "$RUNNER_TEMP/validate.log" | tail -30 | hide
+          if grep -qi "No errors validating\|VERIFY SUCCEEDED" "$RUNNER_TEMP/validate.log"; then echo "::notice::The App Store would take it."; else echo "::warning::The App Store wouldn't take it yet: see the log."; fi
+      - name: Why it wasn't sent
+        if: steps.sign.outcome == 'failure'
+        run: |
+          grep -hE "error:|No profiles|No Accounts|Provisioning|bundle identifier|App Store Connect" apps/ios/archive.log apps/ios/export.log 2>/dev/null | sort -u | head -40 | perl -pe 's/team "[^"]*"/team (yours)/gi; s/(Distribution|Development|Application): [^()]* \(/$1: (yours) (/g' || true
+          echo "::warning::DadCAD wasn't signed or sent. If the app record can't be found, create DadCAD in App Store Connect (bundle ID com.au12.dadcad). If no certificate or profile can be made, the API key needs the Admin role. If it finds no profiles, register an iPhone or iPad under Devices."

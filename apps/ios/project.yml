@@ -1,0 +1,119 @@
+name: DadCAD
+options:
+  bundleIdPrefix: com.au12
+  deploymentTarget: { iOS: "17.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_STRICT_CONCURRENCY: minimal
+    # package.json's version is passed in by CI; these are placeholders for a local build.
+    MARKETING_VERSION: "0.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+targets:
+  DadCAD:
+    type: application
+    platform: iOS
+    sources:
+      - path: DadCAD/Sources
+      - path: DadCAD/Resources
+      # The screens: the web app's own build, put here by tools/web.sh (npm run build first).
+      - path: web
+        type: folder
+        buildPhase: resources
+    info:
+      path: DadCAD/Info.plist
+      properties:
+        CFBundleDisplayName: DadCAD
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # (the page's own splash, so that starting is one screen and not two)
+        UILaunchScreen: { UIColorName: Splash, UIImageName: Mark }
+        # The traditional look on iOS 26 (no Liquid Glass), as Adam's other apps.
+        UIDesignRequiresCompatibility: true
+        ITSAppUsesNonExemptEncryption: false
+        UIRequiredDeviceCapabilities: [arm64, opengles-3]
+        # Plain http is for a server at home: Address.swift lets it go to home-network addresses only.
+        NSAppTransportSecurity: { NSAllowsArbitraryLoads: true }
+        NSLocalNetworkUsageDescription: To keep your parts on your own DadCAD server at home, if you connect one.
+        NSCameraUsageDescription: To take a photo of a part and trace it in a sketch.
+        NSPhotoLibraryUsageDescription: To trace a photo of a part in a sketch.
+        UIFileSharingEnabled: false
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Main
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: DadCAD project
+            LSHandlerRank: Owner
+            LSItemContentTypes: [com.au12.dadcad.part]
+          - CFBundleTypeName: 3D model
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.standard-tesselated-geometry-format, public.geometry-definition-format, com.au12.dadcad.3mf, com.au12.dadcad.step, com.au12.dadcad.scad]
+          - CFBundleTypeName: Drawing
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.svg-image, com.au12.dadcad.dxf]
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.au12.dadcad.part
+            UTTypeDescription: DadCAD project
+            UTTypeConformsTo: [public.json]
+            UTTypeTagSpecification: { public.filename-extension: [dadcad] }
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.au12.dadcad.3mf
+            UTTypeDescription: 3MF model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification: { public.filename-extension: [3mf], public.mime-type: [model/3mf] }
+          - UTTypeIdentifier: com.au12.dadcad.step
+            UTTypeDescription: STEP model
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification: { public.filename-extension: [step, stp], public.mime-type: [model/step] }
+          - UTTypeIdentifier: com.au12.dadcad.scad
+            UTTypeDescription: OpenSCAD model
+            UTTypeConformsTo: [public.plain-text]
+            UTTypeTagSpecification: { public.filename-extension: [scad] }
+          - UTTypeIdentifier: com.au12.dadcad.dxf
+            UTTypeDescription: DXF drawing
+            UTTypeConformsTo: [public.data]
+            UTTypeTagSpecification: { public.filename-extension: [dxf] }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.au12.dadcad
+        PRODUCT_NAME: DadCAD
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The functions' names stay in the app, so that a crash can say where it was.
+        STRIP_INSTALLED_PRODUCT: NO
+  DadCADTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [DadCADTests]
+    dependencies: [{ target: DadCAD }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.au12.dadcad.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DadCAD.app/DadCAD"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+  # Real touches, from outside the app.
+  DadCADUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [DadCADUITests]
+    dependencies: [{ target: DadCAD }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.au12.dadcad.uitests
+        TARGETED_DEVICE_FAMILY: "1,2"
+        TEST_TARGET_NAME: DadCAD
+schemes:
+  DadCAD:
+    build: { targets: { DadCAD: all } }
+    test: { targets: [DadCADTests, DadCADUITests] }

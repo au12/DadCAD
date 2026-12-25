@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "Sketch to Solid" D (assets/brand/logo-maskable.svg), inside an adaptive icon's safe middle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
+    <group android:pivotX="256" android:pivotY="256" android:scaleX="0.6" android:scaleY="0.6">
+        <path android:pathData="M256,130 H130 V382 H256 M256,186 H186 V326 H256" android:strokeColor="#F1F2EE" android:strokeWidth="16" android:strokeLineJoin="round" />
+        <path android:pathData="M256,130 A126,126 0,0 1,256 382 V326 A70,70 0,0 0,256 186 Z" android:fillColor="#F2B33D" />
+        <path android:pathData="M114,130 a16,16 0,1 1,32 0 a16,16 0,1 1,-32 0 M114,382 a16,16 0,1 1,32 0 a16,16 0,1 1,-32 0" android:fillColor="#1F2A36" android:strokeColor="#F1F2EE" android:strokeWidth="9" />
+        <path android:pathData="M174,186 a12,12 0,1 1,24 0 a12,12 0,1 1,-24 0 M174,326 a12,12 0,1 1,24 0 a12,12 0,1 1,-24 0" android:fillColor="#1F2A36" android:strokeColor="#F1F2EE" android:strokeWidth="8" />
+    </group>
+</vector>

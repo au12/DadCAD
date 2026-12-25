@@ -25,7 +25,7 @@ Free time shrinks fast once kids show up. The part you need is usually simple �
 
 DadCAD is the opposite:
 
-- **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. Install it as an app (PWA) or just open the URL.
+- **Grab whatever device is closest.** Phone, tablet, laptop, desktop — same app, same projects. There are [apps for iPhone, iPad and Android](docs/apps.md) that need no server, or just open the URL.
 - **Fast to a printable part.** Tap two corners, type `40` ↹ `20` ↵, tap **Extrude**, export 3MF. That's a part. Or start from a template — a box with lid, an enclosure, a bracket, a wall hook, a knob — and just change its sizes.
 - **Grab it and pull.** Every size has an arrow on the model while you edit — drag it to resize live, or tap its value to type an exact number.
 - **Actually parametric.** Sketch constraints, dimensions, a feature timeline you can edit and roll back, and named variables (`wall = 2.4`, then type `wall*2` into any size).
@@ -49,8 +49,13 @@ What it deliberately leaves out: rendering, simulation/stress analysis, CAM, she
   <img src="docs/screenshots/phone-sketch-fillet.png" width="24%" alt="Rounding a sketch corner on a phone: tap the corner, the radius is ready to type, a ball on the rounding drags it bigger or smaller">
   <img src="docs/screenshots/phone-knurl.png" width="24%" alt="Knurling a thumb wheel on a phone: a band round the wheel drawn with the diamond pattern, a grip at each end and a tooth for the depth; in Parameters, a picture of the knurl with its pitch, groove angle and depth">
 </p>
+<p align="center">
+  <img src="docs/screenshots/phone-sideways-tool.png" width="49%" alt="A phone on its side: rounding a bracket's corners, with Parameters standing beside the part">
+  <img src="docs/screenshots/phone-sideways-sketch.png" width="49%" alt="Sketching with the phone on its side: Constrain, Dimension, Draw, Modify and More down the left, and the Draw menu open beside them">
+</p>
 
 - **Touch-first, mouse-perfect.** One finger orbits (or draws in a sketch), two fingers pan and pinch-zoom, long-press for a menu. On desktop: left-drag orbit, right/middle-drag pan, wheel zoom to cursor, full keyboard shortcuts (press `?` or F1 for the list; Ctrl/⌘+E exports, Ctrl/⌘+O opens a file).
+- **Either way up.** Turn the phone on its side and the tools stand down the left, with a tool's sizes beside the part instead of over it. In the middle of a sketch too: they move, and what you've drawn stays.
 - **An action bar that knows what you tapped.** A flat face → *Sketch / Push/Pull / Hole / Text / Add shape*; a round face → *Thread / Knurl / Text / Teardrop*; edges → *Fillet / Chamfer*; faces → *Shell / Draft / Round edges / Bevel edges*. The likeliest action comes first, the rest under *More*, and the sizes of the step that made what you tapped are right there to change (on a phone, on a row of their own).
 - **The view follows your work — and only when it has to.** Open a tool and the view frames exactly what it's working on (the edge you're rounding, the face you're pushing, the sketch you're extruding, with room for the arrows), turning to a comfortable three-quarter angle only if it's hidden, edge-on or, for depth, dead on. Already well placed? Nothing moves. As you drag or type sizes it keeps the work in sight both ways — backing off as it grows, coming back in as it shrinks — and when you confirm it stays on what you just made rather than jumping out to everything. Open a panel or the keypad and the part makes room (backing off only if it would otherwise be covered), then comes back as it closes. Move the view yourself and it backs off; Cancel puts it back. Sketches open square-on, centred on your work (zoomed in on a big face, it keeps your zoom where you tapped), and finishing returns to where you were. Orbit turns round the middle of the object you grab (or, zoomed in, the feature you grab — a hole, a boss, a face), with a small marker at the turning point — like a turntable, so the part stays the right way up from any view, the Top view included, and a fast drag stops straight overhead instead of flipping over. Zoom goes to the point under the pointer, a slide keeps what you grabbed under it, and a pinch keeps hold of what's between your fingers. Prefer a fixed turntable? *Settings → Orbit* switches from *Object Oriented* to *Classic*, which always turns round the middle of the view. The Fit button frames what you're working on; tap again for everything.
 - **Your printer's bed, in the view.** The floor grid is the bed you set in Settings, centred on the origin. The button under Home shows the printer's whole build volume as a lightly shaded box, so you can see whether a part fits before you export it.
@@ -315,6 +320,10 @@ Import a `.scad` file and DadCAD **runs it itself** — variables, modules, func
 
 ## Install
 
+### iPhone, iPad and Android
+
+DadCAD as an app needs no server and no network: get `DadCAD-….apk` for Android from the [latest release](https://github.com/au12/dadcad/releases/latest). For iPhone and iPad there's an unsigned `.ipa` there to sideload. It's the same DadCAD as in a browser. If you do run a server (below), connect the app to it under *Settings → Server*, and your parts are on both. [More about the apps](docs/apps.md).
+
 ### Docker (one line)
 
 ```bash
@@ -457,6 +466,8 @@ Each part is millimetres or inches (Settings → This part → *New parts start 
 | `PUT` | `/api/projects/:id` | save. With `X-DadCAD-Base: <modified>` (the version it was made from), a save made from an older version than the server's is refused with `409` and `conflict: true`; without it, an older copy is refused with `409`. `X-DadCAD-Force: 1` saves regardless |
 | `DELETE` | `/api/projects/:id` | moves the file to `/data/trash` (and turns off its share links) |
 | `GET` / `POST` / `DELETE` | `/api/projects/:id/share` | the part's share token / make one / turn sharing off |
+| `POST` | `/api/devices` | connect a phone: `{ name }` with the password and an `X-DadCAD-App: 1` header gives `{ id, token }`; the token then stands in for the password (`Authorization: Bearer …`) |
+| `GET` / `DELETE` | `/api/devices`, `/api/devices/:id` | the phones connected / sign one out (`me`: the one asking) |
 | `GET` | `/api/shared/:token` | the shared part, read-only — **no auth** |
 
 ---
@@ -517,6 +528,7 @@ unraid/         Unraid container template
 - **Some older mesh imports won't open.** A part rebuilt from an organic mesh before v0.17 (smooth patches sewn to flat facets) was held together by OpenCascade, which is gone; its step says it can't be opened (v0.16 couldn't open it either): its smooth patches and the facets beside them don't share edges. Import the mesh again to rebuild it.
 - **Not every drag is quick.** Cuts, joins, holes, patterns, Combine and text show a quick preview while you drag; fillets, chamfers, shells, drafts, threads and knurls still rebuild exactly at every step. Text still has to build its letters (about half the time on a long line), and a plate with hundreds of holes previews in a few tenths of a second rather than instantly.
 - **Assemblies are "bodies + components"**, not jointed mechanisms.
+- **The phone apps are new** (v0.30). They were used by touch on a simulated iPhone, iPad and Android phone before going out, not on many real ones yet. They model as fast as the phone's browser does, no faster, and an iPhone draws them at 60 frames a second. On iPhone and iPad you sideload them: they aren't in the App Store.
 - **Lining up while moving needs a whole body to move.** Move and a new shape line up by their own corners and centers; a shape joined into (or cut from) a body moves with it, so it lines up only by its middle. Turning doesn't snap to other bodies yet.
 - **Ellipses are drawn with very close curves, not exact ones.** Eight smooth pieces to a whole ellipse, within a few millionths of its size of the true curve (well under a micron on anything you'd print). Dimension an ellipse by its two dashed axis lines; it can't be tangent to a line or circle yet, and Trim removes a whole ellipse rather than a piece of it (draw a part ellipse instead). Break works on lines and arcs only (Trim cuts circles too).
 - **Snaps to the part aren't links.** A point snapped to a hole's centre or an edge behind the sketch lands exactly there, but doesn't follow if an earlier step moves the hole — *Project* the edge first for geometry that follows the model. A round face seen at a slant gives its edges and their middles, not an outline or a centre line.

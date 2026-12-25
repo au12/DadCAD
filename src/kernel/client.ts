@@ -1,4 +1,5 @@
 // Main-thread side of the kernel worker: promise RPC + "latest wins" evaluation queue.
+import { note } from "../record";
 import type { CadDoc, PlaneDef, ProjLink, Vec3 } from "../core/types";
 import type { About } from "../core/measure";
 import type { GaugeKind } from "../core/calibration";
@@ -52,7 +53,7 @@ export class Kernel {
       this.setBusy(-1);
       ok ? p.resolve(result) : p.reject(new Error(error));
     };
-    this.worker.onerror = (e) => console.error("kernel worker error", e);
+    this.worker.onerror = (e) => { note("kernel", `the worker failed: ${e.message ?? "it couldn't be loaded"} ${e.filename ?? ""}:${e.lineno ?? ""}`); console.error("kernel worker error", e); };
     return this.call("init", {});
   }
 
@@ -81,7 +82,7 @@ export class Kernel {
    * of, and a new one builds the part again: without the step it was on, if it was building one.
    */
   stop() {
-    const was = this.at; this.worker.terminate();
+    const was = this.at; this.worker.terminate(); note("kernel", "stopped by hand");
     const left = [...this.pending.values()]; this.pending.clear();
     this.meshes.clear(); this.stopped = was;
     this.ready = this.start();
@@ -95,7 +96,9 @@ export class Kernel {
   call<T = any>(cmd: string, args: any): Promise<T> {
     const id = ++this.seq;
     this.setBusy(1);
-    return new Promise<T>((resolve, reject) => {
+    const t0 = performance.now();
+    return new Promise<T>((ok, no) => {
+      const resolve = (v: T) => { const ms = performance.now() - t0; note("kernel", cmd, ms, ms < 5000); ok(v); }, reject = (e: any) => { note("kernel", `${cmd} failed: ${e?.message ?? e}`, performance.now() - t0); no(e); };
       this.pending.set(id, { resolve, reject });
       this.worker.postMessage({ id, cmd, args });
     });

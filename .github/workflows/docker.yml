@@ -1,9 +1,8 @@
-name: Build & publish image
+name: Build & release
 
 on:
   push:
     branches: [main]
-    tags: ["v*"]  # path filters don't apply to tag pushes, so a release always builds
     # a push (or PR) that only touches Markdown — README, ROADMAP, CHANGELOG… — doesn't need a new image
     paths-ignore: ["**.md"]
   pull_request:
@@ -72,37 +71,52 @@ jobs:
           # pull requests get a read-only token: read the cache, don't try to write it
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
 
+  # A version with no tag yet is a release: the apps are built with the image, and all of it goes out together.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      release: ${{ steps.v.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          ver="v$(node -p "require('./package.json').version")"; echo "tag=$ver" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/heads/main ]] || git ls-remote --exit-code --tags origin "refs/tags/$ver" >/dev/null; then echo "release=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          grep -q "^## ${ver} " CHANGELOG.md || { echo "::error::CHANGELOG.md has nothing about ${ver}"; exit 1; }
+          echo "release=true" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+
+  ios:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/ios.yml
+    secrets: inherit
+
   release:
-    # Releases are cut from main: when package.json has a version with no matching v-tag yet,
-    # create the tag + GitHub Release (notes from CHANGELOG.md). Tag pushes work too.
-    if: github.event_name == 'push'
-    needs: build
+    needs: [version, build, android, ios]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Decide version
-        id: v
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="$GITHUB_REF_NAME"; else ver="v$(node -p "require('./package.json').version")"; fi
-          echo "tag=$ver" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" != refs/tags/* ]] && git ls-remote --exit-code --tags origin "refs/tags/$ver" >/dev/null; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Extract release notes
-        if: steps.v.outputs.exists == 'false'
-        run: |
-          ver="${{ steps.v.outputs.tag }}"
-          awk -v v="## ${ver} " 'index($0, v)==1 {on=1; next} /^## v/ {on=0} on' CHANGELOG.md > notes.md
-          [ -s notes.md ] || echo "Release ${ver}" > notes.md
-          printf '\n**Docker:** `docker pull ghcr.io/au12/dadcad:%s`\n' "${ver#v}" >> notes.md
-      - uses: softprops/action-gh-release@v2
-        if: steps.v.outputs.exists == 'false'
+      - uses: actions/download-artifact@v7
         with:
-          tag_name: ${{ steps.v.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: DadCAD ${{ steps.v.outputs.tag }}
-          body_path: notes.md
+          path: packages
+          merge-multiple: true
+      - name: Release
+        run: |
+          v="${TAG#v}"; for f in "packages/DadCAD-$v.apk" "packages/DadCAD-$v-unsigned.ipa"; do [ -f "$f" ] || { echo "::error::$f is missing"; exit 1; }; done
+          awk -v v="## ${TAG} " 'index($0, v)==1 {on=1; next} /^## v/ {on=0} on' CHANGELOG.md > notes.md
+          printf '\n**Docker:** `docker pull ghcr.io/au12/dadcad:%s`\n' "$v" >> notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "DadCAD $TAG" --notes-file notes.md packages/DadCAD-*
+          gh release view "$TAG" --json assets --jq '.assets[].name'

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The parts go into the phone's backup; the server's key doesn't (it's tied to this phone and wouldn't open on another). -->
+<data-extraction-rules>
+    <cloud-backup><include domain="file" path="parts/" /></cloud-backup>
+    <device-transfer><include domain="file" path="parts/" /></device-transfer>
+</data-extraction-rules>

@@ -96,17 +96,27 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:sketchtools
 
-      - name: "Inspect menu: Measure, Mass & Size, Section, gaps, thin walls, Print Check, Avoid supports (desktop + phone)"
+      - name: "Inspect: Measure, Section, the Print check, a test print, calibration (desktop + phone)"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:inspect
 
       - name: "Something that never ends: said, stopped, left out"
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:stop
+      - name: The screens inside the phone apps
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:apps
+
+      - name: A phone on its side
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:sideways
+      - name: Every word can be read, in both themes
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:readable
 
       - name: Keep the smoke test's pictures
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: smoke-shots
           path: |

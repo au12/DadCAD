@@ -21,6 +21,10 @@ import { verdict, type Finding } from "./print/check";
 import { PRINTERS, printerOf } from "./core/printers";
 import { PrintCheck, type Checked } from "./ui/printcheck";
 import { Calibrate } from "./ui/calibrate";
+import { host } from "./native/host";
+import { devicesCard, serverPage } from "./ui/server";
+import { helpCard } from "./ui/help";
+import { note } from "./record";
 import { adjusts, FRESH, switchPrinter, type Fit, type PrinterSetup } from "./core/calibration";
 import { Measure } from "./ui/measure";
 import { Section } from "./ui/section";
@@ -35,7 +39,7 @@ import { alignMove, bodyKeyPoints, type KeyPt } from "./view/movesnap";
 import { LIBRARY_KINDS, partName } from "./core/library";
 import { CONSTRUCT_TOOLS, FEATURES, PRIMITIVES, constructName, constructTool, defaultSeeds, describeGeo, geoChoices, geoFromPick, getPath, isTurn, renderFields, sameGeo, setPath, type Field } from "./ui/features";
 import { TEMPLATES, paramNames, paramValue, type Template } from "./ui/templates";
-import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, zpx } from "./ui/dom";
+import { $, capture, clear, h, icon, pickFile, readyInput, setUiZoom, titleCase, touchUI, uiZoom, wide, lying, LYING, WIDE, zpx } from "./ui/dom";
 import { boxCorners, HOME_VIEW, samePick, Viewport, type Pick, type PickFilter, type Shot } from "./view/viewport";
 import { HandleLayer } from "./view/handles";
 import { disposeObject } from "./view/dispose";
@@ -114,7 +118,7 @@ export class App {
     /** a trackpad: two fingers slide the view and a pinch zooms (off: a scroll zooms, as a mouse wheel does) */
     trackpad: false,
     /** exports go to a download or the share sheet */
-    exportVia: "download" as "download" | "share" };
+    exportVia: (host ? "share" : "download") as "download" | "share" };
   /** threads and knurling: built for real (the default), or drawn on plain surfaces in the view (quick-look mode) */
   private get detail(): "full" | "preview" { return this.settings.quickThreads ? "preview" : "full"; }
   el: Record<string, HTMLElement> = {};
@@ -200,6 +204,8 @@ export class App {
     this.watchTimelineOutside();
     this.watchTrayOutside();
     window.addEventListener("resize", () => this.updateInsets());
+    // (a phone turned over: what stood along the bottom stands down the side, or back)
+    for (const q of [WIDE, LYING]) window.matchMedia(q).addEventListener("change", () => { this.closeTray(); this.closeSkMenus(); this.renderDock(); this.renderSketchUI(); this.updateInsets(); });
     this.watchKeyboard();
     // the keypad docked along the bottom of a phone: keep the model centred in the view above it
     window.addEventListener("keypad", () => requestAnimationFrame(() => this.updateInsets()));
@@ -212,6 +218,7 @@ export class App {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void putAway(); else void this.resumed(); });
     window.addEventListener("pagehide", () => void putAway());
 
+    await this.store.restore();
     await this.store.probe();
     const shareToken = new URL(location.href).searchParams.get("share");
     if (shareToken) {
@@ -226,13 +233,14 @@ export class App {
         this.toast(String(e?.message ?? "That link doesn't work any more"), "error");
       }
     } else {
-      const last = await this.store.lastOpen();
+      const last = (await this.store.lastOpen()) ?? (host ? (await this.store.list())[0]?.id : undefined);
       const doc = last ? await this.store.load(last) : null;
       if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
       this.noteKeptCopy();
+      void host?.opened((f) => void this.openFile(f, { asNewPart: true }));
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
-    this.el.splash?.classList.add("gone");
+    this.el.splash?.classList.add("gone"); this.warm = true; if (host) this.applyTheme();
     // a tutorial left part-way through carries on where it was (while they're paused, it waits)
     if (!this.readOnly && !TUTORIALS_PAUSED) this.tutorial.resumeIfAny();
     setTimeout(() => this.el.splash?.remove(), 600);
@@ -1567,7 +1575,8 @@ export class App {
           // Enter presses the dialog's primary button; dialogs without one (info, delete confirms) just close safely
           const primary = modal.querySelector<HTMLButtonElement>(".btn.primary:not(:disabled)");
           if (t?.tagName === "TEXTAREA") return;
-          if (primary) primary.click(); else this.closeModal();
+          // (one that's busy for now — Connect, while it connects — waits; it doesn't close the dialog)
+          if (primary) primary.click(); else if (!modal.querySelector(".btn.primary")) this.closeModal();
         }
         e.preventDefault(); e.stopImmediatePropagation(); return;
       }
@@ -1653,7 +1662,7 @@ export class App {
     this.closeTray();
     // (on a phone, Bodies & Sketches covers most of the view: a tool or mode starting — from a shortcut, a dropped file —
     // puts it away, as a tap outside it would)
-    if (!window.matchMedia("(min-width: 820px)").matches) this.closeBrowser();
+    if (!wide()) this.closeBrowser();
     this.renderDock();
     this.renderTop();
   }
@@ -1839,7 +1848,10 @@ export class App {
     this.el.toolCancel.setAttribute("aria-label", phone && sk.toolId !== "select" ? `Put ${name} down, back to Select` : "Cancel sketch");
     clear(bar);
     this.renderSkToggles(phone);
-    const toolsRow = phone ? this.skDock() : this.skDeskBar();    // context: constraints for selection
+    // (on its side a phone has no height for them along the bottom: they stand in the rail)
+    const toolsRow = lying() ? null : phone ? this.skDock() : this.skDeskBar();
+    if (!toolsRow) this.renderDock();
+    // context: constraints for selection
     const cons = sk.applicableConstraints();
     const ctx = h("div", { class: "sk-context" });
     const op = sk.opContext();
@@ -1917,7 +1929,7 @@ export class App {
     this.setBanner(say || null, "info");
     // a phone's open menu sits over the buttons that would be along the bottom
     const tray = phone ? this.skTrayEl() : null, fly = phone ? null : this.skFlyEl();
-    bar.append(...(tray ? [tray] : [ctx]), toolsRow);
+    bar.append(...(tray ? [tray] : [ctx]), ...(toolsRow ? [toolsRow] : []));
     if (fly) { bar.append(fly); requestAnimationFrame(() => this.placeSkFly(fly)); }
     this.renderTop();
     this.fitToolTitle();
@@ -1934,8 +1946,8 @@ export class App {
     if (tt.scrollWidth > tt.clientWidth + 1) tt.classList.add("tight");
   }
   // ---------------------------------------------------------------- the sketch's tools: desktop bar, phone dock
-  /** the phone layout (the five-button dock and its menus) */
-  private skPhone() { return !window.matchMedia("(min-width: 820px)").matches; }
+  /** the phone layout (the five buttons and their menus): along the bottom, or in the rail when the phone's on its side */
+  private skPhone() { return !wide() || lying(); }
   /** the phone's open menu (Constrain, Draw, Modify, More) and, in Draw, the family whose shapes it shows */
   private skTray: "constrain" | "draw" | "modify" | "more" | null = null;
   private skFam: string | null = null;
@@ -2039,9 +2051,9 @@ export class App {
     const group = CONSTRAIN.some((t) => t.id === id) ? "constrain" : DRAW.some((f) => f.tools.some((t) => t.id === id)) ? "draw" : MODIFY.some((t) => t.id === id) ? "modify" : id === "photo" ? "more" : null;
     const ic = toolInfo(id)?.icon;
     const btn = (key: "constrain" | "draw" | "modify" | "more", label: string, idle: string) => h("button", {
-      class: "dock-btn" + (group === key ? " on" : "") + (this.skTray === key ? " open" : ""), "aria-haspopup": "menu", "aria-expanded": String(this.skTray === key),
+      class: "dock-btn" + (group === key ? " on" : "") + (this.skTray === key ? " open" : ""), "aria-haspopup": "menu", "aria-expanded": String(this.skTray === key), title: label,
       onclick: () => { if (this.skTray === key) { this.closeSkMenus(); this.renderSketchUI(); } else this.openSkTray(key); } }, icon(group === key && ic ? ic : idle, 24), h("span", null, label));
-    const dim = this.holdable(h("button", { class: "dock-btn" + (id === "dimension" ? " on" : ""), "aria-pressed": String(id === "dimension") }, icon("dimension", 24), h("span", null, "Dimension")),
+    const dim = this.holdable(h("button", { class: "dock-btn" + (id === "dimension" ? " on" : ""), "aria-pressed": String(id === "dimension"), title: "Dimension" }, icon("dimension", 24), h("span", null, "Dimension")),
       () => { if (id === "dimension") { this.closeSkMenus(); sk.cancelTool(); } else this.pickSkTool("dimension"); }, () => this.pickSkTool("dimension", true));
     return h("div", { class: "sk-tools sk-dock", role: "toolbar", "aria-label": "Sketch tools" },
       btn("constrain", "Constrain", "cons"), dim, btn("draw", "Draw", "sketch"), btn("modify", "Modify", "modify"), btn("more", "More", "more"));
@@ -2543,7 +2555,7 @@ export class App {
     // on a phone the handle works: drag (or tap) it up for a taller sheet, drag it down to put it away
     for (const el of [grip, head]) {
       el.addEventListener("pointerdown", (e) => {
-        if ((e.target as HTMLElement).closest("button") || window.matchMedia("(min-width: 820px)").matches) return;
+        if ((e.target as HTMLElement).closest("button") || wide()) return;
         const y0 = e.clientY, id = e.pointerId;
         const up = (ev: PointerEvent) => {
           if (ev.pointerId !== id) return;
@@ -2576,7 +2588,7 @@ export class App {
    */
   private watchParamsTap() {
     let down: { x: number; y: number; t: number; id: number } | null = null;
-    const phone = () => !window.matchMedia("(min-width: 820px)").matches;
+    const phone = () => !wide();
     const onModel = (e: PointerEvent) => e.target instanceof HTMLCanvasElement && this.el.viewport.contains(e.target) && !e.target.classList.contains("viewcube");
     this.el.viewport.addEventListener("pointerdown", (e) => { down = this.mode === "feature" && this.paramsOpen && phone() && onModel(e) ? { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId } : null; }, true);
     this.el.viewport.addEventListener("pointerup", (e) => {
@@ -2601,7 +2613,7 @@ export class App {
    * happens when the tool has no tags yet (nothing picked) or the keypad is already open.
    */
   private focusFirstTag() {
-    if (window.matchMedia("(min-width: 820px)").matches) return;
+    if (wide()) return;
     const f = this.draft;
     setTimeout(() => {
       if (!f || this.draft !== f || this.mode !== "feature" || this.paramsOpen || keypadOpen()) return;
@@ -2911,13 +2923,13 @@ export class App {
   // ---------------------------------------------------------------- share links
   async shareDialog() {
     if (this.readOnly) return;
-    if (!(await this.store.probe())) { this.toast("Sharing needs your DadCAD server, and it isn't reachable right now", "warn"); return; }
+    if (!(await this.store.probe())) { this.toast(host && !host.server ? "A link needs a DadCAD server for people to open it from: Settings → Server" : "Sharing needs your DadCAD server, and it isn't reachable right now", "warn"); return; }
     await this.saveNow();
     if (!(await this.store.pushNow(this.doc))) { this.toast("Couldn't upload the part to the server — try again in a moment", "error"); return; }
     const id = this.doc.id;
     let token: string | null = null;
     try { token = await this.store.shareToken(id); } catch (e: any) { this.toast("Sharing failed: " + e.message, "error"); return; }
-    const linkFor = (t: string) => { const u = new URL(document.baseURI); u.search = ""; u.hash = ""; u.searchParams.set("share", t); return u.toString(); };
+    const linkFor = (t: string) => { const u = new URL(host?.server?.url ?? document.baseURI); u.search = ""; u.hash = ""; u.searchParams.set("share", t); return u.toString(); };
     const render = () => {
       const body = h("div", { class: "share" });
       if (!token) {
@@ -2929,13 +2941,13 @@ export class App {
       } else {
         const url = linkFor(token);
         const inp = h("input", { class: "input share-url", value: url, readonly: true, "aria-label": "Share link", onfocus: (e: Event) => (e.target as HTMLInputElement).select() }) as HTMLInputElement;
-        const copy = async () => { try { await navigator.clipboard.writeText(url); this.toast("Link copied"); } catch { readyInput(inp); this.toast(touchUI() ? "Press and hold the link to copy it" : "Press Ctrl+C / ⌘C to copy"); } };
+        const copy = async () => { try { await (host ? host.copy(url) : navigator.clipboard.writeText(url)); this.toast("Link copied"); } catch { readyInput(inp); this.toast(touchUI() ? "Press and hold the link to copy it" : "Press Ctrl+C / ⌘C to copy"); } };
         body.append(
           h("p", null, "Anyone with this link can view and download the part. It always shows your latest saved version."),
           inp,
           h("div", { class: "row-actions" },
             h("button", { class: "btn primary", onclick: copy }, icon("copy", 18), "Copy link"),
-            (navigator as any).share ? h("button", { class: "btn ghost", onclick: () => (navigator as any).share({ title: this.doc.name, text: `${this.doc.name} — made in DadCAD`, url }).catch(() => {}) }, icon("share", 18), "Share…") : "",
+            host || (navigator as any).share ? h("button", { class: "btn ghost", onclick: () => host ? void host.shareText(url, this.doc.name) : (navigator as any).share({ title: this.doc.name, text: `${this.doc.name} — made in DadCAD`, url }).catch(() => {}) }, icon("share", 18), "Share…") : "",
             h("span", { class: "grow" }),
             h("button", { class: "btn ghost danger-text", onclick: async () => {
               try { await this.store.stopSharing(id); token = null; this.toast("Link turned off — it won't open any more"); render(); } catch (e: any) { this.toast("Couldn't turn it off: " + e.message, "error"); }
@@ -3266,8 +3278,8 @@ export class App {
           h("div", { class: "chips" }, ...ids.map((id) => h("button", { class: "chip" + (chosen.has(id) ? " on" : ""), onclick: () => { chosen.has(id) ? chosen.delete(id) : chosen.add(id); if (!chosen.size) chosen.add(id); render(); } }, h("i", { class: "swatch", style: { background: this.bodyColor(id) } }), this.bodyName(id)))),
           refs.length ? h("p", { class: "note" }, `Reference bodies aren't exported: ${refs.map((id) => this.bodyName(id)).join(", ")}.`) : null),
         canShare ? h("div", { class: "field" }, h("div", { class: "field-label" }, "Send it"),
-          h("div", { class: "segmented" }, ...([["download", "Download"], ["share", "Share…"]] as const).map(([k, label]) => h("button", { class: "seg" + (via === k ? " on" : ""), onclick: () => { via = k; this.settings.exportVia = k; this.saveSettings(); render(); } }, label))),
-          h("p", { class: "note" }, via === "share" ? "Opens your device's share sheet: send it straight to your slicer app, AirDrop it, or save it to Files." : "Saved to your downloads.")) : null,
+          h("div", { class: "segmented" }, ...([["download", host ? "Save it" : "Download"], ["share", "Share…"]] as const).map(([k, label]) => h("button", { class: "seg" + (via === k ? " on" : ""), onclick: () => { via = k; this.settings.exportVia = k; this.saveSettings(); render(); } }, label))),
+          h("p", { class: "note" }, via === "share" ? "Opens your device's share sheet: send it straight to your slicer app, AirDrop it, or save it to Files." : host ? "Pick a folder to save it in." : "Saved to your downloads.")) : null,
         h("div", { class: "field" }, h("div", { class: "field-label" }, "Mesh quality (STL / 3MF)"),
           h("div", { class: "segmented" }, ...(["draft", "normal", "fine"] as const).map((q) => h("button", { class: "seg" + (quality === q ? " on" : ""), onclick: () => { quality = q; render(); } }, q[0].toUpperCase() + q.slice(1))))),
         this.fitField(render),
@@ -3285,6 +3297,7 @@ export class App {
    */
   async deliver(data: BlobPart, name: string, type: string, via: "download" | "share"): Promise<boolean> {
     const file = new File([data instanceof Blob ? data : new Blob([data], { type })], name, { type });
+    if (host) { await host.send(file, via === "share" ? "share" : "save"); return false; }
     // (some types the share sheet won't take — asked about this very file, not just any 3MF)
     let shareable = false;
     try { shareable = via === "share" && canShareFiles() && navigator.canShare({ files: [file] }); } catch { shareable = false; }
@@ -3672,7 +3685,7 @@ export class App {
     this.modal("Your parts", h("div", null,
       h("div", { class: "row-actions" },
         h("button", { class: "chip", onclick: () => { this.closeModal(); this.importFile(true); } }, icon("import", 18), "Open STL / 3MF / OBJ / STEP / SCAD…"),
-        h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : "Saved on this device (server not reachable)")),
+        h("span", { class: "sync-note" }, this.store.serverOk ? "Synced to your DadCAD server" : host && !host.server ? "Saved on this device" : "Saved on this device (server not reachable)")),
       grid), true);
   }
   private async openProject(id: string) {
@@ -3850,7 +3863,7 @@ export class App {
       panel.append(
         h("header", { class: "panel-head" }, h("span", { class: "sheet-icon" }, icon(t.icon, 22)), h("h2", null, t.name), h("button", { class: "icon-btn", "aria-label": "Close", onclick: () => this.exitMode(false) }, icon("close", 20))),
         status,
-        h("p", { class: "note" }, "Change any size and the whole part follows. They're kept as this part's variables (Settings → Variables), so you can come back and change them any time."),
+        h("p", { class: "note" }, "Change any size and the whole part follows. They're kept as this part's variables (Settings → This part), so you can come back and change them any time."),
         ...rows.filter(Boolean) as HTMLElement[],
         h("div", { class: "row-actions end" }, h("button", { class: "btn primary", onclick: () => this.exitMode(false) }, icon("check", 18), "Done")));
     };
@@ -3907,6 +3920,7 @@ export class App {
   settingsDialog() {
     const s = this.settings, c = s.snap;
     const TABS: [string, string, string][] = [["printer", "Printer", "printer"], ["display", "Display", "sun"], ["snap", "Snapping", "snap"], ["part", "This part", "box"], ["about", "About", "info"]];
+    if (host) TABS.splice(4, 0, ["server", "Server", "cloud"]);
     if (!TABS.some(([k]) => k === s.settingsTab)) s.settingsTab = "printer";
     const body = h("div", { class: "settings" });
     // re-render in place so toggling something halfway down doesn't jump the dialog back to the top
@@ -3996,18 +4010,21 @@ export class App {
               h("button", { class: "chip", disabled: this.readOnly, onclick: () => { this.closeModal(); this.variablesDialog(); } }, icon("params", 18),
                 this.doc.params.length ? `${this.doc.params.length} variable${this.doc.params.length === 1 ? "" : "s"} — open` : "Add a variable")));
           break;
+        case "server":
+          page.append(...serverPage(this, render));
+          break;
         case "about":
           page.append(
             card(null, h("div", { class: "set-about" }, logo(56), h("div", null, h("strong", null, "DadCAD"), h("span", null, "v" + __APP_VERSION__))),
               note("Parametric CAD for 3D printing, on any screen — SMLib geometry kernel (WASMLib), DadCAD's own sketch solver, STEP reader and mesh-to-solid rebuilder."),
               this.updateWaiting ? h("button", { class: "chip primary", onclick: () => void this.updateWaiting?.() }, icon("download", 18), "A new version is ready — reload") : null),
-            card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
-              note("Settings are remembered on this device.")));
+            card("Storage", note(this.store.serverOk ? "Your parts are kept on this device and your DadCAD server." : host && !host.server ? "Your parts are kept on this device." : "Your parts are kept on this device only — the server isn't reachable. Changes sync when it is."),
+              note("Settings are remembered on this device.")), devicesCard(this) ?? "", helpCard(this, render));
           break;
       }
       clear(body);
       body.append(
-        h("div", { class: "settings-tabs", role: "tablist" }, ...TABS.map(([k, l, ic]) => h("button", { class: "set-tab" + (s.settingsTab === k ? " on" : ""), role: "tab", "aria-selected": String(s.settingsTab === k),
+        h("div", { class: "settings-tabs" + (TABS.length > 5 ? " six" : ""), role: "tablist" }, ...TABS.map(([k, l, ic]) => h("button", { class: "set-tab" + (s.settingsTab === k ? " on" : ""), role: "tab", "aria-selected": String(s.settingsTab === k),
           onclick: () => { if (s.settingsTab === k) return; s.settingsTab = k; this.saveSettings(); render(); const mc = body.closest(".modal-card"); if (mc) mc.scrollTop = 0; } }, icon(ic, 22), h("span", null, l)))),
         page);
       if (card0) card0.scrollTop = keep;
@@ -4242,10 +4259,14 @@ export class App {
     this.closeTray(); if (this.pop) this.closePopMenu(false);
     requestAnimationFrame(() => { this.vp.resize?.(); this.updateInsets(); });
   }
+  /** the kernel is ready and the splash gone */
+  private warm = false;
   private applyTheme() {
     const dark = this.settings.theme === "dark" || (this.settings.theme === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#1f2933" : "#f2f4f1");
+    // (the app's bars go with the splash while it's up: dark, as its launch screen is)
+    const up = !this.warm; host?.bars(dark || up, dark || up ? "#1f2933" : "#f2f4f1");
     this.vp?.setDark(dark);
     if (this.mode === "sketch") this.sketcher.render();
     this.renderSketchDisplays?.();
@@ -4370,17 +4391,22 @@ export class App {
     requestAnimationFrame(() => { this.updateInsets(); this.placeEndBtn(); if (on) { this.scrollTimelineToNow(); requestAnimationFrame(() => this.scrollTimelineToNow()); } });
   }
   updateInsets(fit = false) {
+    // (a phone on its side: there isn't the height for Fit, Home and the build volume under the view cube with the timeline's button below
+    // them. They go in a row beside it)
+    const banner = parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0, short = this.el.stage.clientHeight < 316 + banner;
+    this.el.stage.classList.toggle("short", short);
     this.placeHist();
     if (this.mode === "sketch" || this.mode === "feature") this.fitToolTitle();
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     const el = [this.el.params, this.el.panel, this.el.sheet].find((x) => x.classList.contains("open"));
     const z = uiZoom();
     let right = desktop && el ? (el.offsetWidth + 24) * z : 0;
     // on a phone, with a tool open: the column of view buttons down the right is a panel too — the tool's handles and
     // tags are framed clear of it (they landed under it, where a tap hits the buttons instead)
-    if (!desktop && (this.mode === "feature" || this.mode === "print")) {
+    if (!desktop && (this.mode === "feature" || this.mode === "print" || this.mode === "template")) {
       const st = this.el.stage.getBoundingClientRect();
-      const lefts = [this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
+      // (in a row along the top they're no column: only the cube is)
+      const lefts = [short ? null : this.el.viewBtns, document.querySelector<HTMLElement>(".viewcube")].filter((x): x is HTMLElement => !!x && x.offsetParent != null).map((x) => x.getBoundingClientRect().left);
       if (lefts.length) right = Math.max(right, st.right - Math.min(...lefts) + 8);
     }
     // on a phone, a panel or the keypad along the bottom: keep the model centred in the view above it
@@ -4393,7 +4419,7 @@ export class App {
     const skH = skt ? Math.max(0, stage.bottom - skt.getBoundingClientRect().top) : 0;
     const bottom = Math.max(!desktop ? Math.max(el ? el.offsetHeight * z : 0, kpH) : 0, skH);
     // (and the banner across the top: what's framed sits below it)
-    const top = (parseFloat(getComputedStyle(document.body).getPropertyValue("--banner-h")) || 0) * z;
+    const top = banner * z;
     // (what was fully in view a moment ago, measured before the panels' new cover is set)
     const was = this.lookSize ?? this.vp.visibleSize();
     this.vp.setInsets(right, bottom, top);
@@ -4616,6 +4642,8 @@ export class App {
   }
   private renderSyncStatus(s: SyncStatus) {
     const el = this.el.sync; clear(el);
+    // (the app by itself: there's no server to be in step with, and nothing to say)
+    el.style.display = host && !host.server ? "none" : ""; if (host && !host.server) return;
     // "on this device only" whenever the server hasn't the latest of this part: offline, or not pushed yet
     const local = !s.syncing && (!s.online || !this.store.onServer(this.doc.id)) && !!s.localOnly;
     el.append(icon(s.online ? "cloud" : "cloudOff", 22));
@@ -4832,6 +4860,7 @@ export class App {
   private renderDock() {
     const dock = this.el.dock; clear(dock);
     const sketching = this.mode === "sketch";
+    if (sketching && lying()) { dock.append(...this.skDock().children); return; }
     for (const g of this.dockGroups()) {
       if (g.id === "file") continue; // under the logo, not on the rail
       // while sketching, the Sketch button finishes the sketch; Settings stays usable (snapping lives there);
@@ -4865,7 +4894,7 @@ export class App {
     const g = this.dockGroups().find((x) => x.id === id)!;
     this.openTray = id;
     const tray = this.el.tray; clear(tray);
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     tray.setAttribute("role", "menu");
     const cat = subIdx != null ? g.tools[subIdx] : null;
     const tools = cat?.sub ?? g.tools;
@@ -5001,7 +5030,12 @@ export class App {
       if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
       return el.tagName === "INPUT" && !["range", "checkbox", "radio", "button", "submit", "file", "color"].includes((el as HTMLInputElement).type);
     };
-    let raf = 0, poll = 0, fullH = 0, fullW = 0;
+    let raf = 0, poll = 0, fullH = 0, fullW = 0, lastH = 0;
+    /** what's typed into, in the middle of the panel it's in: the keyboard left a box at the bottom cut in half, and the button under it out of sight */
+    const centre = () => {
+      const el = document.activeElement, box = el?.closest<HTMLElement>(".modal-card, .sheet, .panel, .params-body"); if (!el || !box) return;
+      const a = el.getBoundingClientRect(), b = box.getBoundingClientRect(); box.scrollTop += a.top + a.height / 2 - b.top - b.height / 2;
+    };
     const update = () => {
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
@@ -5017,6 +5051,8 @@ export class App {
         if (vv && typing) { document.documentElement.style.setProperty("--app-h", `${Math.round(vv.height)}px`); if (vv.offsetTop) window.scrollTo(0, 0); }
         else document.documentElement.style.removeProperty("--app-h");
         if (was !== typing) setTimeout(() => this.updateInsets(), 30);
+        if (typing && Math.abs(vh - lastH) > 1) setTimeout(centre, 60);
+        lastH = typing ? vh : 0;
         // a focused box that's removed from the page (a panel redrawn, a window closed) never says it lost focus:
         // keep checking while the keyboard is thought to be up
         clearInterval(poll);
@@ -5123,7 +5159,7 @@ export class App {
     // the first few as chips; the rest under More (a row of a dozen chips runs off the screen, and finding one there
     // is slower than one tap more); Clear last, as a small ✕
     const clearAct = acts.find((a) => a.label === "Clear"), main = acts.filter((a) => a !== clearAct);
-    const desktop = window.matchMedia("(min-width: 820px)").matches;
+    const desktop = wide();
     const fill = (room: number, how: "title" | "wrap" | "none") => {
       clear(row);
       if (title && how !== "none") row.append(h("span", { class: "ctx-title" + (how === "wrap" ? " wrap" : "") }, title));
@@ -5474,6 +5510,7 @@ export class App {
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
   /** `stay`: until it's taken away */
   toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[], stay = false): HTMLElement {
+    if (kind !== "info") note("app", `said (${kind}): ${msg}`);
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
       ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
     this.el.toasts.append(t); if (stay) return t;
@@ -5573,6 +5610,7 @@ function menuItem(ic: string, label: string, run: () => void, danger = false) {
 }
 /** can this browser hand a file to the system's share sheet? (phones and tablets, mostly) */
 function canShareFiles(): boolean {
+  if (host) return true;
   try { return typeof navigator !== "undefined" && !!navigator.canShare && navigator.canShare({ files: [new File(["x"], "x.3mf", { type: "model/3mf" })] }); } catch { return false; }
 }
 function exportCard(title: string, desc: string, run: () => void) {

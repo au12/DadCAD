@@ -99,6 +99,10 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
   from it until v0.23.1). `tests/back.mjs` checks it.
 - **The screen stays awake** (`src/ui/wakelock.ts`, by reason) while the keypad is open, an import runs, or a build takes
   over 2 s — never otherwise.
+- **A phone on its side gets the wide layout** (`WIDE` / `LYING` in `src/ui/dom.ts`, the same words in `styles.css`; v0.30): from 820 px, or from 600 px when there's under
+  480 px of height. Panels stand down the right, never along the bottom: under 820 px a tool left a strip of the part 40 px high until v0.30. The rail is slimmer there (names go under 350 px),
+  and in a sketch it holds the phone's five buttons, their menus beside them. Fit, Home and the build volume are a row beside the cube when the view's too short for the column (`.stage.short`).
+  Ask `wide()` / `lying()`, never `matchMedia` with a number. `tests/sideways.mjs` checks it.
 - The timeline starts **hidden** on a fresh device (the history-clock button shows it; the choice is remembered
   per device). README screenshots still show it.
 - **Timeline tap-away:** with the slider at the end, a tap or click anywhere outside the timeline hides it (the tap
@@ -187,7 +191,8 @@ collaboration, jointed/kinematic assemblies. Don't add them, and push back if a 
 
 ### Look
 - Monochrome UI with the **marigold** accent; tokens live on `:root` in `src/styles.css` (`--ink`, `--paper`,
-  `--marigold`, `--teal`, …) with a dark theme. Use tokens, never hard-coded colours.
+  `--marigold`, `--teal`, …) with a dark theme. Use tokens, never hard-coded colours. `--ink` and `--paper` are the same in both themes (for what stands on marigold): text on the
+  app's own surfaces takes `--fg`, `--muted` or `--ink-2`. `tests/readable.mjs` measures every screen in both.
 - Fonts: **Geist Sans** for UI, **Geist Mono** for values (bundled, offline).
 - **Icons: "matte + ink"** — monochrome matte gradient fills with sharp ~1.5 px near-black mitered outlines,
   shaded from **one shared gradient sheet** in the page (no per-icon `<defs>`). New icons must match.
@@ -740,6 +745,26 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 
 ---
 
+### The phone apps (`apps/ios`, `apps/android`; v0.30)
+- **Shared screens, native core** (Adam's pick, December 2026): the apps show the web app's own build in a web view, so they always match; the kernel, then the 3D view, become native
+  behind the same interfaces. Never a second set of screens.
+- **No server by default.** With none connected nothing speaks of one: no sync sign, no "not reachable". *Settings → Server* connects one.
+- **The bridge is `src/native/host.ts`**, one message each way; both phones answer the same names, and `docs/apps.md` says what for. `host` is null in a browser: ask it, never the user agent.
+  The page never asks a server itself (`tests/apps.mjs` fails if it does), and never sees the key.
+- **A key for each phone** (`/api/devices`): the password is used once and not kept. The server keeps the key's hash. Plain http goes to home addresses only (`Address.swift` / `Address.kt`, the same
+  tests in both).
+- **Anything saved is kept twice**, in the web view's storage and among the app's files (`keep`), which is what the phone backs up.
+- **What the page is told at its start** (`window.__DADCAD_HOST__`) **is said again when the server changes** (`tell` in both apps): the phone can take the page's memory back at any time, and the
+  page that starts again goes by it. And what a phone refuses to keep (its keychain, on an app that isn't signed) is written down, never passed over: it said "Connected" and wasn't.
+- **The first word to a machine at home makes an iPhone ask whether DadCAD may**, and until that's answered every request fails as if there were no network: `Server.swift`'s `hello` asks again once it's
+  answered. The simulator never asks, so a change there is tried on a real phone.
+- **What's typed into stays in sight above the phone's keyboard** (`watchKeyboard` in `src/app.ts`; windows end at `--app-h`, clear of the clock). An iPhone lays its keyboard over the page and
+  leaves the page as tall as it was: `tests/apps.mjs` plays that. Return presses the window's button (`App.onKey`): don't handle Return in a field as well.
+- **In an asset catalog, write a number with its decimal point** (`"alpha": "1.000"`): `"1"` is read as one out of 255, and the app started black. `CoreTests` checks the launch screen's colour.
+- **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
+  in every message, so that it can be taken out.
+- **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. `ios.yml` and `android.yml` can be started by hand.
+
 ## 5. Releases, commits and docs
 
 Releases are cut straight from `main`. CI (`docker.yml`) builds amd64 + arm64 images to
@@ -809,8 +834,13 @@ in the README. Don't remove or let any of them go stale.
 | `node bench/run-ts.mjs bench/corners.ts` (`lugs.ts`, `sameness.ts`, `taper.ts`, `copies.ts`) | Every inside corner (with `OUT=1` every outside edge) of a table of plates, rods and blocks, rounded and bevelled, against OpenCascade (`PART=0/8` a part at a time: with OpenCascade in, two at once run out of memory); lugs and rims beside plates with square, rounded and bevelled edges; random parts turned and at other sizes, against themselves; random drafts; a part joined to, cut by and crossed with a copy of itself a hair away | A change to rounds, bevels, shells or drafts |
 | `node bench/run-ts.mjs bench/sets.ts` | Several edges at once, picked at random, on thirty parts of the sort people make (`N=`, `SEED=`, `PART=`, `SAY=1`), held to the same thing at twice the size and, with `OCC=1` (a part at a time), to OpenCascade's own answer; `ADD=1` says which of the two agrees with the edges done one by one | A change to rounds or bevels |
 | `node bench/run-ts.mjs bench/addup.ts` | Every edge, every inside corner and every outside edge at once of each part in `tests/everyday.ts` and `bench/parts.ts`, held to the edges and corners one by one (`PART=`, `TYPE=`, `R=`, `SAY=1`); four of them run in `npm test` (`everyedge.test.ts`) | A change to rounds or bevels |
-| `node bench/monkey.mjs <url>` | Random use of the whole app in a browser (`N=`, `SEED=`, `PHONE=1`): nothing on the console, nothing that grows without end, the part still builds | Before a release |
+| `node bench/monkey.mjs <url>` | Random use of the whole app in a browser (`N=`, `SEED=`, `PHONE=1`, `PHONE=side`): nothing on the console, nothing that grows without end, the part still builds | Before a release |
 | `node bench/run-ts.mjs bench/shapes.ts` (`sketches.ts`) | Which closed shapes a random sketch has, against counting on a grid; random outlines pushed, turned, swept and lofted, against the exact volume | A change to `crossings.ts`, `regions.ts` or how a sketch becomes a solid |
+| `npm run test:apps` | The screens as they run inside the phone apps, the phone's side played by the test, against a real server with a password: by itself, connected, a part sent up, files out and in, the storage cleared, a kernel fall named in the report, signed out | CI runs it |
+| `gradle :app:testDebugUnitTest` in `apps/android`, `apps/ios/tools/check-core.sh` | The apps' own logic: addresses, kept parts, the record, connecting to the real server | A change to an app or to the server's API; CI runs them for a release |
+| `npm run test:sideways` | A phone on its side, three sizes: nothing over anything else, room left to see the part in a tool, the keypad whole, the sketch's buttons in the rail, turned upright and back in the middle of a sketch | CI runs it |
+| `npm run test:readable` | Every word can be read: some thirty screens in the light theme and the dark one, the colour of all their text held against what's behind it (3 to 1 at least) | CI runs it |
+| `apps/android/tools/emulator.sh`, `apps/ios/tools/simulator.sh` | The apps themselves, used by touch, against a real server; a picture of each step in `shots/` | A change to an app; CI runs them for a release |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |
 | `npm run test:controls` | Touch test of every on-model control (~an hour) | By hand before a release that touches on-model controls |
 
@@ -864,7 +894,6 @@ in the README. Don't remove or let any of them go stale.
 | Idea | Where it stands |
 |---|---|
 | **Global Beginner / Advanced toggle** in Settings that hides advanced tools everywhere, not only in sketch | **Paused** (Adam, November 2026) — don't design or build it until he brings it back |
-| **Native apps** (Mac, Windows, Android, iOS), local-first, possibly sold direct with licensing | Being weighed — keep the code portable (client-side engine, no server-only logic) so the door stays open |
 | **Slicer hand-off** (open in slicer, OctoPrint / Moonraker / Bambu) and **printer bed profiles** | Deferred to a later version; start with "open in slicer" links when it comes |
 | **Tutorials** | Paused until further notice |
 

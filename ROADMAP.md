@@ -15,7 +15,7 @@ How to read it:
 - **[Shipped](#shipped)** — what's been released from this list. The detail of every release is in
   [CHANGELOG.md](CHANGELOG.md).
 
-Last updated: v0.29.0 (24 December 2026).
+Last updated: v0.30.0 (24 December 2026).
 
 ---
 
@@ -28,7 +28,7 @@ printing ideas from the November 2026 research pass.
 | # | Idea | The problem it solves | Shape of it |
 |---|---|---|---|
 | 1 | **Rounds that meet at every corner, then a wider test set** | Four of Adam's six printed brackets come back without sketches: their rounds run into one another at every corner, and the ones that stay in the solid where they meet keep the base a solid (see [Known cases](#known-cases)) | Take a corner's rounds off as one cluster even when one of them runs along the others; then [How it's measured](#how-its-measured) (the there-and-back set and thirty downloads) and plan step 7 measured against it |
-| 2 | **Open with DadCAD** | Dropping, pasting and sharing an export are in; on a phone, a file still has to be picked from inside DadCAD | Register the installed app for STL / 3MF / STEP / OBJ / SCAD and as a share target on Android. See [Files in and out](#files-in-and-out) |
+| 2 | **The kernel built into the apps, then the 3D view** | The iPhone and Android apps (v0.30) model in a web view: slower than the phone could be, at most 60 frames a second on an iPhone, and a big import can use up the memory a web page gets | WASMLib's C++ built for each phone behind the same `K` interface, checked call for call against the WebAssembly one; then the view drawn with Metal / Vulkan. Measured in December 2026 on the kernel calls of two test files (`basics`, `rims`; 100,000 calls): native takes 0.6 to 0.7 of the time WebAssembly does once it's warmed up, and about half just after a start. The catch: what drives the kernel is TypeScript, which an iPhone runs at full speed only inside a web view, and a call out of a web view costs more than most kernel calls take. The engine's code would have to move with the kernel (`src/kernel`, `src/core` and `src/mesh2solid`). So first see how the apps feel on real phones |
 | 3 | **More fixes in the Print check** | It can thicken a flat wall, but a round wall, a slot that closes up or a gap that fuses is only named | Widen a gap by pushing the face the smaller body gives; thicken a round wall; heights that fall between layers |
 | 4 | **Snap-fits that check the layers** | A snap-fit beam printed standing up snaps at a layer line the first time it's used | The snap-fit generator warns when its beam would bend across the layers, and offers the orientation that doesn't (uses the load checks) |
 
@@ -191,7 +191,7 @@ What's open today, and where in the plan it goes.
 
 | Idea | Why it matters | Notes |
 |---|---|---|
-| **Open with DadCAD** | Double-click a download, or share it from the phone's Files app, and it opens | The installed app registers for `.dadcad` only today: add STL, 3MF, STEP, OBJ and SCAD, and become a share target on Android. (An iPhone can't hand files to an installed web app; there, the picker offers every file since v0.23.1) |
+| **Open with DadCAD, installed from a browser** | The iPhone and Android apps open STL, 3MF, STEP, OBJ and SCAD from other apps since v0.30; installed from a browser (PWA), DadCAD registers for `.dadcad` only | Add the other types to the manifest, and a share target |
 | **Export again** | Print, tweak, print again is the daily loop | One tap (and a shortcut) repeats the last export: same bodies, format and printer adjustment. Printed versions (v0.23) already keep what each export was |
 | **A note on a printed version from the printer** | The note ("too tight") is typed when you're back at the part | From the share sheet's file name or a link in the 3MF, open DadCAD straight on that version's note |
 
@@ -200,6 +200,7 @@ What's open today, and where in the plan it goes.
 | Idea | Why it matters | Notes |
 |---|---|---|
 | **Pick what's under your finger** | A small edge next to a face is hard to hit | Tap again, or hold still, to step through face → edge → body under the finger, as overlapping snaps already do in a sketch; the magnifier for small edges |
+| **A slightly darker grey in the light theme** | The names under the tools and the small notes measure 4.0 to 4.3 to 1 against what's behind them; 4.5 is the usual least for small text, and it tells outdoors | `--ink-3` from `#66757f` to `#5f6a73` (4.7 to 5.5). It's a change of looks all over the app, so Adam's call |
 | **Pen draws, fingers move the view** | Apple Pencil and S Pen users expect it | A pen picks and draws precisely (no magnifier needed, a preview while it hovers); fingers always orbit, pan and zoom |
 | **Two devices' changes merged** | When both changed a part, v0.23.1 asks which to keep (or keeps both side by side) — the work isn't lost, but it isn't combined either | Show the two timelines side by side and take steps from either; steps that only one side added go in without asking |
 | **A history of each part on the server** | A version kept by mistake (*Keep this one*) or a part deleted can't be got back except from the trash folder | The server keeps the last few versions of each part (and deleted ones for 30 days); *Your parts → Versions* lists them by device and time. Pairs with the bin idea under [Everyday speed](#everyday-speed) |
@@ -301,6 +302,9 @@ Mesh import's open cases are under [Known cases](#known-cases); the kernel's und
 [Kernel improvements](#kernel-improvements); the rest of what doesn't work yet is in the README's
 [Honest limitations](README.md#honest-limitations).
 
+- **Before April 2027: the iPhone app built with Xcode 27.** Apple takes nothing built with an older one from then on (its check of v0.30 says so). `ios.yml` runs on GitHub's `macos-26`, with
+  the newest Xcode there; when that isn't 27 by then, move it to a newer Mac.
+
 ## Kernel improvements
 
 [WASMLib](https://github.com/au12/WASMLib) (NVIDIA's SMLib, built from source) has been DadCAD's geometry kernel since
@@ -361,7 +365,7 @@ here):
 | Guided tutorials | Built, but every change to the tools means re-checking and re-recording them; paused (greyed out, *Coming soon*) while the rest settles | The tools and layout are stable. *Hints that can't go stale* (Ideas) covers some of the ground meanwhile |
 | Slicer hand-off (open in OrcaSlicer / Bambu Studio / PrusaSlicer, send to OctoPrint / Moonraker / Bambu) | Printers need G-code, which means slicing; doing it well needs a slicer in the container plus printer profiles | After *Share an export* (Ideas) — then "open in slicer" links before any direct-to-printer printing |
 | Plate arrangement in Print check | Bundled with slicer hand-off (the bed size is a setting now, used by the export check and *Fit to bed*) | Alongside slicer hand-off |
-| Native apps (Mac, Windows, Android, iOS), local-first, possibly sold direct | Being weighed; the code stays portable (everything runs on the device) so the door stays open | Adam decides |
+| Apps for Mac and Windows | The browser version installs as an app there and has everything; the phone apps came first (v0.30) | If people ask for it |
 | Running real OpenSCAD (its WebAssembly build) for files DadCAD can't make itself (BOSL2 and other libraries, unusual `minkowski()` sums) | OpenSCAD is GPL, and it adds 10–15 MB to an app that works offline | People bring files that need them; or as a separate add-on downloaded on demand |
 | Jointed assemblies (joints, motion, mates) | A second product's worth of work; Move plus print-in-place hinges cover most printing needs | Multi-part mechanisms come up often |
 | Sketch solver: following the answer in small steps when a solve gets stuck (continuation) | Built and measured on ~5,000 test solves: it never rescued one the other fallbacks didn't, and it doubled the time to report a clash. Solves that need part of the sketch flipped over still fail, and this doesn't reach them either | A real sketch that should solve and doesn't — then try a path that lets a line turn through 180° |
@@ -388,6 +392,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.30 | Apps for iPhone, iPad and Android with the web app's own screens: no server needed, one to connect to in Settings with a key for each phone, *Open with DadCAD*, the share sheet, a second copy of every part; Check everything, a one-file report and debug mode, in the web app too |
 | v0.29 | Inspect in three tools: Measure, Section and a Print check that lists what to put right, worst first, with a picture, a reason and a fix for each; the better way up offered; test prints of one hole, peg, thread or clip in several sizes; three small prints that calibrate a printer; one set of rules for the check and the export, each limit with its source ([docs/printing.md](docs/printing.md)) |
 | v0.28 | Every modeling tool held to plain geometry, not to another CAD program: some 70,000 random cuts, joins, sketches, turns, rounds and files; no cut or join wrong without a word (one in thirty of v0.27's were not right). Shells with their walls their full height and thickness; rounds and bevels on every edge of the test parts, beside round faces, lugs and rounded edges, at the size asked for; threads and knurls on rods with flats and keyways; Draft wall by wall; outlines with arcs and splines, turned profiles, lofts with true flat and cone sides, volumes to eight figures, STEP files without seams, every closed shape in a sketch found. Each result looked at before it's handed over, and asked for another way if it isn't right; the same part however it's turned and whatever was built before; some sixty faults fixed in the kernel; it's started afresh by itself if it falls, and a step that never ends can be stopped. Imports: 73 of 74 real downloads come in as solids (62), 19 as sketches (16); a mesh kept as a mesh at any size |
 | v0.27 | Mesh import on fifty more real downloads: small bevels come back as bevels (they were read as rounds), a rim's round always has its triangles, a part a hair off square is trued first, sections are trued to the solid's walls, one bad kind of step no longer loses the rest. a tapped hole keeps its thread, and a read-back with a piece that didn't close is refused. Of the fifty: meshes 11 → 7, solids 31 → 34, sketches 8 → 9; 805 → 670 s |

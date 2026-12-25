@@ -5,3 +5,14 @@ scratch
 *.log
 .DS_Store
 tests/corpus/files
+
+# the phone apps
+apps/android/.gradle/
+apps/android/build/
+apps/android/app/build/
+apps/android/local.properties
+apps/android/.kotlin/
+apps/ios/*.xcodeproj/
+apps/ios/DadCAD/Info.plist
+apps/ios/web/
+/shots/

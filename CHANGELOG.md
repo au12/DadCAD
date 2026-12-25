@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.30.0 — 2026-12-24
+
+DadCAD is an app now, for iPhone, iPad and Android. It works by itself: no server, no account, no network. If you do run a DadCAD server, connect to it in Settings and your parts are the same everywhere.
+
+### Added
+- **Apps for iPhone, iPad and Android.** They show the same screens as the web app, from files inside the app, so everything is where you know it.
+- **Open with DadCAD.** STL, 3MF, STEP, OBJ, OpenSCAD and DadCAD files open from Files, your downloads or a chat. Exports go straight to the share sheet, and from there to your slicer.
+- **Settings → Server**, in the apps: put in your server's address and your parts are on both. The password is asked for once, then the app has a key of its own. *Settings → About → Phones and tablets* in the web app lists what's connected and signs a lost phone out.
+- **A second copy of every part**, among the app's own files: it's in your phone's backup, and the parts come back from it if the phone clears its web storage.
+- **Check everything, and a report** (Settings → About), in the apps and the web app: DadCAD tries each thing it needs and says what isn't right. *Make a report* puts what happened in one file to send with a bug, with no part, name, address or password in it. *Debug mode* writes down more, for a week.
+
+### Changed
+- **A phone on its side works properly**, in the apps and the browser. On phones less than 820 px long, an open tool left a strip of the part 40 px high; now Parameters stands beside it, as on longer phones. The sketch's tools covered nearly half the drawing: its five buttons stand down the left, with their menus beside them, and the whole view is there to draw in. Turn the phone in the middle of a sketch and they move with it.
+
+### Fixed
+- **Buttons over one another on a short screen**: Fit, Home and the build volume ran under the timeline's button and the bar along the bottom. They're a row beside the view cube there.
+- **The phone's keyboard covered the box you were typing in**, in windows that stand at the bottom of the screen, such as Settings. What you type into is now always in sight, with its button.
+- **Text you couldn't read in the dark theme**: "Faces", "More" and the tolerance on the import's page. Every screen's text is now measured in both themes before a release.
+- **Return closed a window whose button wasn't ready yet.** It waits for the button now.
+- **"Sketch closed — what next?" stayed under the Print check**, Measure and Section.
+- **A template's preview ran under the view's buttons** on a phone.
+
+### Good to know
+- The modeling runs as it does in a browser for now, and iPhones draw it at 60 frames a second. What works how is in [docs/apps.md](docs/apps.md).
+- Before this release the apps were used by touch on a simulated iPhone, iPad and Android phone, not yet on real ones. If something's wrong on yours, *Settings → About → Make a report* and [send it along](https://github.com/au12/dadcad/issues).
+
 ## v0.29.0 — 2026-12-24
 
 Inspect is three tools now, not eight: Measure, Section and the Print check. The Print check tells you what to put right before you print, in plain words, with a picture and a button that fixes it where DadCAD can. Two new things save plastic: print just one hole or clip to see whether it fits, and three small prints that teach DadCAD how your printer behaves.
