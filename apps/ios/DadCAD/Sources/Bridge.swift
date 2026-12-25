@@ -9,7 +9,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     private var writing: [String: (URL, FileHandle)] = [:], next = 0 // (on `disk`)
 
     init(app: WebViewController, vault: Vault, parts: Parts, trace: Trace, pages: Pages) {
-        self.app = app; self.vault = vault; self.parts = parts; self.trace = trace; self.pages = pages; server = Server { trace.line($0) }
+        self.app = app; self.vault = vault; self.parts = parts; self.trace = trace; self.pages = pages; server = Server(asking: { await MainActor.run { UIApplication.shared.applicationState != .active } }) { trace.line($0) }
     }
     var serverJson: Any { vault.link.map { ["url": $0.url, "name": $0.name, "device": $0.device ?? NSNull()] as [String: Any] } ?? NSNull() }
 

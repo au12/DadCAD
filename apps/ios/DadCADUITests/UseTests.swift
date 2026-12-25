@@ -23,6 +23,8 @@ final class UseTests: XCTestCase {
         b.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     }
     private func until(_ what: String, _ wait: TimeInterval = 30, _ f: () -> Bool) { let end = Date(timeIntervalSinceNow: wait); while Date() < end { if f() { return }; RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.3)) }; picture("wrong"); XCTFail(what) }
+    /// the middle of the screen, where the part is: to see whether it moved
+    private func part() -> Data { let i = XCUIScreen.main.screenshot().image.cgImage!, w = CGFloat(i.width), h = CGFloat(i.height); return UIImage(cgImage: i.cropping(to: CGRect(x: w * 0.1, y: h * 0.25, width: w * 0.6, height: h * 0.35))!).pngData()! }
     private func pause(_ s: TimeInterval) { RunLoop.current.run(until: Date(timeIntervalSinceNow: s)) }
     private func says(_ words: String) -> Bool { web.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch.exists }
 
@@ -30,13 +32,14 @@ final class UseTests: XCTestCase {
         if !button("Templates").exists { tap("File menu"); tap("New part"); XCTAssertTrue(button("Templates").waitForExistence(timeout: 20)); pause(0.6) } // (a part from another test is open)
         picture("01-start"); tap("Templates"); XCTAssertTrue(button("Box with lid").waitForExistence(timeout: 10)); pause(0.6); picture("02-templates"); tap("Box with lid")
         until("the template wasn't made", 60) { button("Undo").exists && button("Undo").isEnabled }; pause(4); picture("03-template")
-        let mid = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)); mid.press(forDuration: 0.02, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55))); pause(0.6); picture("04-turned")
-        web.pinch(withScale: 2, velocity: 2); pause(0.6); picture("05-zoomed")
-        tap("Inspect"); pause(0.8); tap("Print check"); pause(5); picture("06-print-check")
-        turn(.landscapeLeft); picture("07-sideways"); turn(.portrait)
+        tap("Inspect"); pause(0.8); tap("Print check"); pause(5); picture("04-print-check")
+        turn(.landscapeLeft); picture("05-sideways"); turn(.portrait)
         XCUIDevice.shared.press(.home); pause(1.5); app.activate(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 20)); pause(1)
-        app.terminate(); app.launch(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 90)); pause(4); picture("08-started-again")
+        app.terminate(); app.launch(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 90)); pause(4); picture("06-started-again")
         XCTAssertFalse(button("Make Sketch").exists, "the part isn't there after a restart")
+        // (with no panel open the middle of the screen is the part, on a phone too)
+        let was = part(); web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.02, thenDragTo: web.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.55))); pause(1); picture("07-turned"); let turned = part(); XCTAssertNotEqual(was, turned, "a finger didn't turn it")
+        web.pinch(withScale: 2, velocity: 2); pause(1); picture("08-zoomed"); XCTAssertNotEqual(turned, part(), "two fingers didn't zoom it")
     }
 
     func testB_aServerOfOnesOwn() throws {

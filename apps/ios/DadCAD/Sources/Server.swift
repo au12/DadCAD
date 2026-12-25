@@ -15,7 +15,9 @@ final class Server: NSObject, URLSessionTaskDelegate {
         let c = URLSessionConfiguration.ephemeral; c.requestCachePolicy = .reloadIgnoringLocalCacheData; c.httpShouldSetCookies = false
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
     }()
-    init(trace: @escaping (String) -> Void) { self.trace = trace }
+    /// is the phone asking something, with DadCAD behind it?
+    private let asking: () async -> Bool
+    init(asking: @escaping () async -> Bool = { false }, trace: @escaping (String) -> Void) { self.asking = asking; self.trace = trace }
     // (a key is never carried on to wherever else an answer points)
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
 
@@ -36,10 +38,23 @@ final class Server: NSObject, URLSessionTaskDelegate {
         } catch { said = "\((error as? URLError)?.code.rawValue ?? -1)"; throw error }
     }
 
+    /// The first word to a machine at home makes an iPhone ask whether DadCAD may, and until that's answered every word fails: it's said again then
+    private func hello(_ base: String) async throws -> Answer {
+        var left = 3; let end = Date(timeIntervalSinceNow: 120)
+        while true {
+            do { return try await ask(base, "health") } catch let e as URLError {
+                let off = e.code == .notConnectedToInternet, second: UInt64 = 1_000_000_000
+                if off { try await Task.sleep(nanoseconds: second) } // (the question takes a moment to come up)
+                if await asking(), Date() < end { if !off { try await Task.sleep(nanoseconds: second) }; continue }
+                guard off, left > 0 else { throw e }; left -= 1
+            }
+        }
+    }
+
     func connect(_ typed: String, user: String, password: String, phone: String) async throws -> Link {
         let base = try Address.of(typed), host = URL(string: base)?.host ?? base
         let hello: Answer
-        do { hello = try await ask(base, "health") } catch { throw Address.Bad(why: Server.why(error, host)) }
+        do { hello = try await self.hello(base) } catch { throw Address.Bad(why: Server.why(error, host)) }
         if (300...399).contains(hello.status) { throw Address.Bad(why: "\(host) sends this somewhere else. Try its address with https:// in front.") }
         if hello.status == 401 { throw Address.Bad(why: "Something in front of \(host) asks for a password of its own (a proxy?). DadCAD can't get past that.") }
         guard (json(hello.body)?["ok"] as? Bool) == true else { throw Address.Bad(why: "There's something at \(host), but it isn't DadCAD.") }

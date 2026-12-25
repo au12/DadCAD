@@ -67,7 +67,8 @@ final class CoreTests: XCTestCase {
             try await js(w, "window.__same = 1; setTimeout(() => location.reload(), 50); return 0")
             try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
         }
-        try await js(w, "await \(ask)({ name: 'connect', args: { address: '\(server)', user: 'dad', password: 'cad' } }); return 0"); try await again()
+        // (a simulator that's just been started can take longer over its first word to the server than the app waits)
+        try await until("it didn't connect", 60) { try await js(w, "return !!(await \(ask)({ name: 'connect', args: { address: '\(server)', user: 'dad', password: 'cad' } }))") as? Bool == true }; try await again()
         try await until("the page has forgotten its server") { try await js(w, "return !!window.__DADCAD_HOST__.server && window.dadcad.store.serverOk") as? Bool == true }
         XCTAssertNotNil(Vault { _ in }.link?.token, "the keychain didn't keep the key")
         try await js(w, "await \(ask)({ name: 'disconnect', args: {} }); return 0"); try await again(); let s = try await js(w, "return window.__DADCAD_HOST__.server === null") as? Bool; XCTAssertEqual(s, true, "it still thinks it's connected")
