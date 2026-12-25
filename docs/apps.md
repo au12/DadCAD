@@ -56,7 +56,7 @@ every step in it.
 |---|---|
 | `src/native/host.ts` | the page's side of the bridge: every message there is, and what it's for |
 | `apps/android` | Kotlin, one activity. `npm run build`, then `gradle :app:assembleDebug` in it (SDK 36, Java 17) |
-| `apps/ios` | Swift, one view controller. `npm run build`, `apps/ios/tools/web.sh`, `xcodegen generate` in it, then Xcode |
+| `apps/ios` | Swift, one view controller. `npm run build`, `apps/ios/tools/web.sh`, `apps/ios/tools/generate.sh`, then Xcode |
 | `npm run test:apps` | the screens as they run inside the apps, with the phone's side played by the test and a real server |
 | `gradle :app:testDebugUnitTest` | Android's own logic, against the real server |
 | `apps/ios/tools/check-core.sh` | the same for iPhone, on Linux or a Mac |

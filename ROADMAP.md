@@ -302,8 +302,8 @@ Mesh import's open cases are under [Known cases](#known-cases); the kernel's und
 [Kernel improvements](#kernel-improvements); the rest of what doesn't work yet is in the README's
 [Honest limitations](README.md#honest-limitations).
 
-- **Before April 2027: the iPhone app built with Xcode 27.** Apple takes nothing built with an older one from then on (its check of v0.30 says so). `ios.yml` runs on GitHub's `macos-26`, with
-  the newest Xcode there; when that isn't 27 by then, move it to a newer Mac.
+- **Before April 2027: the iPhone app built with Xcode 27.** Apple takes nothing built with an older one from then on (its check of v0.30 says so). `ios.yml` runs on GitHub's `macos-26-intel`, with
+  the newest Xcode there; when that isn't 27 by then, move it to a newer Mac (one with Apple silicon, if Xcode 27 needs it).
 
 ## Kernel improvements
 
