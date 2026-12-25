@@ -3,7 +3,7 @@
 // or on the graphics card, ten steps back and ten forward give the same part, and the part on the screen, built up change by change,
 // is the one a fresh page builds from the same steps.
 //   node bench/monkey.mjs [url]     (DadCAD served at the url, default http://localhost:3000/)
-//   N=1500 actions, SEED=1, PHONE=1 for a phone, SAY=1 to print each action, CHROME=path to a browser
+//   N=1500 actions, SEED=1, PHONE=1 for a phone (PHONE=side: on its side), SAY=1 to print each action, CHROME=path to a browser
 import { chromium } from "playwright";
 import { writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
@@ -11,7 +11,7 @@ const url = process.argv[2] || "http://localhost:3000/", e = process.env, N = +(
 let s = +(e.SEED ?? 1) * 7919 + 11;
 const rnd = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }, pick = (l) => l[Math.floor(rnd() * l.length)], int = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 const browser = await chromium.launch({ ...(e.CHROME ? { executablePath: e.CHROME } : {}), args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
-const ctx = await browser.newContext(phone ? { viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
+const ctx = await browser.newContext(phone ? { viewport: e.PHONE === "side" ? { width: 844, height: 390 } : { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true } : { viewport: { width: 1280, height: 800 } });
 const page = await ctx.newPage(), errors = [], log = [];
 page.on("pageerror", (x) => errors.push(`${log.length}: ${x.message}\n${(x.stack ?? "").split("\n").slice(1, 5).join("\n")}`));
 page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource|WebGL|GPU stall/.test(m.text())) errors.push(`${log.length}: console: ${m.text().slice(0, 300)}`); if (/the kernel stopped/.test(m.text())) void keep("the kernel stopped"); });

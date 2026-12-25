@@ -35,6 +35,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
@@ -96,11 +97,17 @@ class MainActivity : ComponentActivity() {
         WebViewCompat.addWebMessageListener(w, "DadCADHost", here) { _, m, _, main, reply ->
             val said = m.data; if (main && said != null) bridge.on(said) { answer -> runOnUiThread { reply.postMessage(answer) } }
         }
-        val info = JSONObject().put("platform", "android").put("version", version()).put("device", "${Build.MANUFACTURER} ${Build.MODEL}").put("system", "Android ${Build.VERSION.RELEASE}, WebView ${pkg?.versionName}").put("server", bridge.serverJson() ?: JSONObject.NULL)
-        WebViewCompat.addDocumentStartJavaScript(w, "window.__DADCAD_HOST__ = window.__DADCAD_HOST__ || $info;", here)
+        told = null; tell()
         w.webViewClient = Client(); w.webChromeClient = Chrome()
         root.addView(w, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         w.loadUrl(HOME)
+    }
+    private var told: ScriptHandler? = null
+    /** what the page knows of the phone from its first line on. Said again when the server changes: a page that starts again goes by it */
+    fun tell() {
+        val w = web ?: return; told?.remove()
+        val info = JSONObject().put("platform", "android").put("version", version()).put("device", "${Build.MANUFACTURER} ${Build.MODEL}").put("system", "Android ${Build.VERSION.RELEASE}, WebView ${WebViewCompat.getCurrentWebViewPackage(this)?.versionName}").put("server", bridge.serverJson() ?: JSONObject.NULL)
+        told = WebViewCompat.addDocumentStartJavaScript(w, "window.__DADCAD_HOST__ = $info;", setOf(HOME.trimEnd('/')))
     }
     private fun old(version: String?) {
         trace.line("WebView $version is too old")

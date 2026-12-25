@@ -35,8 +35,8 @@ class Bridge(private val app: MainActivity, private val vault: Vault, private va
             val r = server.ask(l.url, path, a.optString("method", "GET"), h.keys().asSequence().associateWith { h.getString(it) }, if (a.isNull("body")) null else a.getString("body"), l.token?.let { "Bearer $it" }, if (path == "health") 5_000 else 30_000)
             done(JSONObject().put("status", r.status).put("body", r.body))
         }
-        "connect" -> { vault.link = server.connect(a.getString("address"), a.optString("user"), a.optString("password"), app.phone()); trace.line("connected to a server"); done(serverJson()) }
-        "disconnect" -> { vault.link?.let { l -> if (l.token != null) runCatching { server.ask(l.url, "devices/me", "DELETE", auth = "Bearer ${l.token}", wait = 4_000) } }; vault.link = null; done(null) }
+        "connect" -> { vault.link = server.connect(a.getString("address"), a.optString("user"), a.optString("password"), app.phone()); trace.line("connected to a server"); app.runOnUiThread { app.tell(); done(serverJson()) } }
+        "disconnect" -> { vault.link?.let { l -> if (l.token != null) runCatching { server.ask(l.url, "devices/me", "DELETE", auth = "Bearer ${l.token}", wait = 4_000) } }; vault.link = null; app.runOnUiThread { app.tell(); done(null) } }
         "keep" -> { parts.keep(a.getString("id"), a.getString("json")); done(null) }
         "drop" -> { parts.drop(a.getString("id")); done(null) }
         "kept" -> done(JSONArray(parts.all()))

@@ -200,6 +200,7 @@ What's open today, and where in the plan it goes.
 | Idea | Why it matters | Notes |
 |---|---|---|
 | **Pick what's under your finger** | A small edge next to a face is hard to hit | Tap again, or hold still, to step through face → edge → body under the finger, as overlapping snaps already do in a sketch; the magnifier for small edges |
+| **A slightly darker grey in the light theme** | The names under the tools and the small notes measure 4.0 to 4.3 to 1 against what's behind them; 4.5 is the usual least for small text, and it tells outdoors | `--ink-3` from `#66757f` to `#5f6a73` (4.7 to 5.5). It's a change of looks all over the app, so Adam's call |
 | **Pen draws, fingers move the view** | Apple Pencil and S Pen users expect it | A pen picks and draws precisely (no magnifier needed, a preview while it hovers); fingers always orbit, pan and zoom |
 | **Two devices' changes merged** | When both changed a part, v0.23.1 asks which to keep (or keeps both side by side) — the work isn't lost, but it isn't combined either | Show the two timelines side by side and take steps from either; steps that only one side added go in without asking |
 | **A history of each part on the server** | A version kept by mistake (*Keep this one*) or a part deleted can't be got back except from the trash folder | The server keeps the last few versions of each part (and deleted ones for 30 days); *Your parts → Versions* lists them by device and time. Pairs with the bin idea under [Everyday speed](#everyday-speed) |

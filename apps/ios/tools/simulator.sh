@@ -14,7 +14,8 @@ export TEST_RUNNER_SERVER=127.0.0.1:3456
 newest() { xcrun simctl list devices available -j | jq -r --arg n "$1" '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test($n))] | last | .udid'; }
 phone=$(newest '^iPhone [0-9]+( Pro)?$')
 pad=$(newest '^iPad (Air|Pro)')
-x() { xcodebuild "$@" -project DadCAD.xcodeproj -scheme DadCAD -derivedDataPath build CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$V" 2>&1; }
+x() { xcodebuild "$@" -project DadCAD.xcodeproj -scheme DadCAD -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$V" 2>&1; }
+# (signed for this Mac alone: an app that isn't signed at all gets nothing kept in the keychain)
 said='error:|Test Case|TIMES:|Executed|BUILD FAILED|TEST .*(SUCCEEDED|FAILED)'
 
 if ! x build-for-testing -destination "id=$phone" > "$out/build.log"; then grep -E "error:|FAILED" -A3 "$out/build.log" | head -60; exit 1; fi

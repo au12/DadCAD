@@ -37,11 +37,10 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         view.backgroundColor = UIColor(named: "Splash") // (until the page says)
         mark.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY); mark.autoresizingMask = [.flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin]; view.addSubview(mark)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        bridge = Bridge(app: self, vault: Vault(), parts: Parts(support.appendingPathComponent("parts", isDirectory: true)), trace: trace, pages: pages)
+        bridge = Bridge(app: self, vault: Vault { AppDelegate.record.line($0) }, parts: Parts(support.appendingPathComponent("parts", isDirectory: true)), trace: trace, pages: pages)
         let c = WKWebViewConfiguration()
         c.setURLSchemeHandler(pages, forURLScheme: Pages.scheme)
         c.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "dadcad")
-        c.userContentController.addUserScript(WKUserScript(source: "window.__DADCAD_HOST__ = \(info());", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         c.preferences.isElementFullscreenEnabled = false; c.dataDetectorTypes = []
         web = WKWebView(frame: view.bounds, configuration: c); web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         web.navigationDelegate = self; web.uiDelegate = self; web.isOpaque = false; web.backgroundColor = .clear; web.allowsLinkPreview = false; web.allowsBackForwardNavigationGestures = false
@@ -49,7 +48,12 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         web.isInspectable = true
         #endif
-        view.addSubview(web); web.load(URLRequest(url: Pages.home))
+        tell(); view.addSubview(web); web.load(URLRequest(url: Pages.home))
+    }
+    /// what the page knows of the phone from its first line on. Said again when the server changes: a page that starts again goes by it
+    func tell() {
+        let c = web.configuration.userContentController; c.removeAllUserScripts()
+        c.addUserScript(WKUserScript(source: "window.__DADCAD_HOST__ = \(info());", injectionTime: .atDocumentStart, forMainFrameOnly: true))
     }
     private func info() -> String {
         let d: [String: Any] = ["platform": "ios", "version": AppDelegate.version, "device": model(), "system": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)", "server": bridge.serverJson]

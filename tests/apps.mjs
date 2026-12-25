@@ -44,6 +44,9 @@ const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, de
 await ctx.exposeFunction("__phone", async (m) => { const { id, name, args } = JSON.parse(m); try { return JSON.stringify({ id, value: await answer(name, args) ?? null }); } catch (e) { return JSON.stringify({ id, error: e.message }); } });
 await ctx.addInitScript(() => {
   if (location.protocol === "about:") return;
+  // (an iPhone's keyboard lies over the page: the page stays as tall as it was, and only visualViewport says what's left — window.__left here)
+  const real = window.visualViewport, seen = new EventTarget(); for (const k of ["width", "height", "offsetTop", "offsetLeft", "pageTop", "pageLeft", "scale"]) Object.defineProperty(seen, k, { get: () => (k === "height" && window.__left) || real[k] });
+  for (const k of ["resize", "scroll"]) real.addEventListener(k, () => seen.dispatchEvent(new Event(k))); Object.defineProperty(window, "visualViewport", { value: seen, configurable: true });
   window.__DADCAD_HOST__ = { platform: "android", version: "0.0.0", device: "Test", system: "Android", server: JSON.parse(localStorage.getItem("srv") ?? "null") };
   window.DadCADHost = { onmessage: null, postMessage(m) { window.__phone(m).then((a) => this.onmessage?.({ data: a })); } };
 });
@@ -77,6 +80,11 @@ await step("Settings → Server: asks for the password only when the server does
   await page.locator(".modal input").nth(2).tap(); await page.setViewportSize({ width: 390, height: 430 }); await page.waitForTimeout(500);
   const seen = await page.evaluate(() => { const at = (e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }; return [at(document.activeElement), at([...document.querySelectorAll(".modal button")].find((b) => b.textContent.trim() === "Connect")), document.body.classList.contains("kb")]; });
   ok(seen.join() === "true,true,true", `with the keyboard up: the box ${seen[0]}, the button ${seen[1]}, noticed ${seen[2]}`); await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(300);
+  // (and on an iPhone: the window between the clock and the keyboard, the box typed into and the next one in sight)
+  const left = (h) => page.evaluate((h) => { window.__left = h; document.documentElement.style.setProperty("--safe-t", h ? "59px" : ""); window.visualViewport.dispatchEvent(new Event("resize")); }, h);
+  await page.locator(".modal input").nth(1).tap(); await left(495); await page.waitForTimeout(500);
+  const iphone = await page.evaluate(() => [document.querySelector(".modal-card"), ...[...document.querySelectorAll(".modal input")].slice(1)].map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; }));
+  ok(iphone.every(([a, b]) => a >= 59 && b <= 495), `on an iPhone, between 59 and 495: the window ${iphone[0].join("–")}, the user name ${iphone[1].join("–")}, the password ${iphone[2].join("–")}`); await left(0); await page.waitForTimeout(300);
   await page.locator(".modal input").nth(2).fill("secret"); await press("Connect"); await until("not connected", async () => /Connected to 127\.0\.0\.1/.test(await text()));
   await page.evaluate((b) => localStorage.setItem("srv", JSON.stringify({ url: b, name: "127.0.0.1", device: "x" })), base);
 });

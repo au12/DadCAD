@@ -14,7 +14,7 @@ final class UseTests: XCTestCase {
     private func picture(_ name: String) { let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "\(small ? "iphone" : "ipad")-\(name)"; a.lifetime = .keepAlways; add(a) }
     /// what says this: a button, or a row of a menu (a card says its name first, then what it is)
     private func button(_ words: String) -> XCUIElement {
-        let says = NSPredicate(format: "label == %@ OR label BEGINSWITH %@", words, words + " "), b = web.buttons.matching(says).firstMatch
+        let says = NSPredicate(format: "label ==[c] %@ OR label BEGINSWITH[c] %@", words, words + " "), b = web.buttons.matching(says).firstMatch
         return b.exists ? b : web.descendants(matching: .any).matching(says).firstMatch
     }
     private func tap(_ words: String, wait: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
@@ -47,13 +47,17 @@ final class UseTests: XCTestCase {
         XCTAssertTrue(address.waitForExistence(timeout: 10)); address.tap(); pause(1.5); picture("10-keyboard"); XCTAssertTrue(app.keyboards.firstMatch.exists, "no keyboard")
         XCTAssertLessThan(address.frame.maxY, app.keyboards.firstMatch.frame.minY + 1, "the keyboard covers the box"); address.typeText(server + "\n")
         let password = web.secureTextFields.firstMatch; XCTAssertTrue(password.waitForExistence(timeout: 20), "it didn't ask for the password")
-        let user = web.textFields.matching(NSPredicate(format: "label CONTAINS 'User name'")).firstMatch; user.tap(); pause(0.8); user.typeText("dad"); password.tap(); pause(0.8); password.typeText("cad\n")
-        until("it didn't connect") { says("Connected to") }; pause(1); picture("11-connected")
+        let user = web.textFields.matching(NSPredicate(format: "label CONTAINS 'User name'")).firstMatch; user.tap(); pause(1)
+        // (a new iPhone's keyboard first shows how to slide over the letters)
+        let first = app.buttons["Continue"]; if first.exists { first.tap(); pause(1) }
+        user.typeText("dad"); picture("11-user-name")
+        XCTAssertLessThan(password.frame.maxY, app.keyboards.firstMatch.frame.minY + 1, "the keyboard covers the password"); password.tap(); pause(0.8); password.typeText("cad\n")
+        until("it didn't connect") { says("Connected to") }; pause(1); picture("12-connected")
     }
 
     func testC_aFileGoesOut() {
         if button("Templates").exists { tap("Templates"); tap("Box with lid"); pause(5) }
-        tap("File menu"); pause(0.6); picture("12-menu"); tap("Export"); XCTAssertTrue(button("3MF").waitForExistence(timeout: 15), "the Export page didn't open"); pause(0.5); picture("13-export")
-        tap("Share…"); pause(0.3); tap("DadCAD"); let sheet = app.otherElements["ActivityListView"]; XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the share sheet didn't open"); pause(1); picture("14-share")
+        tap("File menu"); pause(0.6); picture("13-menu"); tap("Export"); XCTAssertTrue(button("3MF").waitForExistence(timeout: 15), "the Export page didn't open"); pause(0.5); picture("14-export")
+        tap("Share…"); pause(0.3); tap("DadCAD"); let sheet = app.otherElements["ActivityListView"]; XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the share sheet didn't open"); pause(1); picture("15-share")
     }
 }

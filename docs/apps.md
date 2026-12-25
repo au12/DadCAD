@@ -16,6 +16,9 @@ first start.
 By itself, a part is kept in the app's storage, with a second copy among the app's own files. That copy is what your phone's
 backup saves, and what the parts come back from if the phone ever clears the web view's storage.
 
+Parts you made in a browser stay in that browser. They come to the app through a server that both are connected to, or one by
+one as `.dadcad` files: *Export* there, *Open with DadCAD* on the phone.
+
 **Settings → Server** connects DadCAD to a server of your own. Put in its address (`192.168.1.20:3000`, or
 `cad.example.com` behind a proxy). If the server has a password, you're asked for it once. The app swaps it for a key of its
 own and forgets the password. In the web app, *Settings → About → Phones and tablets* lists what's connected, and signs a lost

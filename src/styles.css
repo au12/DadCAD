@@ -679,11 +679,14 @@ button.tl-gap:active i { transform: scale(1.9); }
 @media (max-width: 420px) { .set-tab { font-size: 11.5px; min-height: 54px; } .set-tab svg { width: 20px; height: 20px; } .set-card { padding: 12px; } }
 
 /* ---------------------------------------------------------------- modal, toasts, splash */
-/* (as tall as what the keyboard leaves: --app-h) */
-.modal { position: fixed; inset: 0 0 auto; height: var(--app-h, 100%); z-index: 100; background: rgba(15, 22, 28, 0.45); display: grid; place-items: end center; animation: fade 0.15s; }
+/* (clear of an iPhone's clock; its one row is as tall as what's left, so no window is taller than that) */
+.modal {
+  position: fixed; inset: 0; padding-top: calc(var(--safe-t) / var(--ui, 1)); z-index: 100; background: rgba(15, 22, 28, 0.45);
+  display: grid; grid-template-rows: minmax(0, 1fr); place-items: end center; animation: fade 0.15s;
+}
 @keyframes fade { from { opacity: 0; } }
 .modal-card {
-  width: 100%; max-height: calc(86vh / var(--ui, 1)); overflow-y: auto; background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; padding: 14px 16px calc(18px + var(--safe-b));
+  width: 100%; max-height: min(calc(86vh / var(--ui, 1)), 100%); overflow-y: auto; background: var(--surface); border-radius: var(--r-lg) var(--r-lg) 0 0; padding: 14px 16px calc(18px + var(--safe-b));
   display: flex; flex-direction: column; gap: 12px; animation: rise 0.2s ease-out;
 }
 .modal-card > div { display: flex; flex-direction: column; gap: 12px; }
@@ -722,7 +725,7 @@ button.tl-gap:active i { transform: scale(1.9); }
 .m2s-tol .row-actions { display: flex; gap: 8px; }
 .m2s-busy { display: flex; flex-direction: column; gap: 6px; }
 .m2s-busy[hidden] { display: none; }
-.modal-card.m2s { max-height: calc(100dvh - 24px); overflow-y: auto; }
+.modal-card.m2s { max-height: min(calc(100dvh - 24px), 100%); overflow-y: auto; }
 
 /* ---------------------------------------------------------------- mesh import, in the main view */
 /* the top bar is a tool's (✕, the import's name, Confirm); the review is the side panel; the rest of the chrome steps
@@ -1048,6 +1051,9 @@ body[data-readonly] .doc-title { pointer-events: none; }
   body.kb .sheet { max-height: 75%; }
   body.kb .modal-card { max-height: 100%; }
 }
+/* windows and the search end where the keyboard begins (an iPhone lays it over the page: --app-h is what it leaves) */
+body.kb .modal, body.kb .pal { bottom: auto; height: calc(var(--app-h, 100vh) / var(--ui, 1)); }
+body.kb .modal-card { padding-bottom: 14px; }
 @media (prefers-reduced-motion: reduce) { .input.ready, .dim-input.ready { animation: none; } }
 
 /* ---------------------------------------------------------------- the number keypad */

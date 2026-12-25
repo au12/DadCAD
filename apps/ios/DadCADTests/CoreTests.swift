@@ -59,6 +59,19 @@ final class CoreTests: XCTestCase {
         try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
         try await until("the part isn't back", 60) { try await js(w, "return window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") as? Bool == true }
     }
+    /// (connected, then the page starts again: it still knows its server, and the key is in the keychain)
+    @MainActor func testItKnowsItsServer() async throws {
+        guard let server = ProcessInfo.processInfo.environment["SERVER"] else { throw XCTSkip("no server to connect to") }
+        let (_, w) = try await app(); let ask = "window.webkit.messageHandlers.dadcad.postMessage"
+        func again() async throws {
+            try await js(w, "window.__same = 1; setTimeout(() => location.reload(), 50); return 0")
+            try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
+        }
+        try await js(w, "await \(ask)({ name: 'connect', args: { address: '\(server)', user: 'dad', password: 'cad' } }); return 0"); try await again()
+        try await until("the page has forgotten its server") { try await js(w, "return !!window.__DADCAD_HOST__.server && window.dadcad.store.serverOk") as? Bool == true }
+        XCTAssertNotNil(Vault { _ in }.link?.token, "the keychain didn't keep the key")
+        try await js(w, "await \(ask)({ name: 'disconnect', args: {} }); return 0"); try await again(); let s = try await js(w, "return window.__DADCAD_HOST__.server === null") as? Bool; XCTAssertEqual(s, true, "it still thinks it's connected")
+    }
     @MainActor func testZItsStorageIsCleared() async throws {
         let (_, w) = try await app(); try await box(w, "From the files"); try await Task.sleep(nanoseconds: 2_000_000_000)
         try await js(w, "window.__same = 1; return 0"); w.load(URLRequest(url: URL(string: "about:blank")!)); try await Task.sleep(nanoseconds: 500_000_000)

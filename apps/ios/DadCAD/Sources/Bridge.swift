@@ -43,10 +43,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         case "connect":
             let phone = await MainActor.run { UIDevice.current.model }
             vault.link = try await server.connect(a["address"] as? String ?? "", user: a["user"] as? String ?? "", password: a["password"] as? String ?? "", phone: phone)
-            trace.line("connected to a server"); return serverJson
+            trace.line("connected to a server"); await app?.tell(); return serverJson
         case "disconnect":
             if let l = vault.link, let t = l.token { _ = try? await server.ask(l.url, "devices/me", method: "DELETE", auth: "Bearer \(t)", wait: 4) }
-            vault.link = nil; return nil
+            vault.link = nil; await app?.tell(); return nil
         default:
             guard let l = vault.link else { throw Address.Bad(why: "no server") }
             guard let path = a["path"] as? String, !path.contains(".."), !path.hasPrefix("/") else { throw Address.Bad(why: "Bad path") }

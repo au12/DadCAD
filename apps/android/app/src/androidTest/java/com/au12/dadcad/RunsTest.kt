@@ -201,6 +201,8 @@ class RunsTest {
             val box = { k: Int, t: String -> val r = js(w, "const r = document.querySelectorAll('.modal input')[$k]; r.scrollIntoView({ block: 'center' }); const q = r.getBoundingClientRect(); return [q.x + q.width / 2, q.y + q.height / 2].join()").split(',').map { it.toFloat() }; val p = screen(w, r[0], r[1]); fingers(p to p); SystemClock.sleep(900); at.sendStringSync(t); SystemClock.sleep(200); js(w, "document.activeElement.blur(); return 0"); SystemClock.sleep(600) }
             box(1, "dad"); box(2, "cad"); picture("17-password"); tap(w, "Connect"); until("it didn't connect") { yes(w, "/Connected to/.test(document.querySelector('.modal').innerText)") }; SystemClock.sleep(600); picture("18-connected")
             until("the part didn't reach the server") { ask("projects", me).second.contains("For the server") }
+            // (the page starts again by itself, as when the phone has taken its memory back: it still knows)
+            js(w, "window.__same = 1; setTimeout(() => location.reload(), 50); return 0"); until("the page didn't start again", 60) { yes(w, "!window.__same") }; up(w); until("the page has forgotten its server") { yes(w, "window.__DADCAD_HOST__.server && window.dadcad.store.serverOk") }
             val l = Vault(app).link!!; assertEquals(200, ask("projects", "Bearer ${l.token}").first); say("connected as ${l.device?.take(4)}…; ${ask("devices", me).second.take(120)}")
         }
         // (after a restart it's still connected, and what's done on the server comes over)
