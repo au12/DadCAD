@@ -29,11 +29,20 @@ if there; then dev logcat -d -t 4000 > "$OUT/logcat.txt"; dev pull "/sdcard/Andr
 Q=com.au12.dadcad
 on() { dev shell uiautomator dump /sdcard/on.xml > /dev/null 2>&1; dev shell cat /sdcard/on.xml 2>/dev/null | sed 's/></>\n</g'; }
 see() { local k; for k in $(seq 1 "${2:-20}"); do on | grep -qE "(text|content-desc)=\"[^\"]*$1" && return 0; sleep 2; done; echo "error: the released app doesn't show “$1”"; return 1; }
-tap() { see "$1" || return 1; local b; b=$(on | grep -E "(text|content-desc)=\"$1" | head -1 | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/'); set -- $b; dev shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); sleep 2; }
+# (a finger on what says this; further down the page than the screen shows, it's scrolled to first)
+tap() {
+  local what=$1 k b; for k in $(seq 1 12); do
+    b=$(on | grep -E "(text|content-desc)=\"$what" | head -1 | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
+    if [ -n "$b" ]; then
+      set -- $b; if [ $(($4 - $2)) -gt 50 ] && [ "$4" -lt $((TALL * 97 / 100)) ]; then dev shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); sleep 2; return 0; fi
+      dev shell input swipe 500 $((TALL * 75 / 100)) 500 $((TALL * 50 / 100)) 300
+    fi; sleep 2
+  done; echo "error: the released app has nothing to tap that says “$what”"; return 1
+}
 look() { dev exec-out screencap -p > "$OUT/$1.png"; }
 released() {
   T=300 dev install -r apps/android/app/build/outputs/apk/release/app-release.apk > /dev/null || return 1
-  dev logcat -c; dev shell am start -W -n $Q/.MainActivity | grep -E "Status|TotalTime"
+  TALL=$(dev shell wm size | tail -1 | grep -oE '[0-9]+' | tail -1); dev logcat -c; dev shell am start -W -n $Q/.MainActivity | grep -E "Status|TotalTime"
   see "Make Sketch" 45 && look 21-released && tap "Settings" && see "Server" && tap "About" && tap "Check everything" && see "Builds a part right" 45 && look 22-released-checked && tap "Make a report" || return 1
   local k; for k in $(seq 1 15); do dev shell dumpsys window | grep mCurrentFocus | grep -qiE "chooser|resolver" && { look 23-released-shares; echo "the released app starts, builds a part and shares a file"; return 0; }; sleep 2; done
   echo "error: the released app's report didn't reach the share sheet"; return 1
