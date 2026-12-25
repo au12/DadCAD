@@ -30,6 +30,13 @@ final class CoreTests: XCTestCase {
           return 0;
         """)
     }
+    /// (saved in the page and among the app's own files: on an Intel Mac that took longer than the two seconds this waited before)
+    @MainActor private func saved(_ w: WKWebView) async throws {
+        try await until("the part wasn't saved", 60) { try await js(w, """
+          const a = window.dadcad, s = a.store, d = await s.load(a.doc.id); if (!d || d.name !== a.doc.name || d.features.length !== a.doc.features.length || (await s.lastOpen()) !== a.doc.id) return false;
+          return (await window.webkit.messageHandlers.dadcad.postMessage({ name: 'kept', args: {} })).includes(a.doc.id);
+        """) as? Bool == true }
+    }
     private let size = "return window.dadcad.lastResult.bodies.map((b) => [0, 1, 2].map((k) => (b.bbox[1][k] - b.bbox[0][k]).toFixed(2)).join(' × ')).join(', ')"
 
     @MainActor func testItBuildsAPart() async throws {
@@ -54,10 +61,12 @@ final class CoreTests: XCTestCase {
     }
     /// (the phone takes the page's memory back while the app is away: it comes back where it was)
     @MainActor func testThePagesProcessGoes() async throws {
-        let (_, w) = try await app(); try await box(w, "Still here"); try await Task.sleep(nanoseconds: 2_000_000_000)
+        let (_, w) = try await app(); try await box(w, "Still here"); try await saved(w)
         try await js(w, "window.__same = 1; return 0"); let kill = Selector(("_killWebContentProcessAndResetState")); try XCTSkipUnless(w.responds(to: kill)); w.perform(kill)
         try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
-        try await until("the part isn't back", 60) { try await js(w, "return window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") as? Bool == true }
+        do { try await until("the part isn't back", 60) { try await js(w, "return window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") as? Bool == true } } catch {
+            print("TIMES: what's open instead:", try await js(w, "const a = window.dadcad; return [a.doc.name, a.lastResult?.bodies.length, a.kernel.busy, (await a.store.list()).map((p) => p.name).join('|'), localStorage.getItem('dadcad-record')?.slice(-900)].join(', ')") as? String ?? "nothing"); throw error
+        }
     }
     /// (connected, then the page starts again: it still knows its server, and the key is in the keychain)
     @MainActor func testItKnowsItsServer() async throws {
@@ -74,8 +83,8 @@ final class CoreTests: XCTestCase {
         try await js(w, "await \(ask)({ name: 'disconnect', args: {} }); return 0"); try await again(); let s = try await js(w, "return window.__DADCAD_HOST__.server === null") as? Bool; XCTAssertEqual(s, true, "it still thinks it's connected")
     }
     @MainActor func testZItsStorageIsCleared() async throws {
-        let (_, w) = try await app(); try await box(w, "From the files"); try await Task.sleep(nanoseconds: 2_000_000_000)
-        try await js(w, "window.__same = 1; return 0"); w.load(URLRequest(url: URL(string: "about:blank")!)); try await Task.sleep(nanoseconds: 500_000_000)
+        let (_, w) = try await app(); try await box(w, "From the files"); try await saved(w)
+        try await js(w, "window.__same = 1; return 0"); w.load(URLRequest(url: URL(string: "about:blank")!)); try await until("the page didn't go") { w.url?.absoluteString == "about:blank" && !w.isLoading }
         await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast); w.load(URLRequest(url: Pages.home))
         try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
         let names = try await js(w, "return (await window.dadcad.store.list()).map((p) => p.name).join('|')") as? String ?? ""; XCTAssertTrue(names.contains("From the files"), names)

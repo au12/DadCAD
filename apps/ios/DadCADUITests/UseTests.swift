@@ -38,7 +38,7 @@ final class UseTests: XCTestCase {
     func testA_aPartByTouch() {
         if !button("Templates").exists { tap("File menu"); tap("New part"); XCTAssertTrue(button("Templates").waitForExistence(timeout: 20)); pause(0.6) } // (a part from another test is open)
         picture("01-start"); tap("Templates"); XCTAssertTrue(button("Box with lid").waitForExistence(timeout: 10)); pause(0.6); picture("02-templates"); tap("Box with lid")
-        until("the template wasn't made", 60) { button("Undo").exists && button("Undo").isEnabled }; pause(4); picture("03-template")
+        until("the template wasn't made", 60) { button("Undo").exists && button("Undo").isEnabled }; until("the part wasn't built", 90) { !says("What are we making?") }; pause(4); picture("03-template")
         tap("Inspect"); pause(0.8); tap("Print check"); pause(5); picture("04-print-check")
         turn(.landscapeLeft); followed(sideways: true); picture("05-sideways"); turn(.portrait); followed(sideways: false)
         XCUIDevice.shared.press(.home); pause(1.5); app.activate(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 20)); pause(1)

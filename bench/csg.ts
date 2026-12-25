@@ -51,11 +51,13 @@ export function exact(log: [string, Prim][], xs: number[], ys: number[]): Iv[][]
 /**
  * How far a solid's mesh is from that: the volume where one is and the other isn't, and how many lines disagree by more
  * than a hair. With the operations (`log`), a line that disagrees is tried 0.03 mm to each side too: one that grazes a
- * round side runs inside the mesh's chords or outside them as it happens.
+ * round side runs inside the mesh's chords or outside them as it happens. What's only just too far off is looked at again
+ * with triangles five times as close (`fine`): on a thin crescent between two balls their own sag came to the limit, 2.2 mm³
+ * of a part that was right to seven figures. A part that's wrong stays as far off.
  */
-export function against(r: any, want: Iv[][], xs: number[], ys: number[], cell: number, log?: [string, Prim][]): { V: number; off: number; bad: number; why: string; held: number; mesh: any } {
+export function against(r: any, want: Iv[][], xs: number[], ys: number[], cell: number, log?: [string, Prim][], fine = false): { V: number; off: number; bad: number; why: string; held: number; mesh: any } {
   const V = want.reduce((a, l) => a + total(l), 0) * cell; let have: Iv[][], mesh: any = null; let why = "";
-  try { mesh = r.faces.length ? r.mesh({ tolerance: 0.01, angularTolerance: 0.12 }) : null; have = mesh ? through(mesh, xs, ys) : xs.map(() => []); } catch { have = xs.map(() => []); why = "no mesh"; }
+  try { mesh = r.faces.length ? r.mesh(fine ? { tolerance: 0.002, angularTolerance: 0.05 } : { tolerance: 0.01, angularTolerance: 0.12 }) : null; have = mesh ? through(mesh, xs, ys) : xs.map(() => []); } catch { have = xs.map(() => []); why = "no mesh"; }
   const gap = (i: number, h: Iv[]) => total(mix(want[i], h, "cut")) + total(mix(h, want[i], "cut")), ds = xs.map((_, i) => gap(i, have[i]));
   // (a line right through a corner of the mesh can be counted wrong: a hair to the side)
   const again = ds.flatMap((d, i) => (d > 0.15 ? [i] : [])); if (again.length && mesh) { const h = through(mesh, again.map((i) => xs[i] + 3.1e-4), again.map((i) => ys[i] + 2.3e-4)); again.forEach((i, k) => { ds[i] = Math.min(ds[i], gap(i, h[k])); }); }
@@ -64,7 +66,9 @@ export function against(r: any, want: Iv[][], xs: number[], ys: number[], cell: 
     w.forEach((l, k) => { ds[i] = Math.min(ds[i], total(mix(l, h[k], "cut")) + total(mix(h[k], l, "cut"))); });
   }
   const worst = Math.max(0, ...ds), one = worst > 0.15 ? worst : 0, bad = ds.filter((d) => d > 0.15).length, off = (ds.reduce((a, d) => a + d, 0) - one) * cell; // (one line alone is no evidence)
-  if (!why && (off > Math.max(2, 0.004 * V + 0.03 * V ** (2 / 3)) || bad > 0.004 * xs.length)) why = "wrong"; return { V, off, bad, why, held: mesh ? meshVolume(mesh) : 0, mesh };
+  const most = Math.max(2, 0.004 * V + 0.03 * V ** (2 / 3)), many = bad > 0.004 * xs.length;
+  if (!why && !fine && !many && off > most && off < 3 * most) return against(r, want, xs, ys, cell, log, true);
+  if (!why && (off > most || many)) why = "wrong"; return { V, off, bad, why, held: mesh ? meshVolume(mesh) : 0, mesh };
 }
 /**
  * How much of a mesh's skin isn't where the exact part's is, or faces the wrong way: a hair in from the middle of each
