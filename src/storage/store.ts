@@ -310,6 +310,8 @@ export class Store {
     this.emit();
   }
 
+  /** this device's own copy of a part, as it is */
+  async here(id: string): Promise<CadDoc | undefined> { return (await get(id, db)) as CadDoc | undefined; }
   async lastOpen(): Promise<string | undefined> { return (await get("lastOpen", meta)) as string | undefined; }
   async getSetting<T>(k: string, d: T): Promise<T> { return ((await get("set:" + k, meta)) as T | undefined) ?? d; }
   async setSetting<T>(k: string, v: T) { await set("set:" + k, v, meta); }

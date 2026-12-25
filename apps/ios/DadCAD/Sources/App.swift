@@ -26,7 +26,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 /// One screen: the web app's own, from the app's own files. What a page can't do goes through `Bridge`.
 final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, UIDocumentPickerDelegate {
     let pages = Pages(); private let trace = AppDelegate.record
-    private var web: WKWebView!, bridge: Bridge!, dark = true, restarts = 0, saved: ((Bool) -> Void)?
+    private var web: WKWebView!, bridge: Bridge!, dark = true, restarts = Restarts(), gone = false, saved: ((Bool) -> Void)?
     private let mark = UIImageView(image: UIImage(named: "Mark")) // the launch screen's, kept up under the page until the page is there
     override var preferredStatusBarStyle: UIStatusBarStyle { dark ? .lightContent : .darkContent }
     // (the first swipe up from the bottom is a pan of the part, more often than going home)
@@ -48,8 +48,15 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         #if DEBUG
         web.isInspectable = true
         #endif
-        tell(); view.addSubview(web); web.load(URLRequest(url: Pages.home))
+        tell(); view.addSubview(web); start()
+        NotificationCenter.default.addObserver(self, selector: #selector(putAway), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(back), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
+    @objc private func putAway() { restarts.away() }
+    /// (a page that went down in the middle of a build had the screen kept on: the new one asks for that itself)
+    private func start() { gone = false; restarts.started(); UIApplication.shared.isIdleTimerDisabled = false; web.load(URLRequest(url: Pages.home)) }
+    /// back on screen: a page that went down meanwhile starts again now (the phone doesn't always say that it did: then it doesn't answer)
+    @objc private func back() { if gone { start() } else { web.evaluateJavaScript("1") { [weak self] _, e in if let s = self, e != nil, !s.web.isLoading { s.trace.line("the page was gone"); s.start() } } } }
     /// what the page knows of the phone from its first line on. Said again when the server changes: a page that starts again goes by it
     func tell() {
         let c = web.configuration.userContentController; c.removeAllUserScripts()
@@ -80,7 +87,14 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ w: WKWebView, createWebViewWith c: WKWebViewConfiguration, for a: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? { if let u = a.request.url { outside(u) }; return nil }
     private func outside(_ u: URL) { if ["http", "https", "mailto"].contains(u.scheme ?? "") { UIApplication.shared.open(u) } }
     /// (the phone took the page's memory back: every change is saved as it's made, so it comes back where it was)
-    func webViewWebContentProcessDidTerminate(_ w: WKWebView) { restarts += 1; trace.line("the page went down (\(restarts))"); if restarts < 6 { w.load(URLRequest(url: Pages.home)) } }
+    func webViewWebContentProcessDidTerminate(_ w: WKWebView) {
+        let again = restarts.down(); trace.line("the page went down (\(restarts.all), \(restarts.inARow) in a row)")
+        if !again { ask() } else if UIApplication.shared.applicationState == .background { gone = true } else { start() }
+    }
+    private func ask() {
+        let a = UIAlertController(title: "DadCAD keeps stopping", message: "It may need more memory than there is. Closing other apps can help.", preferredStyle: .alert)
+        a.addAction(UIAlertAction(title: "Start again", style: .default) { [weak self] _ in self?.restarts.asked(); self?.start() }); show(a)
+    }
 
     // ---- what the bridge asks for
     func bars(dark d: Bool, color: String) {
@@ -99,6 +113,6 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func documentPickerWasCancelled(_ c: UIDocumentPickerViewController) { saved?(false); saved = nil }
     func state() -> [String: Any] {
         let free = (try? URL(fileURLWithPath: NSHomeDirectory()).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage) ?? 0
-        return ["version": AppDelegate.version, "phone": model(), "ios": UIDevice.current.systemVersion, "restarts": restarts, "free_mb": Int(free >> 20)]
+        return ["version": AppDelegate.version, "phone": model(), "ios": UIDevice.current.systemVersion, "restarts": restarts.all, "free_mb": Int(free >> 20)]
     }
 }

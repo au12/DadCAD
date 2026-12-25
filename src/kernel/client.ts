@@ -6,11 +6,12 @@ import type { GaugeKind } from "../core/calibration";
 import type { Adjust, TrialPrint, TrialSpot } from "./trialrun";
 import type { VPrim } from "../io/vector";
 import type { ProjPrim } from "../sketcher/ops";
-import type { BodyMesh, EvalResult, MeasureRef, PrintIssue } from "./engine";
+import type { BodyMesh, EvalResult, LeftOut, MeasureRef, PrintIssue } from "./engine";
+import { Building, leftOut, upTo } from "./wentdown";
 export type { PrintIssue } from "./engine";
 
 type Pending = { resolve: (v: any) => void; reject: (e: any) => void };
-interface Job { doc: CadDoc; detail: "full" | "preview"; fast: boolean; /** a step that was stopped by hand */ leaveOut?: string; resolve: (r: EvalResult | null) => void }
+interface Job { doc: CadDoc; detail: "full" | "preview"; fast: boolean; /** steps to leave out, and why */ leaveOut?: Record<string, LeftOut>; /** a step left out before, to try after all */ again?: string; resolve: (r: EvalResult | null) => void }
 
 /** what was asked was stopped by hand (see `Kernel.stop`) */
 export class Stopped extends Error { constructor() { super("Stopped"); } }
@@ -38,15 +39,21 @@ export class Kernel {
   onSlow: (w: { at: string | null } | null) => void = () => {};
   busy = 0;
   onBusy: (busy: boolean) => void = () => {};
+  private building = new Building();
+  /** what was being built when the page went down, if that's how the last visit ended */
+  readonly down = this.building.down;
+  /** the part the worker has been told the left-out steps of */
+  private told = "";
   ready: Promise<void>;
 
   constructor() { this.ready = this.start(); }
 
   private start(): Promise<void> {
+    this.told = "";
     this.worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (ev) => {
       this.moved();
-      if (ev.data.at) { this.at = ev.data.at; return; }
+      if (ev.data.at) { this.at = ev.data.at; this.building.step(ev.data.at); return; }
       const { id, ok, result, error } = ev.data;
       const p = this.pending.get(id); if (!p) return;
       this.pending.delete(id);
@@ -107,12 +114,12 @@ export class Kernel {
   /**
    * Evaluate a document; if called again while busy, only the most recent request runs. Superseded calls resolve null.
    * `fast`: a size is being dragged — a step that adds or cuts may come back as a quick mesh preview (`fast` set on the
-   * result); ask again without it when the drag ends.
+   * result); ask again without it when the drag ends. `again`: a step that was left out, to be tried after all.
    */
-  evaluate(doc: CadDoc, detail: "full" | "preview" = "preview", fast = false): Promise<EvalResult | null> {
+  evaluate(doc: CadDoc, detail: "full" | "preview" = "preview", fast = false, again = this.evalNext?.again): Promise<EvalResult | null> {
     return new Promise((resolve) => {
       if (this.evalNext) this.evalNext.resolve(null);
-      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), detail, fast, resolve };
+      this.evalNext = { doc: JSON.parse(JSON.stringify(doc)), detail, fast, again, resolve };
       this.pump();
     });
   }
@@ -121,9 +128,11 @@ export class Kernel {
   private async pump() {
     if (this.evalRunning || !this.evalNext) return;
     const job = this.evalNext; this.evalNext = null;
-    this.evalRunning = true; this.last = job;
+    this.evalRunning = true; this.last = job; this.building.begin(job.doc.id, job.doc.focus);
+    // (the steps that are too much for this device: told once a part, the worker remembers them)
+    const heavy = this.told === job.doc.id ? undefined : leftOut(job.doc); this.told = job.doc.id;
     try {
-      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fast: job.fast, leaveOut: job.leaveOut });
+      let r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fast: job.fast, leaveOut: { ...heavy, ...job.leaveOut }, again: job.again });
       // (a stub for a mesh this side doesn't have shouldn't happen: if it does, ask for everything again)
       if (r.bodies.some((b) => (b as any).same && !this.meshes.has(b.id))) r = await this.call<EvalResult>("evaluate", { doc: job.doc, detail: job.detail, fresh: true });
       const bodies = r.bodies.map((b) => ((b as any).same ? this.meshes.get(b.id)! : b));
@@ -134,12 +143,12 @@ export class Kernel {
       if (e instanceof Stopped) {
         // (built again without the step it was on — unless something else has been asked for since: then that, without the
         // step only if it's still as it was, on the same part)
-        const next: Job = this.evalNext ?? job, id = this.stopped, upTo = (d: CadDoc) => JSON.stringify([d.units, d.params, d.features.slice(0, d.features.findIndex((f) => f.id === id) + 1)]);
+        const next: Job = this.evalNext ?? job, id = this.stopped;
         if (next !== job) job.resolve(null);
-        this.evalNext = { ...next, fast: false, ...(id && upTo(next.doc) === upTo(job.doc) ? { leaveOut: id } : {}) };
+        this.evalNext = { ...next, fast: false, again: undefined, ...(id && upTo(next.doc, id) === upTo(job.doc, id) ? { leaveOut: { [id]: "slow" as const } } : {}) };
       } else { console.error(e); job.resolve(null); }
     }
-    finally { this.evalRunning = false; this.pump(); }
+    finally { this.evalRunning = false; this.building.done(); this.pump(); }
   }
 
   faceInfo(body: string, index: number) { return this.call<FaceInfo | null>("faceInfo", { body, index }); }

@@ -138,7 +138,7 @@ async function run(cmd: string, args: any, reply: (result: any, transfer?: Trans
     case "evaluate": {
       engine = (args.detail as Detail) === "full" ? full : quick;
       lastDoc = args.doc;
-      const r = await engine.evaluate(args.doc, { fast: !!args.fast, leaveOut: args.leaveOut });
+      const r = await engine.evaluate(args.doc, { fast: !!args.fast, leaveOut: args.leaveOut, again: args.again });
       quickShown = !!r.fast;
       // bodies the page already has (the same mesh as last sent) go as a stub: no copy, no transfer, no re-upload
       if (args.fresh) sent.clear();

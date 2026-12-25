@@ -302,8 +302,11 @@ Mesh import's open cases are under [Known cases](#known-cases); the kernel's und
 [Kernel improvements](#kernel-improvements); the rest of what doesn't work yet is in the README's
 [Honest limitations](README.md#honest-limitations).
 
-- **Before April 2027: the iPhone app built with Xcode 27.** Apple takes nothing built with an older one from then on (its check of v0.30 says so). `ios.yml` runs on GitHub's `macos-26-intel`, with
-  the newest Xcode there; when that isn't 27 by then, move it to a newer Mac (one with Apple silicon, if Xcode 27 needs it).
+- **Before April 2027: the iPhone app built with Xcode 27.** Apple takes nothing built with an older one from then on (its check of v0.30 says so). `ios.yml` runs on GitHub's `macos-26`, with
+  the newest Xcode there; when that isn't 27 by then, move it to a newer Mac (and drop the Intel ones it falls back to, if Xcode 27 doesn't run on them).
+- **In 2027: the Android app registered with Google.** From then on Google wants the maker of any app registered with it, everywhere and wherever the app comes from; it began with
+  Google Play and the phone makers' own stores in four countries in September 2026 ([its page](https://developer.android.com/developer-verification)). DadCAD's `.apk` from the release page still installs if it
+  isn't, but only through extra steps most people won't take. Registering is Adam's to do.
 
 ## Kernel improvements
 
@@ -392,6 +395,7 @@ By release, newest first. Patch releases are in brackets. Everything here is des
 
 | Version | What shipped |
 |---|---|
+| v0.30.1 | A step that brings the page down is left out at the next start, with *Try again*; the apps start their page again however often a phone takes its memory back; what's built without a stopped step is never kept as the whole part |
 | v0.30 | Apps for iPhone, iPad and Android with the web app's own screens: no server needed, one to connect to in Settings with a key for each phone, *Open with DadCAD*, the share sheet, a second copy of every part; Check everything, a one-file report and debug mode, in the web app too |
 | v0.29 | Inspect in three tools: Measure, Section and a Print check that lists what to put right, worst first, with a picture, a reason and a fix for each; the better way up offered; test prints of one hole, peg, thread or clip in several sizes; three small prints that calibrate a printer; one set of rules for the check and the export, each limit with its source ([docs/printing.md](docs/printing.md)) |
 | v0.28 | Every modeling tool held to plain geometry, not to another CAD program: some 70,000 random cuts, joins, sketches, turns, rounds and files; no cut or join wrong without a word (one in thirty of v0.27's were not right). Shells with their walls their full height and thickness; rounds and bevels on every edge of the test parts, beside round faces, lugs and rounded edges, at the size asked for; threads and knurls on rods with flats and keyways; Draft wall by wall; outlines with arcs and splines, turned profiles, lofts with true flat and cone sides, volumes to eight figures, STEP files without seams, every closed shape in a sketch found. Each result looked at before it's handed over, and asked for another way if it isn't right; the same part however it's turned and whatever was built before; some sixty faults fixed in the kernel; it's started afresh by itself if it falls, and a step that never ends can be stopped. Imports: 73 of 74 real downloads come in as solids (62), 19 as sketches (16); a mesh kept as a mesh at any size |

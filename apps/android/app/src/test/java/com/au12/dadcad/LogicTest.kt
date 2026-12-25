@@ -31,6 +31,14 @@ class LogicTest {
         assertEquals(setOf("a1", "b-2"), p.all().toSet()); assertEquals("{\"n\":2}", p.one("a1")); p.drop("a1"); assertEquals(listOf("b-2"), p.all())
         listOf("../x", "a/b", "", "x".repeat(81)).forEach { assertThrows(it, IllegalArgumentException::class.java) { p.keep(it, "{}") } }
     }
+    /** the page going down: any number of times while it's away or long after it started, six in a row on screen and it's asked */
+    @Test fun thePageStartsAgain() {
+        val r = Restarts(); var now = 1_000_000L
+        repeat(50) { r.started(now); r.away(); now += 5_000; assertTrue("away, $it", r.down(now)) }
+        repeat(50) { r.started(now); now += 61_000; assertTrue("a minute on, $it", r.down(now)) }
+        var soon = 0; do { r.started(now); now += 3_000; soon++ } while (r.down(now) && soon < 99); assertEquals(6, soon); assertEquals(106, r.all)
+        r.asked(); r.started(now); now += 3_000; assertTrue("asked", r.down(now))
+    }
     @Test fun fileNames() { assertEquals("a b c.stl", Bridge.safe("a/b:c.stl")); assertEquals("DadCAD", Bridge.safe("..")); assertEquals("etc passwd", Bridge.safe("../etc/passwd").trim()) }
 
     /** against the real server (the repository's own, started here), with and without a password */

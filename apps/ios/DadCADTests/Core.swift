@@ -24,6 +24,12 @@ enum Core {
             try p.drop("a1"); try p.drop("a1"); if p.all() != ["b-2"] { bad.append("parts dropped: \(p.all())") }
         } catch { bad.append("parts: \(error)") }
         for id in ["../x", "a/b", "", String(repeating: "x", count: 81)] where (try? p.keep(id, "{}")) != nil { bad.append("part \(id) kept") }
+        // the page going down: any number of times while it's away or long after it started, six in a row on screen and it's asked
+        var r = Restarts(), now = Date(timeIntervalSince1970: 1_800_000_000)
+        for k in 1...50 { r.started(now); r.away(); now += 5; if !r.down(now) { bad.append("away, it isn't started again after \(k)"); break } }
+        for k in 1...50 { r.started(now); now += 61; if !r.down(now) { bad.append("a minute on, it isn't started again after \(k)"); break } }
+        var soon = 0; repeat { r.started(now); now += 3; soon += 1 } while r.down(now) && soon < 99; if soon != 6 || r.all != 106 { bad.append("in a row, it asks after \(soon) (of \(r.all))") }
+        r.asked(); r.started(now); now += 3; if !r.down(now) { bad.append("asked, it isn't started again") }
         let t = Trace(dir); for k in 0..<6000 { t.line("line \(k) " + String(repeating: "x", count: 80)) }
         let l = t.lines(); if l.utf8.count > 300_000 || !l.contains("line 5999 ") { bad.append("the record holds \(l.utf8.count)") }
         try? FileManager.default.removeItem(at: dir); return bad

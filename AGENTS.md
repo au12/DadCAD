@@ -408,6 +408,13 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
   a new one started; whoever was waiting gets `Stopped`, and the part is built again without that step (`leaveOut`, said in its
   message) until it's changed. The engine tells which step it's on (`onStep`): new work that can take long says so too.
   `tests/stop.mjs`; `kernel.call("hang")` makes one in the app.
+- **What's built after a step that was left out goes by a key of its own** (`status.out`, and the key folded with "without", in `evaluate`; v0.30.1). Results are kept by a key that covers
+  every step before them, whether it worked or not: from v0.28 on, a slow step after one that had been stopped was kept as if that one were in, and read back so the next time, without a word. A
+  step to leave out is left out before anything kept is looked at. Anything new that makes a step's result depend on more than what the steps say has to be in the key.
+- **The page can go down in the middle of a step** (`src/kernel/wentdown.ts`; v0.30.1): a phone takes a page's memory back when a part needs too much, and every start opened the same part.
+  A build that takes over 0.3 s is written down with the step it's on, and crossed out once it's drawn, or the page is put away or closed. Still there at the next start, that step is left out
+  on this device until it's changed (`leave`, `leftOut`), never in the part itself; twice with no step to blame, or four times, and the part isn't opened by itself. In an app that's in
+  `localStorage`, in a browser in the tab's own `sessionStorage` (another tab building something hasn't gone down). `tests/wentdown.mjs` brings the page down for real.
 - **What's no longer wanted is freed after each request** (`track` / `tidy`, `Engine.holds`): the garbage collector doesn't
   know how big a shape is in the kernel and came too late, if at all (a knob resized sixty times held 1 GB; 241 MB now, and
   flat). Whatever keeps a shape past a request says so in `holds`. `tests/tidy.test.ts`.
@@ -761,10 +768,14 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **What's typed into stays in sight above the phone's keyboard** (`watchKeyboard` in `src/app.ts`; windows end at `--app-h`, clear of the clock). An iPhone lays its keyboard over the page and
   leaves the page as tall as it was: `tests/apps.mjs` plays that. Return presses the window's button (`App.onKey`): don't handle Return in a field as well.
 - **In an asset catalog, write a number with its decimal point** (`"alpha": "1.000"`): `"1"` is read as one out of 255, and the app started black. `CoreTests` checks the launch screen's colour.
+- **The page is started again however often the phone takes its memory back** (`Restarts` in both apps, the same tests in both; v0.30.1): only one that goes down six times in a row, each within a
+  minute of starting with DadCAD on screen, is asked about first. Counting them all left an iPhone on an empty screen after days of ordinary use. Never start it in the background: it's taken again.
 - **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
-  in every message, so that it can be taken out.
+  in every message, so that it can be taken out; `App.nameless` takes out what the open part, its steps and its bodies are called wherever else it stands.
 - **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. It fetches each package by its name: everything the run left is more
   than can be unpacked (v0.30.0's first try stopped there). `ios.yml` and `android.yml` can be started by hand.
+- **The iPhone job asks for one of GitHub's newer Macs, and `docker.yml` for an Intel one when none took it** (`ios-intel`; v0.30.1): GitHub gives a job that has waited a quarter of an hour up. On an Intel one the simulator
+  takes two to four times as long, so it isn't the first choice. The job says that a Mac has it (`began`): one that failed its tests gets no second try there.
 
 ## 5. Releases, commits and docs
 
@@ -840,6 +851,7 @@ in the README. Don't remove or let any of them go stale.
 | `npm run test:apps` | The screens as they run inside the phone apps, the phone's side played by the test, against a real server with a password: by itself, connected, a part sent up, files out and in, the storage cleared, a kernel fall named in the report, signed out | CI runs it |
 | `gradle :app:testDebugUnitTest` in `apps/android`, `apps/ios/tools/check-core.sh` | The apps' own logic: addresses, kept parts, the record, connecting to the real server | A change to an app or to the server's API; CI runs them for a release |
 | `npm run test:sideways` | A phone on its side, three sizes: nothing over anything else, room left to see the part in a tool, the keypad whole, the sketch's buttons in the rail, turned upright and back in the middle of a sketch | CI runs it |
+| `npm run test:wentdown` | The page really brought down in the middle of a step, as an app and as a tab: the step left out and said so, *Try again*, a tool open at the time, a part that does it every time | CI runs it |
 | `npm run test:readable` | Every word can be read: some thirty screens in the light theme and the dark one, the colour of all their text held against what's behind it (3 to 1 at least) | CI runs it |
 | `apps/android/tools/emulator.sh`, `apps/ios/tools/simulator.sh` | The apps themselves, used by touch, against a real server; a picture of each step in `shots/` | A change to an app; CI runs them for a release |
 | `npm run test:scad` | OpenSCAD import | When touching `src/core/scad.ts` / `scadbuild.ts` |

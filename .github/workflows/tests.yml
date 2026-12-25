@@ -114,6 +114,10 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run test:readable
 
+      - name: The page brought down in the middle of a step, as an app and as a tab
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run test:wentdown
+
       - name: Keep the smoke test's pictures
         if: failure()
         uses: actions/upload-artifact@v6
