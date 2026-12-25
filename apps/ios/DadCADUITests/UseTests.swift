@@ -11,6 +11,13 @@ final class UseTests: XCTestCase {
     override func setUpWithError() throws { continueAfterFailure = false; if XCUIDevice.shared.orientation.isLandscape { turn(.portrait) }; app.launch(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 90), "the app never came up") }
     /// (a simulated iPad on a busy machine doesn't always turn in time: that's the machine's, not the app's)
     private func turn(_ to: UIDeviceOrientation) { let o = XCTExpectedFailure.Options(); o.isStrict = false; XCTExpectFailure("the simulator didn't turn", options: o) { XCUIDevice.shared.orientation = to }; pause(2.5) }
+    /// The page follows the turn: its tools end at the bottom of the screen, down the left on its side (on an iPad always), along the bottom upright.
+    /// (nothing to look at when the simulator itself didn't turn; an Intel Mac draws the page seconds late, so the picture waits)
+    private func followed(sideways: Bool) {
+        let a = app.frame, from = Date(); guard (a.width > a.height) == sideways else { print("TIMES: the simulator didn't turn"); return }
+        until("the page didn't turn with the screen", 90) { let b = button("Settings"); guard b.exists else { return false }; let s = b.frame; return s.maxY > a.height * 0.85 && s.maxY < a.height + 1 && (s.midX < a.midX) == (sideways || !small) }
+        print("TIMES: the page followed the turn within \(Int(Date().timeIntervalSince(from) * 1000)) ms"); pause(4)
+    }
     private func picture(_ name: String) { let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); a.name = "\(small ? "iphone" : "ipad")-\(name)"; a.lifetime = .keepAlways; add(a) }
     /// what says this: a button, or a row of a menu (a card says its name first, then what it is)
     private func button(_ words: String) -> XCUIElement {
@@ -33,7 +40,7 @@ final class UseTests: XCTestCase {
         picture("01-start"); tap("Templates"); XCTAssertTrue(button("Box with lid").waitForExistence(timeout: 10)); pause(0.6); picture("02-templates"); tap("Box with lid")
         until("the template wasn't made", 60) { button("Undo").exists && button("Undo").isEnabled }; pause(4); picture("03-template")
         tap("Inspect"); pause(0.8); tap("Print check"); pause(5); picture("04-print-check")
-        turn(.landscapeLeft); picture("05-sideways"); turn(.portrait)
+        turn(.landscapeLeft); followed(sideways: true); picture("05-sideways"); turn(.portrait); followed(sideways: false)
         XCUIDevice.shared.press(.home); pause(1.5); app.activate(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 20)); pause(1)
         app.terminate(); app.launch(); XCTAssertTrue(button("Settings").waitForExistence(timeout: 90)); pause(4); picture("06-started-again")
         XCTAssertFalse(button("Make Sketch").exists, "the part isn't there after a restart")
@@ -55,7 +62,7 @@ final class UseTests: XCTestCase {
         let first = app.buttons["Continue"]; if first.exists { first.tap(); pause(1) }
         user.typeText("dad"); picture("11-user-name")
         until("the keyboard covers the password", 10) { password.frame.maxY < app.keyboards.firstMatch.frame.minY + 1 }; password.tap(); pause(0.8); password.typeText("cad\n")
-        until("it didn't connect") { says("Connected to") }; pause(1); picture("12-connected")
+        until("it didn't connect") { says("Connected to") }; pause(4); picture("12-connected")
     }
 
     func testC_aFileGoesOut() {
