@@ -34,7 +34,7 @@ tap() {
   local what=$1 k b; for k in $(seq 1 12); do
     b=$(on | grep -E "(text|content-desc)=\"$what" | head -1 | sed -E 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/')
     if [ -n "$b" ]; then
-      set -- $b; if [ $(($4 - $2)) -gt 50 ] && [ "$4" -lt $((TALL * 97 / 100)) ]; then dev shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); sleep 2; return 0; fi
+      set -- $b; if [ $(($4 - $2)) -gt 80 ] && [ "$4" -le $((TALL * 985 / 1000)) ]; then dev shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2)); sleep 2; return 0; fi
       dev shell input swipe 500 $((TALL * 75 / 100)) 500 $((TALL * 50 / 100)) 300
     fi; sleep 2
   done; echo "error: the released app has nothing to tap that says “$what”"; return 1
