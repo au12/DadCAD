@@ -109,10 +109,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      # (each by its name: the image's build leaves a record among the artifacts that can't be unpacked, and the apps their pictures)
       - uses: actions/download-artifact@v7
         with:
+          name: DadCAD-android
           path: packages
-          merge-multiple: true
+      - uses: actions/download-artifact@v7
+        with:
+          name: DadCAD-ios
+          path: packages
       - name: Release
         run: |
           v="${TAG#v}"; for f in "packages/DadCAD-$v.apk" "packages/DadCAD-$v-unsigned.ipa"; do [ -f "$f" ] || { echo "::error::$f is missing"; exit 1; }; done

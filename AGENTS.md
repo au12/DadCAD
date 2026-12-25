@@ -763,7 +763,8 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **In an asset catalog, write a number with its decimal point** (`"alpha": "1.000"`): `"1"` is read as one out of 255, and the app started black. `CoreTests` checks the launch screen's colour.
 - **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
   in every message, so that it can be taken out.
-- **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. `ios.yml` and `android.yml` can be started by hand.
+- **One version, one release:** `docker.yml` builds the image and both apps, and the release fails if a package is missing. It fetches each package by its name: everything the run left is more
+  than can be unpacked (v0.30.0's first try stopped there). `ios.yml` and `android.yml` can be started by hand.
 
 ## 5. Releases, commits and docs
 
