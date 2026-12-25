@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 const url = process.argv[2] || "http://localhost:3000/", PORT = 4400 + Math.floor(Math.random() * 400), data = mkdtempSync(join(tmpdir(), "dadcad-apps-"));
 const srv = spawn(process.execPath, ["server/server.mjs"], { env: { ...process.env, PORT: String(PORT), DATA_DIR: data, BASIC_AUTH_USER: "adam", BASIC_AUTH_PASS: "secret" }, stdio: "ignore" });
-const browser = await chromium.launch({ ...(process.env.CHROME ? { executablePath: process.env.CHROME } : {}), args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
+// (the whole browser, not Playwright's cut-down headless one: that one goes down with any read outside a WebAssembly memory, which is how the kernel falls here)
+const browser = await chromium.launch({ ...(process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chromium" }), args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"] });
 let failed = 0; const step = async (name, f) => { try { await f(); console.log("  ok   " + name); } catch (e) { failed++; console.log(`  FAIL ${name}: ${e.message.split("\n")[0]}`); } };
 const ok = (v, what) => { if (!v) throw new Error(what); };
 

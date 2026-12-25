@@ -2,6 +2,8 @@ name: iPhone and iPad app
 
 # For releases (called by docker.yml) and by hand, never on an ordinary push or a pull request.
 on:
+  push:
+    branches: [apps]
   workflow_dispatch:
     inputs:
       testflight:
@@ -16,9 +18,10 @@ permissions:
 jobs:
   build:
     name: Test, build and sign
-    # (one Mac for all of it: GitHub often has none free, and gives a job that waits a quarter of an hour up)
-    runs-on: macos-26
-    timeout-minutes: 90
+    # One Mac for all of it, and an Intel one: GitHub often has no Apple-silicon Mac free, and gives a job that has waited a quarter of an
+    # hour up (v0.30.0's was dropped twice). The same image and Xcode, from a pool of its own, as Glovebox does.
+    runs-on: macos-26-intel
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -32,10 +35,10 @@ jobs:
           npm ci --ignore-scripts && npm run build && apps/ios/tools/web.sh
           echo "V=$(jq -r .version package.json)" >> "$GITHUB_ENV"
       - name: Project
-        working-directory: apps/ios
-        run: brew install xcodegen && xcodegen generate
+        run: apps/ios/tools/generate.sh
       # (from inside, then by touch on an iPhone and an iPad: a picture of each step is kept with the run)
       - name: Use it in the simulator
+        timeout-minutes: 80
         run: apps/ios/tools/simulator.sh
       - uses: actions/upload-artifact@v6
         if: always()

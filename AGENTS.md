@@ -854,6 +854,8 @@ in the README. Don't remove or let any of them go stale.
 - **Every browser suite runs even when one before it failed** (`if: ${{ !cancelled() && steps.build.outcome ==
   'success' }}` on each): give a new browser step the same `if:`, or one failure hides how the rest went (v0.23.0's
   `sketchdbl` failure skipped three suites, v0.23.1's five).
+- **A browser test that makes the kernel fall runs in the whole browser** (`channel: "chromium"`, as `tests/apps.mjs` does): Playwright's cut-down headless one goes down with any read outside a WebAssembly
+  memory, in 156 and 159 alike, where Chrome itself carries on.
 - **A browser test that depends on timing stamps its input** (CDP `Input.dispatchTouchEvent` / `dispatchMouseEvent`
   with `timestamp`, as `sketchdbl` does), never relying on waits: a loaded CI runner stretches them, and that test
   failed on CI for v0.23.0 and v0.23.1 while passing locally. Aim taps at spots checked to hit what's meant alone (the
