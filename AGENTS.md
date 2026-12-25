@@ -754,7 +754,10 @@ Docker:      zero-dependency Node server — static files (pre-compressed) + /ap
 - **A key for each phone** (`/api/devices`): the password is used once and not kept. The server keeps the key's hash. Plain http goes to home addresses only (`Address.swift` / `Address.kt`, the same
   tests in both).
 - **Anything saved is kept twice**, in the web view's storage and among the app's files (`keep`), which is what the phone backs up.
-- **What's typed into stays in sight above the phone's keyboard** (`watchKeyboard` in `src/app.ts`; windows end at `--app-h`), and Return presses the window's button (`App.onKey`): don't handle Return in a field as well.
+- **What the page is told at its start** (`window.__DADCAD_HOST__`) **is said again when the server changes** (`tell` in both apps): the phone can take the page's memory back at any time, and the
+  page that starts again goes by it. And what a phone refuses to keep (its keychain, on an app that isn't signed) is written down, never passed over: it said "Connected" and wasn't.
+- **What's typed into stays in sight above the phone's keyboard** (`watchKeyboard` in `src/app.ts`; windows end at `--app-h`, clear of the clock). An iPhone lays its keyboard over the page and
+  leaves the page as tall as it was: `tests/apps.mjs` plays that. Return presses the window's button (`App.onKey`): don't handle Return in a field as well.
 - **In an asset catalog, write a number with its decimal point** (`"alpha": "1.000"`): `"1"` is read as one out of 255, and the app started black. `CoreTests` checks the launch screen's colour.
 - **What's written down** (`src/record.ts`): code that can fail gets its line; `clean` takes out names, addresses and keys, and has a test for each. What people call their parts stands in “curly quotes”
   in every message, so that it can be taken out.

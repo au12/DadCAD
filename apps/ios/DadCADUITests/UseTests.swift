@@ -44,14 +44,14 @@ final class UseTests: XCTestCase {
         tap("Settings"); tap("Server"); pause(0.6)
         if button("Disconnect").exists { tap("Disconnect"); pause(0.5); tap("Disconnect"); pause(1) }
         picture("09-server"); let fields = web.textFields; let address = fields.matching(NSPredicate(format: "label CONTAINS 'Address' OR placeholderValue CONTAINS '192.168'")).firstMatch
-        XCTAssertTrue(address.waitForExistence(timeout: 10)); address.tap(); pause(1.5); picture("10-keyboard"); XCTAssertTrue(app.keyboards.firstMatch.exists, "no keyboard")
-        XCTAssertLessThan(address.frame.maxY, app.keyboards.firstMatch.frame.minY + 1, "the keyboard covers the box"); address.typeText(server + "\n")
+        XCTAssertTrue(address.waitForExistence(timeout: 10)); address.tap(); pause(1.5); XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "no keyboard")
+        until("the keyboard covers the box or its button", 10) { let top = app.keyboards.firstMatch.frame.minY + 1; return address.frame.maxY < top && button("Connect").frame.maxY < top }; picture("10-keyboard"); address.typeText(server + "\n")
         let password = web.secureTextFields.firstMatch; XCTAssertTrue(password.waitForExistence(timeout: 20), "it didn't ask for the password")
         let user = web.textFields.matching(NSPredicate(format: "label CONTAINS 'User name'")).firstMatch; user.tap(); pause(1)
         // (a new iPhone's keyboard first shows how to slide over the letters)
         let first = app.buttons["Continue"]; if first.exists { first.tap(); pause(1) }
         user.typeText("dad"); picture("11-user-name")
-        XCTAssertLessThan(password.frame.maxY, app.keyboards.firstMatch.frame.minY + 1, "the keyboard covers the password"); password.tap(); pause(0.8); password.typeText("cad\n")
+        until("the keyboard covers the password", 10) { password.frame.maxY < app.keyboards.firstMatch.frame.minY + 1 }; password.tap(); pause(0.8); password.typeText("cad\n")
         until("it didn't connect") { says("Connected to") }; pause(1); picture("12-connected")
     }
 
