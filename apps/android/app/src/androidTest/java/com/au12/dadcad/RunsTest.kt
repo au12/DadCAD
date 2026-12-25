@@ -218,6 +218,17 @@ class RunsTest {
         until("the part isn't back") { yes(again, "window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") }; picture("19-after-a-crash")
     }
 
+    /** a part that needs more memory than there is: the page goes in the middle of a step, and starts again without that step, saying which. It did it again at every start before 0.30.1 */
+    @Test fun h2_aStepTakesThePageDown() = ActivityScenario.launch(MainActivity::class.java).use { s ->
+        val w = page(s); up(w); newPart(w, "Too much", box)
+        js(w, "const a = window.dadcad; a.doc.features.push({ id: 'h', name: 'Bore', type: 'primitive', shape: 'cylinder', params: { diameter: '6', height: '40' }, plane: { origin: [20, 15, 0], normal: [0, 0, 1], xDir: [1, 0, 0] }, offset: ['0', '0', '-5'], rotate: '0', centered: false, op: 'cut', targets: ['b'] }); a.commit('bore'); return 0"); quiet(w)
+        js(w, "const a = window.dadcad; void a.kernel.call('hang', { at: 'h' }).catch(() => {}); a.doc.features[0].params.height = '12'; a.commit('lower'); return 0")
+        until("nothing was written down") { yes(w, "(localStorage.getItem('dadcad-building') ?? '').includes('\"at\":\"h\"') && (await window.dadcad.store.here(window.dadcad.doc.id))?.features[0].params.height === '12'") }
+        w.post { w.loadUrl("chrome://crash") }; until("no new page") { page(s) !== w }; val again = page(s); up(again)
+        until("the part isn't there without the step") { yes(again, "window.dadcad.doc.name === 'Too much' && window.dadcad.lastResult?.bodies.length === 1 && window.dadcad.status.get('h')?.out === true") }
+        val said = js(again, "return document.querySelector('.toasts')?.innerText"); assertTrue(said, said.contains("“Bore” brought DadCAD down")); picture("19b-without-that-step")
+    }
+
     @Test fun i_itsStorageIsCleared() {
         val had = kept(); assertTrue("nothing kept so far", had.isNotEmpty()); at.runOnMainSync { WebStorage.getInstance().deleteAllData() }; SystemClock.sleep(1500)
         ActivityScenario.launch(MainActivity::class.java).use { s -> val w = page(s); up(w); val has = js(w, "return (await window.dadcad.store.list()).map((p) => p.name).join('|')").split('|'); assertTrue("gone: ${had - has.toSet()}", has.containsAll(had)); say("${has.size} parts back from the app's own files") }

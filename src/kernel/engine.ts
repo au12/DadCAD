@@ -82,7 +82,11 @@ export interface FeatureStatus {
   idle?: boolean;
   /** a round or bevel made a hair (under 1%) smaller than asked, where the exact size would come to a point */
   shy?: boolean;
+  /** left out without being tried (`error` says why): it stopped the kernel, was stopped by hand, or brought the page down */
+  out?: boolean;
 }
+/** why a step is left out: it took too long and was stopped by hand, or the page went down while it was being made */
+export type LeftOut = "slow" | "heavy";
 export interface BodyMesh {
   id: string;
   vertices: Float32Array; normals: Float32Array; triangles: Uint32Array;
@@ -491,12 +495,17 @@ export class KernelStopped extends Error {}
  *  before it, is a different step */
 const stops = new Map<string, string>();
 const STOPS = "This step made the shape engine stop, so it's left out. Try a slightly different size or place.";
-const TOO_LONG = "This step was taking too long, so you stopped it and it's left out. Try a slightly different size or place.";
+const LEFT: Record<LeftOut, string> = {
+  slow: "This step was taking too long, so you stopped it and it's left out. Try a slightly different size or place.",
+  heavy: "DadCAD went down while it was making this step, so it's left out on this device. It may need more memory than there is: try fewer copies, or a simpler shape.",
+};
 
 export class Engine {
   constructor(public detail: Detail = "full", public store: ShapeStore | null = null) {}
   /** …and no more than so many faces between them */
   static recentFaces = 20_000;
+  /** a result that took this long (ms) is kept between sessions */
+  static keepFrom = STORE_MS;
   /** draw the bodies (their meshes for the view) at the end of each evaluate — off for an engine that only checks */
   meshes = true;
   /** a size as typed in a step, worked out (mm) */
@@ -570,7 +579,7 @@ export class Engine {
    * meshes in Manifold instead of building it exactly (only when it's the last step built, as while editing). The
    * result is for the view only: it isn't kept, and the caller asks for the exact build when the drag ends.
    */
-  async evaluate(doc: CadDoc, opts: { fast?: boolean; /** a step that was stopped by hand: leave it out as it is */ leaveOut?: string } = {}): Promise<EvalResult> {
+  async evaluate(doc: CadDoc, opts: { fast?: boolean; /** steps to leave out as they are, and why */ leaveOut?: Record<string, LeftOut>; /** a step that was left out: try it after all */ again?: string } = {}): Promise<EvalResult> {
     const t0 = performance.now();
     this.doc = doc;
     const ctx = (this.ctx = ctxOf(doc));
@@ -589,6 +598,9 @@ export class Engine {
     let reuse = true;
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
+      // (what's built on a part with a step left out isn't what's built on it with that step in, so it never goes by the same key: until v0.30.1 a slow
+      // step after one that was stopped was kept as if nothing were missing, and read back so the next time, when the one before it may well have worked)
+      if (status[i - 1]?.out) { key = hashStr("without", parseInt(key, 36)); key2 = hash2("without", parseInt(key2, 36)); }
       // a sketch's photo underlay doesn't change any geometry: leave it out so moving it never rebuilds the model
       // (nor does showing or hiding a construction plane)
       let json = JSON.stringify(f, function (this: any, k, v) { return k === "underlay" || (this === f && (k === "removed" || (k === "visible" && f.type === "construct"))) ? undefined : v; });
@@ -596,8 +608,12 @@ export class Engine {
       if (f.type === "text" && f.stamp) json += "|" + fillStamp(f.text, doc);
       key = hashStr(json, parseInt(key, 36)); key2 = hash2(json, parseInt(key2, 36));
       const long = `${key}.${key2}`;
+      // (left out before anything kept is looked at: it may have been built, and brought everything down when it was drawn)
+      const left = opts.leaveOut?.[f.id]; if (left) stops.set(long, LEFT[left]);
+      if (opts.again === f.id) stops.delete(long);
+      const out = stops.has(long);
       const cached = this.chain[i];
-      if (reuse && cached && cached.key === long) {
+      if (reuse && cached && cached.key === long && !!cached.status.out === out) {
         state = cached.state; status.push(cached.status);
         if (cached.sketch) sketches.set(f.id, cached.sketch);
         if (cached.construct) constructs.set(f.id, cached.construct);
@@ -608,7 +624,7 @@ export class Engine {
       reuse = false;
       // built recently (undo, redo, a value changed and changed back): the same result, at once
       const hit = this.recent.get(long);
-      if (hit) {
+      if (hit && !!hit.status.out === out) {
         this.recent.delete(long); this.recent.set(long, hit);
         state = hit.state; status.push(hit.status);
         if (hit.sketch) sketches.set(f.id, hit.sketch);
@@ -618,7 +634,7 @@ export class Engine {
         continue;
       }
       // built in an earlier session: read it back rather than building it again
-      if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && !f.suppressed && f.type !== "import") {
+      if (this.store && !out && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && !f.suppressed && f.type !== "import") {
         try {
           const snap = await this.store.get(long);
           if (snap) {
@@ -632,12 +648,12 @@ export class Engine {
       }
       const prev = state;
       const ts = performance.now();
-      this.onStep?.(f.id); if (opts.leaveOut === f.id) stops.set(long, TOO_LONG);
+      this.onStep?.(f.id);
       const st: FeatureStatus = { id: f.id, ms: 0 };
       let sketchCopy: SketchFeature | undefined;
       let consGeom: ConstructGeom | undefined;
       if (f.suppressed) { /* skip */ }
-      else if (stops.has(long)) st.error = stops.get(long);
+      else if (out) { st.error = stops.get(long); st.out = true; }
       else if (f.type === "construct") {
         try { consGeom = resolveConstruct(f, state, constructs, ctx); constructs.set(f.id, consGeom); }
         catch (e) { st.error = errMsg(e); }
@@ -750,7 +766,7 @@ export class Engine {
       if (quick) continue;
       this.remember(entry);
       // slow to build: keep it for next time (written after the reply, so it never holds anything up)
-      if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && f.type !== "import" && !f.suppressed && st.ms >= STORE_MS && !st.error) {
+      if (this.store && f.type !== "sketch" && f.type !== "construct" && !(f.type === "hole" && f.embed) && f.type !== "import" && !f.suppressed && st.ms >= Engine.keepFrom && !st.error) {
         const after = state, box = this.localBox.get(f.id);
         this.toSave.push({ key: long, states: [prev, after], snap: () => makeSnapshot(prev, after, st, box) });
       }

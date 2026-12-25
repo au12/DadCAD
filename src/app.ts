@@ -14,6 +14,7 @@ import {
 } from "./core/types";
 import { planeFromNormal, toLocal, toWorld } from "./core/vec";
 import { Kernel, type FaceInfo } from "./kernel/client";
+import { forgive, leave } from "./kernel/wentdown";
 import type { BodyMesh, EvalResult, FeatureStatus } from "./kernel/engine";
 import { between, deltaOf } from "./core/measure";
 import { rotationTo } from "./view/print";
@@ -220,13 +221,13 @@ export class App {
 
     await this.store.restore();
     await this.store.probe();
-    const shareToken = new URL(location.href).searchParams.get("share");
+    const shareToken = new URL(location.href).searchParams.get("share"); let after: (() => void) | undefined;
     if (shareToken) {
       // view-only shared link: nothing here is saved, and editing tools are hidden
       this.readOnly = true;
       document.body.dataset.readonly = "1";
       this.renderDock(); this.renderTop();
-      try { this.loadDoc(await this.store.fetchShared(shareToken)); }
+      try { const d = await this.store.fetchShared(shareToken), down = this.kernel.down; if (down?.part === d.id && d.features.some((f) => f.id === down.at)) leave(d, down.at!); this.loadDoc(d); }
       catch (e: any) {
         this.loadDoc(this.demoDoc());
         this.el.splash?.querySelector(".splash-text")?.replaceChildren(String(e?.message ?? e));
@@ -235,16 +236,35 @@ export class App {
     } else {
       const last = (await this.store.lastOpen()) ?? (host ? (await this.store.list())[0]?.id : undefined);
       const doc = last ? await this.store.load(last) : null;
-      if (doc) this.loadDoc(doc); else this.loadDoc(this.demoDoc());
+      const down = await this.wentDown(doc); after = down.say;
+      this.loadDoc(down.open ?? this.demoDoc());
       this.noteKeptCopy();
       void host?.opened((f) => void this.openFile(f, { asNewPart: true }));
     }
     try { await this.kernel.ready; } catch (e) { this.toast("Geometry engine failed to start: " + e, "error"); }
-    this.el.splash?.classList.add("gone"); this.warm = true; if (host) this.applyTheme();
+    this.el.splash?.classList.add("gone"); this.warm = true; if (host) this.applyTheme(); after?.();
     // a tutorial left part-way through carries on where it was (while they're paused, it waits)
     if (!this.readOnly && !TUTORIALS_PAUSED) this.tutorial.resumeIfAny();
     setTimeout(() => this.el.splash?.remove(), 600);
   }
+
+  /**
+   * The page went down while a part was being built, and this is the next start (wentdown.ts): the step it was on is left out on this device. What to
+   * open (`doc`, the last part, unless that's the one and it keeps doing it whatever is left out), and what to say once it's there.
+   */
+  private async wentDown(doc: CadDoc | null): Promise<{ open: CadDoc | null; say?: () => void }> {
+    const down = this.kernel.down; if (!down) return { open: doc };
+    const last = down.part === doc?.id, part = last ? doc : await this.store.here(down.part), step = part?.features.find((f) => f.id === down.at);
+    note("app", `went down building a part, ${down.times} in a row${step ? `, on a step of kind ${step.type}: left out` : ""}`);
+    if (!part) return { open: doc };
+    if (step) leave(part, step.id);
+    const open = { label: "Open it", run: () => void this.openProject(part.id) };
+    if (last && down.times > (step ? 3 : 1)) return { open: newDoc("Untitled part", this.settings.units), say: () => this.toast(`“${part.name}” brought DadCAD down each time it opened, so it isn't open now. It's in Your parts.`, "warn", [open], true) };
+    if (last) return { open: doc, say: step && (() => this.toast(`“${step.name}” brought DadCAD down, so it's left out on this device. It may need more memory than there is.`, "warn", [{ label: "Try again", run: () => this.tryAgain(step) }], true)) };
+    return { open: doc, say: () => this.toast(step ? `“${part.name}” brought DadCAD down. When you open it again, “${step.name}” is left out.` : `“${part.name}” brought DadCAD down as it opened.`, "warn", [open], true) };
+  }
+  /** a step that was left out (it brought DadCAD down, stopped the shape engine, or was stopped by hand): once more, as it is */
+  tryAgain(f: Feature) { forgive(f.id); void this.rebuild(false, false, f.id); }
 
   private demoDoc(): CadDoc {
     const d = newDoc("My first part", this.settings.units);
@@ -412,9 +432,9 @@ export class App {
   // ================================================================ evaluation
   private rebuildSeq = 0;
   /** `fast`: mid-drag — a quick mesh preview will do (the drag's end asks for the exact build) */
-  async rebuild(fit = false, fast = false) {
+  async rebuild(fit = false, fast = false, again?: string) {
     const seq = ++this.rebuildSeq;
-    const res = await this.kernel.evaluate(this.docForEval(), this.detail, fast);
+    const res = await this.kernel.evaluate(this.docForEval(), this.detail, fast, again);
     if (!res || seq !== this.rebuildSeq) return;
     this.applyResult(res);
     if (this.homeOnNextResult) { this.homeOnNextResult = false; this.fitOnNextResult = false; if (this.mode === "model") setTimeout(() => this.vp.home(true), 30); }
@@ -5384,6 +5404,7 @@ export class App {
     const close = () => { if (at) this.closePopMenu(false); else this.closeModal(); };
     const items = [
       st?.error ? h("p", { class: "sheet-status err" }, icon("warning", 16), st.error) : null,
+      st?.out && !this.readOnly ? menuItem("redo", "Try again", () => { close(); this.tryAgain(f); }) : null,
       this.hasBrokenRefs(f) && !this.readOnly ? menuItem("undo", "Restore what it's built on", () => { close(); this.restoreRefs(f); }) : null,
       (f as SketchFeature | ConstructFeature).removed && !this.readOnly ? menuItem("undo", "Restore", () => {
         close(); delete (f as SketchFeature | ConstructFeature).removed; (f as SketchFeature | ConstructFeature).visible = true;
@@ -5509,8 +5530,14 @@ export class App {
   closeModal() { document.querySelectorAll<HTMLElement & { onDismiss?: () => void }>(".modal").forEach((m) => { m.remove(); m.onDismiss?.(); }); }
   /** a message at the top for a few seconds — with buttons (Replace, say), it waits longer, and goes once one's used */
   /** `stay`: until it's taken away */
+  /** what's written down has no names in it, and a message can hold what a step, a body or the part is called (`clean` in record.ts takes out what stands in curly quotes) */
+  private nameless(s: string) {
+    const names = new Set([this.doc?.name, ...(this.doc?.features ?? []).map((f) => f.name), ...Object.values(this.doc?.bodies ?? {}).map((b) => b.name)]);
+    for (const n of [...names].filter((n): n is string => (n?.length ?? 0) > 2).sort((a, b) => b.length - a.length)) s = s.split(`“${n}”`).join("“…”").split(n).join("“…”");
+    return s;
+  }
   toast(msg: string, kind: "info" | "warn" | "error" = "info", actions?: { label: string; run: () => void }[], stay = false): HTMLElement {
-    if (kind !== "info") note("app", `said (${kind}): ${msg}`);
+    if (kind !== "info") note("app", `said (${kind}): ${this.nameless(msg)}`);
     const t = h("div", { class: "toast " + kind + (actions?.length ? " acts" : "") }, kind !== "info" ? icon("warning", 18) : null, h("span", null, msg),
       ...(actions ?? []).map((a) => h("button", { class: "toast-btn", onclick: () => { t.remove(); a.run(); } }, a.label)));
     this.el.toasts.append(t); if (stay) return t;

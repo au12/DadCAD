@@ -2,6 +2,7 @@ package com.au12.dadcad
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -12,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
@@ -35,6 +37,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -47,7 +50,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout; private var web: WebView? = null
     private lateinit var trace: Trace; private lateinit var bridge: Bridge
     lateinit var opened: Opened; private set
-    private var restarts = 0
+    private val restarts = Restarts(); private var gone = false
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -71,6 +74,9 @@ class MainActivity : ComponentActivity() {
         if (c.orientation == Configuration.ORIENTATION_LANDSCAPE && c.screenHeightDp < 480) bars.hide(WindowInsetsCompat.Type.statusBars()) else bars.show(WindowInsetsCompat.Type.statusBars())
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); take(intent); web?.evaluateJavascript("window.dispatchEvent(new Event('dadcad-opened'))", null) }
+    // (a page that went down while DadCAD was away starts again now that it's back)
+    override fun onStart() { super.onStart(); if (gone) start() }
+    override fun onStop() { super.onStop(); restarts.away() }
     override fun onPause() { super.onPause(); web?.onPause() }
     override fun onResume() { super.onResume(); web?.onResume() }
     override fun onDestroy() { web?.destroy(); web = null; super.onDestroy() }
@@ -85,7 +91,7 @@ class MainActivity : ComponentActivity() {
     private fun start() {
         val pkg = WebViewCompat.getCurrentWebViewPackage(this)
         if ((pkg?.versionName?.substringBefore('.')?.toIntOrNull() ?: 999) < NEEDS || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return old(pkg?.versionName)
-        val w = WebView(this); web = w
+        val w = WebView(this); web = w; gone = false; restarts.started(SystemClock.elapsedRealtime())
         w.setBackgroundColor(Color.TRANSPARENT); w.overScrollMode = View.OVER_SCROLL_NEVER; w.isVerticalScrollBarEnabled = false; w.isHapticFeedbackEnabled = false
         w.settings.apply {
             javaScriptEnabled = true; domStorageEnabled = true; allowFileAccess = false; allowContentAccess = false; setSupportZoom(false); textZoom = 100
@@ -126,11 +132,16 @@ class MainActivity : ComponentActivity() {
         private fun none(code: Int) = WebResourceResponse("text/plain", "utf-8", code, "No", emptyMap(), ByteArrayInputStream(ByteArray(0)))
         override fun shouldOverrideUrlLoading(view: WebView, r: WebResourceRequest): Boolean { if (r.url.host == HOST) return false; outside(r.url); return true }
         override fun onRenderProcessGone(view: WebView, d: RenderProcessGoneDetail): Boolean {
-            trace.line("the page went down (${if (d.didCrash()) "crashed" else "out of memory"})")
+            val again = restarts.down(SystemClock.elapsedRealtime())
+            trace.line("the page went down (${if (d.didCrash()) "crashed" else "out of memory"}; ${restarts.all}, ${restarts.inARow} in a row)")
             root.removeAllViews(); web = null; view.destroy()
             // (every change is saved as it's made: it comes back where it was)
-            if (restarts++ < 3) start() else finish()
+            if (!again) ask() else if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) start() else gone = true
             return true
+        }
+        private fun ask() {
+            AlertDialog.Builder(this@MainActivity).setTitle("DadCAD keeps stopping").setMessage("It may need more memory than there is. Closing other apps can help.")
+                .setPositiveButton("Start again") { _, _ -> restarts.asked(); start() }.setCancelable(false).show()
         }
     }
     private fun outside(u: Uri) { if (u.scheme == "https" || u.scheme == "http" || u.scheme == "mailto") runCatching { startActivity(Intent(Intent.ACTION_VIEW, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
@@ -185,7 +196,7 @@ class MainActivity : ComponentActivity() {
     fun bars(dark: Boolean, color: String) { root.setBackgroundColor(Color.parseColor(color)); WindowCompat.getInsetsController(window, root).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark } }
     fun phone(): String = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".let { if (Build.MODEL.startsWith(Build.MANUFACTURER, true)) Build.MODEL else it }
     fun version(): String = BuildConfig.VERSION_NAME
-    fun state(): JSONObject { val m = Runtime.getRuntime(); return JSONObject().put("version", version()).put("phone", phone()).put("android", Build.VERSION.RELEASE).put("webview", WebViewCompat.getCurrentWebViewPackage(this)?.versionName).put("restarts", restarts).put("memory_mb", (m.totalMemory() - m.freeMemory()) shr 20).put("free_mb", filesDir.usableSpace shr 20) }
+    fun state(): JSONObject { val m = Runtime.getRuntime(); return JSONObject().put("version", version()).put("phone", phone()).put("android", Build.VERSION.RELEASE).put("webview", WebViewCompat.getCurrentWebViewPackage(this)?.versionName).put("restarts", restarts.all).put("memory_mb", (m.totalMemory() - m.freeMemory()) shr 20).put("free_mb", filesDir.usableSpace shr 20) }
 
     companion object {
         const val HOST = "appassets.androidplatform.net"; const val HOME = "https://$HOST/"

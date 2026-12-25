@@ -68,6 +68,22 @@ final class CoreTests: XCTestCase {
             print("TIMES: what's open instead:", try await js(w, "const a = window.dadcad; return [a.doc.name, a.lastResult?.bodies.length, a.kernel.busy, (await a.store.list()).map((p) => p.name).join('|'), localStorage.getItem('dadcad-record')?.slice(-900)].join(', ')") as? String ?? "nothing"); throw error
         }
     }
+    /// (a part that needs more memory than there is: the page goes in the middle of a step, and starts again without that step, saying which. It did it again at every start before 0.30.1)
+    @MainActor func testAStepTakesThePageDown() async throws {
+        let (_, w) = try await app(); let kill = Selector(("_killWebContentProcessAndResetState")); try XCTSkipUnless(w.responds(to: kill))
+        try await box(w, "Too much"); try await js(w, """
+          const a = window.dadcad; a.doc.features.push({ id: 'h', name: 'Bore', type: 'primitive', shape: 'cylinder', params: { diameter: '6', height: '40' }, plane: { origin: [20, 15, 0], normal: [0, 0, 1], xDir: [1, 0, 0] }, offset: ['0', '0', '-5'], rotate: '0', centered: false, op: 'cut', targets: ['b'] });
+          a.commit('bore'); for (let k = 0; k < 600; k++) { await new Promise((r) => setTimeout(r, 100)); if (a.status.get('h') && a.kernel.busy === 0) break; }
+          window.__same = 1; void a.kernel.call('hang', { at: 'h' }).catch(() => {}); a.doc.features[0].params.height = '12'; a.commit('lower'); return 0;
+        """)
+        try await until("nothing was written down") { try await js(w, "const a = window.dadcad, d = await a.store.here(a.doc.id); return (localStorage.getItem('dadcad-building') ?? '').includes('\"at\":\"h\"') && d?.features[0].params.height === '12'") as? Bool == true }
+        w.perform(kill)
+        try await until("the page didn't start again", 120) { try await js(w, "return !window.__same && !!(window.dadcad && window.dadcad.kernel && !document.querySelector('.splash'))") as? Bool == true }
+        do { try await until("the part isn't there without the step", 60) { try await js(w, "const a = window.dadcad; return a.doc.name === 'Too much' && a.lastResult?.bodies.length === 1 && a.status.get('h')?.out === true && !a.status.get('b')?.error") as? Bool == true } } catch {
+            print("TIMES: instead:", try await js(w, "const a = window.dadcad; return [a.doc.name, a.lastResult?.bodies.length, JSON.stringify([...a.status]), localStorage.getItem('dadcad-record')?.slice(-900)].join(', ')") as? String ?? "nothing"); throw error
+        }
+        let said = try await js(w, "return document.querySelector('.toasts')?.innerText.replace(/\\s+/g, ' ')") as? String ?? ""; XCTAssertTrue(said.contains("“Bore” brought DadCAD down"), said)
+    }
     /// (connected, then the page starts again: it still knows its server, and the key is in the keychain)
     @MainActor func testItKnowsItsServer() async throws {
         guard let server = ProcessInfo.processInfo.environment["SERVER"] else { throw XCTSkip("no server to connect to") }

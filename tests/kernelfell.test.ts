@@ -50,10 +50,26 @@ await withWasmlib(async () => {
 
     // …and one that never came to an end, stopped by hand (the page throws the worker away: client.ts `stop`)
     const begun: string[] = [], e6 = new Engine(); e6.onStep = (id) => begun.push(id);
-    const r6 = await e6.evaluate(doc(6.5), { leaveOut: "h" });
+    const r6 = await e6.evaluate(doc(6.5), { leaveOut: { h: "slow" } });
     check("a step stopped by hand is left out, and says so; the rest is built", /taking too long/.test(r6.status[1].error ?? "") && !r6.status[0].error && !r6.status[2].error && near(vol(e6), 4000 - round, 1e-4), `${JSON.stringify(r6.status.map((s) => s.error))} ${vol(e6)}`);
     check("which step is being built, or drawn, is told as each begins", begun.join() === "b,h,r,r", begun.join());
     const e7 = new Engine(), r7 = await e7.evaluate(doc(6.5)), r8 = await e7.evaluate(doc(6.6));
     check("…it stays out as it was, and is tried again once it's changed", /taking too long/.test(r7.status[1].error ?? "") && !r8.status.some((s) => s.error) && near(vol(e7), 4000 - hole(6.6) - round, 1e-4), JSON.stringify(r8.status.map((s) => s.error)));
+
+    // …and one the page went down on (wentdown.ts), and what's kept between visits. A slow step after one that was left out was kept as if nothing were
+    // missing: the next visit, with the hole in again, the round came back from the store without it, and nothing was said (v0.28 to v0.30.0)
+    const kept = new Map<string, any>(), store: any = { get: async (k: string) => kept.get(k) ?? null, put: async (k: string, s: any) => { kept.set(k, structuredClone(s)); } }, from = Engine.keepFrom; Engine.keepFrom = 0;
+    try {
+      const one = new Engine("full", store), r1 = await one.evaluate(doc(5), { leaveOut: { h: "heavy" } }); await one.flushSaves();
+      check("a step the page went down on is left out, and says so", /DadCAD went down/.test(r1.status[1].error ?? "") && r1.status[1].out === true && !r1.status[0].out && !r1.status[2].error && near(vol(one), 4000 - round, 1e-4), JSON.stringify(r1.status));
+      const n = kept.size, two = new Engine("full", store), r2 = await two.evaluate(doc(5), { again: "h" }); await two.flushSaves();
+      check("tried again, it's in, and so it is in what comes after it", n >= 2 && !r2.status.some((s) => s.error) && near(vol(two), 4000 - hole(5) - round, 1e-4), `${vol(two)} vs ${4000 - hole(5) - round}, ${n} kept`);
+      const three = new Engine("full", store), built: string[] = []; three.onStep = (id) => built.push(id); const r3 = await three.evaluate(doc(5));
+      check("the visit after that, the whole part comes from what was kept", !r3.status.some((s) => s.error) && near(vol(three), 4000 - hole(5) - round, 1e-4) && built.join() === "r", `${vol(three)} ${built}`);
+      const four = new Engine("full", store), r4 = await four.evaluate(doc(5), { leaveOut: { h: "heavy" } });
+      check("left out, it stays out although it was kept", r4.status[1].out === true && near(vol(four), 4000 - round, 1e-4), `${vol(four)}`);
+      const again = await two.evaluate(doc(5)), r5b = await two.evaluate(doc(5), { again: "h" });
+      check("left out in the same visit, and tried again there", again.status[1].out === true && !r5b.status.some((s) => s.error) && near(vol(two), 4000 - hole(5) - round, 1e-4), `${JSON.stringify(again.status.map((s) => s.out))} ${vol(two)}`);
+    } finally { Engine.keepFrom = from; }
   } finally { console.error = quiet; if (kernelFell()) await restartWasmlib(); }
 });
