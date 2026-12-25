@@ -14,8 +14,9 @@ export TEST_RUNNER_SERVER=127.0.0.1:3456
 newest() { xcrun simctl list devices available -j | jq -r --arg n "$1" '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test($n))] | last | .udid'; }
 phone=$(newest '^iPhone [0-9]+( Pro)?$')
 pad=$(newest '^iPad (Air|Pro)')
-# (a simulator that never gets going is given up, not waited for: macOS has no timeout command. Minutes first)
-x() { local most=$(($1 * 60)); shift; perl -e 'alarm shift; exec @ARGV' "$most" xcodebuild "$@" -project DadCAD.xcodeproj -scheme DadCAD -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$V" 2>&1; }
+# (a simulator that never gets going is given up, not waited for: macOS has no timeout command. Minutes first; an Intel Mac may take twice as long)
+slow=1; [ "$(uname -m)" = x86_64 ] && slow=2
+x() { local most=$(($1 * 60 * slow)); shift; perl -e 'alarm shift; exec @ARGV' "$most" xcodebuild "$@" -project DadCAD.xcodeproj -scheme DadCAD -derivedDataPath build CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO MARKETING_VERSION="$V" 2>&1; }
 # (signed for this Mac alone: an app that isn't signed at all gets nothing kept in the keychain)
 said='error:|Test Case|TIMES:|Executed|BUILD FAILED|TEST .*(SUCCEEDED|FAILED)'
 

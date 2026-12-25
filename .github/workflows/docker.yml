@@ -97,10 +97,18 @@ jobs:
     if: needs.version.outputs.release == 'true'
     uses: ./.github/workflows/ios.yml
     secrets: inherit
+  # (no Mac took it: on an Intel one, then)
+  ios-intel:
+    needs: [version, ios]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.ios.result != 'success' && needs.ios.outputs.began != 'true' }}
+    uses: ./.github/workflows/ios.yml
+    with:
+      mac: macos-26-intel
+    secrets: inherit
 
   release:
-    needs: [version, build, android, ios]
-    if: needs.version.outputs.release == 'true'
+    needs: [version, build, android, ios, ios-intel]
+    if: ${{ !cancelled() && needs.version.outputs.release == 'true' && needs.build.result == 'success' && needs.android.result == 'success' && (needs.ios.result == 'success' || needs.ios-intel.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

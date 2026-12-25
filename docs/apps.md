@@ -48,7 +48,8 @@ every step in it.
 - The modeling runs in the web view, as in a browser. The kernel by itself would take about two thirds of the time built into the
   app, but it can't move alone: see the [roadmap](../ROADMAP.md#next-up).
 - iPhones and iPads draw web pages at 60 frames a second, also the ones with a 120 Hz screen.
-- A phone limits how much memory a web page may use. A very big import can go over it; DadCAD then starts again where it was.
+- A phone limits how much memory a web page may use. A part that needs more brings DadCAD down for a moment: it starts again, opens the part without the step that was
+  too much, says which one, and has *Try again*. The part isn't changed, so the step is there on a computer.
 
 ## For developers
 

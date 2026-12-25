@@ -2,8 +2,6 @@ name: Android app
 
 # For releases (called by docker.yml) and by hand, never on an ordinary push or a pull request.
 on:
-  push:
-    branches: [apps]
   workflow_dispatch:
   workflow_call:
 

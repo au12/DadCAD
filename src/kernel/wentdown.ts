@@ -6,8 +6,9 @@ import type { CadDoc } from "../core/types";
 import { host } from "../native/host";
 import type { LeftOut } from "./engine";
 
-/** what was being built when the page went down: the part, the step it was on, and how many times in a row that part has done it */
-export interface Down { part: string; at: string | null; times: number }
+/** what was being built when the page went down: the part, the step it was on, and how many times in a row that part has done it. `tool`: it was a step whose tool
+ *  was open, with sizes that aren't in the part yet, so the one that's in the part isn't to blame */
+export interface Down { part: string; at: string | null; times: number; tool?: boolean }
 
 const BUILDING = "dadcad-building", HEAVY = "dadcad-left-out";
 /** a build that's done sooner than this is never written down (ms; a size being dragged is built many times a second) */
@@ -27,7 +28,7 @@ const own = () => (host ? localStorage : sessionStorage), device = () => localSt
 export class Building {
   /** what the page was building when it last went down (looked up once, as it starts) */
   readonly down: Down | null = read<Down>(own, BUILDING);
-  private part = ""; private at: string | null = null;
+  private part = ""; private at: string | null = null; private tool: string | undefined;
   private going = false; private written = false; private before = this.down?.times ?? 0; private wait: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
@@ -36,13 +37,13 @@ export class Building {
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") this.mark(false); else if (this.going) this.mark(true); });
     window.addEventListener("pagehide", () => this.mark(false));
   }
-  /** a build begins */
-  begin(part: string) { if (part !== this.part && part !== this.down?.part) this.before = 0; this.part = part; this.at = null; this.going = true; clearTimeout(this.wait); if (this.written) this.mark(true); else this.wait = setTimeout(() => this.mark(true), A_WHILE); }
+  /** a build begins (`tool`: the step whose tool is open) */
+  begin(part: string, tool?: string) { this.tool = tool; if (part !== this.part && part !== this.down?.part) this.before = 0; this.part = part; this.at = null; this.going = true; clearTimeout(this.wait); if (this.written) this.mark(true); else this.wait = setTimeout(() => this.mark(true), A_WHILE); }
   /** it's on this step now (or drawing what it made) */
   step(id: string) { this.at = id; if (this.written) this.mark(true); }
   /** it's done; a moment later it's drawn too */
   done() { clearTimeout(this.wait); this.wait = setTimeout(() => { this.going = false; this.before = 0; if (this.written) this.mark(false); }, this.written ? DRAWN : 0); }
-  private mark(on: boolean) { on &&= document.visibilityState !== "hidden"; write(own, BUILDING, on ? { part: this.part, at: this.at, times: this.before + 1 } : null); this.written = on; }
+  private mark(on: boolean) { on &&= document.visibilityState !== "hidden"; write(own, BUILDING, on ? { part: this.part, at: this.at, times: this.before + 1, ...(this.at && this.at === this.tool ? { at: null, tool: true } : {}) } : null); this.written = on; }
 }
 
 /** a step and everything before it, as it stands: any change to that is another step */

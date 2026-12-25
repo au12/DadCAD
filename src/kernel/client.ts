@@ -128,7 +128,7 @@ export class Kernel {
   private async pump() {
     if (this.evalRunning || !this.evalNext) return;
     const job = this.evalNext; this.evalNext = null;
-    this.evalRunning = true; this.last = job; this.building.begin(job.doc.id);
+    this.evalRunning = true; this.last = job; this.building.begin(job.doc.id, job.doc.focus);
     // (the steps that are too much for this device: told once a part, the worker remembers them)
     const heavy = this.told === job.doc.id ? undefined : leftOut(job.doc); this.told = job.doc.id;
     try {

@@ -1,0 +1,14 @@
+name: rehearse-ios
+on:
+  workflow_call:
+    inputs: { how: { type: string } }
+    outputs: { began: { value: "${{ jobs.build.outputs.began }}" } }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency: { group: "${{ inputs.how == 'never' && 'dadcad-rehearsal' || format('{0}-{1}', github.run_id, inputs.how) }}" }
+    outputs: { began: "${{ steps.began.outputs.began }}" }
+    steps:
+      - id: began
+        run: echo "began=true" >> "$GITHUB_OUTPUT"
+      - run: '[ "${{ inputs.how }}" != fail ]'

@@ -215,7 +215,7 @@ class RunsTest {
     @Test fun h_thePagesProcessGoes() = ActivityScenario.launch(MainActivity::class.java).use { s ->
         val w = page(s); up(w); newPart(w, "Still here", box); until("it wasn't kept") { "Still here" in kept() }
         w.post { w.loadUrl("chrome://crash") }; until("no new page") { page(s) !== w }; val again = page(s); up(again)
-        until("the part isn't back") { yes(again, "window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") }; picture("19-after-a-crash")
+        until("the part isn't back") { yes(again, "window.dadcad.doc.name === 'Still here' && window.dadcad.lastResult?.bodies.length === 1") }; SystemClock.sleep(1200); picture("19-after-a-crash")
     }
 
     /** a part that needs more memory than there is: the page goes in the middle of a step, and starts again without that step, saying which. It did it again at every start before 0.30.1 */
@@ -226,7 +226,7 @@ class RunsTest {
         until("nothing was written down") { yes(w, "(localStorage.getItem('dadcad-building') ?? '').includes('\"at\":\"h\"') && (await window.dadcad.store.here(window.dadcad.doc.id))?.features[0].params.height === '12'") }
         w.post { w.loadUrl("chrome://crash") }; until("no new page") { page(s) !== w }; val again = page(s); up(again)
         until("the part isn't there without the step") { yes(again, "window.dadcad.doc.name === 'Too much' && window.dadcad.lastResult?.bodies.length === 1 && window.dadcad.status.get('h')?.out === true") }
-        val said = js(again, "return document.querySelector('.toasts')?.innerText"); assertTrue(said, said.contains("“Bore” brought DadCAD down")); picture("19b-without-that-step")
+        val said = js(again, "return document.querySelector('.toasts')?.innerText"); assertTrue(said, said.contains("“Bore” brought DadCAD down")); SystemClock.sleep(1200); picture("19b-without-that-step")
     }
 
     @Test fun i_itsStorageIsCleared() {

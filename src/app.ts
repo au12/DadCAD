@@ -260,6 +260,7 @@ export class App {
     if (step) leave(part, step.id);
     const open = { label: "Open it", run: () => void this.openProject(part.id) };
     if (last && down.times > (step ? 3 : 1)) return { open: newDoc("Untitled part", this.settings.units), say: () => this.toast(`“${part.name}” brought DadCAD down each time it opened, so it isn't open now. It's in Your parts.`, "warn", [open], true) };
+    if (last && down.tool) return { open: doc, say: () => this.toast("DadCAD went down with a tool open, so what you were setting there isn't in the part. It may need more memory than there is.", "warn", undefined, true) };
     if (last) return { open: doc, say: step && (() => this.toast(`“${step.name}” brought DadCAD down, so it's left out on this device. It may need more memory than there is.`, "warn", [{ label: "Try again", run: () => this.tryAgain(step) }], true)) };
     return { open: doc, say: () => this.toast(step ? `“${part.name}” brought DadCAD down. When you open it again, “${step.name}” is left out.` : `“${part.name}” brought DadCAD down as it opened.`, "warn", [open], true) };
   }

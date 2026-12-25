@@ -74,6 +74,13 @@ for (const app of [true, false]) {
   check(near(await volume(), TALL), `${what}: the same step again: left out again`, String(await volume())); await press("Try again"); await idle();
   check(near(await volume(), TALL - bore(12)), `${what}: Try again, in what it said`, String(await volume())); await wait(1200);
 
+  // down with a step's tool open: what was being tried isn't in the part, and the step as it was stays
+  await run(() => { const a = window.dadcad; a.editFeature(a.doc.features[1]); }); await idle(800);
+  // (a tool builds a moment later: the call that never ends goes in just ahead of that)
+  await run(() => { const a = window.dadcad, k = a.kernel, build = k.evaluate.bind(k); k.evaluate = (...x) => { void k.call("hang", { at: "h" }).catch(() => {}); return build(...x); }; a.draft.params.diameter = "15"; a.draftChanged(true); });
+  await until("nothing was written down", async () => /"tool":true/.test(await written()), 5000); await wait(600); await crash(); await again();
+  check(near(await volume(), TALL - bore(12)) && /went down with a tool open/.test(await said()) && (await status()) === "|false", `${what}: down with a step's tool open: the step as it was stays, and it says so`, `${await volume()} ${await status()} ${await said()}`);
+
   // a part that goes down whatever is left out, and one that isn't the last one opened
   await run((id) => localStorage.setItem("test-mark", JSON.stringify({ part: id, at: null, times: 1 })), id); await reload();
   check(await run((id) => window.dadcad.doc.id === id, id), `${what}: once, with no step to blame: it's simply opened again`, await said());
